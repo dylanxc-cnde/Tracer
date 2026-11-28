@@ -992,6 +992,7 @@ for (const viewport of VIEWPORTS) {
       await expect(starts).toHaveValue(localInput(2, 9, 30))
       await draft.getByRole('button', { name: 'Cancel editing', exact: true }).press('Enter')
       await expect(draft).toHaveCount(0)
+      await expect(upcomingHeading).toBeFocused()
     } else {
       const fromEvent = upcoming.getByRole('button', { name: `View linked job: ${linkedEvent.title}`, exact: true })
       await openLinkedJob(fromEvent)

@@ -91,10 +91,15 @@ async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', valida
   return value as T
 }
 export const getHomeOverview = (window: OverviewWindow) => request<HomeOverview>(`/overview?${new URLSearchParams(window)}`, 'GET', overview)
-export const getHomeActivityInWindow = (start: Date, end: Date, signal?: AbortSignal) => request<HomeActivityData>(
-  `/activity?${new URLSearchParams({ from: start.toISOString(), to: end.toISOString() })}`,
-  'GET', v => record(v) && list(v.events, activity) && nullableText(v.recording_started_at), undefined, signal,
-)
+export function getHomeActivityInWindow(start: Date, end: Date, options: { signal?: AbortSignal; includeLinkedJobs?: boolean } = {}) {
+  const query = new URLSearchParams({ from: start.toISOString(), to: end.toISOString() })
+  if (options.includeLinkedJobs) query.set('include_linked_jobs', 'true')
+  return request<HomeActivityData>(
+    `/activity?${query}`, 'GET', v => record(v) && list(v.events, activity) && nullableText(v.recording_started_at)
+      && (v.linked_jobs === undefined || list(v.linked_jobs, job => record(job) && text(job.card_key)
+        && nullableText(job.card_title) && typeof job.card_missing === 'boolean')), undefined, options.signal,
+  )
+}
 export const getHomeActivity = (year: number) => getHomeActivityInWindow(new Date(year, 0, 1), new Date(year + 1, 0, 1))
 export const createTask = (body: CreateTaskRequest) => request<Task>('/tasks', 'POST', task, body)
 export const completeTask = (id: string) => request<Task>(`/tasks/${encodeURIComponent(id)}/complete`, 'POST', task)

@@ -922,6 +922,102 @@ def test_activity_returns_only_the_requested_range_and_the_earliest_recording_st
     assert datetime.fromisoformat(after_all["recording_started_at"]) == first
 
 
+def test_activity_projects_current_titles_only_for_linked_jobs_in_the_window(
+    client, database_path
+):
+    outside_key = save_card(client, "Outside the selected range")["card_key"]
+    live_key = save_card(client, "Original recorded title")["card_key"]
+    unknown_key = save_card(client, "Title to be cleared")["card_key"]
+    deleted_key = save_card(client, "Title of deleted job")["card_key"]
+    assert post_application(client, live_key).status_code == 201
+    assert client.patch(
+        f"/posting/card/{live_key}",
+        json=make_card_update_request(
+            position_title="Aktuelle Stelle", posting_alias="  Meine Auswahl  "
+        ),
+    ).status_code == 200
+    assert client.patch(
+        f"/posting/card/{unknown_key}",
+        json=make_card_update_request(position_title=None, posting_alias=None),
+    ).status_code == 200
+    assert client.delete(f"/posting/card/{deleted_key}").status_code == 204
+    task_id = post_task(client).json()["task_id"]
+    assert client.post(f"/home/tasks/{task_id}/complete").status_code == 200
+
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        # The Activity projection must not deserialize a Card outside the window.
+        connection.execute(
+            "UPDATE posting_cards SET payload_json = ? WHERE card_key = ?",
+            ('{"synthetic-invalid":', outside_key),
+        )
+
+    wide = get_activity(client)
+    start = next(
+        event["occurred_at"]
+        for event in wide["events"]
+        if event["kind"] == "card_saved" and event["card_key"] == live_key
+    )
+    window = {**WIDE_RANGE, "from": start}
+    legacy = get_activity(client, window)
+    assert set(legacy) == {"events", "recording_started_at"}
+    assert get_activity(client, {**window, "include_linked_jobs": False}) == legacy
+    assert legacy["recording_started_at"] < start
+    events = legacy["events"]
+    assert sum(event["card_key"] == live_key for event in events) == 3
+    assert any(event["card_key"] == deleted_key for event in events)
+    assert any(event["card_key"] is None for event in events)
+
+    enriched = get_activity(client, {**window, "include_linked_jobs": True})
+    assert enriched == {
+        **legacy,
+        "linked_jobs": [
+            {"card_key": live_key, "card_title": "  Meine Auswahl  ", "card_missing": False},
+            {"card_key": unknown_key, "card_title": None, "card_missing": False},
+            {"card_key": deleted_key, "card_title": None, "card_missing": True},
+        ],
+    }
+
+    assert client.patch(
+        f"/posting/card/{live_key}",
+        json=make_card_update_request(position_title="Korrigierte Stelle", posting_alias=None),
+    ).status_code == 200
+    refreshed = get_activity(client, {**window, "include_linked_jobs": True})
+    assert refreshed["linked_jobs"][0] == {
+        "card_key": live_key,
+        "card_title": "Korrigierte Stelle",
+        "card_missing": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "alias",
+    [
+        pytest.param(" \t\u00a0", id="whitespace"),
+        pytest.param("\u200b", id="zero-width"),
+        pytest.param("\ufe0f", id="variation-selector"),
+    ],
+)
+def test_home_title_projections_skip_invisible_card_aliases(client, alias):
+    key = save_card(client, "Original job title")["card_key"]
+    application = post_application(client, key)
+    assert application.status_code == 201
+    title = "Korrigierte Werkstudentenstelle"
+    corrected = client.patch(
+        f"/posting/card/{key}",
+        json=make_card_update_request(position_title=title, posting_alias=alias),
+    )
+    assert corrected.status_code == 200
+    assert corrected.json()["posting_alias"] == alias
+
+    activity = get_activity(client, {**WIDE_RANGE, "include_linked_jobs": True})
+    assert activity["linked_jobs"] == [
+        {"card_key": key, "card_title": title, "card_missing": False}
+    ]
+    assert get_overview(client)["applications"] == [
+        {"record": application.json(), "card_title": title, "card_missing": False}
+    ]
+
+
 def test_existing_cards_are_not_backfilled_into_activity(database_path, key_store):
     legacy = PostingCard(import_key=uuid4(), posting=make_posting_details())
     PostingCardStore(database_path).add(legacy)
@@ -929,9 +1025,11 @@ def test_existing_cards_are_not_backfilled_into_activity(database_path, key_stor
     with TestClient(create_app(database_path=database_path, api_key_store=key_store)) as client:
         overview = get_overview(client)
         activity = get_activity(client)
+        linked_activity = get_activity(client, {**WIDE_RANGE, "include_linked_jobs": True})
 
     # The Card is visible as a recent job but no history is invented for it.
     assert [job["card"]["card_key"] for job in overview["recent_jobs"]] == [str(legacy.card_key)]
     assert overview["recent_activity"] == []
     assert activity == {"events": [], "recording_started_at": None}
+    assert linked_activity == {**activity, "linked_jobs": []}
     assert home_tables(database_path) == set()

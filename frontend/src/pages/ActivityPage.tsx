@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
+import { visiblePostingText } from '../components/posting-card/details/PostingCardFormatters'
 import { activityLabels } from '../home/activityLabels'
 import { getHomeActivityInWindow, localDate } from '../home/api/home'
-import type { ActivityEvent } from '../home/types/home'
+import type { ActivityEvent, ActivityLinkedJob, HomeActivityData } from '../home/types/home'
 import { getPostingCard, MissingPostingCardError } from '../postings/api/postings'
 import type { PostingCard } from '../postings/types/postingCard'
 import './ActivityPage.css'
@@ -20,7 +21,7 @@ function groupActivity(events: ActivityEvent[]) {
 }
 
 export function ActivityPage() {
-  const [events, setEvents] = useState<ActivityEvent[] | null>(null)
+  const [activity, setActivity] = useState<HomeActivityData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -28,6 +29,9 @@ export function ActivityPage() {
   const [openedCard, setOpenedCard] = useState<PostingCard | null>(null)
   const cardRequest = useRef<AbortController | null>(null)
   const opener = useRef<HTMLButtonElement | null>(null)
+  const refreshButton = useRef<HTMLButtonElement | null>(null)
+  const events = activity?.events
+  const linkedJobs = new Map(activity?.linked_jobs?.map(job => [job.card_key, job]))
 
   useEffect(() => {
     const request = new AbortController()
@@ -39,8 +43,20 @@ export function ActivityPage() {
       await Promise.resolve()
       if (request.signal.aborted) return
       try {
-        const activity = await getHomeActivityInWindow(midnight(-29), midnight(1), request.signal)
-        if (!request.signal.aborted) setEvents(activity.events)
+        const result = await getHomeActivityInWindow(midnight(-29), midnight(1), {
+          signal: request.signal, includeLinkedJobs: true,
+        })
+        if (request.signal.aborted) return
+        const focused = document.activeElement
+        if (focused instanceof HTMLButtonElement && focused.dataset.activityEventId) {
+          const { activityEventId, activityCardKey } = focused.dataset
+          const event = result.events.find(item => item.event_id === activityEventId)
+          if (!event || event.card_key !== activityCardKey ||
+            result.linked_jobs?.some(job => job.card_key === event.card_key && job.card_missing)) {
+            refreshButton.current?.focus({ preventScroll: true })
+          }
+        }
+        setActivity(result)
       } catch {
         if (!request.signal.aborted) setError('Activity could not be loaded. Please retry.')
       } finally {
@@ -56,35 +72,61 @@ export function ActivityPage() {
 
   function handleRefresh() {
     if (isLoading) return
+    cardRequest.current?.abort()
+    cardRequest.current = null
+    setCardRead(null)
     setError(null)
     setIsLoading(true)
     setAttempt(value => value + 1)
   }
 
+  function updateLinkedJob(job: ActivityLinkedJob) {
+    if (!linkedJobs.has(job.card_key)) return
+    const focused = document.activeElement
+    if (job.card_missing && focused instanceof HTMLButtonElement && focused.dataset.activityCardKey === job.card_key) {
+      refreshButton.current?.focus({ preventScroll: true })
+    }
+    setActivity(current => current?.linked_jobs ? {
+      ...current,
+      linked_jobs: current.linked_jobs.map(value => value.card_key === job.card_key ? job : value),
+    } : current)
+  }
+
   async function handleOpenJob(event: ActivityEvent, button: HTMLButtonElement) {
-    if (!event.card_key || (cardRead?.eventId === event.event_id && cardRead.error === null)) return
+    const cardKey = event.card_key
+    if (isLoading || !cardKey || (cardRead?.eventId === event.event_id && cardRead.error === null)) return
     cardRequest.current?.abort()
     const request = new AbortController()
     cardRequest.current = request
     opener.current = button
     setCardRead({ eventId: event.event_id, error: null })
     try {
-      const card = await getPostingCard(event.card_key, request.signal)
-      if (!request.signal.aborted) {
-        setCardRead(null)
-        setOpenedCard(card)
-      }
-    } catch (caught) {
+      const card = await getPostingCard(cardKey, request.signal)
       if (request.signal.aborted) return
-      setCardRead({ eventId: event.event_id, error: caught instanceof MissingPostingCardError
+      setCardRead(null)
+      updateLinkedJob({ card_key: cardKey, card_missing: false,
+        card_title: visiblePostingText(card.posting_alias) ?? visiblePostingText(card.posting.identity.position_title?.value) })
+      if (button.isConnected) setOpenedCard(card)
+    } catch (caught) {
+      if (request.signal.aborted || !button.isConnected) return
+      const missing = caught instanceof MissingPostingCardError
+      if (missing) updateLinkedJob({ card_key: cardKey, card_missing: true, card_title: null })
+      setCardRead({ eventId: event.event_id, error: missing
         ? 'This saved job is no longer available. Its activity remains here.'
         : 'Could not open the saved job. Try again.' })
+    } finally {
+      if (cardRequest.current === request) cardRequest.current = null
     }
   }
 
   function handleCloseJob() {
+    const button = opener.current
+    opener.current = null
     setOpenedCard(null)
-    requestAnimationFrame(() => opener.current?.focus({ preventScroll: true }))
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body && document.activeElement !== button) return
+      (button?.isConnected ? button : refreshButton.current)?.focus({ preventScroll: true })
+    })
   }
 
   return (
@@ -94,7 +136,7 @@ export function ActivityPage() {
           <h1 id="activity-page-title" className="page-title">Activity</h1>
           <p className="page-description">Recorded workspace changes over the last 30 days.</p>
         </div>
-        <button type="button" aria-disabled={isLoading} onClick={handleRefresh}>
+        <button ref={refreshButton} type="button" aria-disabled={isLoading} onClick={handleRefresh}>
           {error ? 'Retry activity' : 'Refresh activity'}
         </button>
       </header>
@@ -109,10 +151,18 @@ export function ActivityPage() {
           <ul>
             {day.map(event => {
               const read = cardRead?.eventId === event.event_id ? cardRead : null
+              const job = event.card_key ? linkedJobs.get(event.card_key) : undefined
+              const jobLabel = job ? (job.card_missing ? 'Job deleted' : `Current job: ${job.card_title ?? 'Untitled job'}`) : null
+              const jobLabelId = jobLabel ? `activity-job-${event.event_id}` : undefined
               return <li key={event.event_id}>
                 <time dateTime={event.occurred_at}>{new Date(event.occurred_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</time>
-                <span>{activityLabels[event.kind]}</span>
-                {event.card_key && <button type="button" aria-disabled={read?.error === null} onClick={e => void handleOpenJob(event, e.currentTarget)}>
+                <div className="activity-page__entry">
+                  <span>{activityLabels[event.kind]}</span>
+                  {jobLabel && <small id={jobLabelId}>{jobLabel}</small>}
+                </div>
+                {event.card_key && !job?.card_missing && <button type="button" aria-disabled={isLoading || read?.error === null}
+                  data-activity-event-id={event.event_id} data-activity-card-key={event.card_key}
+                  aria-describedby={jobLabelId} aria-haspopup="dialog" onClick={e => void handleOpenJob(event, e.currentTarget)}>
                   {read?.error === null ? 'Opening job…' : 'Open job'}
                 </button>}
                 {read?.error && <p role="alert">{read.error}</p>}

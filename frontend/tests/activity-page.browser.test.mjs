@@ -4,9 +4,9 @@ import { postingFixture } from './fixtures/posting.mjs'
 const API = 'http://127.0.0.1:8000'
 const ACTIVITY_PATH = '/home/activity'
 const NOW = new Date('2026-12-31T23:20:00.000Z')
-const RANGE = { from: '2026-12-02T23:00:00.000Z', to: '2027-01-01T23:00:00.000Z' }
+const RANGE = { from: '2026-12-02T23:00:00.000Z', to: '2027-01-01T23:00:00.000Z', include_linked_jobs: 'true' }
 const SPRING_NOW = new Date('2026-03-29T22:15:00.000Z')
-const SPRING_RANGE = { from: '2026-02-28T23:00:00.000Z', to: '2026-03-30T22:00:00.000Z' }
+const SPRING_RANGE = { from: '2026-02-28T23:00:00.000Z', to: '2026-03-30T22:00:00.000Z', include_linked_jobs: 'true' }
 const CARD_KEY = 'a0000000-0000-4000-8000-000000000061'
 const MISSING_CARD_KEY = 'a0000000-0000-4000-8000-000000000062'
 const JOB_TITLE = 'Werkstudent (m/w/d) für barrierefreie Fahrgastinformation und regionale Nahverkehrsplanung (DEMO)'
@@ -31,8 +31,12 @@ const OPERATIONS = [
   operation(4, 'application_status_changed', '2026-12-31T23:15:00.000Z', CARD_KEY),
 ]
 
-async function openWorkspace({ page, context, baseURL }, { failFirstActivity = false, events = OPERATIONS, now = NOW } = {}) {
+async function openWorkspace({ page, context, baseURL }, {
+  failFirstActivity = false, events = OPERATIONS, now = NOW, readLinkedJobs,
+  readCard = route => route.fulfill({ json: CARD }),
+} = {}) {
   const activityReads = []
+  const cardListReads = []
   const cardReads = []
   const unexpected = []
   await page.clock.setFixedTime(now)
@@ -46,16 +50,18 @@ async function openWorkspace({ page, context, baseURL }, { failFirstActivity = f
           await route.fulfill({ status: 503, json: { detail: 'Synthetic activity unavailable' } })
           return
         }
-        await route.fulfill({ json: { events, recording_started_at: events.length ? RANGE.from : null } })
+        const linkedJobs = await readLinkedJobs?.(activityReads.length)
+        await route.fulfill({ json: { events, recording_started_at: events.length ? RANGE.from : null, linked_jobs: linkedJobs } })
         return
       }
       if (url.pathname === '/posting/card') {
+        cardListReads.push(url.pathname)
         await route.fulfill({ json: [] })
         return
       }
       if (url.pathname === CARD_PATH) {
         cardReads.push(url.pathname)
-        await route.fulfill({ json: CARD })
+        await readCard(route)
         return
       }
       if (url.pathname === MISSING_CARD_PATH) {
@@ -82,10 +88,125 @@ async function openWorkspace({ page, context, baseURL }, { failFirstActivity = f
   })
   await page.goto('/')
   const navigation = page.getByRole('navigation', { name: 'Main navigation' })
-  return { navigation, activityReads, cardReads, unexpected }
+  return { navigation, activityReads, cardListReads, cardReads, unexpected }
 }
 
 const test = base.extend({ timezoneId: 'Europe/Berlin', locale: 'en-GB' })
+
+for (const width of [1440, 900]) {
+  test(`Activity identifies current jobs and opens their saved Cards at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const projectedTitle = 'Werkstudent (m/w/d) für barrierefreie Fahrgastinformation, Fahrplananalyse und fachbereichsübergreifende Nahverkehrsentwicklung im Rheinland (DEMO)'
+    const currentTitle = `${projectedTitle} – aktualisiert`
+    const currentCard = structuredClone(CARD)
+    currentCard.posting.identity.position_title.value = currentTitle
+    const linkedJobs = [
+      { card_key: CARD_KEY, card_title: projectedTitle, card_missing: false },
+      { card_key: MISSING_CARD_KEY, card_title: null, card_missing: true },
+    ]
+    let cardMissing = false
+    const refreshGate = Promise.withResolvers()
+    const diagnostics = []
+    page.on('pageerror', error => diagnostics.push({ type: 'pageerror', text: error.message }))
+    page.on('console', message => {
+      if (['error', 'warning'].includes(message.type())) {
+        diagnostics.push({ type: message.type(), url: message.location().url, text: message.text() })
+      }
+    })
+    const { navigation, activityReads, cardListReads, cardReads, unexpected } = await openWorkspace(
+      { page, context, baseURL }, {
+        readLinkedJobs: async reads => {
+          if (reads === 1) return linkedJobs
+          await refreshGate.promise
+          return linkedJobs.map(job => ({ ...job, card_title: null, card_missing: true }))
+        },
+        readCard: route => cardMissing
+          ? route.fulfill({ status: 404, json: { detail: 'Synthetic deleted Card' } })
+          : route.fulfill({ json: currentCard }),
+      },
+    )
+    await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+    const main = page.getByRole('main')
+    const rows = main.getByRole('listitem')
+    await expect(rows).toHaveCount(4)
+    const liveRow = rows.filter({ hasText: 'Application status changed' })
+    const otherLiveRow = rows.filter({ hasText: 'Job saved' })
+    const missingRow = rows.filter({ hasText: 'Event adjusted' })
+    const taskRow = rows.filter({ hasText: 'Task completed' })
+    const openJob = liveRow.getByRole('button', { name: 'Open job', exact: true })
+    const label = `Current job: ${projectedTitle}`
+    await expect(liveRow).toContainText(label)
+    await expect(openJob).toHaveAccessibleDescription(label)
+    await expect(otherLiveRow).toContainText(label)
+    await expect(otherLiveRow.getByRole('button', { name: 'Open job', exact: true })).toHaveAccessibleDescription(label)
+    await expect(missingRow.getByText('Job deleted', { exact: true })).toBeVisible()
+    await expect(missingRow.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
+    await expect(taskRow.getByText(/Current job:/)).toHaveCount(0)
+    await expect(taskRow.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
+    expect(activityReads).toEqual([RANGE])
+    expect(cardListReads).toEqual([])
+    expect(cardReads).toEqual([])
+    expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('activity-current-jobs.png'), animations: 'disabled' })
+
+    await openJob.press('Enter')
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('heading', { name: currentTitle, exact: true })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: 'Review match', exact: true })).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath('activity-current-card.png'), animations: 'disabled' })
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(openJob).toBeFocused()
+    for (const row of [liveRow, otherLiveRow]) {
+      await expect(row).toContainText(`Current job: ${currentTitle}`)
+      await expect(row.getByRole('button', { name: 'Open job', exact: true })).toHaveAccessibleDescription(`Current job: ${currentTitle}`)
+    }
+    expect(activityReads).toEqual([RANGE])
+    expect(cardListReads).toEqual([])
+    expect(cardReads).toEqual([CARD_PATH])
+
+    const refresh = main.getByRole('button', { name: 'Refresh activity', exact: true })
+    if (width === 900) {
+      try {
+        await refresh.press('Enter')
+        await expect.poll(() => activityReads).toEqual([RANGE, RANGE])
+        await expect(openJob).toBeDisabled()
+        await openJob.focus()
+        await expect(openJob).toBeFocused()
+        await page.keyboard.press('Enter')
+        expect(cardReads).toEqual([CARD_PATH])
+        await expect(dialog).toHaveCount(0)
+      } finally {
+        refreshGate.resolve()
+      }
+    } else {
+      cardMissing = true
+      await page.keyboard.press('Enter')
+      await expect(liveRow.getByRole('alert')).toHaveText('This saved job is no longer available. Its activity remains here.')
+      await expect(otherLiveRow.getByRole('alert')).toHaveCount(0)
+    }
+    for (const row of [liveRow, otherLiveRow]) {
+      await expect(row.getByText('Job deleted', { exact: true })).toBeVisible()
+      await expect(row.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
+    }
+    await expect(dialog).toHaveCount(0)
+    await expect(refresh).toBeFocused()
+    await expect(rows).toHaveCount(4)
+    expect(activityReads).toEqual(width === 900 ? [RANGE, RANGE] : [RANGE])
+    expect(cardReads).toEqual(width === 900 ? [CARD_PATH] : [CARD_PATH, CARD_PATH])
+    expect(cardListReads).toEqual([])
+    expect(unexpected).toEqual([])
+    if (width === 900) expect(diagnostics).toEqual([])
+    else {
+      expect(diagnostics.length).toBeLessThanOrEqual(1)
+      for (const diagnostic of diagnostics) {
+        expect(diagnostic).toEqual({ type: 'error', url: `${API}${CARD_PATH}`, text: expect.stringContaining('404') })
+      }
+    }
+  })
+}
 
 test('Activity groups recent local operations and opens linked jobs only when requested', async ({ page, context, baseURL }) => {
   const { navigation, activityReads, cardReads, unexpected } = await openWorkspace({ page, context, baseURL })

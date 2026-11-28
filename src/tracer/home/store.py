@@ -1,10 +1,12 @@
+import json
 import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Annotated
 from uuid import UUID, uuid4
 
-from pydantic import ValidationError
+from pydantic import StringConstraints, TypeAdapter, ValidationError
 
 from tracer.postings.models.posting_card import PostingCard
 
@@ -13,6 +15,23 @@ from .models import (
     ApplicationRecord, ChangeApplicationRequest, CreateApplicationRequest,
     CreateEventRequest, CreateTaskRequest, ScheduleEvent, Task,
 )
+
+
+# Match the frontend's visiblePostingText rule without changing saved text.
+_VISIBLE_CARD_TITLE = TypeAdapter(
+    Annotated[str, StringConstraints(pattern=r"[^\s\p{Default_Ignorable_Code_Point}]")]
+)
+
+
+def _saved_card_title(posting_alias: str | None, position_title: str | None) -> str | None:
+    for value in (posting_alias, position_title):
+        if value is None:
+            continue
+        try:
+            return _VISIBLE_CARD_TITLE.validate_python(value)
+        except ValidationError:
+            continue
+    return None
 
 
 class HomeError(ValueError):
@@ -237,14 +256,62 @@ class HomeStore:
             subject = str(card.card_key) if kind == "card_saved" else str(uuid4())
             self._activity(connection, kind, f"{kind}:{subject}", datetime.now(timezone.utc), card.card_key)
 
-    def activity(self, start: datetime, end: datetime) -> dict:
+    def activity(
+        self, start: datetime, end: datetime, *, include_linked_jobs: bool = False
+    ) -> dict:
         with closing(sqlite3.connect(self.database_path)) as connection:
             connection.execute("BEGIN")
-            events = sorted(self._all(connection, "home_activity_events", ActivityEvent), key=lambda event: (event.occurred_at, str(event.event_id)))
-            return {
-                "events": tuple(event for event in events if start <= event.occurred_at < end),
+            events = sorted(
+                self._all(connection, "home_activity_events", ActivityEvent),
+                key=lambda event: (event.occurred_at, str(event.event_id)),
+            )
+            in_window = tuple(event for event in events if start <= event.occurred_at < end)
+            activity = {
+                "events": in_window,
                 "recording_started_at": events[0].occurred_at if events else None,
             }
+            if include_linked_jobs:
+                activity["linked_jobs"] = self._activity_linked_jobs(connection, in_window)
+            return activity
+
+    @classmethod
+    def _activity_linked_jobs(
+        cls, connection: sqlite3.Connection, events: tuple[ActivityEvent, ...]
+    ) -> tuple[dict, ...]:
+        keys = tuple(
+            dict.fromkeys(
+                str(event.card_key) for event in events if event.card_key is not None
+            )
+        )
+        if not keys:
+            return ()
+        if not cls._exists(connection, "posting_cards"):
+            return tuple(
+                {"card_key": key, "card_title": None, "card_missing": True} for key in keys
+            )
+        rows = connection.execute(
+            """
+            SELECT linked.value, card.card_key,
+                CASE WHEN typeof(card.position_title) = 'text' THEN card.position_title END,
+                CASE WHEN json_valid(card.payload_json) THEN
+                    CASE WHEN json_type(card.payload_json, '$.posting_alias') = 'text' THEN
+                        json_extract(card.payload_json, '$.posting_alias')
+                    END
+                END
+            FROM json_each(?) AS linked
+            LEFT JOIN posting_cards AS card ON card.card_key = linked.value
+            ORDER BY linked.key
+            """,
+            (json.dumps(keys),),
+        )
+        return tuple(
+            {
+                "card_key": key,
+                "card_title": _saved_card_title(alias, title),
+                "card_missing": saved_key is None,
+            }
+            for key, saved_key, title, alias in rows
+        )
 
     def overview(self, *, today: date, day_start: datetime, day_end: datetime,
                  upcoming_end: datetime, interviews_end: datetime) -> dict:
@@ -259,8 +326,8 @@ class HomeStore:
             card_titles = {}
             for card in cards:
                 position_title = card.posting.identity.position_title
-                card_titles[card.card_key] = card.posting_alias or (
-                    position_title.value if position_title else None
+                card_titles[card.card_key] = _saved_card_title(
+                    card.posting_alias, position_title.value if position_title else None
                 ) or "Untitled job"
             application_by_card = {record.card_key: record for record in applications}
             pending = sorted((task for task in tasks if task.completed_at is None and (task.due_on is None or task.due_on <= today)), key=lambda task: (task.due_on or date.max, str(task.task_id)))
