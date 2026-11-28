@@ -693,8 +693,110 @@ test('HF-TASK-DONE completing a task updates every area once, even after a lost 
 
 // ------------------------------------------------------------------ applications
 
+for (const viewport of VIEWPORTS) {
+  test(`Home filters recorded applications by saved document versions at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }, testInfo) => {
+    if (viewport.width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const cvVersion = 'Lebenslauf – Überarbeitung für barrierefreie Fahrgastinformation und regionale Verkehrsplanung (DEMO)'
+    const streetVersion = 'Anschreiben – Straße der Mobilität und barrierefreie Fahrgastinformation (DEMO)'
+    const coverVersion = 'Anschreiben für Schienenpersonennahverkehr und Regulierungsmanagement an der STRAẞE der Mobilität (DEMO)'
+    const deletedVersion = 'Ältere Fassung für nachhaltige Stadtentwicklung und Mobilitätsberatung (DEMO)'
+    const otherTitle = 'Werkstudentin für kommunale Schieneninfrastruktur und Genehmigungsplanung (DEMO)'
+    const titleOnly = 'Ausschreibung zur Überarbeitung regionaler Nahverkehrspläne (DEMO)'
+    const card = cardOf(1, LONG_TITLE, LONG_COMPANY)
+    const other = cardOf(2, otherTitle, 'Synthetische Stadtwerke (DEMO)')
+    const unknown = cardOf(3, titleOnly, 'Synthetischer Verkehrsverbund (DEMO)')
+    const applications = [
+      { application_id: uuid(720), card_key: card.card_key, status: 'applied', cv_version: cvVersion, cover_letter_version: streetVersion },
+      { application_id: uuid(721), card_key: other.card_key, status: 'interviewing', cv_version: cvVersion, cover_letter_version: coverVersion },
+      { application_id: uuid(722), card_key: unknown.card_key, status: 'rejected' },
+      { application_id: uuid(723), card_key: uuid(999), status: 'withdrawn', cover_letter_version: deletedVersion },
+    ].map(record => ({ ...record, applied_on: dateOf(-2), created_at: iso(-2, 9), updated_at: iso(-2, 9) }))
+    const state = makeState({ cards: [card, other, unknown], applications })
+    const diagnostics = []
+    page.on('pageerror', error => diagnostics.push(error.message))
+    page.on('console', message => { if (['error', 'warning'].includes(message.type())) diagnostics.push(message.text()) })
+    await installHome({ context, baseURL, state })
+    await openHome(page, viewport)
+
+    const history = region(page, 'Your search').locator('details.home-page__application-history')
+    await history.getByText('Recorded applications (4)', { exact: true }).press('Enter')
+    const filter = history.getByRole('textbox', { name: 'Filter by CV or cover letter version', exact: true })
+    const clear = history.getByRole('button', { name: 'Clear filter', exact: true })
+    const status = history.getByRole('status')
+    const rows = history.getByRole('listitem')
+    const firstRow = rows.filter({ hasText: LONG_TITLE })
+    const secondRow = rows.filter({ hasText: otherTitle })
+    const unknownRow = rows.filter({ hasText: titleOnly })
+    const deletedRow = rows.filter({ hasText: 'Job deleted' })
+    await expect(filter).toHaveValue('')
+    await expect(clear).toHaveCount(0)
+    await expect(rows).toHaveCount(4)
+    await expect(unknownRow).toBeVisible()
+    await expect(deletedRow).toBeVisible()
+    const initialCalls = [...state.calls]
+
+    await filter.fill('U\u0308BERARBEITUNG')
+    await expect(status).toHaveText('2 matching applications')
+    await expect(rows).toHaveCount(2)
+    await expect(firstRow).toContainText('· applied')
+    await expect(secondRow).toContainText('· interviewing')
+    await expect(firstRow.getByText(`CV version: ${cvVersion}`, { exact: true })).toBeVisible()
+    await expect(secondRow.getByText(`CV version: ${cvVersion}`, { exact: true })).toBeVisible()
+    await expect(unknownRow).toHaveCount(0)
+    await history.scrollIntoViewIfNeeded()
+    expect(await horizontalProblems(page)).toEqual([])
+    await page.screenshot({ path: testInfo.outputPath('application-version-filter.png'), animations: 'disabled' })
+
+    await filter.fill('STRASSE')
+    await expect(status).toHaveText('2 matching applications')
+    await expect(rows).toHaveCount(2)
+    await expect(firstRow.getByText(`Cover letter version: ${streetVersion}`, { exact: true })).toBeVisible()
+    await expect(secondRow.getByText(`Cover letter version: ${coverVersion}`, { exact: true })).toBeVisible()
+    await filter.fill('REGULIERUNGSMANAGEMENT')
+    await expect(status).toHaveText('1 matching application')
+    await expect(rows).toHaveCount(1)
+    await expect(secondRow.getByText(`Cover letter version: ${coverVersion}`, { exact: true })).toBeVisible()
+    await filter.fill('a\u0308ltere fassung')
+    await expect(status).toHaveText('1 matching application')
+    await expect(rows).toHaveCount(1)
+    await expect(deletedRow).toContainText('· withdrawn')
+    await expect(deletedRow.getByText(`Cover letter version: ${deletedVersion}`, { exact: true })).toBeVisible()
+    await expect(deletedRow.getByRole('button', { name: /View linked job/ })).toHaveCount(0)
+
+    await filter.fill('ausschreibung')
+    await expect(status).toHaveText('No applications match this version.')
+    await expect(rows).toHaveCount(0)
+    await clear.press('Enter')
+    await expect(filter).toBeFocused()
+    await expect(filter).toHaveValue('')
+    await expect(rows).toHaveCount(4)
+    await expect(unknownRow).toBeVisible()
+    await expect(deletedRow).toBeVisible()
+    await expect(clear).toHaveCount(0)
+    if (viewport.width === 900) {
+      const change = firstRow.getByRole('button', { name: 'Change status', exact: true })
+      const statusForm = firstRow.getByRole('form', { name: 'Change application status', exact: true })
+      const draftStatus = statusForm.getByRole('combobox', { name: 'Status', exact: true })
+      await change.press('Enter')
+      await draftStatus.selectOption('offer')
+      await filter.fill('REGULIERUNGSMANAGEMENT')
+      await expect(firstRow).toHaveCount(0)
+      await clear.press('Enter')
+      await expect(filter).toBeFocused()
+      await expect(draftStatus).toHaveValue('offer')
+      await expect(statusForm.getByRole('button', { name: 'Save status', exact: true })).toBeEnabled()
+      await statusForm.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
+      await expect(firstRow).toContainText('· applied')
+    }
+    expect(state.calls).toEqual(initialCalls)
+    expect(state.writes).toEqual([])
+    expect(state.unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
 async function openMarketApplication({ page, context, baseURL }, {
-  alreadyRecorded = false, currentAlias = null, overrideRoutes = () => ({}),
+  alreadyRecorded = false, currentAlias = null, additionalCards = [], additionalApplications = [], overrideRoutes = () => ({}),
 } = {}) {
   const card = { ...cardOf(1, LONG_TITLE, LONG_COMPANY), posting_alias: alreadyRecorded ? '\u200b' : null }
   const currentTitle = `${LONG_TITLE} – aktualisiert`
@@ -704,7 +806,7 @@ async function openMarketApplication({ page, context, baseURL }, {
     application_id: uuid(700), card_key: card.card_key, status: 'applied', applied_on: dateOf(-1),
     created_at: iso(-1), updated_at: iso(-1),
   }] : []
-  const state = makeState({ cards: [card], applications })
+  const state = makeState({ cards: [card, ...additionalCards], applications: [...applications, ...additionalApplications] })
   const detailRead = `GET /posting/card/${card.card_key}`
   const postingReads = () => state.calls.filter(call => call.startsWith('GET /posting/'))
   const expectedReads = ['GET /posting/card', 'GET /posting/watchlist', detailRead]
@@ -873,20 +975,39 @@ test('Market application handoff shows the existing Home record without starting
 })
 
 test('Home refresh replaces a Market application draft when another client recorded this job', async ({ page, context, baseURL }) => {
-  const { state, card, search, form, postingReads, expectedReads } = await openMarketApplication({ page, context, baseURL })
+  const olderTitle = 'Früheres Praktikum für kommunale Verkehrsplanung (DEMO)'
+  const olderCard = cardOf(8, olderTitle, 'Synthetische Stadtwerke (DEMO)')
+  const olderApplication = {
+    application_id: uuid(703), card_key: olderCard.card_key, status: 'withdrawn', applied_on: dateOf(-4),
+    created_at: iso(-4), updated_at: iso(-4), cv_version: 'Lebenslauf – Ältere Fassung (DEMO)',
+  }
+  const { state, card, search, form, postingReads, expectedReads } = await openMarketApplication({ page, context, baseURL }, {
+    additionalCards: [olderCard], additionalApplications: [olderApplication],
+  })
   await form.getByLabel('Application date', { exact: true }).fill(dateOf(-2))
+  const history = search.locator('details.home-page__application-history')
+  await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+  const filter = history.getByRole('textbox', { name: 'Filter by CV or cover letter version', exact: true })
+  await filter.fill('ältere fassung')
+  await expect(history.getByRole('status')).toHaveText('1 matching application')
+  await expect(history.getByRole('listitem')).toContainText(`${olderTitle} · withdrawn`)
+  await expect(form).toBeVisible()
   state.applications.push({
     application_id: uuid(702), card_key: card.card_key, status: 'interviewing', applied_on: dateOf(-1),
-    created_at: iso(-1), updated_at: iso(-1),
+    created_at: iso(-1), updated_at: iso(-1), cv_version: 'Lebenslauf – Neue Fassung (DEMO)',
   })
   const overviewReads = count(state, 'GET /home/overview')
   await page.getByRole('button', { name: 'Refresh Home', exact: true }).press('Enter')
   await expect(search.getByText('An application is already recorded for this job.', { exact: true })).toBeVisible()
   await expect(form).toHaveCount(0)
-  const history = search.locator('details.home-page__application-history')
   await expect(history).toHaveAttribute('open', '')
-  await expect(history.getByRole('listitem')).toHaveCount(1)
-  await expect(history.getByRole('listitem')).toContainText(`${LONG_TITLE} · interviewing`)
+  await expect(filter).toHaveValue('')
+  await expect(history.getByRole('button', { name: 'Clear filter', exact: true })).toHaveCount(0)
+  const historyRows = history.getByRole('listitem')
+  await expect(historyRows).toHaveCount(2)
+  const newlyRecorded = historyRows.filter({ hasText: LONG_TITLE })
+  await expect(newlyRecorded).toContainText(`${LONG_TITLE} · interviewing`)
+  await expect(newlyRecorded.getByText('CV version: Lebenslauf – Neue Fassung (DEMO)', { exact: true })).toBeVisible()
   expect(count(state, 'GET /home/overview')).toBe(overviewReads + 1)
   expect(state.writes).toEqual([])
   expect(postingReads()).toEqual(expectedReads)
@@ -1092,6 +1213,7 @@ test('R004-03 old Home overviews still render recorded applications without extr
   await openHome(page, VIEWPORTS[0])
   const history = page.locator('details.home-page__application-history')
   await history.locator('summary').press('Enter')
+  await expect(history.getByRole('textbox', { name: 'Filter by CV or cover letter version', exact: true })).toHaveCount(0)
   await expect(history.getByRole('listitem').filter({ hasText: LONG_TITLE })).toContainText('· applied')
   await expect(history.getByRole('listitem').filter({ hasText: 'Job deleted' })).toContainText('· interviewing')
   expect(state.calls.filter(call => call.startsWith('GET /posting/card'))).toEqual([])

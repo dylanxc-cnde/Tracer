@@ -110,6 +110,8 @@
 .home-page__completed { display: block; font-size: var(--font-size-caption); }
 .home-page__completed summary, .home-page__application-history summary { cursor: pointer; padding: 8px 0; }
 .home-page__application-history { margin-top: 12px; font-size: var(--font-size-caption); }
+.home-page__application-filter { flex-direction: row; flex-wrap: wrap; align-items: end; }
+.home-page__application-filter label { flex: 1; min-width: min(230px, 100%); }
 .home-page__application-history li { padding: 6px 0; }
 .home-page__application-row-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .home-page__application-row-copy { flex: 1; min-width: min(200px, 100%); line-height: 1.5; }

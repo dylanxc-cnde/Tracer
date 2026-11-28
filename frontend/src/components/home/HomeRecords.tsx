@@ -146,9 +146,13 @@ function materialVersion(value: string) {
   return /[^\p{White_Space}\p{Default_Ignorable_Code_Point}]/u.test(trimmed) ? trimmed : null
 }
 
+function foldMaterialVersion(value: string) {
+  return value.normalize('NFC').toLowerCase().replaceAll('ß', 'ss')
+}
+
 function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRecord, onAlreadyRecorded }: {
   jobs?: PostingCard[]; editor: ApplicationEditor; today: string; refresh: HomeRecordsRefresh; close: () => void
-  confirmedRecord?: ApplicationRecord; onAlreadyRecorded?: (card: PostingCard) => void
+  confirmedRecord?: ApplicationRecord; onAlreadyRecorded?: (card: PostingCard, record: ApplicationRecord) => void
 }) {
   const fixedJob = editor.kind === 'fixed' ? editor.card : null
   const [key, setKey] = useState(editor.kind === 'fixed' ? editor.card.card_key : editor.cardKey)
@@ -164,7 +168,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   }, [fixedJob])
   useLayoutEffect(() => {
     if (fixedJob && confirmedRecord && confirmedRecord.application_id !== id.current?.id && !write.pending) {
-      onAlreadyRecorded?.(fixedJob)
+      onAlreadyRecorded?.(fixedJob, confirmedRecord)
     }
   }, [confirmedRecord, fixedJob, onAlreadyRecorded, write.pending])
   function submit() {
@@ -221,11 +225,12 @@ type OpenedJob = { card: PostingCard; opener: CardOpener }
 
 function canUseCardOpener({ trigger, sourceKey }: CardOpener) {
   return trigger.isConnected && trigger.closest('details:not([open])') === null &&
+    trigger.closest('[hidden]') === null &&
     (sourceKey === undefined || trigger.dataset.jobSource === sourceKey)
 }
 
-function ApplicationRow({ record, title, refresh, linkedJobAction }: {
-  record: ApplicationRecord; title: string; refresh: HomeRecordsRefresh; linkedJobAction: ReactNode
+function ApplicationRow({ record, title, refresh, linkedJobAction, hidden }: {
+  record: ApplicationRecord; title: string; refresh: HomeRecordsRefresh; linkedJobAction: ReactNode; hidden: boolean
 }) {
   const [draft, setDraft] = useState<{ initial: ApplicationStatus; status: ApplicationStatus } | null>(null)
   const [receipt, setReceipt] = useState<{ previous: ApplicationRecord; status: ApplicationStatus } | null>(null)
@@ -295,7 +300,7 @@ function ApplicationRow({ record, title, refresh, linkedJobAction }: {
     })
   }
 
-  return <li>
+  return <li hidden={hidden}>
     <div className="home-page__application-row-summary">
       <span className="home-page__application-row-copy">
         <strong id={titleId}>{title}</strong> · {savedStatus} · <time dateTime={record.applied_on}>{dateFact(record.applied_on)}</time>
@@ -338,18 +343,27 @@ export function HomeRecords({ data, today, refresh, homeIntent }: {
   const [jobsLoading, setJobsLoading] = useState(false)
   const [openedJob, setOpenedJob] = useState<OpenedJob | null>(null)
   const [linkedJobRead, setLinkedJobRead] = useState<LinkedJobRead | null>(null)
+  const [applicationVersionFilter, setApplicationVersionFilter] = useState('')
   const pendingLinkedJob = useRef<(LinkedJobRead & { controller: AbortController }) | null>(null)
   const active = useRef(false)
   const jobsGuard = useRef(false)
   const applicationHeading = useRef<HTMLHeadingElement>(null)
   const applicationHistory = useRef<HTMLDetailsElement>(null)
   const applicationHistorySummary = useRef<HTMLElement>(null)
+  const applicationVersionFilterInput = useRef<HTMLInputElement>(null)
   const eventHeading = useRef<HTMLHeadingElement>(null)
   const canPlanApplicationFollowUp = eventEditor === null && openedJob !== null && data.applications.some(({ record, card_missing }) =>
     !card_missing && openedJob.card.card_key === record.card_key && openedJob.opener.sourceKey === `application:${record.application_id}`)
   const confirmedApplication = applicationEditor?.kind === 'fixed'
     ? data.applications.find(({ record }) => record.card_key === applicationEditor.card.card_key)?.record
     : undefined
+  const filterValue = materialVersion(applicationVersionFilter)
+  const versionQuery = filterValue ? foldMaterialVersion(filterValue) : null
+  const matchingApplications = versionQuery ? new Set(data.applications.filter(({ record }) =>
+    [record.cv_version, record.cover_letter_version].some(version => version && foldMaterialVersion(version).includes(versionQuery)),
+  ).map(({ record }) => record.application_id)) : null
+  const showApplicationVersionFilter = applicationVersionFilter !== '' || data.applications.some(({ record }) =>
+    visiblePostingText(record.cv_version) || visiblePostingText(record.cover_letter_version))
   useEffect(() => {
     active.current = true
     return () => { active.current = false; pendingLinkedJob.current?.controller.abort() }
@@ -374,7 +388,8 @@ export function HomeRecords({ data, today, refresh, homeIntent }: {
     setApplicationEditor(null)
     requestAnimationFrame(() => applicationHeading.current?.focus({ preventScroll: true }))
   }
-  function showRecordedApplication(card: PostingCard) {
+  function showRecordedApplication(card: PostingCard, record: ApplicationRecord) {
+    if (matchingApplications && !matchingApplications.has(record.application_id)) handleApplicationVersionFilter('')
     setAlreadyRecorded(card)
     setApplicationEditor(null)
   }
@@ -385,12 +400,23 @@ export function HomeRecords({ data, today, refresh, homeIntent }: {
   function handlePlanApplicationFollowUp(card: PostingCard) {
     setEventEditor(current => current ?? { kind: 'create', initialJob: card, focusTitle: true })
   }
-  function handleApplicationHistorySummary() {
+  function cancelApplicationJobRead() {
     const request = pendingLinkedJob.current
-    if (!applicationHistory.current?.open || !request?.sourceKey.startsWith('application:')) return
+    if (!request?.sourceKey.startsWith('application:')) return
     request.controller.abort()
     pendingLinkedJob.current = null
     setLinkedJobRead(null)
+  }
+  function handleApplicationHistorySummary() {
+    if (applicationHistory.current?.open) cancelApplicationJobRead()
+  }
+  function handleApplicationVersionFilter(value: string) {
+    cancelApplicationJobRead()
+    setApplicationVersionFilter(value)
+  }
+  function handleClearApplicationVersionFilter() {
+    handleApplicationVersionFilter('')
+    applicationVersionFilterInput.current?.focus()
   }
   function handleCloseOpenedCard() {
     const previousOpener = openedJob?.opener
@@ -489,13 +515,25 @@ export function HomeRecords({ data, today, refresh, homeIntent }: {
           : <p className="home-page__empty">Save a job in Import posting first, then return here to record an application. <button className="home-page__record-action" type="button" onClick={closeApplication}>Close</button></p>}
       </div>}
       {data.applications.length > 0 && <details className="home-page__application-history" ref={applicationHistory}>
-        <summary ref={applicationHistorySummary} onClick={handleApplicationHistorySummary}>Recorded applications ({data.applications.length})</summary><ul>{data.applications.map(({ record, card_missing, card_title }) => {
+        <summary ref={applicationHistorySummary} onClick={handleApplicationHistorySummary}>Recorded applications ({data.applications.length})</summary>
+        {showApplicationVersionFilter && <div className="home-page__record-form home-page__application-filter" role="search" aria-label="Filter recorded applications">
+          <label>Filter by CV or cover letter version
+            <input ref={applicationVersionFilterInput} value={applicationVersionFilter} onChange={event => handleApplicationVersionFilter(event.target.value)} />
+          </label>
+          {applicationVersionFilter !== '' && <button type="button" className="home-page__record-action" onClick={handleClearApplicationVersionFilter}>Clear filter</button>}
+        </div>}
+        {matchingApplications && <p role="status" className="home-page__empty">
+          {matchingApplications.size === 0 ? 'No applications match this version.'
+            : `${matchingApplications.size} matching ${matchingApplications.size === 1 ? 'application' : 'applications'}`}
+        </p>}
+        <ul hidden={matchingApplications?.size === 0}>{data.applications.map(({ record, card_missing, card_title }) => {
         const confirmedTitle = visiblePostingText(card_title)
         const handedOffCard = applicationJob?.card_key === record.card_key ? applicationJob : undefined
         const card = confirmedTitle ? undefined : handedOffCard ??
           data.recent_jobs.find(j => j.card.card_key === record.card_key)?.card ?? jobs?.find(j => j.card_key === record.card_key)
         const title = card_missing ? 'Job deleted' : confirmedTitle ?? (card ? jobTitle(card) : 'Saved job')
         return <ApplicationRow key={record.application_id} record={record} title={title} refresh={refresh}
+          hidden={matchingApplications !== null && !matchingApplications.has(record.application_id)}
           linkedJobAction={renderLinkedJobAction(`application:${record.application_id}`, record.card_key, title, card_missing)} />
       })}</ul></details>}
     </section>
