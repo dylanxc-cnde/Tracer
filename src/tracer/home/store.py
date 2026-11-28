@@ -12,7 +12,7 @@ from tracer.postings.models.posting_card import PostingCard
 
 from .models import (
     ActivityEvent, ActivityKind, AdjustEventRequest, ApplicationEvent,
-    ApplicationRecord, ApplicationStatus, ChangeApplicationRequest, CreateApplicationRequest,
+    ApplicationRecord, ChangeApplicationRequest, CreateApplicationRequest,
     CreateEventRequest, CreateTaskRequest, ScheduleEvent, Task, visible_home_text,
 )
 
@@ -273,7 +273,7 @@ class HomeStore:
     @classmethod
     def _activity_application_statuses(
         cls, connection: sqlite3.Connection, events: tuple[ActivityEvent, ...]
-    ) -> tuple[dict[str, UUID | ApplicationStatus], ...]:
+    ) -> tuple[dict[str, UUID | str], ...]:
         event_counts = Counter(event.event_id for event in events)
         related = {
             str(event.event_id): event
@@ -344,19 +344,17 @@ class HomeStore:
                 continue
             if occurred_at.utcoffset() is None or occurred_at != activity.occurred_at:
                 continue
-            status = cls._verified_activity_status(activity, application_id, payload)
-            if status is not None:
-                statuses[key] = status
-        return tuple(
-            {"event_id": activity.event_id, "status": statuses[key]}
-            for key, activity in related.items()
-            if key in statuses
-        )
+            entry = cls._verified_activity_status_entry(
+                activity, application_id, payload
+            )
+            if entry is not None:
+                statuses[key] = entry
+        return tuple(statuses[key] for key in related if key in statuses)
 
     @staticmethod
-    def _verified_activity_status(
+    def _verified_activity_status_entry(
         activity: ActivityEvent, application_id: str, payload: str
-    ) -> ApplicationStatus | None:
+    ) -> dict[str, UUID | str] | None:
         try:
             if activity.kind == "application_recorded":
                 request = CreateApplicationRequest.model_validate_json(payload)
@@ -367,7 +365,11 @@ class HomeStore:
                     and activity.card_key == request.card_key
                     and "status" in request.model_fields_set
                 ):
-                    return request.status
+                    submitted = request.model_dump(
+                        include={"status", "cv_version", "cover_letter_version"},
+                        exclude_none=True,
+                    )
+                    return {"event_id": activity.event_id, **submitted}
             else:
                 transition = ApplicationEvent.model_validate_json(payload)
                 if (
@@ -376,7 +378,7 @@ class HomeStore:
                     == f"application_status_changed:{transition.event_id}"
                     and activity.occurred_at == transition.occurred_at
                 ):
-                    return transition.status
+                    return {"event_id": activity.event_id, "status": transition.status}
         except ValidationError:
             pass
         return None

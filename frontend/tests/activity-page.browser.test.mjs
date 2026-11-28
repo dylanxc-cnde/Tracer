@@ -244,12 +244,22 @@ for (const width of [1440, 900]) {
     const unknown = operation(13, 'application_status_changed', '2026-12-31T23:07:00.000Z', CARD_KEY)
     const rejected = operation(14, 'application_status_changed', '2026-12-31T23:09:00.000Z', CARD_KEY)
     const withdrawn = operation(15, 'application_status_changed', '2026-12-31T22:45:00.000Z', MISSING_CARD_KEY)
-    const events = [recorded, interviewed, unknown, rejected, withdrawn]
+    const deletedRecord = operation(16, 'application_recorded', '2026-12-31T22:35:00.000Z', MISSING_CARD_KEY)
+    const legacyRecord = operation(17, 'application_recorded', '2026-12-31T23:12:00.000Z', CARD_KEY)
+    const task = operation(18, 'task_completed', '2026-12-31T22:20:00.000Z')
+    const events = [recorded, interviewed, unknown, rejected, withdrawn, deletedRecord, legacyRecord, task]
+    const cvVersion = 'Lebenslauf – Fassung für die regionale Fahrplananalyse und barrierefreie Mobilitätsberatung (DEMO)'
+    const coverVersion = 'Anschreiben – Fassung für die Fahrgastinformationssysteme und Verkehrsentwicklungsplanung im Rheinland (DEMO)'
+    const deletedCvVersion = 'Lebenslauf Fassung für das frühere Verkehrsprojekt (DEMO)'
+    const deletedCoverVersion = 'Anschreiben Fassung für die frühere Mobilitätsplanung (DEMO)'
+    const unrelatedLabels = { cv_version: 'Synthetischer nicht zugehöriger Lebenslauf', cover_letter_version: 'Synthetisches nicht zugehöriges Anschreiben' }
     const applicationStatuses = [
       { event_id: withdrawn.event_id, status: 'withdrawn' },
-      { event_id: recorded.event_id, status: 'applied' },
-      { event_id: rejected.event_id, status: 'rejected' },
+      { event_id: recorded.event_id, status: 'applied', cv_version: cvVersion, cover_letter_version: coverVersion },
+      { event_id: rejected.event_id, status: 'rejected', ...unrelatedLabels },
       { event_id: interviewed.event_id, status: 'interviewing' },
+      { event_id: task.event_id, status: 'applied', ...unrelatedLabels },
+      { event_id: deletedRecord.event_id, status: 'applied', cv_version: deletedCvVersion, cover_letter_version: deletedCoverVersion },
     ]
     const currentTitle = 'Werkstudent (m/w/d) für barrierefreie Fahrgastinformation, Fahrplananalyse und fachbereichsübergreifende Nahverkehrsentwicklung im Rheinland (DEMO)'
     const linkedJobs = [
@@ -266,26 +276,41 @@ for (const width of [1440, 900]) {
     const main = page.getByRole('main')
     const rows = main.getByRole('listitem')
     const labels = [
-      'Application status changed · Rejected', 'Application status changed', 'Application status changed · Interviewing',
-      'Application recorded · Applied', 'Application status changed · Withdrawn',
+      'Application recorded', 'Application status changed · Rejected', 'Application status changed',
+      'Application status changed · Interviewing', 'Application recorded · Applied',
+      'Application status changed · Withdrawn', 'Application recorded · Applied', 'Task completed',
     ]
     await expect(rows).toHaveCount(labels.length)
-    await expect(rows.locator('time')).toHaveText(['00:09', '00:07', '00:03', '00:01', '23:45'])
+    await expect(rows.locator('time')).toHaveText(['00:12', '00:09', '00:07', '00:03', '00:01', '23:45', '23:35', '23:20'])
     for (const [index, label] of labels.entries()) {
       const row = rows.nth(index)
       await expect(row.getByText(label, { exact: true })).toBeVisible()
-      if (index < 4) await expect(row).toContainText(`Current job: ${currentTitle}`)
+      if (index < 5) await expect(row).toContainText(`Current job: ${currentTitle}`)
     }
+    const recordedRow = rows.nth(4)
+    await expect(recordedRow.getByText(`CV version: ${cvVersion}`, { exact: true })).toBeVisible()
+    await expect(recordedRow.getByText(`Cover letter version: ${coverVersion}`, { exact: true })).toBeVisible()
     const deleted = rows.filter({ hasText: 'Application status changed · Withdrawn' })
     await expect(deleted.getByText('Job deleted', { exact: true })).toBeVisible()
     await expect(deleted.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
+    const deletedRow = rows.nth(6)
+    await expect(deletedRow.getByText('Job deleted', { exact: true })).toBeVisible()
+    await expect(deletedRow.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
+    await expect(deletedRow.getByText(`CV version: ${deletedCvVersion}`, { exact: true })).toBeVisible()
+    await expect(deletedRow.getByText(`Cover letter version: ${deletedCoverVersion}`, { exact: true })).toBeVisible()
+    await expect(rows.getByText(/^CV version:/)).toHaveCount(2)
+    await expect(rows.getByText(/^Cover letter version:/)).toHaveCount(2)
+    await expect(main.getByText(/nicht zugehörig/)).toHaveCount(0)
     expect(activityReads).toEqual([RANGE])
     expect(cardListReads).toEqual([])
     expect(cardReads).toEqual([])
     expect(unexpected).toEqual([])
     expect(diagnostics).toEqual([])
     expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await recordedRow.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath('activity-historical-application-statuses.png'), animations: 'disabled' })
+    await deletedRow.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('activity-deleted-application-documents.png'), animations: 'disabled' })
   })
 }
 

@@ -1109,6 +1109,55 @@ def test_activity_projects_original_application_status_and_exact_transitions(cli
     }
 
 
+def test_activity_projects_document_versions_from_the_original_application_receipt(
+    client, database_path
+):
+    key = save_card(client, "Werkstudentin für Mobilitätsplanung")["card_key"]
+    submitted = {
+        "cv_version": "Lebenslauf – April",
+        "cover_letter_version": "Anschreiben – Mobilitätsplanung",
+    }
+    recorded = post_application(client, key, **submitted)
+    assert recorded.status_code == 201
+    application_id = recorded.json()["application_id"]
+    updated = client.patch(
+        f"/home/applications/{application_id}", json={"status": "interviewing"}
+    )
+    assert updated.status_code == 200
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        changed = connection.execute(
+            "UPDATE home_applications SET payload_json = "
+            "json_set(payload_json, '$.cv_version', ?, '$.cover_letter_version', ?) "
+            "WHERE application_id = ?",
+            ("Current CV sentinels", "Current cover letter sentinels", application_id),
+        )
+        assert changed.rowcount == 1
+    assert client.delete(f"/posting/card/{key}").status_code == 204
+
+    legacy = get_activity(client)
+    assert set(legacy) == {"events", "recording_started_at"}
+    recorded_event, transition = [
+        event for event in legacy["events"] if event["kind"].startswith("application_")
+    ]
+    assert recorded_event["kind"] == "application_recorded"
+    assert transition["kind"] == "application_status_changed"
+    assert get_activity(
+        client,
+        {
+            **WIDE_RANGE,
+            "include_linked_jobs": True,
+            "include_application_statuses": True,
+        },
+    ) == {
+        **legacy,
+        "linked_jobs": [{"card_key": key, "card_title": None, "card_missing": True}],
+        "application_statuses": [
+            {"event_id": recorded_event["event_id"], "status": "applied", **submitted},
+            {"event_id": transition["event_id"], "status": "interviewing"},
+        ],
+    }
+
+
 def test_activity_does_not_infer_status_when_historical_source_is_unverified(
     client, database_path
 ):

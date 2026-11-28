@@ -27,9 +27,13 @@ export type ActivityEvent = {
   event_id: string; kind: ActivityKind; occurred_at: string; subject_key: string; card_key: string | null
 }
 export type ActivityLinkedJob = { card_key: string; card_title: string | null; card_missing: boolean }
+export type ActivityApplicationStatus = {
+  event_id: string; status: ApplicationStatus
+  cv_version?: string | null; cover_letter_version?: string | null
+}
 export type HomeActivityData = {
   events: ActivityEvent[]; recording_started_at: string | null; linked_jobs?: ActivityLinkedJob[]
-  application_statuses?: { event_id: string; status: ApplicationStatus }[]
+  application_statuses?: ActivityApplicationStatus[]
 }
 export type EventView = { event: ScheduleEvent; card_missing: boolean }
 export type HomeOverview = {

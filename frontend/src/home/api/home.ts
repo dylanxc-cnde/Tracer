@@ -104,7 +104,9 @@ export function getHomeActivityInWindow(start: Date, end: Date, options: {
       && (v.linked_jobs === undefined || list(v.linked_jobs, job => record(job) && text(job.card_key)
         && nullableText(job.card_title) && typeof job.card_missing === 'boolean'))
       && (v.application_statuses === undefined || list(v.application_statuses, item => record(item) && text(item.event_id)
-        && isApplicationStatus(item.status))), undefined, options.signal,
+        && isApplicationStatus(item.status)
+        && (item.cv_version === undefined || nullableText(item.cv_version))
+        && (item.cover_letter_version === undefined || nullableText(item.cover_letter_version)))), undefined, options.signal,
   )
 }
 export const getHomeActivity = (year: number) => getHomeActivityInWindow(new Date(year, 0, 1), new Date(year + 1, 0, 1))
