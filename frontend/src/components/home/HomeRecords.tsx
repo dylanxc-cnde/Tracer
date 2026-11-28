@@ -148,6 +148,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   const fixedJob = editor.kind === 'fixed' ? editor.card : null
   const [key, setKey] = useState(editor.kind === 'fixed' ? editor.card.card_key : editor.cardKey)
   const [date, setDate] = useState(fixedJob ? '' : today)
+  const [cvVersion, setCvVersion] = useState('')
   const dateInput = useRef<HTMLInputElement>(null)
   const id = useRef<{ key: string; id: string } | null>(null)
   const write = useRecordWrite(refresh)
@@ -163,9 +164,24 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   function submit() {
     if (!key || !date) return
     if (confirmedRecord && confirmedRecord.application_id !== id.current?.id) return
-    const fields = { card_key: key, applied_on: date }
+    const version = visiblePostingText(cvVersion.replace(/^[\s\p{White_Space}]+|[\s\p{White_Space}]+$/gu, ''))
+    const fields = { card_key: key, applied_on: date, ...(version ? { cv_version: version } : {}) }
     const body: CreateApplicationRequest = { ...fields, application_id: creationId(id, fields) }
-    void write.run({ send: () => createApplication(body), saved: close, matches: data => data.applications.some(a => a.record.application_id === body.application_id) })
+    function matchesCreation(record: ApplicationRecord) {
+      return record.application_id === body.application_id && record.card_key === body.card_key
+        && record.applied_on === body.applied_on && (record.cv_version ?? null) === version
+    }
+    void write.run({
+      send: async () => {
+        const receipt = await createApplication(body)
+        if (!matchesCreation(receipt)) {
+          throw new HomeApiError('Save could not be confirmed. Refresh to check saved records before retrying.', true)
+        }
+        return receipt
+      },
+      saved: close,
+      matches: data => data.applications.some(({ record }) => matchesCreation(record)),
+    })
   }
   return <form className="home-page__record-form" aria-label="Record application" onSubmit={e => { e.preventDefault(); submit() }}>
     <p>Record an application you have already submitted. Saving a job is not applying.</p>
@@ -173,6 +189,9 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
       {!fixedJob && <label>Job<select value={key} required autoFocus aria-describedby={selectedJob ? 'home-selected-job' : undefined} onChange={e => setKey(e.target.value)}><option value="">Choose a saved job</option>{jobs.map(card => <option key={card.card_key} value={card.card_key}>{jobTitle(card)}</option>)}</select></label>}
       <label>Application date<input ref={dateInput} type="date" value={date} required
         aria-describedby={fixedJob ? 'home-selected-job' : undefined} onChange={e => setDate(e.target.value)} /></label>
+      <label className="home-page__application-cv-field">CV version used (optional)
+        <input value={cvVersion} maxLength={200} onChange={e => setCvVersion(e.target.value)} />
+      </label>
     </fieldset>
     {selectedJob && <p className="home-page__selected-job" id="home-selected-job" aria-live="polite">Selected job: <strong>{jobTitle(selectedJob)}</strong> · {visiblePostingText(selectedJob.posting.identity.company_name?.value) ?? 'Company not specified'}</p>}
     <div className="home-page__record-actions"><button className="home-page__record-primary" disabled={write.pending || (write.uncertain && !write.checked)}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Record application'}</button><button type="button" className="home-page__record-action" disabled={write.locked} onClick={close}>Cancel</button></div>
@@ -203,6 +222,7 @@ function ApplicationRow({ record, title, refresh, linkedJobAction }: {
   const isEditing = draft !== null
   // Retain the confirmed PATCH result until another overview is available.
   const savedStatus = receipt?.previous === record ? receipt.status : record.status
+  const cvVersion = visiblePostingText(record.cv_version)
 
   useEffect(() => { latestRecord.current = record }, [record])
   useEffect(() => {
@@ -262,6 +282,7 @@ function ApplicationRow({ record, title, refresh, linkedJobAction }: {
     <div className="home-page__application-row-summary">
       <span className="home-page__application-row-copy">
         <strong id={titleId}>{title}</strong> · {savedStatus} · <time dateTime={record.applied_on}>{dateFact(record.applied_on)}</time>
+        {cvVersion && <small className="home-page__application-cv">CV version: {cvVersion}</small>}
       </span>
       <div className="home-page__record-actions">
         {linkedJobAction}

@@ -1,8 +1,17 @@
 from datetime import date, datetime, timezone
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 
 ApplicationStatus = Literal["applied", "interviewing", "offer", "rejected", "withdrawn"]
@@ -11,6 +20,20 @@ ActivityKind = Literal[
     "card_saved", "card_updated", "task_completed", "application_recorded",
     "application_status_changed", "event_recorded", "event_adjusted",
 ]
+
+# Match the frontend's visiblePostingText rule without changing saved text.
+_VISIBLE_HOME_TEXT = TypeAdapter(
+    Annotated[str, StringConstraints(pattern=r"[^\s\p{Default_Ignorable_Code_Point}]")]
+)
+
+
+def visible_home_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    try:
+        return _VISIBLE_HOME_TEXT.validate_python(value)
+    except ValidationError:
+        return None
 
 
 class HomeModel(BaseModel):
@@ -78,6 +101,18 @@ class CreateApplicationRequest(HomeModel):
     card_key: UUID
     applied_on: date
     status: ApplicationStatus = "applied"
+    # Omit an absent version to preserve legacy creation receipts on replay.
+    cv_version: str | None = Field(
+        default=None,
+        strict=True,
+        max_length=200,
+        exclude_if=lambda value: value is None,
+    )
+
+    @field_validator("cv_version")
+    @classmethod
+    def omit_invisible_cv_version(cls, value: str | None) -> str | None:
+        return visible_home_text(value)
 
 
 class ApplicationRecord(CreateApplicationRequest):

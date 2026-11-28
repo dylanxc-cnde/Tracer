@@ -4,35 +4,21 @@ from collections import Counter
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated
 from uuid import UUID, uuid4
 
-from pydantic import StringConstraints, TypeAdapter, ValidationError
+from pydantic import ValidationError
 
 from tracer.postings.models.posting_card import PostingCard
 
 from .models import (
     ActivityEvent, ActivityKind, AdjustEventRequest, ApplicationEvent,
     ApplicationRecord, ApplicationStatus, ChangeApplicationRequest, CreateApplicationRequest,
-    CreateEventRequest, CreateTaskRequest, ScheduleEvent, Task,
-)
-
-
-# Match the frontend's visiblePostingText rule without changing saved text.
-_VISIBLE_CARD_TITLE = TypeAdapter(
-    Annotated[str, StringConstraints(pattern=r"[^\s\p{Default_Ignorable_Code_Point}]")]
+    CreateEventRequest, CreateTaskRequest, ScheduleEvent, Task, visible_home_text,
 )
 
 
 def _saved_card_title(posting_alias: str | None, position_title: str | None) -> str | None:
-    for value in (posting_alias, position_title):
-        if value is None:
-            continue
-        try:
-            return _VISIBLE_CARD_TITLE.validate_python(value)
-        except ValidationError:
-            continue
-    return None
+    return visible_home_text(posting_alias) or visible_home_text(position_title)
 
 
 class HomeError(ValueError):

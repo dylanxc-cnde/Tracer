@@ -104,7 +104,9 @@ function makeState(seed = {}) {
   state.createApplication = (body) => {
     if (missing(body.card_key)) return { status: 404, json: { detail: 'home.card_not_found' } }
     if (state.applications.some((a) => a.card_key === body.card_key)) return { status: 409, json: { detail: 'home.application_exists' } }
-    const created = { application_id: body.application_id, card_key: body.card_key, applied_on: body.applied_on, status: body.status ?? 'applied', created_at: now(), updated_at: now() }
+    const created = { application_id: body.application_id, card_key: body.card_key, applied_on: body.applied_on,
+      status: body.status ?? 'applied', created_at: now(), updated_at: now(),
+      ...(body.cv_version === undefined ? {} : { cv_version: body.cv_version }) }
     state.applications.push(created)
     record('application_recorded', `application:${body.application_id}`, body.card_key)
     return { status: 201, json: created }
@@ -691,7 +693,7 @@ test('HF-TASK-DONE completing a task updates every area once, even after a lost 
 // ------------------------------------------------------------------ applications
 
 async function openMarketApplication({ page, context, baseURL }, {
-  alreadyRecorded = false, currentAlias = null, loseCreateResponse = false,
+  alreadyRecorded = false, currentAlias = null, overrideRoutes = () => ({}),
 } = {}) {
   const card = { ...cardOf(1, LONG_TITLE, LONG_COMPANY), posting_alias: alreadyRecorded ? '\u200b' : null }
   const currentTitle = `${LONG_TITLE} – aktualisiert`
@@ -711,10 +713,7 @@ async function openMarketApplication({ page, context, baseURL }, {
       card_identity: { posting_alias: null, position_title: LONG_TITLE, company_name: LONG_COMPANY },
     }] }),
     [detailRead]: route => route.fulfill({ json: current }),
-    ...(loseCreateResponse ? { 'POST /home/applications': async (route, request) => {
-      state.createApplication(request.postDataJSON())
-      await route.abort('failed')
-    } } : {}),
+    ...overrideRoutes(state),
   } })
   await page.goto('/')
   await mainNavigation(page).getByRole('button', { name: 'Market', exact: true }).press('Enter')
@@ -731,6 +730,67 @@ async function openMarketApplication({ page, context, baseURL }, {
   const search = region(page, 'Your search')
   const form = search.getByRole('form', { name: 'Record application', exact: true })
   return { state, card, search, form, currentTitle, currentCompany, postingReads, expectedReads }
+}
+
+for (const viewport of VIEWPORTS) {
+  test(`Home records the user-entered CV version for the submitted application at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }, testInfo) => {
+    const tablet = viewport.width === 900
+    await page.setViewportSize(viewport)
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const cvVersion = 'Lebenslauf – Version 4 für Verkehrsplanung und Fahrgastinformation'
+    const oldTitle = 'Früheres Praktikum in der kommunalen Verkehrsentwicklung (DEMO)'
+    const oldCard = cardOf(7, oldTitle, 'Synthetische Stadtwerke (DEMO)')
+    const olderApplication = {
+      application_id: uuid(715), card_key: oldCard.card_key, status: 'applied', applied_on: dateOf(-4),
+      created_at: iso(-4), updated_at: iso(-4),
+    }
+    const search = region(page, 'Your search')
+    const form = search.getByRole('form', { name: 'Record application', exact: true })
+    const diagnostics = []
+    page.on('pageerror', error => diagnostics.push(error.message))
+    page.on('console', message => { if (['error', 'warning'].includes(message.type())) diagnostics.push(message.text()) })
+    let state
+    let card
+    if (tablet) {
+      ({ state, card } = await openMarketApplication({ page, context, baseURL }))
+      state.cards.push(oldCard)
+      state.applications.push(olderApplication)
+    } else {
+      card = cardOf(1, LONG_TITLE, LONG_COMPANY)
+      state = makeState({ cards: [card, oldCard], applications: [olderApplication] })
+      await installHome({ context, baseURL, state })
+      await openHome(page, viewport)
+      await search.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+      await form.getByRole('combobox', { name: 'Job', exact: true }).selectOption(card.card_key)
+    }
+
+    const cv = form.getByRole('textbox', { name: 'CV version used (optional)', exact: true })
+    await expect(cv).toHaveValue('')
+    await form.getByLabel('Application date', { exact: true }).fill(dateOf(-1))
+    await cv.fill(`  ${cvVersion}  `)
+    await expect(form.getByText(/Selected job:/)).toContainText(LONG_TITLE)
+    expect(state.writes).toEqual([])
+    await cv.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('application-cv-version-draft.png'), animations: 'disabled' })
+    await form.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+    await expect(form).toHaveCount(0)
+
+    const history = search.locator('details.home-page__application-history')
+    await history.getByText('Recorded applications (2)', { exact: true }).press('Enter')
+    const records = history.getByRole('listitem')
+    const savedRecord = records.filter({ hasText: LONG_TITLE })
+    const olderRecord = records.filter({ hasText: oldTitle })
+    await expect(savedRecord).toContainText(`CV version: ${cvVersion}`)
+    await expect(olderRecord).toBeVisible()
+    await expect(olderRecord.getByText(/CV version:/)).toHaveCount(0)
+    await savedRecord.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('recorded-application-cv-version.png'), animations: 'disabled' })
+    expect(state.writes).toEqual([{ key: 'POST /home/applications', path: '/home/applications', body: {
+      application_id: expect.stringMatching(UUID_PATTERN), card_key: card.card_key, applied_on: dateOf(-1), cv_version: cvVersion,
+    } }])
+    expect(state.unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
 }
 
 for (const viewport of VIEWPORTS) {
@@ -809,22 +869,98 @@ test('Home refresh replaces a Market application draft when another client recor
 })
 
 test('Home verifies its own Market application after losing the save response', async ({ page, context, baseURL }) => {
-  const { state, card, search, form, postingReads, expectedReads } = await openMarketApplication(
-    { page, context, baseURL }, { loseCreateResponse: true },
-  )
+  const { state, card, search, form, postingReads, expectedReads } = await openMarketApplication({ page, context, baseURL }, {
+    overrideRoutes: state => ({
+      'POST /home/applications': async (route, request) => {
+        state.createApplication(request.postDataJSON())
+        await route.abort('failed')
+      },
+    }),
+  })
   await form.getByLabel('Application date', { exact: true }).fill(dateOf(-2))
+  const cvVersion = 'Lebenslauf Fassung 3 (DEMO)'
+  await form.getByRole('textbox', { name: 'CV version used (optional)', exact: true }).fill(cvVersion)
   await form.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
   await expect(form.getByRole('alert')).toContainText('Save outcome unknown')
   await expect(form.getByRole('button', { name: 'Retry same request', exact: true })).toBeDisabled()
   const posts = bodiesOf(state, 'POST /home/applications')
-  expect(posts).toEqual([{ application_id: expect.stringMatching(UUID_PATTERN), card_key: card.card_key, applied_on: dateOf(-2) }])
+  expect(posts).toEqual([{
+    application_id: expect.stringMatching(UUID_PATTERN), card_key: card.card_key, applied_on: dateOf(-2), cv_version: cvVersion,
+  }])
   expect(state.applications).toHaveLength(1)
   expect(state.applications[0].application_id).toBe(posts[0].application_id)
   await form.getByRole('button', { name: 'Refresh to check', exact: true }).press('Enter')
   await expect(form).toHaveCount(0)
   await expect(metric(page, 'Active applications')).toHaveText('1')
   await expect(search.getByText('An application is already recorded for this job.', { exact: true })).toHaveCount(0)
+  const history = search.locator('details.home-page__application-history')
+  await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+  await expect(history.getByRole('listitem')).toContainText(`CV version: ${cvVersion}`)
   expect(state.writes).toHaveLength(1)
+  expect(postingReads()).toEqual(expectedReads)
+  expect(state.unexpected).toEqual([])
+})
+
+test('Home keeps an application CV draft locked when the receipt and readback disagree', async ({ page, context, baseURL }) => {
+  await page.setViewportSize(VIEWPORTS[1])
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const cvVersion = 'Lebenslauf Fassung 3 für Verkehrsplanung (DEMO)'
+  const wrongCvVersion = 'Lebenslauf Fassung 2 für Verkehrsplanung (DEMO)'
+  const create = 'POST /home/applications'
+  const overview = 'GET /home/overview'
+  const { state, card, search, form, postingReads, expectedReads } = await openMarketApplication({ page, context, baseURL }, {
+    overrideRoutes: state => ({
+      [create]: (route, request) => {
+        if (count(state, create) !== 1) return route.fulfill({ status: 200, json: state.applications[0] })
+        const saved = state.createApplication(request.postDataJSON())
+        return respond(route, { ...saved, json: { ...saved.json, cv_version: undefined } })
+      },
+      [overview]: (route, request, ok) => {
+        if (count(state, create) !== 1) return ok()
+        const data = state.overview(new URL(request.url()).searchParams)
+        return route.fulfill({ json: { ...data, applications: data.applications.map(view => ({
+          ...view, record: { ...view.record, cv_version: wrongCvVersion },
+        })) } })
+      },
+    }),
+  })
+  const cv = form.getByRole('textbox', { name: 'CV version used (optional)', exact: true })
+  const date = form.getByLabel('Application date', { exact: true })
+  const readback = form.getByRole('button', { name: 'Refresh to check', exact: true })
+  const retry = form.getByRole('button', { name: 'Retry same request', exact: true })
+  const alert = form.getByRole('alert')
+  await date.fill(dateOf(-2))
+  await cv.fill(cvVersion)
+  const overviewReads = count(state, overview)
+  await form.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+  await expect(alert).toContainText('Refresh to check saved records before retrying.')
+  await expect(retry).toBeDisabled()
+  await expect(cv).toHaveValue(cvVersion)
+  await expect(cv).toBeDisabled()
+  expect(count(state, overview)).toBe(overviewReads)
+  const [submitted] = bodiesOf(state, create)
+  expect(submitted).toEqual({
+    application_id: expect.stringMatching(UUID_PATTERN), card_key: card.card_key, applied_on: dateOf(-2), cv_version: cvVersion,
+  })
+
+  await readback.press('Enter')
+  await expect(alert).toContainText('does not confirm')
+  await expect(retry).toBeEnabled()
+  await expect(cv).toHaveValue(cvVersion)
+  await expect(cv).toBeDisabled()
+  await expect(date).toHaveValue(dateOf(-2))
+  expect(count(state, overview)).toBe(overviewReads + 1)
+  expect(bodiesOf(state, create)).toEqual([submitted])
+
+  await retry.press('Enter')
+  await expect(form).toHaveCount(0)
+  const history = search.locator('details.home-page__application-history')
+  await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+  await expect(history.getByRole('listitem')).toContainText(`CV version: ${cvVersion}`)
+  await expect(history.getByRole('listitem')).not.toContainText(wrongCvVersion)
+  expect(bodiesOf(state, create)).toEqual([submitted, submitted])
+  expect(state.writes.map(write => write.key)).toEqual([create, create])
+  expect(state.applications).toHaveLength(1)
   expect(postingReads()).toEqual(expectedReads)
   expect(state.unexpected).toEqual([])
 })
@@ -869,6 +1005,7 @@ test('HF-APP-REC an application is recorded only by an explicit submit and every
   await form.getByLabel('Job').selectOption(cardA.card_key)
   await expect(form.getByText(/Selected job:/)).toContainText(LONG_COMPANY)
   await form.getByLabel('Application date').fill(dateOf(0))
+  await form.getByRole('textbox', { name: 'CV version used (optional)', exact: true }).fill('   ')
   await form.getByRole('button', { name: 'Record application', exact: true }).click()
   await expect(form).toHaveCount(0)
   expect(posts()).toEqual([{ application_id: expect.stringMatching(UUID_PATTERN), card_key: cardA.card_key, applied_on: dateOf(0) }])

@@ -58,6 +58,7 @@
   border: 0;
 }
 .home-page__record-form label { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: var(--font-size-caption); }
+.home-page__application-cv-field { grid-column: 1 / -1; }
 .home-page__record-form :is(input, select) {
   width: 100%;
   min-width: 0;
@@ -112,6 +113,7 @@
 .home-page__application-history li { padding: 6px 0; }
 .home-page__application-row-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .home-page__application-row-copy { flex: 1; min-width: min(200px, 100%); line-height: 1.5; }
+.home-page__application-cv { display: block; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .home-page__application-status-form > label { max-width: 20rem; }
 .home-page__record-activity { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--color-border-subtle); font-size: var(--font-size-caption); }
 .home-page__record-activity time { color: var(--color-text-secondary); }

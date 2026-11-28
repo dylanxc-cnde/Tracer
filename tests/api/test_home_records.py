@@ -521,6 +521,88 @@ def test_application_recording_is_idempotent_and_one_per_card(client):
     assert activity_kinds(client)["application_recorded"] == 1
 
 
+def test_application_cv_version_is_saved_preserved_and_part_of_replay(client):
+    card_key = save_card(client)["card_key"]
+    application_id = str(uuid4())
+    label = "Lebenslauf Datenanalyse – November \u2708\ufe0f"
+    created = post_application(
+        client, card_key, application_id, cv_version=f"  {label}  "
+    )
+    assert created.status_code == 201
+    assert created.json()["cv_version"] == label
+    assert post_application(
+        client, card_key, application_id, cv_version=label
+    ).json() == (created.json())
+    different_version = post_application(
+        client, card_key, application_id, cv_version="Lebenslauf Engineering"
+    )
+    assert different_version.status_code == 409
+    assert different_version.json() == {"detail": "home.id_conflict"}
+
+    application_path = f"/home/applications/{application_id}"
+    updated = client.patch(application_path, json={"status": "interviewing"})
+    assert updated.status_code == 200
+    assert updated.json()["status"] == "interviewing"
+    assert updated.json()["cv_version"] == label
+    assert get_overview(client)["applications"][0]["record"] == updated.json()
+    assert (
+        post_application(client, card_key, application_id, cv_version=label).json()
+        == updated.json()
+    )
+    assert activity_kinds(client)["application_recorded"] == 1
+
+
+def test_legacy_application_receipt_replays_without_a_cv_version(client, database_path):
+    card_key = save_card(client)["card_key"]
+    application_id = str(uuid4())
+    request = {
+        "application_id": application_id,
+        "card_key": card_key,
+        "applied_on": "2030-06-09",
+        "status": "applied",
+    }
+    receipt = {
+        **request,
+        "created_at": "2030-06-09T09:00:00Z",
+        "updated_at": "2030-06-09T09:00:00Z",
+    }
+    request_json = json.dumps(request, separators=(",", ":"))
+    receipt_json = json.dumps(receipt, separators=(",", ":"))
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute(
+            "INSERT INTO home_applications VALUES (?, ?, ?, ?)",
+            (application_id, card_key, request_json, receipt_json),
+        )
+
+    for version in (
+        {},
+        {"cv_version": None},
+        {"cv_version": " \t\u00a0 "},
+        {"cv_version": "\u200b"},
+        {"cv_version": " \ufe0f "},
+    ):
+        replay = post_application(client, card_key, application_id, **version)
+        assert replay.status_code == 201
+        assert replay.json() == receipt
+    assert get_overview(client)["applications"][0]["record"] == receipt
+    with closing(sqlite3.connect(database_path)) as connection:
+        assert connection.execute(
+            "SELECT request_json, payload_json FROM home_applications "
+            "WHERE application_id = ?",
+            (application_id,),
+        ).fetchone() == (request_json, receipt_json)
+
+
+@pytest.mark.parametrize("version", [7, "x" * 201], ids=["non-text", "too-long"])
+def test_application_cv_version_rejects_invalid_input(client, version):
+    card_key = save_card(client)["card_key"]
+    response = post_application(client, card_key, cv_version=version)
+    assert response.status_code == 422
+    assert response.json() == INVALID
+    assert get_overview(client)["applications"] == []
+    assert activity_kinds(client)["application_recorded"] == 0
+
+
 def test_application_for_an_unknown_card_is_not_found_and_writes_nothing(client):
     response = post_application(client, str(uuid4()))
 

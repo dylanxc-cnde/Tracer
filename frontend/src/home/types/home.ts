@@ -17,7 +17,7 @@ export type ScheduleEvent = CreateEventRequest & {
 }
 export type AdjustEventRequest = Partial<Omit<CreateEventRequest, 'event_id'>>
 export type CreateApplicationRequest = {
-  application_id: string; card_key: string; applied_on: string; status?: ApplicationStatus
+  application_id: string; card_key: string; applied_on: string; status?: ApplicationStatus; cv_version?: string | null
 }
 export type ApplicationRecord = CreateApplicationRequest & {
   status: ApplicationStatus; created_at: string; updated_at: string
