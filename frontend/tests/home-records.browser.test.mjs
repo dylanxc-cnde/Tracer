@@ -106,7 +106,8 @@ function makeState(seed = {}) {
     if (state.applications.some((a) => a.card_key === body.card_key)) return { status: 409, json: { detail: 'home.application_exists' } }
     const created = { application_id: body.application_id, card_key: body.card_key, applied_on: body.applied_on,
       status: body.status ?? 'applied', created_at: now(), updated_at: now(),
-      ...(body.cv_version === undefined ? {} : { cv_version: body.cv_version }) }
+      ...(body.cv_version === undefined ? {} : { cv_version: body.cv_version }),
+      ...(body.cover_letter_version === undefined ? {} : { cover_letter_version: body.cover_letter_version }) }
     state.applications.push(created)
     record('application_recorded', `application:${body.application_id}`, body.card_key)
     return { status: 201, json: created }
@@ -733,11 +734,12 @@ async function openMarketApplication({ page, context, baseURL }, {
 }
 
 for (const viewport of VIEWPORTS) {
-  test(`Home records the user-entered CV version for the submitted application at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }, testInfo) => {
+  test(`Home records the user-entered document versions for the submitted application at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }, testInfo) => {
     const tablet = viewport.width === 900
     await page.setViewportSize(viewport)
     if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
     const cvVersion = 'Lebenslauf – Version 4 für Verkehrsplanung und Fahrgastinformation'
+    const coverLetterVersion = 'Anschreiben – Fassung für die barrierefreie Fahrgastinformation und regionale Verkehrsentwicklungsplanung (DEMO)'
     const oldTitle = 'Früheres Praktikum in der kommunalen Verkehrsentwicklung (DEMO)'
     const oldCard = cardOf(7, oldTitle, 'Synthetische Stadtwerke (DEMO)')
     const olderApplication = {
@@ -765,13 +767,16 @@ for (const viewport of VIEWPORTS) {
     }
 
     const cv = form.getByRole('textbox', { name: 'CV version used (optional)', exact: true })
+    const coverLetter = form.getByRole('textbox', { name: 'Cover letter version used (optional)', exact: true })
     await expect(cv).toHaveValue('')
+    await expect(coverLetter).toHaveValue('')
     await form.getByLabel('Application date', { exact: true }).fill(dateOf(-1))
-    await cv.fill(`  ${cvVersion}  `)
+    if (!tablet) await cv.fill(`  ${cvVersion}  `)
+    await coverLetter.fill(`  ${coverLetterVersion}  `)
     await expect(form.getByText(/Selected job:/)).toContainText(LONG_TITLE)
     expect(state.writes).toEqual([])
-    await cv.scrollIntoViewIfNeeded()
-    await page.screenshot({ path: testInfo.outputPath('application-cv-version-draft.png'), animations: 'disabled' })
+    await form.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('application-document-versions-draft.png'), animations: 'disabled' })
     await form.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
     await expect(form).toHaveCount(0)
 
@@ -780,14 +785,34 @@ for (const viewport of VIEWPORTS) {
     const records = history.getByRole('listitem')
     const savedRecord = records.filter({ hasText: LONG_TITLE })
     const olderRecord = records.filter({ hasText: oldTitle })
-    await expect(savedRecord).toContainText(`CV version: ${cvVersion}`)
+    if (tablet) await expect(savedRecord.getByText(/CV version:/)).toHaveCount(0)
+    else await expect(savedRecord.getByText(`CV version: ${cvVersion}`, { exact: true })).toBeVisible()
+    await expect(savedRecord.getByText(`Cover letter version: ${coverLetterVersion}`, { exact: true })).toBeVisible()
     await expect(olderRecord).toBeVisible()
     await expect(olderRecord.getByText(/CV version:/)).toHaveCount(0)
+    await expect(olderRecord.getByText(/Cover letter version:/)).toHaveCount(0)
+    const creation = { key: 'POST /home/applications', path: '/home/applications', body: {
+      application_id: expect.stringMatching(UUID_PATTERN), card_key: card.card_key, applied_on: dateOf(-1),
+      ...(tablet ? {} : { cv_version: cvVersion }), cover_letter_version: coverLetterVersion,
+    } }
+    expect(state.writes).toEqual([creation])
+
+    await savedRecord.getByRole('button', { name: 'Change status', exact: true }).press('Enter')
+    const statusForm = savedRecord.getByRole('form', { name: 'Change application status', exact: true })
+    await statusForm.getByRole('combobox', { name: 'Status', exact: true }).selectOption('interviewing')
+    expect(state.writes).toEqual([creation])
+    await statusForm.getByRole('button', { name: 'Save status', exact: true }).press('Enter')
+    await expect(statusForm).toHaveCount(0)
+    await expect(savedRecord).toContainText('· interviewing')
+    if (tablet) await expect(savedRecord.getByText(/CV version:/)).toHaveCount(0)
+    else await expect(savedRecord.getByText(`CV version: ${cvVersion}`, { exact: true })).toBeVisible()
+    await expect(savedRecord.getByText(`Cover letter version: ${coverLetterVersion}`, { exact: true })).toBeVisible()
     await savedRecord.scrollIntoViewIfNeeded()
-    await page.screenshot({ path: testInfo.outputPath('recorded-application-cv-version.png'), animations: 'disabled' })
-    expect(state.writes).toEqual([{ key: 'POST /home/applications', path: '/home/applications', body: {
-      application_id: expect.stringMatching(UUID_PATTERN), card_key: card.card_key, applied_on: dateOf(-1), cv_version: cvVersion,
-    } }])
+    await page.screenshot({ path: testInfo.outputPath('recorded-application-document-versions.png'), animations: 'disabled' })
+    const id = state.writes[0].body.application_id
+    expect(state.writes).toEqual([creation, {
+      key: 'PATCH /home/applications/:id', path: `/home/applications/${id}`, body: { status: 'interviewing' },
+    }])
     expect(state.unexpected).toEqual([])
     expect(diagnostics).toEqual([])
   })
@@ -901,69 +926,83 @@ test('Home verifies its own Market application after losing the save response', 
   expect(state.unexpected).toEqual([])
 })
 
-test('Home keeps an application CV draft locked when the receipt and readback disagree', async ({ page, context, baseURL }) => {
-  await page.setViewportSize(VIEWPORTS[1])
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  const cvVersion = 'Lebenslauf Fassung 3 für Verkehrsplanung (DEMO)'
-  const wrongCvVersion = 'Lebenslauf Fassung 2 für Verkehrsplanung (DEMO)'
-  const create = 'POST /home/applications'
-  const overview = 'GET /home/overview'
-  const { state, card, search, form, postingReads, expectedReads } = await openMarketApplication({ page, context, baseURL }, {
-    overrideRoutes: state => ({
-      [create]: (route, request) => {
-        if (count(state, create) !== 1) return route.fulfill({ status: 200, json: state.applications[0] })
-        const saved = state.createApplication(request.postDataJSON())
-        return respond(route, { ...saved, json: { ...saved.json, cv_version: undefined } })
-      },
-      [overview]: (route, request, ok) => {
-        if (count(state, create) !== 1) return ok()
-        const data = state.overview(new URL(request.url()).searchParams)
-        return route.fulfill({ json: { ...data, applications: data.applications.map(view => ({
-          ...view, record: { ...view.record, cv_version: wrongCvVersion },
-        })) } })
-      },
-    }),
-  })
-  const cv = form.getByRole('textbox', { name: 'CV version used (optional)', exact: true })
-  const date = form.getByLabel('Application date', { exact: true })
-  const readback = form.getByRole('button', { name: 'Refresh to check', exact: true })
-  const retry = form.getByRole('button', { name: 'Retry same request', exact: true })
-  const alert = form.getByRole('alert')
-  await date.fill(dateOf(-2))
-  await cv.fill(cvVersion)
-  const overviewReads = count(state, overview)
-  await form.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
-  await expect(alert).toContainText('Refresh to check saved records before retrying.')
-  await expect(retry).toBeDisabled()
-  await expect(cv).toHaveValue(cvVersion)
-  await expect(cv).toBeDisabled()
-  expect(count(state, overview)).toBe(overviewReads)
-  const [submitted] = bodiesOf(state, create)
-  expect(submitted).toEqual({
-    application_id: expect.stringMatching(UUID_PATTERN), card_key: card.card_key, applied_on: dateOf(-2), cv_version: cvVersion,
-  })
+for (const { field, label, wrongVersion } of [
+  { field: 'cv_version', label: 'CV version', wrongVersion: 'Lebenslauf Fassung 2 für Verkehrsplanung (DEMO)' },
+  { field: 'cover_letter_version', label: 'cover letter version', wrongVersion: 'Anschreiben Fassung 2 für Verkehrsentwicklung (DEMO)' },
+]) {
+  test(`Home keeps an application draft locked when its ${label} is not confirmed`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize(VIEWPORTS[1])
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const cvVersion = 'Lebenslauf Fassung 3 für Verkehrsplanung (DEMO)'
+    const coverLetterVersion = 'Anschreiben Fassung 3 für Verkehrsentwicklung (DEMO)'
+    const create = 'POST /home/applications'
+    const overview = 'GET /home/overview'
+    const { state, card, search, form, postingReads, expectedReads } = await openMarketApplication({ page, context, baseURL }, {
+      overrideRoutes: state => ({
+        [create]: (route, request) => {
+          if (count(state, create) !== 1) return route.fulfill({ status: 200, json: state.applications[0] })
+          const saved = state.createApplication(request.postDataJSON())
+          const responseVersion = field === 'cv_version' ? undefined : wrongVersion
+          return respond(route, { ...saved, json: { ...saved.json, [field]: responseVersion } })
+        },
+        [overview]: (route, request, ok) => {
+          if (count(state, create) !== 1) return ok()
+          const data = state.overview(new URL(request.url()).searchParams)
+          return route.fulfill({ json: { ...data, applications: data.applications.map(view => ({
+            ...view, record: { ...view.record, [field]: wrongVersion },
+          })) } })
+        },
+      }),
+    })
+    const cv = form.getByRole('textbox', { name: 'CV version used (optional)', exact: true })
+    const coverLetter = form.getByRole('textbox', { name: 'Cover letter version used (optional)', exact: true })
+    const date = form.getByLabel('Application date', { exact: true })
+    const readback = form.getByRole('button', { name: 'Refresh to check', exact: true })
+    const retry = form.getByRole('button', { name: 'Retry same request', exact: true })
+    const alert = form.getByRole('alert')
+    await date.fill(dateOf(-2))
+    await cv.fill(cvVersion)
+    await coverLetter.fill(coverLetterVersion)
+    const overviewReads = count(state, overview)
+    await form.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+    await expect(alert).toContainText('Refresh to check saved records before retrying.')
+    await expect(retry).toBeDisabled()
+    await expect(cv).toHaveValue(cvVersion)
+    await expect(cv).toBeDisabled()
+    await expect(coverLetter).toHaveValue(coverLetterVersion)
+    await expect(coverLetter).toBeDisabled()
+    expect(count(state, overview)).toBe(overviewReads)
+    const [submitted] = bodiesOf(state, create)
+    expect(submitted).toEqual({
+      application_id: expect.stringMatching(UUID_PATTERN), card_key: card.card_key, applied_on: dateOf(-2),
+      cv_version: cvVersion, cover_letter_version: coverLetterVersion,
+    })
 
-  await readback.press('Enter')
-  await expect(alert).toContainText('does not confirm')
-  await expect(retry).toBeEnabled()
-  await expect(cv).toHaveValue(cvVersion)
-  await expect(cv).toBeDisabled()
-  await expect(date).toHaveValue(dateOf(-2))
-  expect(count(state, overview)).toBe(overviewReads + 1)
-  expect(bodiesOf(state, create)).toEqual([submitted])
+    await readback.press('Enter')
+    await expect(alert).toContainText('does not confirm')
+    await expect(retry).toBeEnabled()
+    await expect(cv).toHaveValue(cvVersion)
+    await expect(cv).toBeDisabled()
+    await expect(coverLetter).toHaveValue(coverLetterVersion)
+    await expect(coverLetter).toBeDisabled()
+    await expect(date).toHaveValue(dateOf(-2))
+    expect(count(state, overview)).toBe(overviewReads + 1)
+    expect(bodiesOf(state, create)).toEqual([submitted])
 
-  await retry.press('Enter')
-  await expect(form).toHaveCount(0)
-  const history = search.locator('details.home-page__application-history')
-  await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
-  await expect(history.getByRole('listitem')).toContainText(`CV version: ${cvVersion}`)
-  await expect(history.getByRole('listitem')).not.toContainText(wrongCvVersion)
-  expect(bodiesOf(state, create)).toEqual([submitted, submitted])
-  expect(state.writes.map(write => write.key)).toEqual([create, create])
-  expect(state.applications).toHaveLength(1)
-  expect(postingReads()).toEqual(expectedReads)
-  expect(state.unexpected).toEqual([])
-})
+    await retry.press('Enter')
+    await expect(form).toHaveCount(0)
+    const history = search.locator('details.home-page__application-history')
+    await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+    await expect(history.getByRole('listitem')).toContainText(`CV version: ${cvVersion}`)
+    await expect(history.getByRole('listitem')).toContainText(`Cover letter version: ${coverLetterVersion}`)
+    await expect(history.getByRole('listitem')).not.toContainText(wrongVersion)
+    expect(bodiesOf(state, create)).toEqual([submitted, submitted])
+    expect(state.writes.map(write => write.key)).toEqual([create, create])
+    expect(state.applications).toHaveLength(1)
+    expect(postingReads()).toEqual(expectedReads)
+    expect(state.unexpected).toEqual([])
+  })
+}
 
 test('HF-APP-REC an application is recorded only by an explicit submit and every related area follows', async ({ page, context, baseURL }) => {
   const cardA = cardOf(1, LONG_TITLE, LONG_COMPANY)
@@ -1006,6 +1045,10 @@ test('HF-APP-REC an application is recorded only by an explicit submit and every
   await expect(form.getByText(/Selected job:/)).toContainText(LONG_COMPANY)
   await form.getByLabel('Application date').fill(dateOf(0))
   await form.getByRole('textbox', { name: 'CV version used (optional)', exact: true }).fill('   ')
+  const coverLetter = form.getByRole('textbox', { name: 'Cover letter version used (optional)', exact: true })
+  const invisibleVersion = '\u200b\u0085\u200b'
+  await coverLetter.fill(invisibleVersion)
+  await expect(coverLetter).toHaveValue(invisibleVersion)
   await form.getByRole('button', { name: 'Record application', exact: true }).click()
   await expect(form).toHaveCount(0)
   expect(posts()).toEqual([{ application_id: expect.stringMatching(UUID_PATTERN), card_key: cardA.card_key, applied_on: dateOf(0) }])

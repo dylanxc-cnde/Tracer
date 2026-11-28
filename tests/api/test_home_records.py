@@ -552,7 +552,55 @@ def test_application_cv_version_is_saved_preserved_and_part_of_replay(client):
     assert activity_kinds(client)["application_recorded"] == 1
 
 
-def test_legacy_application_receipt_replays_without_a_cv_version(client, database_path):
+def test_application_cover_letter_version_is_saved_and_preserved_with_cv(client):
+    card_key = save_card(client)["card_key"]
+    application_id = str(uuid4())
+    cv_label = "Lebenslauf 2026"
+    label = "Anschreiben – Mobilitätsplanung"
+    versions = {"cv_version": cv_label, "cover_letter_version": label}
+    created = post_application(
+        client,
+        card_key,
+        application_id,
+        cv_version=cv_label,
+        cover_letter_version=f"  {label} ",
+    )
+    assert created.status_code == 201
+    assert {field: created.json()[field] for field in versions} == versions
+
+    application_path = f"/home/applications/{application_id}"
+    updated = client.patch(application_path, json={"status": "interviewing"})
+    assert updated.status_code == 200
+    assert updated.json()["status"] == "interviewing"
+    assert {field: updated.json()[field] for field in versions} == versions
+    assert get_overview(client)["applications"][0]["record"] == updated.json()
+    replay = post_application(client, card_key, application_id, **versions)
+    assert replay.status_code == 201
+    assert replay.json() == updated.json()
+
+    conflict = post_application(
+        client,
+        card_key,
+        application_id,
+        cv_version=cv_label,
+        cover_letter_version="Anderes Anschreiben",
+    )
+    assert conflict.status_code == 409
+    assert conflict.json() == {"detail": "home.id_conflict"}
+    assert activity_kinds(client)["application_recorded"] == 1
+
+
+@pytest.mark.parametrize(
+    ("stored_versions", "absent_fields"),
+    [
+        ({}, ("cv_version", "cover_letter_version")),
+        ({"cv_version": "Lebenslauf 2026"}, ("cover_letter_version",)),
+    ],
+    ids=["pre-documents", "cv-only"],
+)
+def test_legacy_application_receipt_replays_without_unspecified_versions(
+    client, database_path, stored_versions, absent_fields
+):
     card_key = save_card(client)["card_key"]
     application_id = str(uuid4())
     request = {
@@ -560,6 +608,7 @@ def test_legacy_application_receipt_replays_without_a_cv_version(client, databas
         "card_key": card_key,
         "applied_on": "2030-06-09",
         "status": "applied",
+        **stored_versions,
     }
     receipt = {
         **request,
@@ -574,14 +623,13 @@ def test_legacy_application_receipt_replays_without_a_cv_version(client, databas
             (application_id, card_key, request_json, receipt_json),
         )
 
-    for version in (
-        {},
-        {"cv_version": None},
-        {"cv_version": " \t\u00a0 "},
-        {"cv_version": "\u200b"},
-        {"cv_version": " \ufe0f "},
-    ):
-        replay = post_application(client, card_key, application_id, **version)
+    versions = [stored_versions] + [
+        {**stored_versions, field: value}
+        for field in absent_fields
+        for value in (None, " \t\u00a0 ", "\u200b", " \ufe0f ")
+    ]
+    for request_versions in versions:
+        replay = post_application(client, card_key, application_id, **request_versions)
         assert replay.status_code == 201
         assert replay.json() == receipt
     assert get_overview(client)["applications"][0]["record"] == receipt
@@ -594,9 +642,10 @@ def test_legacy_application_receipt_replays_without_a_cv_version(client, databas
 
 
 @pytest.mark.parametrize("version", [7, "x" * 201], ids=["non-text", "too-long"])
-def test_application_cv_version_rejects_invalid_input(client, version):
+@pytest.mark.parametrize("field", ["cv_version", "cover_letter_version"])
+def test_application_document_version_rejects_invalid_input(client, field, version):
     card_key = save_card(client)["card_key"]
-    response = post_application(client, card_key, cv_version=version)
+    response = post_application(client, card_key, **{field: version})
     assert response.status_code == 422
     assert response.json() == INVALID
     assert get_overview(client)["applications"] == []

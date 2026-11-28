@@ -44,6 +44,7 @@ function application(v: unknown): boolean {
   return record(v) && text(v.application_id) && text(v.card_key) && text(v.applied_on)
     && isApplicationStatus(v.status) && text(v.created_at) && text(v.updated_at)
     && (v.cv_version === undefined || nullableText(v.cv_version))
+    && (v.cover_letter_version === undefined || nullableText(v.cover_letter_version))
 }
 function activity(v: unknown): boolean {
   return record(v) && text(v.event_id) && text(v.occurred_at) && text(v.subject_key) && nullableText(v.card_key)

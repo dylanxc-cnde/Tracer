@@ -141,6 +141,11 @@ function EventForm({ editor, refresh, close }: { editor: EventEditor; refresh: H
 
 type ApplicationEditor = { kind: 'choose'; cardKey: string } | { kind: 'fixed'; card: PostingCard }
 
+function materialVersion(value: string) {
+  const trimmed = value.replace(/^[\s\p{White_Space}]+|[\s\p{White_Space}]+$/gu, '')
+  return /[^\p{White_Space}\p{Default_Ignorable_Code_Point}]/u.test(trimmed) ? trimmed : null
+}
+
 function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRecord, onAlreadyRecorded }: {
   jobs?: PostingCard[]; editor: ApplicationEditor; today: string; refresh: HomeRecordsRefresh; close: () => void
   confirmedRecord?: ApplicationRecord; onAlreadyRecorded?: (card: PostingCard) => void
@@ -149,6 +154,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   const [key, setKey] = useState(editor.kind === 'fixed' ? editor.card.card_key : editor.cardKey)
   const [date, setDate] = useState(fixedJob ? '' : today)
   const [cvVersion, setCvVersion] = useState('')
+  const [coverLetterVersion, setCoverLetterVersion] = useState('')
   const dateInput = useRef<HTMLInputElement>(null)
   const id = useRef<{ key: string; id: string } | null>(null)
   const write = useRecordWrite(refresh)
@@ -164,12 +170,19 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   function submit() {
     if (!key || !date) return
     if (confirmedRecord && confirmedRecord.application_id !== id.current?.id) return
-    const version = visiblePostingText(cvVersion.replace(/^[\s\p{White_Space}]+|[\s\p{White_Space}]+$/gu, ''))
-    const fields = { card_key: key, applied_on: date, ...(version ? { cv_version: version } : {}) }
+    const cv = materialVersion(cvVersion)
+    const coverLetter = materialVersion(coverLetterVersion)
+    const fields = {
+      card_key: key,
+      applied_on: date,
+      ...(cv ? { cv_version: cv } : {}),
+      ...(coverLetter ? { cover_letter_version: coverLetter } : {}),
+    }
     const body: CreateApplicationRequest = { ...fields, application_id: creationId(id, fields) }
     function matchesCreation(record: ApplicationRecord) {
       return record.application_id === body.application_id && record.card_key === body.card_key
-        && record.applied_on === body.applied_on && (record.cv_version ?? null) === version
+        && record.applied_on === body.applied_on && (record.cv_version ?? null) === cv
+        && (record.cover_letter_version ?? null) === coverLetter
     }
     void write.run({
       send: async () => {
@@ -189,8 +202,11 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
       {!fixedJob && <label>Job<select value={key} required autoFocus aria-describedby={selectedJob ? 'home-selected-job' : undefined} onChange={e => setKey(e.target.value)}><option value="">Choose a saved job</option>{jobs.map(card => <option key={card.card_key} value={card.card_key}>{jobTitle(card)}</option>)}</select></label>}
       <label>Application date<input ref={dateInput} type="date" value={date} required
         aria-describedby={fixedJob ? 'home-selected-job' : undefined} onChange={e => setDate(e.target.value)} /></label>
-      <label className="home-page__application-cv-field">CV version used (optional)
+      <label className="home-page__application-material-field">CV version used (optional)
         <input value={cvVersion} maxLength={200} onChange={e => setCvVersion(e.target.value)} />
+      </label>
+      <label className="home-page__application-material-field">Cover letter version used (optional)
+        <input value={coverLetterVersion} maxLength={200} onChange={e => setCoverLetterVersion(e.target.value)} />
       </label>
     </fieldset>
     {selectedJob && <p className="home-page__selected-job" id="home-selected-job" aria-live="polite">Selected job: <strong>{jobTitle(selectedJob)}</strong> · {visiblePostingText(selectedJob.posting.identity.company_name?.value) ?? 'Company not specified'}</p>}
@@ -223,6 +239,7 @@ function ApplicationRow({ record, title, refresh, linkedJobAction }: {
   // Retain the confirmed PATCH result until another overview is available.
   const savedStatus = receipt?.previous === record ? receipt.status : record.status
   const cvVersion = visiblePostingText(record.cv_version)
+  const coverLetterVersion = visiblePostingText(record.cover_letter_version)
 
   useEffect(() => { latestRecord.current = record }, [record])
   useEffect(() => {
@@ -282,7 +299,8 @@ function ApplicationRow({ record, title, refresh, linkedJobAction }: {
     <div className="home-page__application-row-summary">
       <span className="home-page__application-row-copy">
         <strong id={titleId}>{title}</strong> · {savedStatus} · <time dateTime={record.applied_on}>{dateFact(record.applied_on)}</time>
-        {cvVersion && <small className="home-page__application-cv">CV version: {cvVersion}</small>}
+        {cvVersion && <small className="home-page__application-material">CV version: {cvVersion}</small>}
+        {coverLetterVersion && <small className="home-page__application-material">Cover letter version: {coverLetterVersion}</small>}
       </span>
       <div className="home-page__record-actions">
         {linkedJobAction}

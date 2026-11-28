@@ -101,17 +101,23 @@ class CreateApplicationRequest(HomeModel):
     card_key: UUID
     applied_on: date
     status: ApplicationStatus = "applied"
-    # Omit an absent version to preserve legacy creation receipts on replay.
+    # Omit absent versions to preserve legacy creation receipts on replay.
     cv_version: str | None = Field(
         default=None,
         strict=True,
         max_length=200,
         exclude_if=lambda value: value is None,
     )
+    cover_letter_version: str | None = Field(
+        default=None,
+        strict=True,
+        max_length=200,
+        exclude_if=lambda value: value is None,
+    )
 
-    @field_validator("cv_version")
+    @field_validator("cv_version", "cover_letter_version")
     @classmethod
-    def omit_invisible_cv_version(cls, value: str | None) -> str | None:
+    def omit_invisible_document_version(cls, value: str | None) -> str | None:
         return visible_home_text(value)
 
 
