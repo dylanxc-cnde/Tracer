@@ -21,7 +21,7 @@ type AppPage =
   | 'import-history'
   | 'settings'
 
-type AppLocation = { page: AppPage; homeIntent?: HomeCardIntent }
+type AppLocation = { page: AppPage; homeIntent?: HomeCardIntent; activityJob?: PostingCard }
 
 function App() {
   const [location, setLocation] = useState<AppLocation>({ page: 'posting-import' })
@@ -37,6 +37,10 @@ function App() {
 
   function handleRecordApplication(card: PostingCard) {
     setLocation({ page: 'home', homeIntent: { kind: 'application', card } })
+  }
+
+  function handleViewActivity(card: PostingCard) {
+    setLocation({ page: 'activity', activityJob: card })
   }
 
   return (
@@ -133,9 +137,10 @@ function App() {
           <CardLibraryPage
             onPlanFollowUp={handlePlanFollowUp}
             onRecordApplication={handleRecordApplication}
+            onViewActivity={handleViewActivity}
           />
         )}
-        {currentPage === 'activity' && <ActivityPage />}
+        {currentPage === 'activity' && <ActivityPage initialJob={location.activityJob} />}
         {currentPage === 'import-history' && <ImportHistoryPage />}
         {currentPage === 'settings' && <SettingsPage />}
       </main>

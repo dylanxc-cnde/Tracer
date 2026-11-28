@@ -22,9 +22,10 @@ type DetailRequest = { cardKey: string; controller?: AbortController }
 type CardLibraryPageProps = {
   onPlanFollowUp: (card: PostingCard) => void
   onRecordApplication: (card: PostingCard) => void
+  onViewActivity: (card: PostingCard) => void
 }
 
-export function CardLibraryPage({ onPlanFollowUp, onRecordApplication }: CardLibraryPageProps) {
+export function CardLibraryPage({ onPlanFollowUp, onRecordApplication, onViewActivity }: CardLibraryPageProps) {
   const { syncPostingCardDeletion, syncPostingCardUpdate } =
     usePostingImportSession()
   const [cards, setCards] = useState<PostingCard[]>([])
@@ -323,6 +324,7 @@ export function CardLibraryPage({ onPlanFollowUp, onRecordApplication }: CardLib
           onSavedVersion={handleSavedVersion}
           onPlanFollowUp={hasOpenedSavedCard ? onPlanFollowUp : undefined}
           onRecordApplication={hasOpenedSavedCard ? onRecordApplication : undefined}
+          onViewActivity={hasOpenedSavedCard ? onViewActivity : undefined}
         />
       )}
     </>

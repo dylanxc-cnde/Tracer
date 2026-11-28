@@ -150,7 +150,7 @@ for (const { width, action, regionName, formName, field, cancel } of [
   })
 }
 
-test('Card library keeps Home handoffs unavailable after a Card save returns 404', async ({ page, context, baseURL }) => {
+test('Card library keeps saved Card actions unavailable after a Card save returns 404', async ({ page, context, baseURL }) => {
   const card = savedCard(A_KEY, A_IMPORT, A_CURRENT)
   const survivor = savedCard(B_KEY, B_IMPORT, B_CURRENT)
   const draftTitle = `${A_CURRENT} – Entwurf`
@@ -164,9 +164,11 @@ test('Card library keeps Home handoffs unavailable after a Card save returns 404
   const dialog = page.getByRole('dialog')
   const followUp = dialog.getByRole('button', { name: 'Plan follow-up', exact: true })
   const recordApplication = dialog.getByRole('button', { name: 'Record application', exact: true })
+  const viewActivity = dialog.getByRole('button', { name: 'View activity', exact: true })
   await opener.press('Enter')
   await expect(followUp).toBeVisible()
   await expect(recordApplication).toBeVisible()
+  await expect(viewActivity).toBeVisible()
   await dialog.getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
   const title = dialog.getByRole('textbox', { name: 'Position title', exact: true })
   await title.fill(draftTitle)
@@ -180,6 +182,7 @@ test('Card library keeps Home handoffs unavailable after a Card save returns 404
   await expect(title).toHaveCount(0)
   await expect(followUp).toHaveCount(0)
   await expect(recordApplication).toHaveCount(0)
+  await expect(viewActivity).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   await expect(page.getByRole('region', { name: 'Saved jobs', exact: true })).toBeFocused()

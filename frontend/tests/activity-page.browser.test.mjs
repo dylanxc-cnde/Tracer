@@ -17,6 +17,7 @@ const CARD_KEY = 'a0000000-0000-4000-8000-000000000061'
 const MISSING_CARD_KEY = 'a0000000-0000-4000-8000-000000000062'
 const JOB_TITLE = 'Werkstudent (m/w/d) für barrierefreie Fahrgastinformation und regionale Nahverkehrsplanung (DEMO)'
 const CARD_PATH = `/posting/card/${CARD_KEY}`
+const ORIGINAL_CARD_PATH = `${CARD_PATH}/original`
 const MISSING_CARD_PATH = `/posting/card/${MISSING_CARD_KEY}`
 
 const fixture = postingFixture('a0000000-0000-4000-8000-000000000063', JOB_TITLE, { kind: 'text', text: JOB_TITLE, source_url: null })
@@ -39,7 +40,7 @@ const OPERATIONS = [
 
 async function openWorkspace({ page, context, baseURL }, {
   failFirstActivity = false, events = OPERATIONS, now = NOW, readLinkedJobs, applicationStatuses,
-  readCard = route => route.fulfill({ json: CARD }),
+  cards = [], readCard = route => route.fulfill({ json: CARD }), readOriginalCard,
 } = {}) {
   const activityReads = []
   const cardListReads = []
@@ -65,12 +66,17 @@ async function openWorkspace({ page, context, baseURL }, {
       }
       if (url.pathname === '/posting/card') {
         cardListReads.push(url.pathname)
-        await route.fulfill({ json: [] })
+        await route.fulfill({ json: cards })
         return
       }
       if (url.pathname === CARD_PATH) {
         cardReads.push(url.pathname)
         await readCard(route)
+        return
+      }
+      if (url.pathname === ORIGINAL_CARD_PATH && readOriginalCard) {
+        cardReads.push(url.pathname)
+        await readOriginalCard(route)
         return
       }
       if (url.pathname === MISSING_CARD_PATH) {
@@ -101,6 +107,133 @@ async function openWorkspace({ page, context, baseURL }, {
 }
 
 const test = base.extend({ timezoneId: 'Europe/Berlin', locale: 'en-GB' })
+
+for (const width of [1440, 900]) {
+  test(`Card Library opens Activity filtered to the exact saved job at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const tablet = width === 900
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const currentTitle = 'Aktualisiertes Praktikum für barrierefreie Fahrgastinformation, Fahrplananalyse und regionale Verkehrsplanung im Rheinland (DEMO)'
+    const correctedTitle = `${currentTitle} – Schwerpunkt Regionalverkehr`
+    const originalTitle = 'Ursprüngliches Praktikum für Fahrgastzählungen im Rheinland (DEMO)'
+    const otherCompany = 'Andere Verkehrsgesellschaft im Rheinland (DEMO)'
+    const current = structuredClone(CARD)
+    current.posting.identity.position_title.value = currentTitle
+    const corrected = structuredClone(CARD)
+    corrected.posting.identity.position_title.value = correctedTitle
+    const original = structuredClone(CARD)
+    original.posting.identity.position_title.value = originalTitle
+    const other = { ...structuredClone(current), card_key: MISSING_CARD_KEY }
+    other.posting.identity.company_name = { value: otherCompany, origin: 'source' }
+    const linkedJobs = [
+      { card_key: CARD_KEY, card_title: currentTitle, card_missing: false },
+      { card_key: other.card_key, card_title: currentTitle, card_missing: false },
+    ]
+    const events = tablet ? OPERATIONS.filter(event => event.card_key !== CARD_KEY) : OPERATIONS
+    let cardDetailReads = 0
+    const diagnostics = []
+    page.on('pageerror', error => diagnostics.push({ type: 'pageerror', text: error.message }))
+    page.on('console', message => {
+      if (['error', 'warning'].includes(message.type())) {
+        diagnostics.push({ type: message.type(), url: message.location().url, text: message.text() })
+      }
+    })
+    const { navigation, activityReads, cardListReads, cardReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+      events, failFirstActivity: tablet, cards: [CARD, other],
+      readLinkedJobs: reads => {
+        if (tablet) return linkedJobs.slice(1)
+        if (reads === 1) return linkedJobs
+        if (reads === 2) return undefined
+        return [{ card_key: CARD_KEY, card_title: null, card_missing: true }, linkedJobs[1]]
+      },
+      readCard: route => route.fulfill({ json: ++cardDetailReads === 1 ? current : corrected }),
+      readOriginalCard: route => route.fulfill({ json: original }),
+    })
+    await navigation.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+    const dialog = page.getByRole('dialog')
+    const viewActivity = dialog.getByRole('button', { name: 'View activity', exact: true })
+    await page.getByRole('button', { name: `Show original: ${JOB_TITLE}`, exact: true }).press('Enter')
+    await expect(dialog.getByRole('heading', { name: originalTitle, exact: true })).toBeVisible()
+    await expect(viewActivity).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await page.getByRole('button', { name: `View details: ${JOB_TITLE} at Unknown company`, exact: true }).press('Enter')
+    await expect(dialog.getByRole('heading', { name: currentTitle, exact: true })).toBeVisible()
+    await dialog.getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
+    await expect(viewActivity).toHaveCount(0)
+    await dialog.getByRole('button', { name: 'Cancel editing', exact: true }).press('Enter')
+    await expect(viewActivity).toBeVisible()
+    expect(activityReads).toEqual([])
+    expect(cardReads).toEqual([ORIGINAL_CARD_PATH, CARD_PATH])
+
+    await viewActivity.press('Enter')
+    await expect(dialog).toHaveCount(0)
+    const main = page.getByRole('main')
+    const heading = main.getByRole('heading', { name: 'Activity', level: 1, exact: true })
+    const scope = main.getByText(/^Activity for /)
+    const reset = main.getByRole('button', { name: 'View all activity', exact: true })
+    const rows = main.getByRole('listitem')
+    await expect(heading).toBeFocused()
+    await expect(scope).toHaveText(`Activity for ${currentTitle}`)
+    await expect(reset).toBeVisible()
+    if (tablet) {
+      await expect(main.getByRole('alert')).toHaveText('Activity could not be loaded. Please retry.')
+      expect(activityReads).toEqual([RANGE])
+      await main.getByRole('button', { name: 'Retry activity', exact: true }).press('Enter')
+      await expect(main.getByText('No activity recorded for this job in the last 30 days.', { exact: true })).toBeVisible()
+      await expect(rows).toHaveCount(0)
+    } else {
+      await expect(rows).toHaveCount(2)
+      await expect(rows).toContainText(['Application status changed', 'Job saved'])
+      await expect(rows.filter({ hasText: 'Event adjusted' })).toHaveCount(0)
+      await expect(rows.filter({ hasText: 'Task completed' })).toHaveCount(0)
+    }
+    await expect(scope).toBeVisible()
+    expect(activityReads).toEqual(tablet ? [RANGE, RANGE] : [RANGE])
+    expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('job-scoped-activity.png'), animations: 'disabled' })
+
+    if (!tablet) {
+      const opener = rows.filter({ hasText: 'Job saved' }).getByRole('button', { name: 'Open job', exact: true })
+      await opener.press('Enter')
+      await expect(dialog.getByRole('heading', { name: correctedTitle, exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(opener).toBeFocused()
+      await expect(scope).toHaveText(`Activity for ${correctedTitle}`)
+
+      const refresh = main.getByRole('button', { name: 'Refresh activity', exact: true })
+      await refresh.press('Enter')
+      await expect.poll(() => activityReads).toEqual([RANGE, RANGE])
+      await expect(refresh).toBeEnabled()
+      await expect(scope).toHaveText(`Activity for ${correctedTitle}`)
+      await refresh.press('Enter')
+      await expect(scope).toHaveText(`Activity for ${correctedTitle} · Job deleted`)
+      await expect(rows).toHaveCount(2)
+      await expect(rows.getByText('Job deleted', { exact: true })).toHaveCount(2)
+      await expect(rows.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
+      await page.screenshot({ path: testInfo.outputPath('job-scoped-deleted-activity.png'), animations: 'disabled' })
+    }
+
+    await reset.press('Enter')
+    await expect(scope).toHaveCount(0)
+    await expect(heading).toBeFocused()
+    await expect(rows).toHaveCount(events.length)
+    const otherRow = rows.filter({ hasText: 'Event adjusted' })
+    await expect(otherRow).toContainText(`Current job: ${currentTitle}`)
+    await expect(otherRow.getByRole('button', { name: 'Open job', exact: true })).toBeVisible()
+    await expect(rows.filter({ hasText: 'Task completed' })).toBeVisible()
+    expect(activityReads).toEqual(tablet ? [RANGE, RANGE] : [RANGE, RANGE, RANGE])
+    expect(cardListReads).toEqual(['/posting/card'])
+    expect(cardReads).toEqual(tablet ? [ORIGINAL_CARD_PATH, CARD_PATH] : [ORIGINAL_CARD_PATH, CARD_PATH, CARD_PATH])
+    expect(unexpected).toEqual([])
+    if (tablet) {
+      expect(diagnostics.length).toBeLessThanOrEqual(1)
+      for (const diagnostic of diagnostics) {
+        expect(diagnostic).toEqual({ type: 'error', url: expect.stringContaining(`${API}${ACTIVITY_PATH}?`), text: expect.stringContaining('503') })
+      }
+    } else expect(diagnostics).toEqual([])
+  })
+}
 
 for (const width of [1440, 900]) {
   test(`Activity reports proven application statuses by historical event at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {

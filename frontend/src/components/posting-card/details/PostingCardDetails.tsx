@@ -55,6 +55,7 @@ type PostingCardDetailsProps = {
   onSourceCheckObserved?: (observation: PostingSourceObservation) => void
   onPlanFollowUp?: (card: PostingCard) => void
   onRecordApplication?: (card: PostingCard) => void
+  onViewActivity?: (card: PostingCard) => void
 }
 
 type SourceInspection = { cardKey: string }
@@ -69,10 +70,11 @@ export function PostingCardDetails({
   onSourceCheckObserved,
   onPlanFollowUp,
   onRecordApplication,
+  onViewActivity,
 }: PostingCardDetailsProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   // Keep focus in the dialog if a refresh removes its focused action.
-  const bindPlanFollowUpButton = useCallback((button: HTMLButtonElement | null) => {
+  const bindJobActionButton = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return
     return () => {
       const dialog = dialogRef.current
@@ -149,7 +151,7 @@ export function PostingCardDetails({
     onClose()
   }
 
-  function handleOpenHomeDraft(action: (card: PostingCard) => void) {
+  function handleCardAction(action: (card: PostingCard) => void) {
     if (!dialogRef.current?.open) return
     handleClose()
     action(card)
@@ -267,16 +269,21 @@ export function PostingCardDetails({
           </button>
         </div>
 
-        {!isOriginalSnapshot && !editor.isEditing && (onPlanFollowUp || onRecordApplication) && (
+        {!isOriginalSnapshot && !editor.isEditing && (onPlanFollowUp || onRecordApplication || onViewActivity) && (
           <div className="posting-card-details__job-actions">
             {onPlanFollowUp && (
-              <button ref={bindPlanFollowUpButton} type="button" onClick={() => handleOpenHomeDraft(onPlanFollowUp)}>
+              <button ref={bindJobActionButton} type="button" onClick={() => handleCardAction(onPlanFollowUp)}>
                 Plan follow-up
               </button>
             )}
             {onRecordApplication && (
-              <button type="button" onClick={() => handleOpenHomeDraft(onRecordApplication)}>
+              <button ref={bindJobActionButton} type="button" onClick={() => handleCardAction(onRecordApplication)}>
                 Record application
+              </button>
+            )}
+            {onViewActivity && (
+              <button ref={bindJobActionButton} type="button" onClick={() => handleCardAction(onViewActivity)}>
+                View activity
               </button>
             )}
           </div>

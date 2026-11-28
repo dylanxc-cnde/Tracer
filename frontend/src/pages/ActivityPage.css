@@ -15,6 +15,15 @@
 .activity-page__header .page-description { margin: 0; color: var(--color-text-secondary); }
 .activity-page button[aria-disabled='true'] { opacity: 0.65; cursor: default; }
 
+.activity-page__scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-bottom: 24px;
+}
+.activity-page__scope p { flex: 1; min-width: min(200px, 100%); margin: 0; overflow-wrap: anywhere; }
+
 .activity-page__day { margin-top: 24px; }
 .activity-page__day h2 { margin: 0 0 8px; font-size: var(--font-size-page-section-title); }
 .activity-page__day > ul { list-style: none; margin: 0; padding: 0; }

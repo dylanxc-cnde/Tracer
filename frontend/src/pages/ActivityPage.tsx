@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
 import { visiblePostingText } from '../components/posting-card/details/PostingCardFormatters'
 import { activityLabels } from '../home/activityLabels'
@@ -21,7 +21,24 @@ function groupActivity(events: ActivityEvent[]) {
   return [...days.values()]
 }
 
-export function ActivityPage() {
+type ActivityScope = { cardKey: string; title: string; missing: boolean }
+
+function updateScope(scope: ActivityScope | undefined, jobs?: ActivityLinkedJob[]) {
+  const job = scope && jobs?.find(item => item.card_key === scope.cardKey)
+  if (!scope || !job) return scope
+  return {
+    ...scope,
+    title: job.card_missing ? scope.title : job.card_title ?? 'Untitled job',
+    missing: job.card_missing,
+  }
+}
+
+export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
+  const [scopedJob, setScopedJob] = useState<ActivityScope | undefined>(() => initialJob && {
+    cardKey: initialJob.card_key,
+    title: visiblePostingText(initialJob.posting_alias) ?? visiblePostingText(initialJob.posting.identity.position_title?.value) ?? 'Untitled job',
+    missing: false,
+  })
   const [activity, setActivity] = useState<HomeActivityData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -31,9 +48,14 @@ export function ActivityPage() {
   const cardRequest = useRef<AbortController | null>(null)
   const opener = useRef<HTMLButtonElement | null>(null)
   const refreshButton = useRef<HTMLButtonElement | null>(null)
-  const events = activity?.events
+  const heading = useRef<HTMLHeadingElement>(null)
+  const events = scopedJob ? activity?.events.filter(event => event.card_key === scopedJob.cardKey) : activity?.events
   const linkedJobs = new Map(activity?.linked_jobs?.map(job => [job.card_key, job]))
   const applicationStatuses = new Map(activity?.application_statuses?.map(item => [item.event_id, item.status]))
+
+  useLayoutEffect(() => {
+    if (initialJob && document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
+  }, [initialJob])
 
   useEffect(() => {
     const request = new AbortController()
@@ -59,6 +81,7 @@ export function ActivityPage() {
           }
         }
         setActivity(result)
+        setScopedJob(scope => updateScope(scope, result.linked_jobs))
       } catch {
         if (!request.signal.aborted) setError('Activity could not be loaded. Please retry.')
       } finally {
@@ -72,6 +95,14 @@ export function ActivityPage() {
 
   useEffect(() => () => cardRequest.current?.abort(), [])
 
+  function handleClearScope() {
+    cardRequest.current?.abort()
+    cardRequest.current = null
+    setCardRead(null)
+    setScopedJob(undefined)
+    heading.current?.focus({ preventScroll: true })
+  }
+
   function handleRefresh() {
     if (isLoading) return
     cardRequest.current?.abort()
@@ -83,6 +114,7 @@ export function ActivityPage() {
   }
 
   function updateLinkedJob(job: ActivityLinkedJob) {
+    setScopedJob(scope => updateScope(scope, [job]))
     if (!linkedJobs.has(job.card_key)) return
     const focused = document.activeElement
     if (job.card_missing && focused instanceof HTMLButtonElement && focused.dataset.activityCardKey === job.card_key) {
@@ -135,16 +167,23 @@ export function ActivityPage() {
     <section className="activity-page" aria-labelledby="activity-page-title">
       <header className="activity-page__header">
         <div>
-          <h1 id="activity-page-title" className="page-title">Activity</h1>
+          <h1 ref={heading} tabIndex={-1} id="activity-page-title" className="page-title"
+            aria-describedby={scopedJob ? 'activity-job-scope' : undefined}>Activity</h1>
           <p className="page-description">Recorded workspace changes over the last 30 days.</p>
         </div>
         <button ref={refreshButton} type="button" aria-disabled={isLoading} onClick={handleRefresh}>
           {error ? 'Retry activity' : 'Refresh activity'}
         </button>
       </header>
+      {scopedJob && <div className="activity-page__scope">
+        <p id="activity-job-scope">Activity for <strong>{scopedJob.title}</strong>{scopedJob.missing && ' · Job deleted'}</p>
+        <button type="button" onClick={handleClearScope}>View all activity</button>
+      </div>}
       {isLoading && <p role="status">Loading activity…</p>}
       {error && <p role="alert">{error}{events && ' Showing the last loaded activity.'}</p>}
-      {events?.length === 0 && <p>No activity recorded in the last 30 days.</p>}
+      {events?.length === 0 && <p>{scopedJob
+        ? 'No activity recorded for this job in the last 30 days.'
+        : 'No activity recorded in the last 30 days.'}</p>}
       {events && groupActivity(events).map(day => {
         const date = new Date(day[0].occurred_at)
         const dateLabel = date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
