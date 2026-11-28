@@ -178,6 +178,9 @@ def test_empty_database_reads_return_empty_structures_without_creating_tables(
 ):
     overview = get_overview(client)
     activity = get_activity(client)
+    activity_with_statuses = get_activity(
+        client, {**WIDE_RANGE, "include_application_statuses": True}
+    )
 
     assert overview["today"]["tasks"] == []
     assert overview["today"]["completed_count"] == 0
@@ -190,6 +193,7 @@ def test_empty_database_reads_return_empty_structures_without_creating_tables(
     assert overview["recent_activity"] == []
     assert overview["ai_usage"]["providers"] == []
     assert activity == {"events": [], "recording_started_at": None}
+    assert activity_with_statuses == {**activity, "application_statuses": []}
     assert home_tables(database_path) == set()
 
 
@@ -920,6 +924,165 @@ def test_activity_returns_only_the_requested_range_and_the_earliest_recording_st
     assert after_all["events"] == []
     assert datetime.fromisoformat(before_all["recording_started_at"]) == first
     assert datetime.fromisoformat(after_all["recording_started_at"]) == first
+
+
+def test_activity_projects_original_application_status_and_exact_transitions(client):
+    key = save_card(client)["card_key"]
+    recorded = post_application(client, key, status="interviewing")
+    assert recorded.status_code == 201
+    application_path = f"/home/applications/{recorded.json()['application_id']}"
+    assert client.patch(application_path, json={"status": "offer"}).status_code == 200
+    assert (
+        client.patch(application_path, json={"status": "rejected"}).status_code == 200
+    )
+    assert client.delete(f"/posting/card/{key}").status_code == 204
+
+    legacy = get_activity(client)
+    assert set(legacy) == {"events", "recording_started_at"}
+    application_events = [
+        event for event in legacy["events"] if event["kind"].startswith("application_")
+    ]
+    assert [event["kind"] for event in application_events] == [
+        "application_recorded",
+        "application_status_changed",
+        "application_status_changed",
+    ]
+    expected = [
+        {"event_id": event["event_id"], "status": status}
+        for event, status in zip(
+            application_events, ("interviewing", "offer", "rejected"), strict=True
+        )
+    ]
+    links = {**WIDE_RANGE, "include_linked_jobs": True}
+    linked = get_activity(client, links)
+    assert linked == {
+        **legacy,
+        "linked_jobs": [{"card_key": key, "card_title": None, "card_missing": True}],
+    }
+    assert (
+        get_activity(client, {**links, "include_application_statuses": False}) == linked
+    )
+    assert get_activity(client, {**links, "include_application_statuses": True}) == {
+        **linked,
+        "application_statuses": expected,
+    }
+    window = {
+        "from": application_events[1]["occurred_at"],
+        "to": application_events[2]["occurred_at"],
+        "include_application_statuses": True,
+    }
+    assert get_activity(client, window) == {
+        "events": [application_events[1]],
+        "recording_started_at": legacy["recording_started_at"],
+        "application_statuses": [expected[1]],
+    }
+
+
+def test_activity_does_not_infer_status_when_historical_source_is_unverified(
+    client, database_path
+):
+    key = save_card(client)["card_key"]
+    recorded = post_application(client, key)
+    assert recorded.status_code == 201
+    application_id = recorded.json()["application_id"]
+    path = f"/home/applications/{application_id}"
+    for status in ("interviewing", "offer", "withdrawn"):
+        assert client.patch(path, json={"status": status}).status_code == 200
+    legacy = get_activity(client)
+    transitions = [
+        event
+        for event in legacy["events"]
+        if event["kind"] == "application_status_changed"
+    ]
+    first, second, last = transitions
+    first_source = first["subject_key"].split(":")[1]
+    second_source = second["subject_key"].split(":")[1]
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute(
+            "UPDATE home_applications SET request_json = json_remove(request_json, '$.status') "
+            "WHERE application_id = ?",
+            (application_id,),
+        )
+        connection.execute(
+            "DELETE FROM home_application_events WHERE event_id = ?", (first_source,)
+        )
+        connection.execute(
+            "UPDATE home_application_events SET payload_json = "
+            "json_set(payload_json, '$.application_id', ?) WHERE event_id = ?",
+            (str(uuid4()), second_source),
+        )
+        # Unrelated application records are not part of this projection.
+        connection.execute(
+            "INSERT INTO home_applications VALUES (?, ?, ?, ?)",
+            (str(uuid4()), str(uuid4()), "damaged", "damaged"),
+        )
+
+    assert get_activity(
+        client, {**WIDE_RANGE, "include_application_statuses": True}
+    ) == {
+        **legacy,
+        "application_statuses": [{"event_id": last["event_id"], "status": "withdrawn"}],
+    }
+
+
+def test_activity_omits_status_for_ambiguous_ids_and_unverified_activity_times(
+    client, database_path
+):
+    key = save_card(client)["card_key"]
+    saved = post_application(client, key)
+    assert saved.status_code == 201
+    path = f"/home/applications/{saved.json()['application_id']}"
+    for status in ("interviewing", "offer", "withdrawn"):
+        assert client.patch(path, json={"status": status}).status_code == 200
+    original = get_activity(client)
+    recorded, mismatched, duplicated, supported = [
+        event
+        for event in original["events"]
+        if event["kind"].startswith("application_")
+    ]
+    other_instant = datetime.fromisoformat(mismatched["occurred_at"]) + timedelta(
+        seconds=1
+    )
+    same_instant = datetime.fromisoformat(supported["occurred_at"]).astimezone(
+        timezone(timedelta(hours=2))
+    )
+    duplicate = {
+        **next(event for event in original["events"] if event["kind"] == "card_saved"),
+        "event_id": duplicated["event_id"],
+        "subject_key": f"card_saved:{uuid4()}",
+    }
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.executemany(
+            "UPDATE home_activity_events SET occurred_at = ? WHERE event_id = ?",
+            [
+                ("invalid-time", recorded["event_id"]),
+                (other_instant.isoformat(), mismatched["event_id"]),
+                (same_instant.isoformat(), supported["event_id"]),
+            ],
+        )
+        connection.execute(
+            "INSERT INTO home_activity_events VALUES (?, ?, ?, ?)",
+            (
+                str(uuid4()),
+                duplicate["subject_key"],
+                duplicate["occurred_at"],
+                json.dumps(duplicate),
+            ),
+        )
+
+    legacy = get_activity(client)
+    assert legacy["recording_started_at"] == original["recording_started_at"]
+    assert len(legacy["events"]) == len(original["events"]) + 1
+    assert all(event in legacy["events"] for event in original["events"])
+    assert duplicate in legacy["events"]
+    assert get_activity(
+        client, {**WIDE_RANGE, "include_application_statuses": True}
+    ) == {
+        **legacy,
+        "application_statuses": [
+            {"event_id": supported["event_id"], "status": "withdrawn"}
+        ],
+    }
 
 
 def test_activity_projects_current_titles_only_for_linked_jobs_in_the_window(

@@ -4,9 +4,15 @@ import { postingFixture } from './fixtures/posting.mjs'
 const API = 'http://127.0.0.1:8000'
 const ACTIVITY_PATH = '/home/activity'
 const NOW = new Date('2026-12-31T23:20:00.000Z')
-const RANGE = { from: '2026-12-02T23:00:00.000Z', to: '2027-01-01T23:00:00.000Z', include_linked_jobs: 'true' }
+const RANGE = {
+  from: '2026-12-02T23:00:00.000Z', to: '2027-01-01T23:00:00.000Z',
+  include_linked_jobs: 'true', include_application_statuses: 'true',
+}
 const SPRING_NOW = new Date('2026-03-29T22:15:00.000Z')
-const SPRING_RANGE = { from: '2026-02-28T23:00:00.000Z', to: '2026-03-30T22:00:00.000Z', include_linked_jobs: 'true' }
+const SPRING_RANGE = {
+  from: '2026-02-28T23:00:00.000Z', to: '2026-03-30T22:00:00.000Z',
+  include_linked_jobs: 'true', include_application_statuses: 'true',
+}
 const CARD_KEY = 'a0000000-0000-4000-8000-000000000061'
 const MISSING_CARD_KEY = 'a0000000-0000-4000-8000-000000000062'
 const JOB_TITLE = 'Werkstudent (m/w/d) für barrierefreie Fahrgastinformation und regionale Nahverkehrsplanung (DEMO)'
@@ -32,7 +38,7 @@ const OPERATIONS = [
 ]
 
 async function openWorkspace({ page, context, baseURL }, {
-  failFirstActivity = false, events = OPERATIONS, now = NOW, readLinkedJobs,
+  failFirstActivity = false, events = OPERATIONS, now = NOW, readLinkedJobs, applicationStatuses,
   readCard = route => route.fulfill({ json: CARD }),
 } = {}) {
   const activityReads = []
@@ -51,7 +57,10 @@ async function openWorkspace({ page, context, baseURL }, {
           return
         }
         const linkedJobs = await readLinkedJobs?.(activityReads.length)
-        await route.fulfill({ json: { events, recording_started_at: events.length ? RANGE.from : null, linked_jobs: linkedJobs } })
+        await route.fulfill({ json: {
+          events, recording_started_at: events.length ? RANGE.from : null,
+          linked_jobs: linkedJobs, application_statuses: applicationStatuses,
+        } })
         return
       }
       if (url.pathname === '/posting/card') {
@@ -92,6 +101,60 @@ async function openWorkspace({ page, context, baseURL }, {
 }
 
 const test = base.extend({ timezoneId: 'Europe/Berlin', locale: 'en-GB' })
+
+for (const width of [1440, 900]) {
+  test(`Activity reports proven application statuses by historical event at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const recorded = operation(11, 'application_recorded', '2026-12-31T23:01:00.000Z', CARD_KEY)
+    const interviewed = operation(12, 'application_status_changed', '2026-12-31T23:03:00.000Z', CARD_KEY)
+    const unknown = operation(13, 'application_status_changed', '2026-12-31T23:07:00.000Z', CARD_KEY)
+    const rejected = operation(14, 'application_status_changed', '2026-12-31T23:09:00.000Z', CARD_KEY)
+    const withdrawn = operation(15, 'application_status_changed', '2026-12-31T22:45:00.000Z', MISSING_CARD_KEY)
+    const events = [recorded, interviewed, unknown, rejected, withdrawn]
+    const applicationStatuses = [
+      { event_id: withdrawn.event_id, status: 'withdrawn' },
+      { event_id: recorded.event_id, status: 'applied' },
+      { event_id: rejected.event_id, status: 'rejected' },
+      { event_id: interviewed.event_id, status: 'interviewing' },
+    ]
+    const currentTitle = 'Werkstudent (m/w/d) für barrierefreie Fahrgastinformation, Fahrplananalyse und fachbereichsübergreifende Nahverkehrsentwicklung im Rheinland (DEMO)'
+    const linkedJobs = [
+      { card_key: CARD_KEY, card_title: currentTitle, card_missing: false },
+      { card_key: MISSING_CARD_KEY, card_title: null, card_missing: true },
+    ]
+    const diagnostics = []
+    page.on('pageerror', error => diagnostics.push(error.message))
+    page.on('console', message => { if (['error', 'warning'].includes(message.type())) diagnostics.push(message.text()) })
+    const { navigation, activityReads, cardListReads, cardReads, unexpected } = await openWorkspace(
+      { page, context, baseURL }, { events, applicationStatuses, readLinkedJobs: () => linkedJobs },
+    )
+    await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+    const main = page.getByRole('main')
+    const rows = main.getByRole('listitem')
+    const labels = [
+      'Application status changed · Rejected', 'Application status changed', 'Application status changed · Interviewing',
+      'Application recorded · Applied', 'Application status changed · Withdrawn',
+    ]
+    await expect(rows).toHaveCount(labels.length)
+    await expect(rows.locator('time')).toHaveText(['00:09', '00:07', '00:03', '00:01', '23:45'])
+    for (const [index, label] of labels.entries()) {
+      const row = rows.nth(index)
+      await expect(row.getByText(label, { exact: true })).toBeVisible()
+      if (index < 4) await expect(row).toContainText(`Current job: ${currentTitle}`)
+    }
+    const deleted = rows.filter({ hasText: 'Application status changed · Withdrawn' })
+    await expect(deleted.getByText('Job deleted', { exact: true })).toBeVisible()
+    await expect(deleted.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
+    expect(activityReads).toEqual([RANGE])
+    expect(cardListReads).toEqual([])
+    expect(cardReads).toEqual([])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+    expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('activity-historical-application-statuses.png'), animations: 'disabled' })
+  })
+}
 
 for (const width of [1440, 900]) {
   test(`Activity identifies current jobs and opens their saved Cards at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
@@ -232,6 +295,7 @@ test('Activity groups recent local operations and opens linked jobs only when re
   expect(cardReads).toEqual([])
 
   const liveRow = rows.filter({ hasText: 'Application status changed' })
+  await expect(liveRow.getByText('Application status changed', { exact: true })).toBeVisible()
   const openJob = liveRow.getByRole('button', { name: 'Open job', exact: true })
   await openJob.focus()
   await page.keyboard.press('Enter')

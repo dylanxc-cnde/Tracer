@@ -74,11 +74,17 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
         start: AwareDatetime = Query(alias="from"),
         end: AwareDatetime = Query(alias="to"),
         include_linked_jobs: bool = False,
+        include_application_statuses: bool = False,
     ) -> dict:
         if start >= end:
             raise HTTPException(422, detail="home.invalid_request")
         return perform(
-            lambda: store.activity(start, end, include_linked_jobs=include_linked_jobs)
+            lambda: store.activity(
+                start,
+                end,
+                include_linked_jobs=include_linked_jobs,
+                include_application_statuses=include_application_statuses,
+            )
         )
 
     @router.post("/tasks", status_code=201, response_model=Task)

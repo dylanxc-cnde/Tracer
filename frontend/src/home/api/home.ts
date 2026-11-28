@@ -1,5 +1,6 @@
 import { listPostingCards } from '../../postings/api/postings'
 import type { PostingCard } from '../../postings/types/postingCard'
+import { isApplicationStatus } from '../applicationStatuses'
 import type {
   AdjustEventRequest, ApplicationRecord, ApplicationStatus, CreateApplicationRequest,
   CreateEventRequest, CreateTaskRequest, HomeActivityData, HomeOverview, OverviewWindow, ScheduleEvent, Task,
@@ -30,7 +31,6 @@ const text = (v: unknown): v is string => typeof v === 'string'
 const nullableText = (v: unknown) => v === null || text(v)
 const count = (v: unknown) => Number.isInteger(v) && Number(v) >= 0
 const list = (v: unknown, check: (entry: unknown) => boolean) => Array.isArray(v) && v.every(check)
-const statuses = ['applied', 'interviewing', 'offer', 'rejected', 'withdrawn']
 function task(v: unknown): boolean {
   return record(v) && text(v.task_id) && text(v.title) && nullableText(v.due_on)
     && text(v.created_at) && nullableText(v.completed_at)
@@ -42,7 +42,7 @@ function event(v: unknown): boolean {
 }
 function application(v: unknown): boolean {
   return record(v) && text(v.application_id) && text(v.card_key) && text(v.applied_on)
-    && statuses.includes(String(v.status)) && text(v.created_at) && text(v.updated_at)
+    && isApplicationStatus(v.status) && text(v.created_at) && text(v.updated_at)
 }
 function activity(v: unknown): boolean {
   return record(v) && text(v.event_id) && text(v.occurred_at) && text(v.subject_key) && nullableText(v.card_key)
@@ -91,13 +91,18 @@ async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', valida
   return value as T
 }
 export const getHomeOverview = (window: OverviewWindow) => request<HomeOverview>(`/overview?${new URLSearchParams(window)}`, 'GET', overview)
-export function getHomeActivityInWindow(start: Date, end: Date, options: { signal?: AbortSignal; includeLinkedJobs?: boolean } = {}) {
+export function getHomeActivityInWindow(start: Date, end: Date, options: {
+  signal?: AbortSignal; includeLinkedJobs?: boolean; includeApplicationStatuses?: boolean
+} = {}) {
   const query = new URLSearchParams({ from: start.toISOString(), to: end.toISOString() })
   if (options.includeLinkedJobs) query.set('include_linked_jobs', 'true')
+  if (options.includeApplicationStatuses) query.set('include_application_statuses', 'true')
   return request<HomeActivityData>(
     `/activity?${query}`, 'GET', v => record(v) && list(v.events, activity) && nullableText(v.recording_started_at)
       && (v.linked_jobs === undefined || list(v.linked_jobs, job => record(job) && text(job.card_key)
-        && nullableText(job.card_title) && typeof job.card_missing === 'boolean')), undefined, options.signal,
+        && nullableText(job.card_title) && typeof job.card_missing === 'boolean'))
+      && (v.application_statuses === undefined || list(v.application_statuses, item => record(item) && text(item.event_id)
+        && isApplicationStatus(item.status))), undefined, options.signal,
   )
 }
 export const getHomeActivity = (year: number) => getHomeActivityInWindow(new Date(year, 0, 1), new Date(year + 1, 0, 1))

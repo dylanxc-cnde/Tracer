@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -12,7 +13,7 @@ from tracer.postings.models.posting_card import PostingCard
 
 from .models import (
     ActivityEvent, ActivityKind, AdjustEventRequest, ApplicationEvent,
-    ApplicationRecord, ChangeApplicationRequest, CreateApplicationRequest,
+    ApplicationRecord, ApplicationStatus, ChangeApplicationRequest, CreateApplicationRequest,
     CreateEventRequest, CreateTaskRequest, ScheduleEvent, Task,
 )
 
@@ -257,7 +258,12 @@ class HomeStore:
             self._activity(connection, kind, f"{kind}:{subject}", datetime.now(timezone.utc), card.card_key)
 
     def activity(
-        self, start: datetime, end: datetime, *, include_linked_jobs: bool = False
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        include_linked_jobs: bool = False,
+        include_application_statuses: bool = False,
     ) -> dict:
         with closing(sqlite3.connect(self.database_path)) as connection:
             connection.execute("BEGIN")
@@ -272,7 +278,122 @@ class HomeStore:
             }
             if include_linked_jobs:
                 activity["linked_jobs"] = self._activity_linked_jobs(connection, in_window)
+            if include_application_statuses:
+                activity["application_statuses"] = self._activity_application_statuses(
+                    connection, in_window
+                )
             return activity
+
+    @classmethod
+    def _activity_application_statuses(
+        cls, connection: sqlite3.Connection, events: tuple[ActivityEvent, ...]
+    ) -> tuple[dict[str, UUID | ApplicationStatus], ...]:
+        event_counts = Counter(event.event_id for event in events)
+        related = {
+            str(event.event_id): event
+            for event in events
+            if event.kind in {"application_recorded", "application_status_changed"}
+            and event.card_key is not None
+            and event_counts[event.event_id] == 1
+        }
+        if not related or not cls._exists(connection, "home_applications"):
+            return ()
+
+        recorded = [
+            key
+            for key, event in related.items()
+            if event.kind == "application_recorded"
+        ]
+        changed = [
+            key
+            for key, event in related.items()
+            if event.kind == "application_status_changed"
+        ]
+        sources = []
+        if recorded:
+            sources.extend(
+                connection.execute(
+                    """
+                SELECT activity.event_id, activity.subject_key, activity.occurred_at,
+                       application.application_id,
+                       application.card_key, application.request_json
+                FROM json_each(?) AS requested
+                JOIN home_activity_events AS activity ON activity.event_id = requested.value
+                JOIN home_applications AS application ON application.application_id =
+                    substr(activity.subject_key, length('application_recorded:') + 1)
+                """,
+                    (json.dumps(recorded),),
+                )
+            )
+        if changed and cls._exists(connection, "home_application_events"):
+            sources.extend(
+                connection.execute(
+                    """
+                SELECT activity.event_id, activity.subject_key, activity.occurred_at,
+                       application.application_id,
+                       application.card_key, transition.payload_json
+                FROM json_each(?) AS requested
+                JOIN home_activity_events AS activity ON activity.event_id = requested.value
+                JOIN home_application_events AS transition ON transition.event_id =
+                    substr(activity.subject_key, length('application_status_changed:') + 1)
+                JOIN home_applications AS application
+                    ON application.application_id = transition.application_id
+                """,
+                    (json.dumps(changed),),
+                )
+            )
+
+        statuses = {}
+        for key, subject_key, stored_time, application_id, card_key, payload in sources:
+            activity = related[key]
+            if (
+                activity.subject_key != subject_key
+                or str(activity.card_key) != card_key
+                or not isinstance(stored_time, str)
+            ):
+                continue
+            try:
+                occurred_at = datetime.fromisoformat(stored_time)
+            except ValueError:
+                continue
+            if occurred_at.utcoffset() is None or occurred_at != activity.occurred_at:
+                continue
+            status = cls._verified_activity_status(activity, application_id, payload)
+            if status is not None:
+                statuses[key] = status
+        return tuple(
+            {"event_id": activity.event_id, "status": statuses[key]}
+            for key, activity in related.items()
+            if key in statuses
+        )
+
+    @staticmethod
+    def _verified_activity_status(
+        activity: ActivityEvent, application_id: str, payload: str
+    ) -> ApplicationStatus | None:
+        try:
+            if activity.kind == "application_recorded":
+                request = CreateApplicationRequest.model_validate_json(payload)
+                if (
+                    str(request.application_id) == application_id
+                    and activity.subject_key
+                    == f"application_recorded:{request.application_id}"
+                    and activity.card_key == request.card_key
+                    and "status" in request.model_fields_set
+                ):
+                    return request.status
+            else:
+                transition = ApplicationEvent.model_validate_json(payload)
+                if (
+                    str(transition.application_id) == application_id
+                    and activity.subject_key
+                    == f"application_status_changed:{transition.event_id}"
+                    and activity.occurred_at == transition.occurred_at
+                ):
+                    return transition.status
+        except ValidationError:
+            pass
+        return None
 
     @classmethod
     def _activity_linked_jobs(

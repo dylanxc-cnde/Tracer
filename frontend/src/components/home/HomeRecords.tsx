@@ -3,6 +3,7 @@ import type { FormEvent, ReactNode } from 'react'
 import { IconBuilding, IconCalendarEvent, IconFileText, IconMail, IconPlus } from '@tabler/icons-react'
 import { PostingCardDetails } from '../posting-card/details/PostingCardDetails'
 import { visiblePostingText } from '../posting-card/details/PostingCardFormatters'
+import { applicationStatusLabels } from '../../home/applicationStatuses'
 import {
   adjustEvent, changeApplication, completeTask, createApplication, createEvent, createTask,
   getApplicationJobs, HomeApiError, localDateTime,
@@ -177,10 +178,6 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
     <div className="home-page__record-actions"><button className="home-page__record-primary" disabled={write.pending || (write.uncertain && !write.checked)}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Record application'}</button><button type="button" className="home-page__record-action" disabled={write.locked} onClick={close}>Cancel</button></div>
     <WriteFeedback write={write} />
   </form>
-}
-
-const applicationStatusLabels: Record<ApplicationStatus, string> = {
-  applied: 'Applied', interviewing: 'Interviewing', offer: 'Offer', rejected: 'Rejected', withdrawn: 'Withdrawn',
 }
 
 type LinkedJobRead = { sourceKey: string; cardKey: string; error?: string }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
 import { visiblePostingText } from '../components/posting-card/details/PostingCardFormatters'
 import { activityLabels } from '../home/activityLabels'
+import { applicationStatusLabels } from '../home/applicationStatuses'
 import { getHomeActivityInWindow, localDate } from '../home/api/home'
 import type { ActivityEvent, ActivityLinkedJob, HomeActivityData } from '../home/types/home'
 import { getPostingCard, MissingPostingCardError } from '../postings/api/postings'
@@ -32,6 +33,7 @@ export function ActivityPage() {
   const refreshButton = useRef<HTMLButtonElement | null>(null)
   const events = activity?.events
   const linkedJobs = new Map(activity?.linked_jobs?.map(job => [job.card_key, job]))
+  const applicationStatuses = new Map(activity?.application_statuses?.map(item => [item.event_id, item.status]))
 
   useEffect(() => {
     const request = new AbortController()
@@ -44,7 +46,7 @@ export function ActivityPage() {
       if (request.signal.aborted) return
       try {
         const result = await getHomeActivityInWindow(midnight(-29), midnight(1), {
-          signal: request.signal, includeLinkedJobs: true,
+          signal: request.signal, includeLinkedJobs: true, includeApplicationStatuses: true,
         })
         if (request.signal.aborted) return
         const focused = document.activeElement
@@ -151,13 +153,15 @@ export function ActivityPage() {
           <ul>
             {day.map(event => {
               const read = cardRead?.eventId === event.event_id ? cardRead : null
+              const status = event.kind === 'application_recorded' || event.kind === 'application_status_changed'
+                ? applicationStatuses.get(event.event_id) : undefined
               const job = event.card_key ? linkedJobs.get(event.card_key) : undefined
               const jobLabel = job ? (job.card_missing ? 'Job deleted' : `Current job: ${job.card_title ?? 'Untitled job'}`) : null
               const jobLabelId = jobLabel ? `activity-job-${event.event_id}` : undefined
               return <li key={event.event_id}>
                 <time dateTime={event.occurred_at}>{new Date(event.occurred_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</time>
                 <div className="activity-page__entry">
-                  <span>{activityLabels[event.kind]}</span>
+                  <span>{activityLabels[event.kind]}{status && ` · ${applicationStatusLabels[status]}`}</span>
                   {jobLabel && <small id={jobLabelId}>{jobLabel}</small>}
                 </div>
                 {event.card_key && !job?.card_missing && <button type="button" aria-disabled={isLoading || read?.error === null}
