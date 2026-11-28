@@ -83,11 +83,14 @@ function TaskRow({ task, refresh }: { task: Task; refresh: HomeRecordsRefresh })
   </li>
 }
 
-type EventEditor = { kind: 'create'; initialJob: PostingCard | null } | { kind: 'adjust'; event: ScheduleEvent }
+type EventEditor =
+  | { kind: 'create'; initialJob: PostingCard | null; focusTitle?: boolean }
+  | { kind: 'adjust'; event: ScheduleEvent }
 
 function EventForm({ editor, refresh, close }: { editor: EventEditor; refresh: HomeRecordsRefresh; close: () => void }) {
   const event = editor.kind === 'adjust' ? editor.event : null
   const initialJob = editor.kind === 'create' ? editor.initialJob : null
+  const focusTitle = editor.kind === 'create' && editor.focusTitle === true
   const [title, setTitle] = useState(event?.title ?? (initialJob ? 'Follow up' : ''))
   const [kind, setKind] = useState<ScheduleEvent['kind']>(event?.kind ?? (initialJob ? 'other' : 'interview'))
   const [start, setStart] = useState(event ? localDateTime(event.starts_at) : '')
@@ -99,8 +102,8 @@ function EventForm({ editor, refresh, close }: { editor: EventEditor; refresh: H
   const id = useRef<{ key: string; id: string } | null>(null)
   const write = useRecordWrite(refresh)
   useLayoutEffect(() => {
-    if (initialJob && document.activeElement === document.body) titleInput.current?.focus()
-  }, [initialJob])
+    if (initialJob && (focusTitle || document.activeElement === document.body)) titleInput.current?.focus()
+  }, [initialJob, focusTitle])
   function submit() {
     if (end && new Date(end) < new Date(start)) { setValidation('End time must not precede start time.'); return }
     setValidation(null)
@@ -182,6 +185,7 @@ const applicationStatusLabels: Record<ApplicationStatus, string> = {
 
 type LinkedJobRead = { sourceKey: string; cardKey: string; error?: string }
 type CardOpener = { trigger: HTMLButtonElement; sourceKey?: string }
+type OpenedJob = { card: PostingCard; opener: CardOpener }
 
 function canUseCardOpener({ trigger, sourceKey }: CardOpener) {
   return trigger.isConnected && trigger.closest('details:not([open])') === null &&
@@ -296,7 +300,7 @@ export function HomeRecords({ data, today, refresh, homeIntent }: {
   const [jobs, setJobs] = useState<PostingCard[] | null>(null)
   const [jobsError, setJobsError] = useState<string | null>(null)
   const [jobsLoading, setJobsLoading] = useState(false)
-  const [openedCard, setOpenedCard] = useState<PostingCard | null>(null)
+  const [openedJob, setOpenedJob] = useState<OpenedJob | null>(null)
   const [linkedJobRead, setLinkedJobRead] = useState<LinkedJobRead | null>(null)
   const pendingLinkedJob = useRef<(LinkedJobRead & { controller: AbortController }) | null>(null)
   const active = useRef(false)
@@ -305,7 +309,8 @@ export function HomeRecords({ data, today, refresh, homeIntent }: {
   const applicationHistory = useRef<HTMLDetailsElement>(null)
   const applicationHistorySummary = useRef<HTMLElement>(null)
   const eventHeading = useRef<HTMLHeadingElement>(null)
-  const opener = useRef<CardOpener | null>(null)
+  const canPlanApplicationFollowUp = eventEditor === null && openedJob !== null && data.applications.some(({ record, card_missing }) =>
+    !card_missing && openedJob.card.card_key === record.card_key && openedJob.opener.sourceKey === `application:${record.application_id}`)
   const confirmedApplication = applicationEditor?.kind === 'fixed'
     ? data.applications.find(({ record }) => record.card_key === applicationEditor.card.card_key)?.record
     : undefined
@@ -341,6 +346,9 @@ export function HomeRecords({ data, today, refresh, homeIntent }: {
     setEventEditor(null)
     requestAnimationFrame(() => eventHeading.current?.focus({ preventScroll: true }))
   }
+  function handlePlanApplicationFollowUp(card: PostingCard) {
+    setEventEditor(current => current ?? { kind: 'create', initialJob: card, focusTitle: true })
+  }
   function handleApplicationHistorySummary() {
     const request = pendingLinkedJob.current
     if (!applicationHistory.current?.open || !request?.sourceKey.startsWith('application:')) return
@@ -349,9 +357,8 @@ export function HomeRecords({ data, today, refresh, homeIntent }: {
     setLinkedJobRead(null)
   }
   function handleCloseOpenedCard() {
-    const previousOpener = opener.current
-    opener.current = null
-    setOpenedCard(null)
+    const previousOpener = openedJob?.opener
+    setOpenedJob(null)
     requestAnimationFrame(() => {
       if (!previousOpener || (document.activeElement !== document.body && document.activeElement !== previousOpener.trigger)) return
       if (canUseCardOpener(previousOpener)) {
@@ -371,8 +378,7 @@ export function HomeRecords({ data, today, refresh, homeIntent }: {
     try {
       const card = await getPostingCard(cardKey, request.controller.signal)
       if (request.controller.signal.aborted || !stillLinked()) return
-      opener.current = { trigger, sourceKey }
-      setOpenedCard(card)
+      setOpenedJob({ card, opener: { trigger, sourceKey } })
       setLinkedJobRead(null)
     } catch (error) {
       if (request.controller.signal.aborted || !stillLinked()) return
@@ -462,10 +468,11 @@ export function HomeRecords({ data, today, refresh, homeIntent }: {
         pendingLinkedJob.current?.controller.abort()
         pendingLinkedJob.current = null
         setLinkedJobRead(null)
-        opener.current = { trigger: event.currentTarget }
-        setOpenedCard(card)
+        setOpenedJob({ card, opener: { trigger: event.currentTarget } })
       }}>{jobTitle(card)}</button><span>{card.posting.identity.company_name?.value || 'Company not specified'}</span><span>{application ? `Application: ${application.status}` : 'Saved · No application recorded'}</span></div>{!application && <button className="home-page__record-action" type="button" disabled={applicationEditor !== null} onClick={() => void openApplication(card.card_key)}>Record application</button>}</li>)}</ul>}
     </section>
-    {openedCard && <PostingCardDetails card={openedCard} isReadOnly onUpdate={async () => { throw new Error('Edit this job in Card library.') }} onClose={handleCloseOpenedCard} />}
+    {openedJob && <PostingCardDetails card={openedJob.card} isReadOnly
+      onUpdate={async () => { throw new Error('Edit this job in Card library.') }} onClose={handleCloseOpenedCard}
+      onPlanFollowUp={canPlanApplicationFollowUp ? handlePlanApplicationFollowUp : undefined} />}
   </>
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import './PostingCardDetails.css'
 import type {
   PostingCard,
@@ -71,6 +71,14 @@ export function PostingCardDetails({
   onRecordApplication,
 }: PostingCardDetailsProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  // Keep focus in the dialog if a refresh removes its focused action.
+  const bindPlanFollowUpButton = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return
+    return () => {
+      const dialog = dialogRef.current
+      if (dialog?.open && document.activeElement === button) dialog.focus({ preventScroll: true })
+    }
+  }, [])
   const saveButton = useRef<HTMLButtonElement>(null)
   const [sourceInspection, setSourceInspection] = useState<SourceInspection | null>(null)
   const [isPostingInfoOpen, setIsPostingInfoOpen] = useState(false)
@@ -262,7 +270,7 @@ export function PostingCardDetails({
         {!isOriginalSnapshot && !editor.isEditing && (onPlanFollowUp || onRecordApplication) && (
           <div className="posting-card-details__job-actions">
             {onPlanFollowUp && (
-              <button type="button" onClick={() => handleOpenHomeDraft(onPlanFollowUp)}>
+              <button ref={bindPlanFollowUpButton} type="button" onClick={() => handleOpenHomeDraft(onPlanFollowUp)}>
                 Plan follow-up
               </button>
             )}

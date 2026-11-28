@@ -920,6 +920,117 @@ test('R004-03 old Home overviews still render recorded applications without extr
 })
 
 for (const viewport of VIEWPORTS) {
+  test(`Home plans an application-history follow-up in place at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }, testInfo) => {
+    const tablet = viewport.width === 900
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const saved = cardOf(1, LONG_TITLE, LONG_COMPANY)
+    const currentTitle = `${LONG_TITLE} – aktualisiert`
+    const currentCompany = `${LONG_COMPANY} – Standort Nord`
+    const current = cardOf(1, currentTitle, currentCompany)
+    const application = {
+      application_id: uuid(660), card_key: saved.card_key, status: 'interviewing', applied_on: dateOf(-2),
+      created_at: iso(-2), updated_at: iso(-2),
+    }
+    const linkedEvent = event(6, 'Termin zur Vorbereitung des Fachgesprächs (DEMO)', 'other', iso(3, 10), { card_key: saved.card_key })
+    const state = makeState({ cards: [saved], applications: [application], events: [linkedEvent] })
+    const detailRead = `GET /posting/card/${saved.card_key}`
+    const postingReads = () => state.calls.filter(call => call.startsWith('GET /posting/'))
+    const diagnostics = []
+    page.on('pageerror', error => diagnostics.push(error.message))
+    page.on('console', message => { if (['error', 'warning'].includes(message.type())) diagnostics.push(message.text()) })
+    await installHome({ context, baseURL, state, routes: { [detailRead]: route => route.fulfill({ json: current }) } })
+    await openHome(page, viewport)
+
+    const upcoming = region(page, 'Upcoming')
+    const draft = upcoming.getByRole('form', { name: 'Add event', exact: true })
+    const title = draft.getByLabel('Event title', { exact: true })
+    const starts = draft.getByLabel('Starts (local time)', { exact: true })
+    const upcomingHeading = heading(page, 'Upcoming')
+    const history = region(page, 'Your search').locator('details.home-page__application-history')
+    await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+    const fromApplication = history.getByRole('button', { name: `View linked job: ${LONG_TITLE}`, exact: true })
+    const dialog = page.getByRole('dialog')
+    const plan = dialog.getByRole('button', { name: 'Plan follow-up', exact: true })
+    async function openLinkedJob(opener) {
+      const priorReads = postingReads()
+      await opener.press('Enter')
+      await expect(dialog.getByRole('heading', { name: currentTitle, exact: true })).toBeVisible()
+      await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toHaveCount(0)
+      await expect(dialog.getByRole('button', { name: 'Record application', exact: true })).toHaveCount(0)
+      expect(postingReads()).toEqual([...priorReads, detailRead])
+    }
+    async function startFollowUp() {
+      await openLinkedJob(fromApplication)
+      const priorReads = postingReads()
+      const priorOverview = count(state, 'GET /home/overview')
+      await plan.press('Enter')
+      await expect(dialog).toHaveCount(0)
+      await expect(title).toHaveValue('Follow up')
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await expect(title).toBeFocused()
+      await expect(draft.getByRole('combobox', { name: 'Event type', exact: true })).toHaveValue('other')
+      await expect(starts).toHaveValue('')
+      await expect(draft.getByLabel('Ends (optional)', { exact: true })).toHaveValue('')
+      await expect(draft.getByText(/Selected job:/)).toContainText(currentTitle)
+      await expect(draft.getByText(/Selected job:/)).toContainText(currentCompany)
+      await expect(history).toHaveAttribute('open', '')
+      expect(postingReads()).toEqual(priorReads)
+      expect(count(state, 'GET /home/overview')).toBe(priorOverview)
+      expect(state.writes).toEqual([])
+    }
+
+    expect(postingReads()).toEqual([])
+    if (tablet) {
+      await upcoming.getByRole('button', { name: 'Add event', exact: true }).press('Enter')
+      await title.fill(LONG_EVENT)
+      await starts.fill(localInput(2, 9, 30))
+      await openLinkedJob(fromApplication)
+      await expect(plan).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await expect(fromApplication).toBeFocused()
+      await expect(title).toHaveValue(LONG_EVENT)
+      await expect(starts).toHaveValue(localInput(2, 9, 30))
+      await draft.getByRole('button', { name: 'Cancel editing', exact: true }).press('Enter')
+      await expect(draft).toHaveCount(0)
+    } else {
+      const fromEvent = upcoming.getByRole('button', { name: `View linked job: ${linkedEvent.title}`, exact: true })
+      await openLinkedJob(fromEvent)
+      await expect(plan).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await expect(fromEvent).toBeFocused()
+    }
+
+    await startFollowUp()
+    await draft.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('application-history-follow-up-draft.png'), animations: 'disabled' })
+    if (tablet) {
+      await draft.getByRole('button', { name: 'Cancel editing', exact: true }).press('Enter')
+      await expect(draft).toHaveCount(0)
+      await expect(upcomingHeading).toBeFocused()
+      expect(state.writes).toEqual([])
+      await startFollowUp()
+    }
+
+    const readsBeforeSave = postingReads()
+    await starts.fill(localInput(4, 11, 30))
+    await draft.getByRole('button', { name: 'Add event', exact: true }).press('Enter')
+    await expect(draft).toHaveCount(0)
+    await expect(upcomingHeading).toBeFocused()
+    await expect(upcoming.getByRole('button', { name: 'View linked job: Follow up', exact: true })).toBeVisible()
+    await expect(history.getByRole('listitem')).toHaveCount(1)
+    await expect(history.getByRole('listitem')).toContainText(`${LONG_TITLE} · interviewing`)
+    expect(state.applications).toEqual([application])
+    expect(state.writes).toEqual([{ key: 'POST /home/events', path: '/home/events', body: {
+      event_id: expect.stringMatching(UUID_PATTERN), title: 'Follow up', kind: 'other',
+      starts_at: iso(4, 11, 30), ends_at: null, cancelled: false, card_key: saved.card_key,
+    } }])
+    expect(postingReads()).toEqual(readsBeforeSave)
+    expect(state.unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
+for (const viewport of VIEWPORTS) {
   test(`Home opens current jobs from older recorded applications at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }, testInfo) => {
     const tablet = viewport.width === 900
     if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -1028,9 +1139,14 @@ for (const viewport of VIEWPORTS) {
     } else {
       await page.keyboard.press('Enter')
       await expect(dialog.getByRole('heading', { name: currentTitle, exact: true })).toBeVisible()
+      const plan = dialog.getByRole('button', { name: 'Plan follow-up', exact: true })
+      await plan.focus()
+      await expect(plan).toBeFocused()
       state.cards = state.cards.filter(card => card.card_key !== older.card_key)
       await page.clock.setFixedTime(dayAt(1, 0, 1))
       await expect(history.locator('li').filter({ hasText: 'Job deleted · interviewing' })).toHaveCount(1)
+      await expect(plan).toHaveCount(0)
+      await expect(dialog).toBeFocused()
       await page.keyboard.press('Escape')
       await expect(dialog).toHaveCount(0)
       await expect(summary).toBeFocused()
