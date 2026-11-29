@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { IconCopy, IconRefresh } from '@tabler/icons-react'
 import { CardLibrary } from '../components/card-library/CardLibrary'
 import {
@@ -20,12 +20,13 @@ import './CardLibraryPage.css'
 type DetailRequest = { cardKey: string; controller?: AbortController }
 
 type CardLibraryPageProps = {
+  matchReviewCardKey?: string
   onPlanFollowUp: (card: PostingCard) => void
   onRecordApplication: (card: PostingCard) => void
   onViewActivity: (card: PostingCard) => void
 }
 
-export function CardLibraryPage({ onPlanFollowUp, onRecordApplication, onViewActivity }: CardLibraryPageProps) {
+export function CardLibraryPage({ matchReviewCardKey, onPlanFollowUp, onRecordApplication, onViewActivity }: CardLibraryPageProps) {
   const { syncPostingCardDeletion, syncPostingCardUpdate } =
     usePostingImportSession()
   const [cards, setCards] = useState<PostingCard[]>([])
@@ -35,12 +36,21 @@ export function CardLibraryPage({ onPlanFollowUp, onRecordApplication, onViewAct
   const [error, setError] = useState<string | null>(null)
   const [openedCard, setOpenedCard] = useState<PostingCard | null>(null)
   const [isShowingOriginal, setIsShowingOriginal] = useState(false)
+  const [openMatchInitially, setOpenMatchInitially] = useState(false)
+  const [matchHandoffStatus, setMatchHandoffStatus] = useState<'retry' | 'missing' | 'continue' | null>(null)
+  const [matchCardMissing, setMatchCardMissing] = useState(false)
   const [openingCardKey, setOpeningCardKey] = useState<string | null>(null)
   const initialCardsRequest = useRef<Promise<PostingCard[]> | null>(null)
   const pendingDetail = useRef<DetailRequest | null>(null)
   const pendingRefresh = useRef<Map<string, PostingCard | null> | null>(null)
   const listRegion = useRef<HTMLDivElement>(null)
   const currentOpener = useRef<HTMLButtonElement>(null)
+
+  const openInitialMatch = useEffectEvent((cardKey: string) => void handleOpenCard(cardKey, null))
+
+  useLayoutEffect(() => {
+    if (matchReviewCardKey) listRegion.current?.focus({ preventScroll: true })
+  }, [matchReviewCardKey])
 
   useEffect(() => {
     let isActive = true
@@ -64,6 +74,8 @@ export function CardLibraryPage({ onPlanFollowUp, onRecordApplication, onViewAct
       } finally {
         if (isActive) {
           setIsLoadingCards(false)
+          // Settle the list first so it cannot overwrite the newer detail receipt.
+          if (matchReviewCardKey) openInitialMatch(matchReviewCardKey)
         }
       }
     }
@@ -77,7 +89,7 @@ export function CardLibraryPage({ onPlanFollowUp, onRecordApplication, onViewAct
       pendingDetail.current = null
       pendingRefresh.current = null
     }
-  }, [])
+  }, [matchReviewCardKey])
 
   async function handleLoadCards() {
     if (pendingRefresh.current) return
@@ -89,11 +101,16 @@ export function CardLibraryPage({ onPlanFollowUp, onRecordApplication, onViewAct
     try {
       const storedCards = await listPostingCards()
       if (pendingRefresh.current !== confirmedCards) return
-      setCards(storedCards.flatMap((card) => {
+      const listedKeys = new Set(storedCards.map(card => card.card_key))
+      const reconciledCards = storedCards.flatMap((card) => {
         // A pending list response can predate an accepted detail or mutation.
         const confirmed = confirmedCards.get(card.card_key)
         return confirmed === null ? [] : [confirmed ?? card]
-      }))
+      })
+      for (const [cardKey, confirmed] of confirmedCards) {
+        if (confirmed && !listedKeys.has(cardKey)) reconciledCards.push(confirmed)
+      }
+      setCards(reconciledCards)
       setHasLoadedCards(true)
     } catch (caughtError: unknown) {
       if (pendingRefresh.current !== confirmedCards) return
@@ -110,11 +127,13 @@ export function CardLibraryPage({ onPlanFollowUp, onRecordApplication, onViewAct
     }
   }
 
-  function replaceSavedCard(cardKey: string, updatedCard: PostingCard | null) {
+  function replaceSavedCard(cardKey: string, updatedCard: PostingCard | null, includeIfUnlisted = false) {
     pendingRefresh.current?.set(cardKey, updatedCard)
-    setCards((currentCards) => updatedCard === null
-      ? currentCards.filter((card) => card.card_key !== cardKey)
-      : currentCards.map((card) => card.card_key === cardKey ? updatedCard : card))
+    setCards((currentCards) => {
+      if (updatedCard === null) return currentCards.filter(card => card.card_key !== cardKey)
+      if (includeIfUnlisted && !currentCards.some(card => card.card_key === cardKey)) return [...currentCards, updatedCard]
+      return currentCards.map(card => card.card_key === cardKey ? updatedCard : card)
+    })
   }
 
   async function handleDeleteCard(cardKey: string) {
@@ -153,29 +172,47 @@ export function CardLibraryPage({ onPlanFollowUp, onRecordApplication, onViewAct
     }
   }
 
-  async function handleOpenCard(cardKey: string, opener: HTMLButtonElement) {
+  async function handleOpenCard(cardKey: string, opener: HTMLButtonElement | null, matchOpener: HTMLElement | null = listRegion.current) {
     if (pendingDetail.current?.cardKey === cardKey && pendingDetail.current.controller) return
     pendingDetail.current?.controller?.abort()
     const request = { cardKey, controller: new AbortController() }
     pendingDetail.current = request
     setOpeningCardKey(cardKey)
-    setError(null)
+    if (opener) {
+      setError(null)
+      setMatchHandoffStatus(null)
+    }
+
+    function isCurrent() {
+      return pendingDetail.current === request && (opener ?? listRegion.current)?.isConnected
+    }
 
     try {
       const card = await getPostingCard(cardKey, request.controller.signal)
-      if (pendingDetail.current !== request || !opener.isConnected) return
+      if (!isCurrent()) return
+      if (!opener && document.activeElement !== matchOpener) {
+        replaceSavedCard(cardKey, card, true)
+        setMatchHandoffStatus('continue')
+        return
+      }
       currentOpener.current = opener
       setIsShowingOriginal(false)
-      handleSavedVersion(card)
+      setOpenMatchInitially(opener === null)
+      setMatchCardMissing(false)
+      setMatchHandoffStatus(null)
+      handleSavedVersion(card, opener === null)
     } catch (caughtError: unknown) {
-      if (pendingDetail.current !== request || !opener.isConnected) return
+      if (!isCurrent()) return
       if (caughtError instanceof MissingPostingCardError) {
-        if (document.activeElement === opener) listRegion.current?.focus({ preventScroll: true })
+        if (document.activeElement === (opener ?? matchOpener)) listRegion.current?.focus({ preventScroll: true })
         replaceSavedCard(cardKey, null)
         syncPostingCardDeletion(cardKey)
-        setError(caughtError.message)
-      } else {
+        if (opener) setError(caughtError.message)
+        else setMatchHandoffStatus('missing')
+      } else if (opener) {
         setError('Could not open the saved card. Try again.')
+      } else {
+        setMatchHandoffStatus('retry')
       }
     } finally {
       if (pendingDetail.current === request) {
@@ -192,10 +229,11 @@ export function CardLibraryPage({ onPlanFollowUp, onRecordApplication, onViewAct
     setOpenedCard(null)
     const opener = currentOpener.current
     currentOpener.current = null
-    if (opener) {
-      const target = opener.isConnected && !opener.disabled ? opener : listRegion.current
+    if (opener || openMatchInitially) {
+      const target = opener?.isConnected && !opener.disabled ? opener : listRegion.current
       target?.focus({ preventScroll: true })
     }
+    setOpenMatchInitially(false)
   }
 
   async function handleUpdateCard(
@@ -216,10 +254,18 @@ export function CardLibraryPage({ onPlanFollowUp, onRecordApplication, onViewAct
     }
   }
 
-  function handleSavedVersion(updatedCard: PostingCard) {
-    replaceSavedCard(updatedCard.card_key, updatedCard)
+  function handleSavedVersion(updatedCard: PostingCard, includeIfUnlisted = false) {
+    replaceSavedCard(updatedCard.card_key, updatedCard, includeIfUnlisted)
     setOpenedCard(updatedCard)
     syncPostingCardUpdate(updatedCard)
+  }
+
+  function handleMatchCardMissing(cardKey: string) {
+    if (openedCard?.card_key !== cardKey) return
+    replaceSavedCard(cardKey, null)
+    syncPostingCardDeletion(cardKey)
+    setMatchCardMissing(true)
+    setMatchHandoffStatus('missing')
   }
 
   async function handleShowOriginalCard(cardKey: string) {
@@ -234,6 +280,8 @@ export function CardLibraryPage({ onPlanFollowUp, onRecordApplication, onViewAct
       if (request !== pendingDetail.current) return
       currentOpener.current = null
       setIsShowingOriginal(true)
+      setOpenMatchInitially(false)
+      setMatchCardMissing(false)
       setOpenedCard(originalCard)
     } catch (caughtError: unknown) {
       if (request !== pendingDetail.current) return
@@ -247,7 +295,7 @@ export function CardLibraryPage({ onPlanFollowUp, onRecordApplication, onViewAct
     }
   }
 
-  const hasOpenedSavedCard = openedCard !== null && cards.some((card) => card.card_key === openedCard.card_key)
+  const hasOpenedSavedCard = openedCard !== null && !matchCardMissing && cards.some((card) => card.card_key === openedCard.card_key)
   let libraryStatus = 'Saved jobs in your workspace'
   if (isLoadingCards) {
     libraryStatus = 'Refreshing…'
@@ -289,6 +337,13 @@ export function CardLibraryPage({ onPlanFollowUp, onRecordApplication, onViewAct
             aria-busy={isLoadingCards}
           >
             {error && <p role="alert">{error}</p>}
+            {matchHandoffStatus === 'missing' && <p role="alert">This job is no longer in Card library.</p>}
+            {(matchHandoffStatus === 'retry' || matchHandoffStatus === 'continue') && matchReviewCardKey && <>
+              {matchHandoffStatus === 'retry' && <p role="alert">Could not open this job for match review.</p>}
+              <button type="button" aria-disabled={openingCardKey !== null} onClick={event => {
+                if (openingCardKey === null) void handleOpenCard(matchReviewCardKey, null, event.currentTarget)
+              }}>{matchHandoffStatus === 'retry' ? 'Retry opening match' : 'Open match review'}</button>
+            </>}
 
             {cards.length === 0 && !isLoadingCards && (
               <div className="card-library-page__empty">
@@ -319,6 +374,10 @@ export function CardLibraryPage({ onPlanFollowUp, onRecordApplication, onViewAct
         <PostingCardDetails
           card={openedCard}
           isOriginalSnapshot={isShowingOriginal}
+          openMatchInitially={openMatchInitially}
+          isReadOnly={matchCardMissing}
+          showSavedMatch={openMatchInitially}
+          onMatchCardMissing={openMatchInitially ? handleMatchCardMissing : undefined}
           onClose={handleCloseCard}
           onUpdate={handleUpdateCard}
           onSavedVersion={handleSavedVersion}

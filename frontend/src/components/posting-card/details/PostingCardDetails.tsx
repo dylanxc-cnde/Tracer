@@ -47,7 +47,9 @@ type PostingCardDetailsProps = {
   isReadOnly?: boolean
   isOriginalSnapshot?: boolean
   showSavedMatch?: boolean
+  openMatchInitially?: boolean
   onMatchCardMissing?: (cardKey: string) => void
+  onOpenMatchInLibrary?: (cardKey: string) => void
   onClose: () => void
   onUpdate: (
     cardKey: string,
@@ -67,7 +69,9 @@ export function PostingCardDetails({
   isReadOnly: readOnly = false,
   isOriginalSnapshot = false,
   showSavedMatch = false,
+  openMatchInitially = false,
   onMatchCardMissing,
+  onOpenMatchInLibrary,
   onClose,
   onUpdate,
   onSavedVersion,
@@ -86,6 +90,7 @@ export function PostingCardDetails({
     }
   }, [])
   const saveButton = useRef<HTMLButtonElement>(null)
+  const [openMatchOnMount, setOpenMatchOnMount] = useState(openMatchInitially)
   const [sourceInspection, setSourceInspection] = useState<SourceInspection | null>(null)
   const [isPostingInfoOpen, setIsPostingInfoOpen] = useState(false)
   const [sourceComparison, setSourceComparison] = useState<{
@@ -161,6 +166,11 @@ export function PostingCardDetails({
     action(card)
   }
 
+  function handleEdit() {
+    setOpenMatchOnMount(false)
+    editor.startEditing()
+  }
+
   function handleDiscardRecovery() {
     // Keep the verified server version when dropping the draft.
     editor.useSavedVersion()
@@ -226,7 +236,7 @@ export function PostingCardDetails({
         hasChanges={editor.hasChanges}
         onCancel={editor.cancelEditing}
         onClose={handleClose}
-        onEdit={editor.startEditing}
+        onEdit={handleEdit}
         onSave={editor.saveCardChanges}
         isReadOnly={isReadOnly}
       />
@@ -343,7 +353,9 @@ export function PostingCardDetails({
 
       <div className="posting-card-details__content">
         {!isOriginalSnapshot && (!isReadOnly || showSavedMatch) && !editor.isEditing && (
-          <PostingCardMatch key={`${card.card_key}:${JSON.stringify(card.posting)}`} cardKey={card.card_key} isReadOnly={isReadOnly} onCardMissing={onMatchCardMissing} />
+          <PostingCardMatch key={`${card.card_key}:${JSON.stringify(card.posting)}`} cardKey={card.card_key} isReadOnly={isReadOnly}
+            initiallyOpen={openMatchOnMount} onCardMissing={onMatchCardMissing}
+            onOpenInLibrary={onOpenMatchInLibrary ? () => handleCardAction(job => onOpenMatchInLibrary(job.card_key)) : undefined} />
         )}
         <section className="posting-card-details__section">
           <h3>What you’ll do</h3>

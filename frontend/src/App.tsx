@@ -23,6 +23,7 @@ type AppPage =
 
 type AppLocation = {
   page: AppPage; homeIntent?: HomeCardIntent; activityIntent?: ActivityIntent; applicationHistoryReturn?: HomeApplicationHistoryReturn
+  matchReviewCardKey?: string
 }
 
 function App() {
@@ -43,6 +44,10 @@ function App() {
 
   function handleOpenActivity(intent: ActivityIntent) {
     setLocation({ page: 'activity', activityIntent: intent })
+  }
+
+  function handleOpenMatchInLibrary(cardKey: string) {
+    setLocation({ page: 'card-library', matchReviewCardKey: cardKey })
   }
 
   function handleReturnToApplications() {
@@ -144,12 +149,14 @@ function App() {
         {currentPage === 'posting-import' && <PostingImportPage />}
         {currentPage === 'card-library' && (
           <CardLibraryPage
+            matchReviewCardKey={location.matchReviewCardKey}
             onPlanFollowUp={handlePlanFollowUp}
             onRecordApplication={handleRecordApplication}
             onViewActivity={card => handleOpenActivity({ kind: 'job', card })}
           />
         )}
         {currentPage === 'activity' && <ActivityPage initialIntent={location.activityIntent} onPlanFollowUp={handlePlanFollowUp}
+          onOpenMatchInLibrary={handleOpenMatchInLibrary}
           onReturnToApplications={location.activityIntent?.kind === 'application' ? handleReturnToApplications : undefined} />}
         {currentPage === 'import-history' && <ImportHistoryPage />}
         {currentPage === 'settings' && <SettingsPage />}

@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react'
 import { evaluatePostingMatch, getPostingMatch, MissingPostingMatchCardError, PersonalApiError, savePostingJudgment } from '../../../../profile/api/profileMatch'
 import { importanceLabels, statusLabels } from '../../../../profile/types/profileMatch'
 import type { EvidenceReference, Judgment, MatchGroup, MatchRecord, MatchStatus, MatchTarget, MatchView } from '../../../../profile/types/profileMatch'
@@ -37,9 +37,14 @@ function preferenceFacts(record: MatchRecord, target: MatchTarget): string {
   }
 }
 
-type PostingCardMatchProps = { cardKey: string; isReadOnly: boolean; onCardMissing?: (cardKey: string) => void }
+type PostingCardMatchProps = {
+  cardKey: string
+  isReadOnly: boolean
+  onCardMissing?: (cardKey: string) => void
+  onOpenInLibrary?: () => void
+}
 
-function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onClose }: PostingCardMatchProps & { cardMissing: boolean; onClose: () => void }) {
+function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onOpenInLibrary, onClose }: PostingCardMatchProps & { cardMissing: boolean; onClose: () => void }) {
   const [view, setView] = useState<MatchView | null>(null)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
@@ -53,15 +58,22 @@ function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onClose 
   const editorHeading = useRef<HTMLHeadingElement>(null)
   const correctionTrigger = useRef<HTMLButtonElement | null>(null)
   const initialRequest = useRef<Promise<MatchView> | null>(null)
+  const bindLibraryAction = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return
+    return () => {
+      if (document.activeElement === button) heading.current?.focus()
+    }
+  }, [])
+
+  function reconcileMissingCard(caught: unknown) {
+    if (!onCardMissing || !(caught instanceof MissingPostingMatchCardError)) return false
+    setMessage('')
+    onCardMissing(cardKey)
+    return true
+  }
 
   function handleReadError(caught: unknown, fallback: string) {
-    if (!active.current) return
-    if (isReadOnly && caught instanceof MissingPostingMatchCardError) {
-      setMessage('')
-      onCardMissing?.(cardKey)
-    } else {
-      setError(fallback)
-    }
+    if (active.current && !reconcileMissingCard(caught)) setError(fallback)
   }
 
   const handleInitialReadError = useEffectEvent((caught: unknown) => {
@@ -70,7 +82,16 @@ function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onClose 
 
   useEffect(() => {
     active.current = true
-    heading.current?.focus()
+    const dialog = heading.current?.closest('dialog')
+    let focusFrame: number | undefined
+    if (dialog && (!dialog.open || document.activeElement === dialog)) {
+      // The parent opens the native dialog after its initial child effects.
+      focusFrame = requestAnimationFrame(() => {
+        if (dialog.open && document.activeElement === dialog) heading.current?.focus()
+      })
+    } else {
+      heading.current?.focus()
+    }
     const request = initialRequest.current ??= getPostingMatch(cardKey)
     let cancelled = false
     request.then(
@@ -79,7 +100,11 @@ function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onClose 
     ).finally(() => {
       if (!cancelled) { inFlight.current = false; setBusy(false) }
     })
-    return () => { cancelled = true; active.current = false }
+    return () => {
+      cancelled = true
+      active.current = false
+      if (focusFrame !== undefined) cancelAnimationFrame(focusFrame)
+    }
   }, [cardKey])
 
   async function read() {
@@ -106,7 +131,7 @@ function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onClose 
         requestAnimationFrame(() => { if (active.current) { if (correctionTrigger.current?.isConnected) correctionTrigger.current.focus(); else heading.current?.focus() } })
       }
     } catch (caught) {
-      if (active.current) {
+      if (active.current && !reconcileMissingCard(caught)) {
         setError(caught instanceof Error ? caught.message : 'Save outcome unknown. Read saved data before another write.')
         if (!(caught instanceof PersonalApiError) || caught.reconcile) { setNeedsRead(true); setHasRead(false); setDraft(current => current ? { ...current, confirmed: false } : null) }
       }
@@ -153,10 +178,10 @@ function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onClose 
     </>}
     {error && <p role="alert" className="posting-match__error">{error}</p>}
     <p role="status">{busy ? 'Working…' : message}</p>
-    <div className="posting-match__actions"><button type="button" disabled={!isReadOnly && busy} aria-disabled={isReadOnly && (busy || cardMissing)} onClick={() => void read()}>Read saved review</button>
+    <div className="posting-match__actions"><button type="button" disabled={!onCardMissing && busy} aria-disabled={!!onCardMissing && (busy || cardMissing)} onClick={() => void read()}>Read saved review</button>
       {!isReadOnly && view?.current_inputs && !draft && <button type="button" className="button--primary" disabled={busy || needsRead} onClick={() => void write(() => evaluatePostingMatch(cardKey, view.current_inputs!.fingerprint))}>{m ? view.stale ? 'Re-evaluate current inputs' : 'Review current inputs' : 'Start local review'}</button>}
     </div>
-    {needsRead && <div className="posting-match__notice"><p>Writes are locked until you read and compare. No automatic retry. Your correction draft remains below.</p>
+    {!isReadOnly && needsRead && <div className="posting-match__notice"><p>Writes are locked until you read and compare. No automatic retry. Your correction draft remains below.</p>
       {hasRead && <><p>Saved judgment: {savedJudgment ? `${statusLabels[savedJudgment.status]} — ${savedJudgment.reason ?? 'No reason recorded'}` : 'No corresponding saved judgment in this evaluation'}</p>
         <button type="button" disabled={busy} onClick={() => { setDraft(null); setNeedsRead(false); setHasRead(false); setMessage('Saved review adopted. Open a judgment to explicitly confirm new changes.'); heading.current?.focus() }}>Use saved review</button></>}
     </div>}
@@ -172,7 +197,9 @@ function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onClose 
         <div><h4>Advantages</h4>{advantageGroups.length ? <ul>{advantageGroups.map(g => <li key={g.group_id}>{dimensionLabels[g.dimension]} · {groupName(g.group_id)}</li>)}</ul> : <p>No confirmed advantages yet.</p>}</div>
         <div><h4>Evidence to add</h4><p>{coverage?.unknown ?? 0} unknown judgments; {coverage?.linked ?? 0} of {coverage?.total ?? 0} items linked to confirmed evidence; {coverage?.explicitly_not_applicable ?? 0} explicitly not applicable. These are counts, not a score.</p></div>
         <div><h4>Explicit gaps</h4>{gaps.length ? <ul>{gaps.map(g => <li key={g.group_id}>{groupName(g.group_id)} · {importanceLabels[g.importance]}{m.summary.qualification_warnings.includes(g.group_id) ? ' — required eligibility gate; abilities do not override it' : g.dimension === 'preference' ? ' — preference conflict, not lack of eligibility' : g.dimension === 'capability' ? ' — ability gap' : ' — eligibility gap; priority as confirmed above'}</li>)}</ul> : <p>No confirmed gaps. Unknown does not mean met.</p>}</div>
-        {isReadOnly ? !cardMissing && view?.stale && <div><h4>Next steps</h4><p>Open this job in Card library to re-evaluate changed inputs.</p></div>
+        {isReadOnly ? !cardMissing && view?.stale && <div><h4>Next steps</h4>{onOpenInLibrary
+          ? <button type="button" ref={bindLibraryAction} aria-disabled={busy} onClick={() => { if (!inFlight.current) onOpenInLibrary() }}>Open match in Card library</button>
+          : <p>Open this job in Card library to re-evaluate changed inputs.</p>}</div>
           : <div><h4>Next steps</h4><p>{view?.stale ? 'Re-evaluate changed inputs before confirming judgments.' : coverage?.unknown ? 'Add missing Profile evidence or Goal constraints in Settings, then re-evaluate and confirm comparisons below.' : gaps.length ? 'Review the specific gaps before making your own application decision.' : 'Review your evidence and decide your next action. Saving a match never records an application.'}</p></div>}
       </div>
       <p className="posting-match__legend">Met: confirmed evidence satisfies the condition. Partially met: confirmed related evidence is insufficient. Confirmed gap: explicitly not satisfied. Unknown: insufficient information. Not applicable: explicitly irrelevant with a reason.</p>
@@ -197,7 +224,7 @@ function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onClose 
         </details>
       })}
     </>}
-    {draft && m && <form className="posting-match__editor" onSubmit={submit}>
+    {!isReadOnly && draft && m && <form className="posting-match__editor" onSubmit={submit}>
       <h4 ref={editorHeading} tabIndex={-1}>Confirm judgment: {draft.target.label}</h4>
       <fieldset disabled={busy || needsRead || view?.stale || draft.matchId !== m.match_id}>
         <legend>Your local comparison</legend>
@@ -221,8 +248,8 @@ function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onClose 
   </section>
 }
 
-export function PostingCardMatch({ cardKey, isReadOnly, onCardMissing }: PostingCardMatchProps) {
-  const [open, setOpen] = useState(false)
+export function PostingCardMatch({ cardKey, isReadOnly, onCardMissing, onOpenInLibrary, initiallyOpen = false }: PostingCardMatchProps & { initiallyOpen?: boolean }) {
+  const [open, setOpen] = useState(initiallyOpen)
   const [cardMissing, setCardMissing] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
 
@@ -233,6 +260,7 @@ export function PostingCardMatch({ cardKey, isReadOnly, onCardMissing }: Posting
 
   return <div className="posting-match">
     {!open && <button type="button" ref={trigger} aria-disabled={cardMissing} onClick={() => { if (!cardMissing) setOpen(true) }}>{isReadOnly ? 'View saved match' : 'Review match'}</button>}
-    {open && <MatchReview cardKey={cardKey} isReadOnly={isReadOnly} cardMissing={cardMissing} onCardMissing={handleCardMissing} onClose={() => { setOpen(false); requestAnimationFrame(() => trigger.current?.focus()) }} />}
+    {open && <MatchReview cardKey={cardKey} isReadOnly={isReadOnly} cardMissing={cardMissing} onCardMissing={isReadOnly || onCardMissing ? handleCardMissing : undefined}
+      onOpenInLibrary={onOpenInLibrary} onClose={() => { setOpen(false); requestAnimationFrame(() => trigger.current?.focus()) }} />}
   </div>
 }

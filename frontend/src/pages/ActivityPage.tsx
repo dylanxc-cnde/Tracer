@@ -62,8 +62,9 @@ function updateScope(scope: ActivityScope | undefined, jobs?: ActivityLinkedJob[
   }
 }
 
-export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFollowUp }: {
+export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFollowUp, onOpenMatchInLibrary }: {
   initialIntent?: ActivityIntent; onReturnToApplications?: () => void; onPlanFollowUp: (card: PostingCard) => void
+  onOpenMatchInLibrary: (cardKey: string) => void
 }) {
   const [handedOffJob, setHandedOffJob] = useState<ActivityScope | undefined>(() => {
     if (!initialIntent) return undefined
@@ -322,6 +323,7 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
       })}
       {openedCard && <PostingCardDetails card={openedCard.card} isReadOnly showSavedMatch onClose={handleCloseJob}
         onMatchCardMissing={handleMatchCardMissing}
+        onOpenMatchInLibrary={onOpenMatchInLibrary}
         onPlanFollowUp={openedCard.canPlanFollowUp ? onPlanFollowUp : undefined}
         onUpdate={async () => { throw new Error('Edit this job in Card library.') }} />}
     </section>

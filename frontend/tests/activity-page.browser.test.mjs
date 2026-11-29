@@ -46,7 +46,7 @@ const OPERATIONS = [
 
 async function openWorkspace({ page, context, baseURL }, {
   failFirstActivity = false, events = OPERATIONS, now = NOW, readLinkedJobs, applicationStatuses, readActivity,
-  cards = [], readCard = route => route.fulfill({ json: CARD }), readOriginalCard, readOverview, writeEvent, readMatch,
+  cards = [], readCards, readCard = route => route.fulfill({ json: CARD }), readOriginalCard, readOverview, writeEvent, readMatch,
 } = {}) {
   const activityReads = []
   const cardListReads = []
@@ -86,7 +86,8 @@ async function openWorkspace({ page, context, baseURL }, {
       }
       if (url.pathname === '/posting/card') {
         cardListReads.push(url.pathname)
-        await route.fulfill({ json: cards })
+        if (readCards) await readCards(route, cardListReads.length)
+        else await route.fulfill({ json: cards })
         return
       }
       if (url.pathname === CARD_PATH) {
@@ -137,42 +138,48 @@ async function openWorkspace({ page, context, baseURL }, {
 
 const test = base.extend({ timezoneId: 'Europe/Berlin', locale: 'en-GB' })
 
+function savedMatchFixture() {
+  const label = 'Barrierefreie Fahrgastinformation und kommunale Datenanalyse (DEMO)'
+  const reason = 'Bestätigte Erfahrungen in der Schienenverkehrsentwicklung und fachbereichsübergreifenden Fahrplananalyse (DEMO)'
+  const evidence = 'Projektbericht zur Auswertung barrierefreier Fahrgastinformationssysteme für regionale Verkehrsverbünde und kommunale Mobilitätsdienstleister (DEMO)'
+  const quotedPosting = 'Erfahrung mit regionaler Fahrplananalyse und verständlicher Aufbereitung kommunaler Verkehrsdaten erforderlich (DEMO)'
+  const inputs = { fingerprint: 'synthetic-match-fingerprint', posting_revision: 'sample-posting-revision', profile_revision: 1, goal_revision: 0, rule_revision: 'rules-1' }
+  const snapshot = structuredClone(CARD.posting)
+  snapshot.requirements.source.excerpts = [quotedPosting]
+  const match = {
+    match_id: 'a0000000-0000-4000-8000-000000000081', card_key: CARD_KEY, version: 1, revision: 2,
+    created_at: NOW.toISOString(), updated_at: NOW.toISOString(), mode: 'local_review', inputs,
+    posting_snapshot: snapshot, goal_snapshot: null,
+    profile_snapshot: { profile_id: 'a0000000-0000-4000-8000-000000000082', revision: 1,
+      confirmed_at: NOW.toISOString(), evidence: [{ evidence_id: 'synthetic-evidence', kind: 'experience', label, description: evidence }] },
+    groups: [{ group_id: 'synthetic-group', dimension: 'capability', label: 'kommunale Datenanalyse', importance: 'required', item_rule: 'all_of',
+      targets: [{ target_id: 'synthetic-target', label, is_example: false, posting_available: true, constraint_id: null, category: 'experience' }] }],
+    judgments: [{ judgment_id: 'synthetic-judgment', target_id: 'synthetic-target', status: 'met', reason,
+      evidence: [{ kind: 'profile', entry_id: 'synthetic-evidence' }], confirmed_importance: null, confirmed_at: NOW.toISOString() }],
+    summary: {
+      groups: [{ group_id: 'synthetic-group', dimension: 'capability', importance: 'required', status: 'met' }],
+      qualification_warnings: [], capability_gaps: [], preference_conflicts: [],
+      evidence_coverage: { total: 1, linked: 1, unknown: 0, explicitly_not_applicable: 0 },
+    },
+  }
+  const current = { stale: false, stale_reasons: [], current_inputs: inputs, match }
+  const stale = { ...current, stale: true, stale_reasons: ['profile'],
+    current_inputs: { ...inputs, fingerprint: 'changed-profile-fingerprint', profile_revision: 2 } }
+  return { current, stale, label, reason, evidence, quotedPosting }
+}
+
 for (const width of [1440, 900]) {
   test(`Activity reads a saved match without editing it at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     const tablet = width === 900
     if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
-    const label = 'Barrierefreie Fahrgastinformation und kommunale Datenanalyse (DEMO)'
-    const reason = 'Bestätigte Erfahrungen in der Schienenverkehrsentwicklung und fachbereichsübergreifenden Fahrplananalyse (DEMO)'
-    const evidence = 'Projektbericht zur Auswertung barrierefreier Fahrgastinformationssysteme für regionale Verkehrsverbünde und kommunale Mobilitätsdienstleister (DEMO)'
-    const quotedPosting = 'Erfahrung mit regionaler Fahrplananalyse und verständlicher Aufbereitung kommunaler Verkehrsdaten erforderlich (DEMO)'
-    const inputs = { fingerprint: 'synthetic-match-fingerprint', posting_revision: 'sample-posting-revision', profile_revision: 1, goal_revision: 0, rule_revision: 'rules-1' }
-    const snapshot = structuredClone(CARD.posting)
-    snapshot.requirements.source.excerpts = [quotedPosting]
-    const match = {
-      match_id: 'a0000000-0000-4000-8000-000000000081', card_key: CARD_KEY, version: 1, revision: 2,
-      created_at: NOW.toISOString(), updated_at: NOW.toISOString(), mode: 'local_review', inputs,
-      posting_snapshot: snapshot, goal_snapshot: null,
-      profile_snapshot: { profile_id: 'a0000000-0000-4000-8000-000000000082', revision: 1,
-        confirmed_at: NOW.toISOString(), evidence: [{ evidence_id: 'synthetic-evidence', kind: 'experience', label, description: evidence }] },
-      groups: [{ group_id: 'synthetic-group', dimension: 'capability', label: 'kommunale Datenanalyse', importance: 'required', item_rule: 'all_of',
-        targets: [{ target_id: 'synthetic-target', label, is_example: false, posting_available: true, constraint_id: null, category: 'experience' }] }],
-      judgments: [{ judgment_id: 'synthetic-judgment', target_id: 'synthetic-target', status: 'met', reason,
-        evidence: [{ kind: 'profile', entry_id: 'synthetic-evidence' }], confirmed_importance: null, confirmed_at: NOW.toISOString() }],
-      summary: {
-        groups: [{ group_id: 'synthetic-group', dimension: 'capability', importance: 'required', status: 'met' }],
-        qualification_warnings: [], capability_gaps: [], preference_conflicts: [],
-        evidence_coverage: { total: 1, linked: 1, unknown: 0, explicitly_not_applicable: 0 },
-      },
-    }
-    const current = { stale: false, stale_reasons: [], current_inputs: inputs, match }
-    const stale = { ...current, stale: true, stale_reasons: ['profile'],
-      current_inputs: { ...inputs, fingerprint: 'changed-profile-fingerprint', profile_revision: 2 } }
-    const wrong = { ...current, match: { ...match, card_key: MISSING_CARD_KEY } }
+    const { current, stale, label, reason, evidence, quotedPosting } = savedMatchFixture()
+    const wrong = { ...current, match: { ...current.match, card_key: MISSING_CARD_KEY } }
     const empty = { ...current, match: null }
     const reverifiedTitle = `${JOB_TITLE} – aktualisierte Angaben`
     const releaseRead = Promise.withResolvers()
     const lateResponse = Promise.withResolvers()
+    const releaseCurrentReview = Promise.withResolvers()
     const diagnostics = []
     page.on('pageerror', error => diagnostics.push({ type: 'pageerror', text: error.message }))
     page.on('console', message => {
@@ -187,6 +194,7 @@ for (const width of [1440, 900]) {
       readMatch: async (route, attempt) => {
         if (!tablet) {
           if (attempt === 4) return route.fulfill({ status: 404, json: { detail: 'match.card_not_found' } })
+          if (attempt === 3) await releaseCurrentReview.promise
           return route.fulfill({ json: attempt === 2 ? stale : current })
         }
         if (attempt === 2) return route.fulfill({ status: 503, json: { detail: 'Synthetic saved review unavailable' } })
@@ -220,6 +228,7 @@ for (const width of [1440, 900]) {
     const panel = dialog.getByRole('region', { name: 'Saved match review', exact: true })
     const heading = panel.getByRole('heading', { name: 'Saved match review', exact: true })
     const read = panel.getByRole('button', { name: 'Read saved review', exact: true })
+    const handoff = panel.getByRole('button', { name: 'Open match in Card library', exact: true })
     await expect(heading).toBeFocused()
     await expect.poll(() => matchReads).toEqual([MATCH_PATH])
     if (tablet) {
@@ -243,10 +252,11 @@ for (const width of [1440, 900]) {
     await expect(panel.getByRole('heading', { name: 'Explicit gaps', exact: true })).toBeVisible()
     await expect(panel.getByText(/0 unknown judgments; 1 of 1 items linked to confirmed evidence/)).toBeVisible()
     await expect(panel.getByText(/^Inputs current at last read\./)).toBeVisible()
+    await expect(handoff).toHaveCount(0)
     if (!tablet) {
       await read.press('Enter')
       await expect(panel.getByText(/^Needs re-evaluation: profile\./)).toBeVisible()
-      await expect(panel.getByText('Open this job in Card library to re-evaluate changed inputs.', { exact: true })).toBeVisible()
+      await expect(handoff).toBeVisible()
     }
     const group = panel.locator('summary').filter({ hasText: 'Abilities · kommunale Datenanalyse' })
     await group.press('Enter')
@@ -287,8 +297,17 @@ for (const width of [1440, 900]) {
       await expect(panel.getByText(/^Needs re-evaluation:/)).toHaveCount(0)
       await expect(heading).toBeFocused()
     } else {
-      await read.press('Enter')
+      try {
+        await read.press('Enter')
+        await expect.poll(() => matchReads.length).toBe(3)
+        await handoff.focus()
+        await expect(handoff).toBeFocused()
+      } finally {
+        releaseCurrentReview.resolve()
+      }
       await expect(panel.getByText(/^Inputs current at last read\./)).toBeVisible()
+      await expect(handoff).toHaveCount(0)
+      await expect(heading).toBeFocused()
       await panel.getByText('Input versions and posting context', { exact: true }).press('Enter')
       await expect(panel.getByText(/Current Profile 1/)).toBeVisible()
       await expect(plan).toBeEnabled()
@@ -298,6 +317,7 @@ for (const width of [1440, 900]) {
       await expect(panel.getByText(/^Inputs current at last read\./)).toHaveCount(0)
       await expect(panel.getByText(/Current Profile 1/)).toHaveCount(0)
       await expect(plan).toHaveCount(0)
+      await expect(handoff).toHaveCount(0)
       await expect(read).toHaveAttribute('aria-disabled', 'true')
       await page.screenshot({ path: testInfo.outputPath('activity-saved-match-deleted-job.png'), animations: 'disabled' })
     }
@@ -341,6 +361,215 @@ for (const width of [1440, 900]) {
     }
   })
 }
+
+async function openActivityMatchHandoff(page, navigation) {
+  await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+  const row = page.getByRole('main').getByRole('listitem').filter({ hasText: 'Application status changed' })
+  await row.getByRole('button', { name: 'Open job', exact: true }).press('Enter')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('heading', { name: JOB_TITLE, exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'View saved match', exact: true }).press('Enter')
+  const panel = dialog.getByRole('region', { name: 'Saved match review', exact: true })
+  await expect(panel.getByText(/^Needs re-evaluation: profile\./)).toBeVisible()
+  return panel.getByRole('button', { name: 'Open match in Card library', exact: true })
+}
+
+for (const width of [1440, 900]) {
+  test(`Activity hands an exact stale match to Card library at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const tablet = width === 900
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const { stale } = savedMatchFixture()
+    const newMatchView = { ...stale, current_inputs: { ...stale.current_inputs, fingerprint: 'current-library-inputs', profile_revision: 3 } }
+    const libraryTitle = `${JOB_TITLE} – Aktualisierte Ausschreibung für kommunale Schieneninfrastruktur und barrierefreie Mobilität`
+    const fresh = structuredClone(CARD)
+    fresh.posting.identity.position_title.value = libraryTitle
+    const sibling = { ...CARD, card_key: MISSING_CARD_KEY }
+    const releaseList = Promise.withResolvers()
+    const diagnostics = []
+    let reads = 0
+    page.on('pageerror', error => diagnostics.push(error.message))
+    page.on('console', message => { if (['error', 'warning'].includes(message.type())) diagnostics.push(message.text()) })
+    const { navigation, activityReads, cardListReads, cardReads, matchReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+      readCards: async (route, attempt) => {
+        if (tablet && attempt === 2) {
+          await releaseList.promise
+          return route.fulfill({ json: [sibling] })
+        }
+        return route.fulfill({ json: [CARD, sibling] })
+      },
+      readCard: route => {
+        reads += 1
+        return route.fulfill({ json: reads === 1 ? CARD : tablet && reads === 2 ? sibling : fresh })
+      },
+      readMatch: (route, attempt) => route.fulfill({ json: attempt === 1 ? stale : newMatchView }),
+    })
+    const handoff = await openActivityMatchHandoff(page, navigation)
+    await expect(handoff).toBeEnabled()
+    expect(cardReads).toEqual([CARD_PATH])
+    expect(matchReads).toEqual([MATCH_PATH])
+    expect(cardListReads).toEqual([])
+    await handoff.press('Enter')
+    const library = page.getByRole('heading', { name: 'Card library', level: 1, exact: true })
+    const savedJobs = page.getByRole('region', { name: 'Saved jobs', exact: true })
+    const dialog = page.getByRole('dialog')
+    if (tablet) {
+      await expect(savedJobs.getByRole('alert')).toHaveText('Could not open this job for match review.')
+      await expect(dialog).toHaveCount(0)
+      expect(cardReads).toEqual([CARD_PATH, CARD_PATH])
+      expect(matchReads).toEqual([MATCH_PATH])
+      const refreshLibrary = page.getByRole('button', { name: 'Refresh card library', exact: true })
+      try {
+        await refreshLibrary.press('Enter')
+        await expect.poll(() => cardListReads.length).toBe(2)
+        await savedJobs.getByRole('button', { name: 'Retry opening match', exact: true }).press('Enter')
+        await expect(dialog.getByRole('heading', { name: libraryTitle, exact: true })).toBeVisible()
+      } finally {
+        releaseList.resolve()
+      }
+    }
+    await expect(dialog.getByRole('heading', { name: libraryTitle, exact: true })).toBeVisible()
+    const panel = dialog.getByRole('region', { name: 'Local match review', exact: true })
+    await expect(panel.getByRole('heading', { name: 'Local match review', exact: true })).toBeFocused()
+    await expect(panel.getByRole('button', { name: 'Re-evaluate current inputs', exact: true })).toBeEnabled()
+    await expect(panel.getByText(/^Needs re-evaluation: profile\./)).toBeVisible()
+    await panel.getByText('Input versions and posting context', { exact: true }).press('Enter')
+    await expect(panel.getByText(/Current Profile 3/)).toBeVisible()
+    expect(cardReads).toEqual(Array(tablet ? 3 : 2).fill(CARD_PATH))
+    expect(matchReads).toEqual([MATCH_PATH, MATCH_PATH])
+    await expect.poll(() => cardListReads).toEqual(Array(tablet ? 2 : 1).fill('/posting/card'))
+    await page.screenshot({ path: testInfo.outputPath('activity-match-library-handoff.png'), animations: 'disabled' })
+    await page.keyboard.press('Escape')
+    await expect(panel).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: 'Review match', exact: true })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(library).toBeVisible()
+    await expect(savedJobs).toBeFocused()
+    await expect(savedJobs).toHaveAttribute('aria-busy', 'false')
+    await expect(savedJobs.getByRole('button', { name: /^View details:/ })).toHaveCount(2)
+    await expect(savedJobs.getByText(libraryTitle, { exact: true })).toBeVisible()
+
+    await navigation.getByRole('button', { name: 'Import posting', exact: true }).press('Enter')
+    await navigation.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+    await expect(savedJobs.getByRole('button', { name: /^View details:/ })).toHaveCount(2)
+    await expect(dialog).toHaveCount(0)
+    expect(cardListReads).toEqual(Array(tablet ? 3 : 2).fill('/posting/card'))
+    expect(cardReads).toEqual(Array(tablet ? 3 : 2).fill(CARD_PATH))
+    expect(matchReads).toEqual([MATCH_PATH, MATCH_PATH])
+    expect(activityReads).toEqual([RANGE])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
+test('Activity does not open a Library match for a Card deleted during handoff', async ({ page, context, baseURL }) => {
+  const { stale } = savedMatchFixture()
+  let reads = 0
+  const { navigation, cardListReads, cardReads, matchReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+    cards: [CARD],
+    readCard: route => ++reads === 1 ? route.fulfill({ json: CARD }) : route.fulfill({ status: 404, json: { detail: 'Synthetic deleted Card' } }),
+    readMatch: route => route.fulfill({ json: stale }),
+  })
+  const handoff = await openActivityMatchHandoff(page, navigation)
+  await handoff.press('Enter')
+  const savedJobs = page.getByRole('region', { name: 'Saved jobs', exact: true })
+  await expect(savedJobs.getByRole('alert')).toHaveText('This job is no longer in Card library.')
+  await expect(savedJobs.getByRole('button', { name: 'Retry opening match', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(cardListReads).toEqual(['/posting/card'])
+  expect(cardReads).toEqual([CARD_PATH, CARD_PATH])
+  expect(matchReads).toEqual([MATCH_PATH])
+  expect(unexpected).toEqual([])
+})
+
+test('Activity handoff preserves search focus while opening a Library match', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const { stale } = savedMatchFixture()
+  const releaseCard = Promise.withResolvers()
+  let reads = 0
+  const { navigation, cardListReads, cardReads, matchReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+    cards: [CARD],
+    readCard: async route => {
+      if (++reads === 2) await releaseCard.promise
+      return route.fulfill({ json: CARD })
+    },
+    readMatch: route => route.fulfill({ json: stale }),
+  })
+  const handoff = await openActivityMatchHandoff(page, navigation)
+  const search = page.getByRole('combobox', { name: 'Search your workspace', exact: true })
+  const dialog = page.getByRole('dialog')
+  try {
+    await handoff.press('Enter')
+    await expect.poll(() => cardReads).toEqual([CARD_PATH, CARD_PATH])
+    await page.keyboard.press('Control+k')
+    await expect(search).toBeFocused()
+  } finally {
+    releaseCard.resolve()
+  }
+  const savedJobs = page.getByRole('region', { name: 'Saved jobs', exact: true })
+  const resume = savedJobs.getByRole('button', { name: 'Open match review', exact: true })
+  await expect(resume).toBeEnabled()
+  await expect(search).toBeFocused()
+  await expect(dialog).toHaveCount(0)
+  expect(matchReads).toEqual([MATCH_PATH])
+  expect(cardReads).toEqual([CARD_PATH, CARD_PATH])
+  await resume.press('Enter')
+  await expect(dialog.getByRole('heading', { name: 'Local match review', exact: true })).toBeFocused()
+  await expect(dialog.getByRole('button', { name: 'Re-evaluate current inputs', exact: true })).toBeEnabled()
+  expect(cardReads).toEqual([CARD_PATH, CARD_PATH, CARD_PATH])
+  expect(cardListReads).toEqual(['/posting/card'])
+  expect(matchReads).toEqual([MATCH_PATH, MATCH_PATH])
+  expect(unexpected).toEqual([])
+})
+
+test('Activity handoff removes saved-job actions if the Library match confirms deletion', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const { stale } = savedMatchFixture()
+  const siblingTitle = 'Praktikum für nachhaltige Schieneninfrastruktur und Nahverkehrsplanung (DEMO)'
+  const sibling = structuredClone(CARD)
+  sibling.card_key = MISSING_CARD_KEY
+  sibling.posting.identity.position_title.value = siblingTitle
+  const releaseMatch = Promise.withResolvers()
+  const { navigation, cardListReads, cardReads, matchReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+    cards: [CARD, sibling],
+    readMatch: async (route, attempt) => {
+      if (attempt === 1) return route.fulfill({ json: stale })
+      await releaseMatch.promise
+      return route.fulfill({ status: 404, json: { detail: 'match.card_not_found' } })
+    },
+  })
+  const handoff = await openActivityMatchHandoff(page, navigation)
+  const dialog = page.getByRole('dialog')
+  const actions = dialog.getByRole('button', { name: /^(Edit card|Plan follow-up|Record application)$/ })
+  const panel = dialog.getByRole('region', { name: 'Local match review', exact: true })
+  try {
+    await handoff.press('Enter')
+    await expect(panel.getByRole('heading', { name: 'Local match review', exact: true })).toBeFocused()
+    await expect.poll(() => matchReads).toEqual([MATCH_PATH, MATCH_PATH])
+    await expect(actions).toHaveCount(3)
+  } finally {
+    releaseMatch.resolve()
+  }
+  const savedPanel = dialog.getByRole('region', { name: 'Saved match review', exact: true })
+  await expect(savedPanel.getByText('This job is no longer available.', { exact: true })).toBeVisible()
+  await expect(actions).toHaveCount(0)
+  await expect(savedPanel.getByRole('button', { name: 'Re-evaluate current inputs', exact: true })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(savedPanel).toHaveCount(0)
+  await expect(actions).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  const savedJobs = page.getByRole('region', { name: 'Saved jobs', exact: true })
+  await expect(savedJobs).toBeFocused()
+  await expect(savedJobs.getByRole('button', { name: /^View details:/ })).toHaveCount(1)
+  await expect(savedJobs.getByText(siblingTitle, { exact: true })).toBeVisible()
+  expect(cardReads).toEqual([CARD_PATH, CARD_PATH])
+  expect(cardListReads).toEqual(['/posting/card'])
+  expect(matchReads).toEqual([MATCH_PATH, MATCH_PATH])
+  expect(unexpected).toEqual([])
+})
 
 for (const width of [1440, 900]) {
   test(`Activity plans a follow-up from an application Card at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
