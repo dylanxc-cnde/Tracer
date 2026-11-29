@@ -26,6 +26,7 @@ import { ApplicationAssessmentChoice, RecordedApplicationAssessment } from './Ho
 import type { ChosenAssessment } from './HomeApplicationAssessment'
 import { ApplicationMaterialFields, RecordedApplicationMaterials } from './HomeApplicationMaterials'
 import type { ApplicationMaterialInputs } from './HomeApplicationMaterials'
+import { ApplicationMaterialVersionPicker } from './ApplicationMaterialVersionPicker'
 import { creationId, useRecordWrite } from './useRecordWrite'
 import type { HomeRecordsRefresh } from './useRecordWrite'
 import './HomeRecords.css'
@@ -100,9 +101,10 @@ function applicationHistoryStart(today: string, range: ApplicationHistoryDateRan
   return localDate(start)
 }
 
-function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRecord, onAlreadyRecorded }: {
+function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRecord, onAlreadyRecorded, materialSources }: {
   jobs?: PostingCard[]; editor: ApplicationEditor; today: string; refresh: HomeRecordsRefresh; close: () => void
   confirmedRecord?: ApplicationRecord; onAlreadyRecorded?: (card: PostingCard, record: ApplicationRecord) => void
+  materialSources: HomeOverview['applications']
 }) {
   const fixedJob = editor.kind === 'fixed' ? editor.card : null
   const [key, setKey] = useState(editor.kind === 'fixed' ? editor.card.card_key : editor.cardKey)
@@ -228,6 +230,11 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
       {selectedJob && <ApplicationMaterialFields key={selectedJob.card_key} draft={materialDraft}
         errors={validateMaterials ? materials.errors : {}} inputs={materialInputs}
         onChange={(field, value) => updateMaterials({ [field]: value })} />}
+      {selectedJob && <ApplicationMaterialVersionPicker key={`saved-materials:${selectedJob.card_key}`} sources={materialSources}
+        draft={materialDraft} onUse={(changes, field) => {
+          updateMaterials(changes)
+          materialInputs[field].current?.focus()
+        }} />}
     </fieldset>
     {selectedJob && <p className="home-page__selected-job" id="home-selected-job" aria-live="polite">
       Selected job: <strong>{jobTitle(selectedJob)}</strong> · {visiblePostingText(selectedJob.posting.identity.company_name?.value) ?? 'Company not specified'}
@@ -679,11 +686,11 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
         <p>An application is already recorded for this job.</p><p className="home-page__selected-job">{jobTitle(alreadyRecorded)}</p>
       </div>}
       {applicationEditor !== null && <div className="home-page__application-editor">
-        {applicationEditor.kind === 'fixed' ? <ApplicationForm editor={applicationEditor} today={today} refresh={refresh}
+        {applicationEditor.kind === 'fixed' ? <ApplicationForm editor={applicationEditor} today={today} refresh={refresh} materialSources={data.applications}
             close={closeApplication} confirmedRecord={confirmedApplication} onAlreadyRecorded={showRecordedApplication} />
           : jobsLoading ? <p role="status">Loading saved jobs…</p>
           : jobsError ? <div><p role="alert">{jobsError}</p><button className="home-page__record-action" type="button" onClick={() => void openApplication(applicationEditor.cardKey)}>Retry loading jobs</button><button className="home-page__record-action" type="button" onClick={closeApplication}>Cancel</button></div>
-          : jobs?.length ? <ApplicationForm jobs={jobs} editor={applicationEditor} today={today} refresh={refresh} close={closeApplication} />
+          : jobs?.length ? <ApplicationForm jobs={jobs} editor={applicationEditor} today={today} refresh={refresh} close={closeApplication} materialSources={data.applications} />
           : <p className="home-page__empty">Save a job in Import posting first, then return here to record an application. <button className="home-page__record-action" type="button" onClick={closeApplication}>Close</button></p>}
       </div>}
       {hasApplications && <details className="home-page__application-history" ref={applicationHistory}>

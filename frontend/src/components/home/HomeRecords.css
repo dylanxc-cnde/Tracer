@@ -116,6 +116,13 @@
 }
 .home-page__record-form input:disabled,
 .home-page__record-form select:disabled { color: var(--color-text-secondary); }
+.home-page__record-form .home-page__material-selection {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.home-page__record-form .home-page__material-selection :is(select, button) { min-height: 44px; }
 .home-page__record-form p { margin: 0; font-size: var(--font-size-caption); line-height: 1.6; }
 /* Native selects can truncate a long label; the selected job remains readable below. */
 .home-page__selected-job { overflow-wrap: anywhere; }

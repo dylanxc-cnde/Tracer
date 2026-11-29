@@ -3909,3 +3909,112 @@ for (const viewport of VIEWPORTS) {
     expect(state.unexpected).toEqual([])
   })
 }
+
+for (const viewport of VIEWPORTS) {
+  test(`R044 reuses only an explicitly selected saved material version at ${viewport.width}×1000`, async ({ page, context, baseURL }) => {
+    const berlin = cardOf(31, LONG_TITLE, LONG_COMPANY)
+    const dresden = cardOf(32, LONG_TITLE, LONG_COMPANY)
+    const cvSource = cardOf(33, 'Frühere Stelle im Verkehrsverbund', LONG_COMPANY)
+    const letterSource = cardOf(34, 'Frühere Bewerbung für den Nahverkehr', LONG_COMPANY)
+    const savedCV = {
+      application_id: uuid(890), card_key: cvSource.card_key, status: 'applied',
+      applied_on: dateOf(-6), created_at: iso(-6), updated_at: iso(-6),
+      cv_version: 'Lebenslauf Mobilität 3', has_cv_text: true,
+    }
+    const savedLetter = {
+      application_id: uuid(891), card_key: letterSource.card_key, status: 'applied',
+      applied_on: dateOf(-4), created_at: iso(-4), updated_at: iso(-4),
+      cover_letter_version: 'Anschreiben Regionalverkehr 5',
+    }
+    const body = '  Historischer Lebenslauf\nVerkehrswissenschaften'
+    const state = makeState({ cards: [berlin, dresden, cvSource, letterSource], applications: [savedCV, savedLetter] })
+    const readIDs = []
+    const requested = deferred()
+    const release = deferred()
+    let recorded
+    await installHome({ context, baseURL, state, routes: {
+      'POST /home/applications': (route, request) => {
+        recorded = request.postDataJSON()
+        return respond(route, recordMaterials(state, recorded))
+      },
+      'GET /home/applications/:id/materials': async (route, request) => {
+        const id = idOf(request)
+        readIDs.push(id)
+        if (id === savedCV.application_id) {
+          if (viewport.width === 900) {
+            requested.resolve()
+            await release.promise
+          }
+          const value = materialCopy({ ...savedCV, cv_text: body })
+          if (viewport.width === 1440 && readIDs.length === 1) value.application_id = savedLetter.application_id
+          return route.fulfill({ json: value })
+        }
+        if (id === savedLetter.application_id) return route.fulfill({ json: materialCopy(savedLetter) })
+        expect(id).toBe(recorded?.application_id)
+        return route.fulfill({ json: materialCopy(recorded) })
+      },
+    } })
+
+    const { search, form, cv, letter, submit } = await openAssessmentDraft(page, viewport, berlin)
+    const job = form.getByRole('combobox', { name: 'Job', exact: true })
+    const version = form.getByRole('combobox', { name: 'Saved material version (optional)', exact: true })
+    const read = form.getByRole('button', { name: 'Read saved version', exact: true })
+    const preview = form.getByRole('region', { name: 'Saved material to reuse', exact: true })
+    await cv.fill('Mein lokaler Entwurf')
+    await version.selectOption(`${savedCV.application_id}:cv_version`)
+    await expect(version.locator('option:checked')).toContainText('Frühere Stelle im Verkehrsverbund')
+    await read.press('Enter')
+
+    if (viewport.width === 1440) {
+      await expect(preview.getByRole('alert')).toHaveText('Could not verify this application’s material. Try again.')
+      await expect(cv).toHaveValue('Mein lokaler Entwurf')
+      await expect(preview.getByRole('button', { name: 'Replace draft CV', exact: true })).toHaveCount(0)
+      await read.press('Enter')
+      await expect(preview.getByText(savedCV.cv_version, { exact: false })).toBeVisible()
+      await expect(cv).toHaveValue('Mein lokaler Entwurf')
+      await preview.getByRole('button', { name: 'Replace draft CV', exact: true }).press('Enter')
+      await expect(cv).toHaveValue(savedCV.cv_version)
+      await expect(cv).toBeFocused()
+      await expect(letter).toHaveValue('')
+      expect(readIDs).toEqual([savedCV.application_id, savedCV.application_id])
+    } else {
+      try {
+        await requested.promise
+        await job.selectOption(dresden.card_key)
+        await expect(version).toHaveValue('')
+        await expect(preview).toHaveCount(0)
+      } finally { release.resolve() }
+      await expect(cv).toHaveValue('')
+      await version.selectOption(`${savedLetter.application_id}:cover_letter_version`)
+      await read.press('Enter')
+      await expect(preview.getByText('Only the version name will be copied.', { exact: true })).toBeVisible()
+      await preview.getByRole('button', { name: 'Use saved cover letter version', exact: true }).press('Enter')
+      await expect(letter).toHaveValue(savedLetter.cover_letter_version)
+      await expect(letter).toBeFocused()
+      await expect(cv).toHaveValue('')
+      expect(readIDs).toEqual([savedCV.application_id, savedLetter.application_id])
+    }
+
+    expect(state.writes).toEqual([])
+    await submit.press('Enter')
+    await expect(form).toHaveCount(0)
+    const [sent] = bodiesOf(state, 'POST /home/applications')
+    if (viewport.width === 1440) {
+      expect(sent).toEqual({
+        application_id: expect.stringMatching(UUID_PATTERN), card_key: berlin.card_key, applied_on: dateOf(0),
+        cv_version: savedCV.cv_version, cv_text: body,
+      })
+      await search.getByText('Recorded applications (3)', { exact: true }).press('Enter')
+      await search.getByRole('listitem').filter({ hasText: LONG_TITLE }).getByRole('button', { name: 'View material versions', exact: true }).press('Enter')
+      await expect(region(page, 'Saved material versions').locator('pre')).toHaveText(body, { useInnerText: false })
+      expect(readIDs.at(-1)).toBe(sent.application_id)
+    } else {
+      expect(sent).toEqual({
+        application_id: expect.stringMatching(UUID_PATTERN), card_key: dresden.card_key, applied_on: dateOf(0),
+        cover_letter_version: savedLetter.cover_letter_version,
+      })
+    }
+    expect(state.writes).toHaveLength(1)
+    expect(state.unexpected).toEqual([])
+  })
+}
