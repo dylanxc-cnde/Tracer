@@ -57,6 +57,14 @@ function match(v: unknown): boolean {
     || !(v.current_inputs === null || inputs(v.current_inputs))) return false
   return v.match === null || matchRecord(v.match)
 }
+function legacyUnknownEligibility(posting: unknown, group: Record<string, unknown>, target: Record<string, unknown>): boolean {
+  if (!record(posting) || !record(posting.classification) || group.dimension !== 'qualification' ||
+    group.label !== 'Applicant eligibility' || target.label !== '' || target.posting_available !== false ||
+    target.constraint_id !== null || target.is_example !== false) return false
+  const eligibility = posting.classification.eligibility
+  return eligibility == null || (record(eligibility) && typeof eligibility.value === 'string' && eligibility.value.trim() === '')
+}
+
 function matchRecord(m: unknown): boolean {
   if (!record(m) || !text(m.match_id) || !text(m.card_key) || !revision(m.version) || !revision(m.revision)
     || m.mode !== 'local_review' || !inputs(m.inputs) || !profile(m.profile_snapshot) || !goal(m.goal_snapshot)
@@ -66,7 +74,8 @@ function matchRecord(m: unknown): boolean {
   return m.groups.every(g => record(g) && text(g.group_id) && text(g.label)
     && ['qualification', 'capability', 'preference'].includes(String(g.dimension)) && importance(g.importance)
     && ['all_of', 'any_of', 'unknown'].includes(String(g.item_rule)) && Array.isArray(g.targets)
-    && g.targets.every(t => record(t) && text(t.target_id) && text(t.label) && typeof t.is_example === 'boolean'
+    && g.targets.every(t => record(t) && text(t.target_id) &&
+      (text(t.label) || legacyUnknownEligibility(m.posting_snapshot, g, t)) && typeof t.is_example === 'boolean'
       && typeof t.posting_available === 'boolean' && optionalText(t.constraint_id)))
     && m.judgments.every(j => record(j) && text(j.judgment_id) && text(j.target_id)
       && Object.hasOwn(statusLabels, String(j.status)) && optionalText(j.reason) && optionalText(j.confirmed_at)

@@ -3378,3 +3378,201 @@ test('HF-VISUAL home evidence at 1440x1000 captures seeded, lower, form, save-fa
 test('HF-VISUAL home evidence at 900x1000 captures seeded, lower, form, save-failure, load-error and empty states', async ({ page, context, baseURL }, testInfo) => {
   await captureHomeEvidence({ page, context, baseURL }, testInfo, VIEWPORTS[1])
 })
+
+function assessmentSnapshot(card, version, timestamp, revision = 1) {
+  return {
+    match_id: uuid(980 + version), card_key: card.card_key, version, revision,
+    created_at: timestamp, updated_at: timestamp, mode: 'local_review',
+    posting_snapshot: structuredClone(card.posting), profile_snapshot: null, goal_snapshot: null,
+    inputs: { fingerprint: `inputs-${version}`, posting_revision: 'saved-card', profile_revision: version, goal_revision: 1, rule_revision: 'local-review-v1' },
+    groups: [], judgments: [], summary: {
+      groups: [], qualification_warnings: [], capability_gaps: [], preference_conflicts: [],
+      evidence_coverage: { total: 0, linked: 0, unknown: 0, explicitly_not_applicable: 0 },
+    },
+  }
+}
+
+function eligibleHistory(records) {
+  return records.map((match, index) => ({
+    match, current_inputs: records[0].inputs, stale: index > 0, stale_reasons: index > 0 ? ['profile'] : [],
+  }))
+}
+
+async function openAssessmentDraft(page, viewport, card) {
+  await openHome(page, viewport)
+  const search = region(page, 'Your search')
+  await search.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+  const form = search.getByRole('form', { name: 'Record application', exact: true })
+  await form.getByRole('combobox', { name: 'Job', exact: true }).selectOption(card.card_key)
+  return { search, form,
+    date: form.getByLabel('Application date', { exact: true }),
+    cv: form.getByLabel('CV version used (optional)', { exact: true }),
+    letter: form.getByLabel('Cover letter version used (optional)', { exact: true }),
+    submit: form.getByRole('button', { name: 'Record application', exact: true }),
+    chooser: form.getByRole('region', { name: 'Saved assessments', exact: true }),
+  }
+}
+
+test('R042-02 Home keeps an attached later assessment visible while changing the application date', async ({ page, context, baseURL }, testInfo) => {
+  const card = cardOf(1, LONG_TITLE, LONG_COMPANY)
+  const state = makeState({ cards: [card] })
+  const older = assessmentSnapshot(card, 1, '2026-08-22T21:59:59Z', 2)
+  const afterBerlinMidnight = assessmentSnapshot(card, 2, '2026-08-22T22:00:00Z')
+  afterBerlinMidnight.created_at = '2026-08-19T19:00:00Z'
+  const newer = assessmentSnapshot(card, 3, '2026-11-29T10:00:00Z')
+  const unverified = assessmentSnapshot(card, 4, '2026-08-12T11:00:00')
+  const reference = { match_id: older.match_id, revision: older.revision }
+  const historyRead = `GET /matching/card/${card.card_key}/history`
+  await installHome({ context, baseURL, state, routes: {
+    [historyRead]: route => route.fulfill({ json: eligibleHistory([unverified, newer, afterBerlinMidnight, older]) }),
+    'POST /home/applications': (route, request) => {
+      const body = request.postDataJSON()
+      const created = state.createApplication(body)
+      created.json.assessment = body.assessment
+      return respond(route, created)
+    },
+    'GET /home/applications/:id/assessment': (route, request) => {
+      expect(idOf(request)).toBe(state.applications[0].application_id)
+      return route.fulfill({ json: older })
+    },
+  } })
+  const { search, form, date, cv, letter, submit, chooser } = await openAssessmentDraft(page, VIEWPORTS[0], card)
+  const cvName = 'Lebenslauf für den regionalen Schienenverkehr – Fassung 3'
+  const letterName = 'Anschreiben für barrierefreie Fahrgastinformation – Fassung B'
+  await cv.fill(cvName)
+  await letter.fill(letterName)
+  await date.fill('')
+  await form.getByRole('button', { name: 'Choose saved assessment (optional)', exact: true }).press('Enter')
+  const versions = chooser.getByRole('combobox', { name: 'Saved assessment version', exact: true })
+  const attach = chooser.getByRole('button', { name: 'Attach selected assessment', exact: true })
+  await versions.selectOption(`${newer.match_id}:${newer.revision}`)
+  await attach.press('Enter')
+  await expect(form.getByText(/Assessment attached to this draft.*Review 3, saved revision 1/)).toBeVisible()
+  await expect(date).toHaveValue('')
+  await date.fill('2026-11-29')
+  await expect(submit).toBeEnabled()
+
+  await date.fill('2026-08-22')
+  await expect(form.getByText(/The attached assessment was saved after the application date/)).toBeVisible()
+  await expect(form.getByText(/Assessment attached to this draft.*Review 3, saved revision 1/)).toBeVisible()
+  await expect(submit).toBeDisabled()
+  await expect(cv).toHaveValue(cvName)
+  await expect(letter).toHaveValue(letterName)
+  expect(count(state, historyRead)).toBe(1)
+  expect(state.writes).toEqual([])
+  await page.screenshot({ path: testInfo.outputPath('retained-later-assessment.png') })
+
+  await form.getByRole('button', { name: 'Change saved assessment', exact: true }).press('Enter')
+  await expect(chooser.getByRole('heading')).toBeFocused()
+  await expect(versions.locator('option')).toHaveCount(2)
+  await expect(versions.locator(`option[value="${afterBerlinMidnight.match_id}:1"]`)).toHaveCount(0)
+  await expect(versions.locator(`option[value="${newer.match_id}:1"]`)).toHaveCount(0)
+  await expect(versions.locator(`option[value="${unverified.match_id}:1"]`)).toHaveCount(0)
+  await versions.selectOption(`${older.match_id}:${older.revision}`)
+  await attach.press('Enter')
+  await expect(form.getByRole('button', { name: 'Change saved assessment', exact: true })).toBeFocused()
+  await expect(submit).toBeEnabled()
+  expect(state.writes).toEqual([])
+  await submit.press('Enter')
+  await expect(form).toHaveCount(0)
+  expect(bodiesOf(state, 'POST /home/applications')).toEqual([{
+    application_id: expect.stringMatching(UUID_PATTERN), card_key: card.card_key, applied_on: '2026-08-22',
+    cv_version: cvName, cover_letter_version: letterName, assessment: reference,
+  }])
+  await search.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+  await search.getByRole('button', { name: 'View assessment used', exact: true }).press('Enter')
+  await expect(region(page, 'Assessment used for this application')).toContainText('Review 1, saved revision 2')
+  expect(state.unexpected).toEqual([])
+})
+
+test('R042-02 Home preserves the draft after the server rejects the assessment date', async ({ page, context, baseURL }, testInfo) => {
+  const card = cardOf(1, LONG_TITLE, LONG_COMPANY)
+  const state = makeState({ cards: [card] })
+  const record = assessmentSnapshot(card, 2, '2026-08-22T10:00:00Z', 3)
+  const historyRead = `GET /matching/card/${card.card_key}/history`
+  await installHome({ context, baseURL, state, routes: {
+    [historyRead]: route => route.fulfill({ json: eligibleHistory([record]) }),
+    'POST /home/applications': (route, request, accept) => request.postDataJSON().assessment
+      ? route.fulfill({ status: 409, json: { detail: 'home.assessment_after_application' } })
+      : accept(),
+  } })
+  const { form, date, letter, submit, chooser } = await openAssessmentDraft(page, VIEWPORTS[1], card)
+  const letterName = 'Anschreiben für kommunale Infrastruktur – Fassung B'
+  await date.fill('2026-08-22')
+  await letter.fill(letterName)
+  await form.getByRole('button', { name: 'Choose saved assessment (optional)', exact: true }).press('Enter')
+  await chooser.getByRole('combobox', { name: 'Saved assessment version', exact: true }).selectOption(`${record.match_id}:${record.revision}`)
+  await chooser.getByRole('button', { name: 'Attach selected assessment', exact: true }).press('Enter')
+  await submit.press('Enter')
+  await expect(form.getByText(/saved after the application date/i)).toBeVisible()
+  await expect(submit).toBeDisabled()
+  await expect(date).toHaveValue('2026-08-22')
+  await expect(letter).toHaveValue(letterName)
+  expect(state.writes).toHaveLength(1)
+  await page.screenshot({ path: testInfo.outputPath('rejected-assessment-date.png') })
+  await form.getByRole('button', { name: 'Remove attached assessment', exact: true }).press('Enter')
+  await expect(form.getByRole('button', { name: 'Choose saved assessment (optional)', exact: true })).toBeFocused()
+  await expect(letter).toHaveValue(letterName)
+  await expect(submit).toBeEnabled()
+  await submit.press('Enter')
+  await expect(form).toHaveCount(0)
+  const [rejected, accepted] = bodiesOf(state, 'POST /home/applications')
+  expect(accepted.application_id).not.toBe(rejected.application_id)
+  expect(accepted).toEqual({
+    application_id: expect.stringMatching(UUID_PATTERN), card_key: card.card_key, applied_on: '2026-08-22',
+    cover_letter_version: letterName,
+  })
+  expect(count(state, historyRead)).toBe(1)
+  expect(state.unexpected).toEqual([])
+})
+
+test('R035-03 Home reads an exact legacy assessment with unavailable and empty eligibility', async ({ page, context, baseURL }) => {
+  const card = cardOf(1, LONG_TITLE, LONG_COMPANY)
+  const state = makeState({ cards: [card] })
+  const legacy = assessmentSnapshot(card, 1, iso(-4))
+  const current = assessmentSnapshot(card, 2, iso(-2))
+  legacy.posting_snapshot.classification.eligibility = { value: '', origin: 'source' }
+  legacy.groups.push({
+    group_id: uuid(990), dimension: 'qualification', label: 'Applicant eligibility', importance: 'unknown', item_rule: 'all_of',
+    targets: [{ target_id: uuid(991), label: '', is_example: false, posting_available: false, constraint_id: null, category: null }],
+  })
+  legacy.summary.groups.push({ group_id: uuid(990), dimension: 'qualification', importance: 'unknown', status: 'unknown' })
+  legacy.summary.evidence_coverage = { total: 1, linked: 0, unknown: 1, explicitly_not_applicable: 0 }
+  const historyRead = `GET /matching/card/${card.card_key}/history`
+  await installHome({ context, baseURL, state, routes: {
+    [historyRead]: route => route.fulfill({ json: eligibleHistory([current, legacy]) }),
+    'POST /home/applications': (route, request) => {
+      const body = request.postDataJSON()
+      const created = state.createApplication(body)
+      created.json.assessment = body.assessment
+      return respond(route, created)
+    },
+    'GET /home/applications/:id/assessment': (route, request) => {
+      expect(idOf(request)).toBe(state.applications[0].application_id)
+      return route.fulfill({ json: legacy })
+    },
+  } })
+  const { search, form, date, submit, chooser } = await openAssessmentDraft(page, VIEWPORTS[1], card)
+  await date.fill(dateOf(-3))
+  await form.getByRole('button', { name: 'Choose saved assessment (optional)', exact: true }).press('Enter')
+  const versions = chooser.getByRole('combobox', { name: 'Saved assessment version', exact: true })
+  await versions.selectOption(`${legacy.match_id}:${legacy.revision}`)
+  await chooser.getByRole('button', { name: 'Attach selected assessment', exact: true }).press('Enter')
+  await submit.press('Enter')
+  await expect(form).toHaveCount(0)
+  expect(bodiesOf(state, 'POST /home/applications')[0].assessment).toEqual({ match_id: legacy.match_id, revision: legacy.revision })
+  expect(count(state, 'GET /home/applications/:id/assessment')).toBe(0)
+  await search.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+  const open = search.getByRole('button', { name: 'View assessment used', exact: true })
+  await open.press('Enter')
+  const recorded = region(page, 'Assessment used for this application')
+  await expect(recorded).toContainText('Review 1, saved revision 1')
+  await recorded.getByText('Review saved evidence', { exact: true }).press('Enter')
+  await recorded.getByText(/Applicant eligibility/).press('Enter')
+  await expect(recorded.getByText('Eligibility not stated', { exact: true })).toBeVisible()
+  await expect(recorded.getByText(/Posting information missing/)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(open).toBeFocused()
+  expect(count(state, 'GET /home/applications/:id/assessment')).toBe(1)
+  expect(state.unexpected).toEqual([])
+})

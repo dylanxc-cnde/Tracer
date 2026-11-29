@@ -17,6 +17,27 @@ export function sameApplicationAssessment(left?: ApplicationAssessment | null, r
   return left?.match_id === right?.match_id && left?.revision === right?.revision
 }
 
+export const assessmentTimeZone = 'Europe/Berlin'
+const assessmentDay = new Intl.DateTimeFormat('en', {
+  timeZone: assessmentTimeZone, calendar: 'gregory', numberingSystem: 'latn',
+  year: 'numeric', month: '2-digit', day: '2-digit',
+})
+type AssessmentTimes = Pick<MatchRecord, 'created_at' | 'updated_at'>
+
+export function assessmentSavedAt({ created_at, updated_at }: AssessmentTimes): number {
+  const hasOffset = (value: string) => /(?:Z|[+-]\d{2}:\d{2})$/i.test(value)
+  if (!hasOffset(created_at) || !hasOffset(updated_at)) return NaN
+  return Math.max(Date.parse(created_at), Date.parse(updated_at))
+}
+
+export function assessmentFitsApplicationDate(assessment: AssessmentTimes, appliedOn: string): boolean {
+  const savedAt = assessmentSavedAt(assessment)
+  if (!Number.isFinite(savedAt)) return false
+  if (!appliedOn) return true
+  const { year, month, day } = Object.fromEntries(assessmentDay.formatToParts(savedAt).map(({ type, value }) => [type, value]))
+  return appliedOn >= `${year.padStart(4, '0')}-${month}-${day}`
+}
+
 export async function getApplicationAssessment(
   applicationId: string, cardKey: string, reference: ApplicationAssessment, signal: AbortSignal,
 ): Promise<MatchRecord> {

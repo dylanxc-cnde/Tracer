@@ -1,3 +1,4 @@
+import { matchTargetLabel } from '../PostingCardFormatters'
 import { importanceLabels, matchDimensionLabels, statusLabels } from '../../../../profile/types/profileMatch'
 import type { EvidenceReference, Judgment, MatchGroup, MatchRecord, MatchTarget } from '../../../../profile/types/profileMatch'
 
@@ -42,13 +43,14 @@ export function PostingCardMatchEvidence({ match, onEdit, editDisabled = false }
         {source?.excerpts.length > 0 && <details><summary>Posting source context (snapshot)</summary>{source.excerpts.map((excerpt, index) => <p key={index}>{excerpt}</p>)}</details>}
         {group.targets.map(target => {
           const judgment = match.judgments.find(j => j.target_id === target.target_id)
+          const label = matchTargetLabel(group, target)
           return <div className="posting-match__target" key={target.target_id}>
-            <div className="posting-match__heading"><strong>{target.label}{target.is_example ? ' (example)' : ''}</strong><span className={`posting-match__status posting-match__status--${judgment?.status ?? 'unknown'}`}>{statusLabels[judgment?.status ?? 'unknown']}</span></div>
+            <div className="posting-match__heading"><strong>{label}{target.is_example ? ' (example)' : ''}</strong><span className={`posting-match__status posting-match__status--${judgment?.status ?? 'unknown'}`}>{statusLabels[judgment?.status ?? 'unknown']}</span></div>
             {group.dimension === 'preference' && <p>Posting facts: {preferenceFacts(match, target)}</p>}
             {!target.posting_available && <p>Posting information missing. This cannot be confirmed as satisfied or a gap.</p>}
             <p>{judgment?.confirmed_at ? 'User-confirmed judgment' : 'Not yet confirmed'}{judgment?.reason ? ` — ${judgment.reason}` : ''}</p>
             {judgment?.evidence.length ? <ul>{judgment.evidence.map(ref => <li key={`${ref.kind}:${ref.entry_id}`}>{basis(match, ref)}</li>)}</ul> : <p>No linked confirmed evidence.</p>}
-            {onEdit && <button type="button" disabled={editDisabled} onClick={event => onEdit(group, target, judgment, event.currentTarget)}>Confirm or correct {target.label}</button>}
+            {onEdit && <button type="button" disabled={editDisabled} onClick={event => onEdit(group, target, judgment, event.currentTarget)}>Confirm or correct {label}</button>}
           </div>
         })}
       </details>

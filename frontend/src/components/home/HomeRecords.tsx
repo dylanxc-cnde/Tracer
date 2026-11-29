@@ -4,13 +4,13 @@ import { IconBuilding, IconCalendarEvent, IconFileText, IconMail, IconPlus } fro
 import { PostingCardDetails } from '../posting-card/details/PostingCardDetails'
 import { visiblePostingText } from '../posting-card/details/PostingCardFormatters'
 import { applicationStatusLabels, isApplicationStatus } from '../../home/applicationStatuses'
-import { sameApplicationAssessment } from '../../home/api/applicationAssessment'
+import { assessmentFitsApplicationDate, sameApplicationAssessment } from '../../home/api/applicationAssessment'
 import {
   changeApplication, completeTask, createApplication, createTask,
-  getApplicationJobs, HomeApiError, localDate,
+  getApplicationJobs, HomeApiError, HomeAssessmentAfterApplicationError, localDate,
 } from '../../home/api/home'
 import type {
-  ApplicationActivityIntent, ApplicationHistoryDateRange, ApplicationHistoryStatusFilter, ApplicationRecord, ApplicationStatus,
+  ApplicationActivityIntent, ApplicationAssessment, ApplicationHistoryDateRange, ApplicationHistoryStatusFilter, ApplicationRecord, ApplicationStatus,
   CreateApplicationRequest, CreateTaskRequest, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview, Task,
 } from '../../home/types/home'
 import type { PostingCard } from '../../postings/types/postingCard'
@@ -107,10 +107,24 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   const [cvVersion, setCvVersion] = useState('')
   const [coverLetterVersion, setCoverLetterVersion] = useState('')
   const [assessment, setAssessment] = useState<ChosenAssessment | null>(null)
+  const [rejection, setRejection] = useState<{ date: string; assessment: ApplicationAssessment } | null>(null)
   const dateInput = useRef<HTMLInputElement>(null)
   const id = useRef<{ key: string; id: string } | null>(null)
   const write = useRecordWrite(refresh)
   const selectedJob = fixedJob ?? jobs.find(card => card.card_key === key)
+  const rejectedAssessment = rejection?.date === date ? rejection.assessment : null
+  const attachedRejected = assessment !== null && sameApplicationAssessment(assessment, rejectedAssessment)
+  const attachedTooLate = assessment !== null && !assessmentFitsApplicationDate(assessment, date)
+
+  function changeAssessment(next: ChosenAssessment | null) {
+    if (attachedRejected && !sameApplicationAssessment(next, assessment)) write.clearFeedback()
+    setAssessment(next)
+  }
+
+  function changeDate(next: string) {
+    if (attachedRejected && next !== date) write.clearFeedback()
+    setDate(next)
+  }
   useLayoutEffect(() => {
     if (fixedJob && document.activeElement === document.body) dateInput.current?.focus()
   }, [fixedJob])
@@ -120,7 +134,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
     }
   }, [confirmedRecord, fixedJob, onAlreadyRecorded, write.pending])
   function submit() {
-    if (!key || !date) return
+    if (!key || !date || attachedTooLate || attachedRejected) return
     if (confirmedRecord && confirmedRecord.application_id !== id.current?.id) return
     const cv = materialVersion(cvVersion)
     const coverLetter = materialVersion(coverLetterVersion)
@@ -147,6 +161,11 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
         return receipt
       },
       saved: close,
+      onRejected: error => {
+        if (error instanceof HomeAssessmentAfterApplicationError && body.assessment) {
+          setRejection({ date: body.applied_on, assessment: body.assessment })
+        }
+      },
       matches: data => data.applications.some(({ record }) => matchesCreation(record)),
     })
   }
@@ -155,10 +174,10 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
     <fieldset disabled={write.locked}>
       {!fixedJob && <label>Job<select value={key} required autoFocus aria-describedby={selectedJob ? 'home-selected-job' : undefined} onChange={e => {
         setKey(e.target.value)
-        setAssessment(null)
+        changeAssessment(null)
       }}><option value="">Choose a saved job</option>{jobs.map(card => <option key={card.card_key} value={card.card_key}>{jobTitle(card)}</option>)}</select></label>}
       <label>Application date<input ref={dateInput} type="date" value={date} required
-        aria-describedby={fixedJob ? 'home-selected-job' : undefined} onChange={e => setDate(e.target.value)} /></label>
+        aria-describedby={fixedJob ? 'home-selected-job' : undefined} onChange={e => changeDate(e.target.value)} /></label>
       <label className="home-page__application-material-field">CV version used (optional)
         <input value={cvVersion} maxLength={200} onChange={e => setCvVersion(e.target.value)} />
       </label>
@@ -167,8 +186,12 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
       </label>
     </fieldset>
     {selectedJob && <p className="home-page__selected-job" id="home-selected-job" aria-live="polite">Selected job: <strong>{jobTitle(selectedJob)}</strong> · {visiblePostingText(selectedJob.posting.identity.company_name?.value) ?? 'Company not specified'}</p>}
-    {selectedJob && <ApplicationAssessmentChoice key={key} cardKey={key} chosen={assessment} disabled={write.locked} onChoose={setAssessment} />}
-    <div className="home-page__record-actions"><button className="home-page__record-primary" disabled={write.pending || (write.uncertain && !write.checked)}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Record application'}</button><button type="button" className="home-page__record-action" disabled={write.locked} onClick={close}>Cancel</button></div>
+    {selectedJob && <ApplicationAssessmentChoice key={key} cardKey={key} appliedOn={date} chosen={assessment}
+      rejected={rejectedAssessment} disabled={write.locked} onChoose={changeAssessment} />}
+    {(attachedTooLate || attachedRejected) && !(attachedRejected && write.error) && <p role="alert" className="posting-match__error">
+      The attached assessment was saved after the application date. Choose another assessment or remove it to continue.
+    </p>}
+    <div className="home-page__record-actions"><button className="home-page__record-primary" disabled={attachedTooLate || attachedRejected || write.pending || (write.uncertain && !write.checked)}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Record application'}</button><button type="button" className="home-page__record-action" disabled={write.locked} onClick={close}>Cancel</button></div>
     <WriteFeedback write={write} />
   </form>
 }

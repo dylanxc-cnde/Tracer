@@ -43,6 +43,7 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
                 "home.assessment_not_found": 404,
                 "home.application_exists": 409,
                 "home.assessment_unavailable": 409,
+                "home.assessment_after_application": 409,
                 "home.event_revision_required": 409,
                 "home.event_revision_conflict": 409,
                 "home.preparation_conflict": 409,

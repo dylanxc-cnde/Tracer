@@ -169,10 +169,11 @@ class MatchService:
             ))
 
         eligibility = posting.classification.eligibility
+        eligibility_label = eligibility.value if eligibility and eligibility.value.strip() else None
         add("qualification", "Applicant eligibility", RequirementImportance.UNKNOWN,
             RequirementItemRule.ALL_OF, [MatchTarget(
-                target_id=uuid4(), label=eligibility.value if eligibility else "Eligibility not stated",
-                posting_available=bool(eligibility and eligibility.value.strip()),
+                target_id=uuid4(), label=eligibility_label or "Eligibility not stated",
+                posting_available=eligibility_label is not None,
             )])
         for requirement in posting.requirements.groups:
             add("capability", "Capability requirements", requirement.importance, requirement.item_rule,

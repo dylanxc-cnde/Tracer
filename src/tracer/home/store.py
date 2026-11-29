@@ -5,6 +5,7 @@ from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
@@ -32,6 +33,9 @@ from .models import (
     Task,
     visible_home_text,
 )
+
+
+_APPLICATION_TIME_ZONE = ZoneInfo("Europe/Berlin")
 
 
 def _saved_card_title(posting_alias: str | None, position_title: str | None) -> str | None:
@@ -552,10 +556,21 @@ class HomeStore:
                 raise HomeError("home.application_exists")
             self._require_card(connection, request.card_key)
             assessment = request.assessment
-            if assessment is not None and MatchStore.read_revision(
-                connection, request.card_key, assessment.match_id, assessment.revision
-            ) is None:
-                raise HomeError("home.assessment_unavailable")
+            if assessment is not None:
+                revision = MatchStore.read_revision(
+                    connection, request.card_key, assessment.match_id, assessment.revision
+                )
+                if revision is None or any(
+                    timestamp.utcoffset() is None
+                    for timestamp in (revision.created_at, revision.updated_at)
+                ):
+                    raise HomeError("home.assessment_unavailable")
+                saved_on = max(revision.created_at, revision.updated_at).astimezone(
+                    _APPLICATION_TIME_ZONE
+                ).date()
+                # A recorded application has a civil date, not a time of day.
+                if saved_on > request.applied_on:
+                    raise HomeError("home.assessment_after_application")
             now = datetime.now(timezone.utc)
             record = ApplicationRecord(**request.model_dump(), created_at=now, updated_at=now)
             connection.execute("INSERT INTO home_applications VALUES(?,?,?,?)", (

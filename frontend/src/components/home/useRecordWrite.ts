@@ -12,6 +12,7 @@ type Operation<Receipt> = {
   saved: (receipt?: Receipt) => void
   matches: (data: HomeOverview) => boolean
   readReceipt?: () => Promise<Receipt | null>
+  onRejected?: (error: HomeApiError) => void
 }
 const supersededCheck = 'A newer overview replaced this check. Refresh to check saved records before retrying.'
 
@@ -56,6 +57,7 @@ export function useRecordWrite<Receipt = unknown>(refresh: HomeRecordsRefresh) {
       }
     } catch (caught) {
       if (!active.current) return
+      if (caught instanceof HomeApiError && !caught.uncertain) current.onRejected?.(caught)
       const unknown = caught instanceof HomeApiError && caught.uncertain
       setError(caught instanceof HomeApiError ? caught.message : 'This change could not be confirmed. Refresh to check saved records before retrying.')
       setUncertain(unknown || !(caught instanceof HomeApiError))

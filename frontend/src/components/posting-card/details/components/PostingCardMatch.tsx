@@ -1,3 +1,4 @@
+import { matchTargetLabel } from '../PostingCardFormatters'
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react'
 import { evaluatePostingMatch, getPostingMatch, MissingPostingMatchCardError, PersonalApiError, savePostingJudgment } from '../../../../profile/api/profileMatch'
 import { importanceLabels, matchDimensionLabels, statusLabels } from '../../../../profile/types/profileMatch'
@@ -146,7 +147,7 @@ function MatchReview({ cardKey, isReadOnly, showHistory, cardMissing, onCardMiss
   const advantageGroups = m?.summary.groups.filter(g => g.status === 'met') ?? []
   const groupName = (id: string) => {
     const group = m?.groups.find(g => g.group_id === id)
-    return group ? `${group.label.replaceAll('_', ' ')} — ${group.targets.filter(t => !t.is_example).map(t => t.label).join('; ')}` : 'Unknown group'
+    return group ? `${group.label.replaceAll('_', ' ')} — ${group.targets.filter(t => !t.is_example).map(target => matchTargetLabel(group, target)).join('; ')}` : 'Unknown group'
   }
   const gaps = m?.summary.groups.filter(g => g.status === 'missing' || g.status === 'partial') ?? []
   const savedJudgment = draft && m?.judgments.find(j => j.target_id === draft.target.target_id)
@@ -197,7 +198,7 @@ function MatchReview({ cardKey, isReadOnly, showHistory, cardMissing, onCardMiss
         editDisabled={busy || needsRead || draft !== null} />
     </>}
     {!isReadOnly && draft && m && <form className="posting-match__editor" onSubmit={submit}>
-      <h4 ref={editorHeading} tabIndex={-1}>Confirm judgment: {draft.target.label}</h4>
+      <h4 ref={editorHeading} tabIndex={-1}>Confirm judgment: {matchTargetLabel(draft.group, draft.target)}</h4>
       <fieldset disabled={busy || needsRead || view?.stale || draft.matchId !== m.match_id}>
         <legend>Your local comparison</legend>
         <label>Status<select value={draft.status} onChange={e => updateDraft({ status: e.target.value as MatchStatus })}>

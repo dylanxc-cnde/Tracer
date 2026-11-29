@@ -1,5 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { getApplicationAssessment, isApplicationAssessment } from '../../home/api/applicationAssessment'
+import {
+  assessmentFitsApplicationDate, assessmentSavedAt, assessmentTimeZone, getApplicationAssessment,
+  isApplicationAssessment, sameApplicationAssessment,
+} from '../../home/api/applicationAssessment'
 import type { ApplicationAssessment } from '../../home/types/home'
 import { getPostingMatchHistory } from '../../profile/api/profileMatch'
 import type { MatchRecord } from '../../profile/types/profileMatch'
@@ -9,8 +12,12 @@ import '../posting-card/details/components/PostingCardMatch.css'
 import './HomeApplicationAssessment.css'
 
 type Read<T> = { kind: 'closed' | 'loading' } | { kind: 'ready'; value: T } | { kind: 'error'; message: string }
-export type ChosenAssessment = Pick<MatchRecord, 'match_id' | 'revision' | 'version' | 'updated_at'>
-const savedDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+export type ChosenAssessment = Pick<MatchRecord, 'match_id' | 'revision' | 'version' | 'created_at' | 'updated_at'>
+const savedDate = new Intl.DateTimeFormat(undefined, {
+  timeZone: assessmentTimeZone, dateStyle: 'medium', timeStyle: 'short',
+})
+const savedAt = (match: ChosenAssessment) => new Date(assessmentSavedAt(match))
+const savedDateTime = (match: ChosenAssessment) => savedAt(match).toISOString()
 const versionLabel = (match: ChosenAssessment) => `Review ${match.version}, saved revision ${match.revision}`
 const optionValue = (match: ChosenAssessment) => `${match.match_id}:${match.revision}`
 
@@ -53,24 +60,33 @@ function useAssessmentRead<T>(read: (signal: AbortSignal) => Promise<T>, fallbac
 
 function AssessmentFacts({ match }: { match: MatchRecord }) {
   const coverage = match.summary.evidence_coverage
+  const timeKnown = Number.isFinite(assessmentSavedAt(match))
   return <>
-    <p className="posting-match__versions">{versionLabel(match)} · <time dateTime={match.updated_at}>{savedDate.format(new Date(match.updated_at))}</time></p>
+    <p className="posting-match__versions">{versionLabel(match)} · {timeKnown
+      ? <time dateTime={savedDateTime(match)}>{savedDate.format(savedAt(match))}</time>
+      : 'Saved time unavailable'}</p>
     <p>Profile {match.inputs.profile_revision} · Goal {match.inputs.goal_revision} · Rules {match.inputs.rule_revision}</p>
     <p>{coverage.unknown} unknown {coverage.unknown === 1 ? 'judgment' : 'judgments'} · {coverage.linked} of {coverage.total} items linked to confirmed evidence</p>
   </>
 }
 
-export function ApplicationAssessmentChoice({ cardKey, chosen, disabled, onChoose }: {
-  cardKey: string; chosen: ChosenAssessment | null; disabled: boolean; onChoose: (match: ChosenAssessment | null) => void
+export function ApplicationAssessmentChoice({ cardKey, appliedOn, chosen, rejected, disabled, onChoose }: {
+  cardKey: string; appliedOn: string; chosen: ChosenAssessment | null; rejected: ApplicationAssessment | null
+  disabled: boolean; onChoose: (match: ChosenAssessment | null) => void
 }) {
   const [selected, setSelected] = useState('')
   const reader = useAssessmentRead(async signal => {
     const history = await getPostingMatchHistory(cardKey, signal, { includeRevisions: true })
-    if (history.records.some(match => !isApplicationAssessment(match))) throw new Error('Could not verify the saved assessments. Try again.')
+    if (history.records.some(match => !isApplicationAssessment(match))) {
+      throw new Error('Could not verify the saved assessments. Try again.')
+    }
     return history
   }, 'Could not load saved assessments. Try again.')
   const history = reader.state.kind === 'ready' ? reader.state.value : null
-  const match = history?.records.find(record => optionValue(record) === selected)
+  const eligible = history?.records.filter(record =>
+    assessmentFitsApplicationDate(record, appliedOn) && !sameApplicationAssessment(record, rejected)) ?? []
+  const hasUnverifiedTime = history?.records.some(record => !Number.isFinite(assessmentSavedAt(record))) ?? false
+  const match = eligible.find(record => optionValue(record) === selected)
   function toggleChooser() {
     if (reader.open) { reader.close(); return }
     setSelected(chosen ? optionValue(chosen) : '')
@@ -78,13 +94,13 @@ export function ApplicationAssessmentChoice({ cardKey, chosen, disabled, onChoos
   }
   function attach() {
     if (!match || !history || history.cardMissing || disabled) return
-    const { match_id, revision, version, updated_at } = match
-    onChoose({ match_id, revision, version, updated_at })
+    const { match_id, revision, version, created_at, updated_at } = match
+    onChoose({ match_id, revision, version, created_at, updated_at })
     reader.close()
   }
 
   return <div className="home-application-assessment">
-    {chosen && <p role="status">Assessment attached to this draft · {versionLabel(chosen)} · <time dateTime={chosen.updated_at}>{savedDate.format(new Date(chosen.updated_at))}</time></p>}
+    {chosen && <p role="status">Assessment attached to this draft · {versionLabel(chosen)} · <time dateTime={savedDateTime(chosen)}>{savedDate.format(savedAt(chosen))}</time></p>}
     <div className="home-page__record-actions">
       <button ref={reader.opener} type="button" className="home-page__record-action" disabled={disabled} aria-expanded={reader.open}
         aria-controls={reader.open ? reader.panelId : undefined} onClick={toggleChooser}>
@@ -108,12 +124,17 @@ export function ApplicationAssessmentChoice({ cardKey, chosen, disabled, onChoos
       </>}
       {history && (history.cardMissing ? <p role="status">This job is no longer available.</p> : history.records.length === 0
         ? <p>No saved assessments for this job. You can record the application without one.</p>
-        : <>
-          <p>Choose the saved review you used when you submitted this application.</p>
+        : eligible.length === 0
+          ? <p>No saved assessments are available for this application date. You can record the application without one.</p>
+          : <>
+          <p>Choose the saved review you used. Assessments saved on or before the application date are eligible in the Berlin calendar.</p>
+          {eligible.length < history.records.length && <p role="status">{hasUnverifiedTime
+            ? 'Some reviews have no verified save date.'
+            : 'Later assessments are unavailable for this application date.'}</p>}
           <label>Saved assessment version<select value={match ? selected : ''} disabled={disabled} onChange={event => setSelected(event.target.value)}>
             <option value="">Choose a saved version</option>
-            {history.records.map(record => <option key={optionValue(record)} value={optionValue(record)}>
-              {versionLabel(record)} · {savedDate.format(new Date(record.updated_at))}{history.earlierInputs.has(record.match_id) ? ' · Earlier inputs' : ''}
+            {eligible.map(record => <option key={optionValue(record)} value={optionValue(record)}>
+              {versionLabel(record)} · {savedDate.format(savedAt(record))}{history.earlierInputs.has(record.match_id) ? ' · Earlier inputs' : ''}
             </option>)}
           </select></label>
           {match && <>

@@ -1,3 +1,4 @@
+import type { MatchGroup, MatchTarget } from '../../../profile/types/profileMatch'
 import type {
   CompensationEntry,
   Requirement,
@@ -6,6 +7,11 @@ import type {
 
 export function visiblePostingText(value: string | null | undefined): string | null {
   return value != null && /[^\s\p{Default_Ignorable_Code_Point}]/u.test(value) ? value : null
+}
+
+export function matchTargetLabel(group: MatchGroup, target: MatchTarget): string {
+  return group.dimension === 'qualification' && group.label === 'Applicant eligibility' &&
+    !target.posting_available && !visiblePostingText(target.label) ? 'Eligibility not stated' : target.label
 }
 
 export function formatEnumValue(value: string) {

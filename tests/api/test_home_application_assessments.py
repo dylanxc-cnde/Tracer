@@ -1,5 +1,7 @@
+import json
 import sqlite3
 from contextlib import closing
+from datetime import datetime
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -23,7 +25,7 @@ def workspace(tmp_path):
     assert credentials.mock_calls == []
 
 
-def save_card(client):
+def save_card(client, eligibility="Nur für immatrikulierte Studierende"):
     imported = client.post(
         "/posting/import", json={"kind": "text", "text": "Synthetic vacancy"}
     )
@@ -31,7 +33,7 @@ def save_card(client):
     posting = make_posting_details().model_dump(mode="json")
     posting["classification"]["eligibility"] = {
         "origin": "source",
-        "value": "Nur für immatrikulierte Studierende",
+        "value": eligibility,
     }
     response = client.post(
         "/posting/card",
@@ -60,6 +62,171 @@ def application_request(card_key):
         "cv_version": "Lebenslauf 2026",
         "cover_letter_version": "Anschreiben Mobilitätsplanung",
     }
+
+
+@pytest.fixture(autouse=True)
+def matching_clock(monkeypatch):
+    class MatchClock:
+        instant = datetime.fromisoformat("2026-11-29T22:58:00+00:00")
+
+        @classmethod
+        def now(cls, timezone):
+            return cls.instant.astimezone(timezone)
+
+    monkeypatch.setattr("tracer.matching.service.datetime", MatchClock)
+    return MatchClock
+
+
+def test_application_rejects_later_revision_and_allows_matching_older_same_day(
+    workspace, matching_clock,
+):
+    client, database_path = workspace
+    card_key = save_card(client)
+    matching_path = f"/matching/card/{card_key}"
+    original = evaluate(client, matching_path)
+    match_id = original["match_id"]
+    target_id = original["groups"][0]["targets"][0]["target_id"]
+    matching_clock.instant = datetime.fromisoformat("2026-11-29T23:05:00+00:00")
+    latest = client.put(
+        f"{matching_path}/{match_id}/judgment/{target_id}",
+        json={
+            "expected_inputs": original["inputs"]["fingerprint"],
+            "expected_revision": 1,
+            "status": "not_applicable",
+            "reason": "Betrifft diese Bewerbung nicht",
+        },
+    )
+    assert latest.status_code == 200, latest.text
+    assert latest.json()["match"]["revision"] == 2
+    assert latest.json()["match"]["created_at"] == original["created_at"]
+    assert latest.json()["match"]["updated_at"] == "2026-11-29T23:05:00Z"
+
+    application = application_request(card_key)
+    before = database_path.read_bytes()
+    for applied_on, revision in (("2026-08-22", 1), ("2026-11-29", 2)):
+        rejected = client.post("/home/applications", json={
+            **application, "applied_on": applied_on,
+            "assessment": {"match_id": match_id, "revision": revision},
+        })
+        assert (rejected.status_code, rejected.json()) == (
+            409, {"detail": "home.assessment_after_application"},
+        )
+    assert database_path.read_bytes() == before
+
+    reference = {"match_id": match_id, "revision": 1}
+    selected = client.post("/home/applications", json={
+        **application, "applied_on": "2026-11-29", "assessment": reference,
+    })
+    assert selected.status_code == 201, selected.text
+    assert selected.json()["assessment"] == reference
+    snapshot = client.get(f"/home/applications/{application['application_id']}/assessment")
+    assert snapshot.status_code == 200, snapshot.text
+    assert snapshot.json() == original
+
+    unlinked_card = save_card(client)
+    earlier = {**application_request(unlinked_card), "applied_on": "2026-08-22"}
+    no_assessment = client.post("/home/applications", json=earlier)
+    assert no_assessment.status_code == 201, no_assessment.text
+    assert "assessment" not in no_assessment.json()
+
+
+def test_existing_out_of_order_assessment_remains_readable_and_replayable(workspace):
+    client, database_path = workspace
+    card_key = save_card(client)
+    original = evaluate(client, f"/matching/card/{card_key}")
+    reference = {"match_id": original["match_id"], "revision": original["revision"]}
+    application = {**application_request(card_key), "assessment": reference}
+    saved = client.post("/home/applications", json=application)
+    assert saved.status_code == 201, saved.text
+
+    earlier = {**application, "applied_on": "2026-08-22"}
+    saved_earlier = {**saved.json(), "applied_on": earlier["applied_on"]}
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        rows = connection.execute(
+            "SELECT request_json, payload_json FROM home_applications WHERE application_id=?",
+            (application["application_id"],),
+        ).fetchone()
+        # Change just the stored date to simulate a pre-guard receipt.
+        request_json, payload_json = (
+            value.replace('"applied_on":"2030-06-05"', '"applied_on":"2026-08-22"')
+            for value in rows
+        )
+        connection.execute(
+            "UPDATE home_applications SET request_json=?, payload_json=? WHERE application_id=?",
+            (request_json, payload_json, application["application_id"]),
+        )
+    before = database_path.read_bytes()
+    replay = client.post("/home/applications", json=earlier)
+    assert (replay.status_code, replay.json()) == (201, saved_earlier)
+    snapshot = client.get(f"/home/applications/{application['application_id']}/assessment")
+    assert (snapshot.status_code, snapshot.json()) == (200, original)
+    assert database_path.read_bytes() == before
+
+
+def test_assessment_without_saved_time_offset_cannot_be_newly_attached(workspace):
+    client, database_path = workspace
+    card_key = save_card(client)
+    match = evaluate(client, f"/matching/card/{card_key}")
+    match["updated_at"] = "2026-11-29T22:58:00"
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute(
+            "UPDATE match_revisions SET payload_json=? WHERE match_id=? AND revision=?",
+            (json.dumps(match), match["match_id"], match["revision"]),
+        )
+
+    before = database_path.read_bytes()
+    application = application_request(card_key)
+    rejected = client.post("/home/applications", json={
+        **application,
+        "assessment": {"match_id": match["match_id"], "revision": match["revision"]},
+    })
+    assert (rejected.status_code, rejected.json()) == (
+        409, {"detail": "home.assessment_unavailable"},
+    )
+    assert database_path.read_bytes() == before
+    assert client.post("/home/applications", json=application).status_code == 201
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_empty_eligibility_is_unknown_in_a_new_assessment(workspace, blank):
+    client, _ = workspace
+    card_key = save_card(client, eligibility=blank)
+    match = evaluate(client, f"/matching/card/{card_key}")
+    eligibility = next(group for group in match["groups"] if group["dimension"] == "qualification")
+    assert len(eligibility["targets"]) == 1
+    target = eligibility["targets"][0]
+    assert target["label"] == "Eligibility not stated"
+    assert target["posting_available"] is False
+    assert match["posting_snapshot"]["classification"]["eligibility"]["value"] == blank
+    judgment = next(item for item in match["judgments"] if item["target_id"] == target["target_id"])
+    assert judgment["status"] == "unknown"
+    assert judgment["evidence"] == []
+
+
+def test_legacy_empty_eligibility_snapshot_keeps_its_exact_history(workspace):
+    client, database_path = workspace
+    card_key = save_card(client, eligibility="")
+    matching_path = f"/matching/card/{card_key}"
+    legacy = evaluate(client, matching_path)
+    eligibility = next(group for group in legacy["groups"] if group["dimension"] == "qualification")
+    eligibility["targets"][0]["label"] = ""
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute(
+            "UPDATE match_revisions SET payload_json=? WHERE match_id=? AND revision=?",
+            (json.dumps(legacy), legacy["match_id"], legacy["revision"]),
+        )
+    reference = {"match_id": legacy["match_id"], "revision": legacy["revision"]}
+    application = {**application_request(card_key), "assessment": reference}
+    saved = client.post("/home/applications", json=application)
+    assert saved.status_code == 201, saved.text
+
+    before = database_path.read_bytes()
+    history = client.get(f"{matching_path}/history", params={"include_revisions": True})
+    assert history.status_code == 200, history.text
+    assert [entry["match"] for entry in history.json()] == [legacy]
+    snapshot = client.get(f"/home/applications/{application['application_id']}/assessment")
+    assert (snapshot.status_code, snapshot.json()) == (200, legacy)
+    assert database_path.read_bytes() == before
 
 
 def test_application_reads_the_chosen_revision_after_new_evaluation_and_card_deletion(

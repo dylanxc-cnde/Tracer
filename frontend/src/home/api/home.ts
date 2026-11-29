@@ -13,6 +13,12 @@ export class HomeApiError extends Error {
   constructor(message: string, uncertain = false) { super(message); this.uncertain = uncertain }
 }
 
+export class HomeAssessmentAfterApplicationError extends HomeApiError {
+  constructor() {
+    super('The attached assessment was saved after the application date. Choose another assessment or remove it. Your draft is still here.')
+  }
+}
+
 export class HomeEventRevisionConflictError extends HomeApiError {
   constructor(revisionRequired = false) {
     super(revisionRequired ? 'Read the saved event before saving this draft.' :
@@ -101,6 +107,9 @@ async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', valida
     if (response.status === 404) throw new HomeApiError('This record or job is no longer available. Refresh to check your records.')
     if (response.status === 409) {
       const failure: unknown = path === '/applications' ? await response.json().catch(() => null) : null
+      if (record(failure) && failure.detail === 'home.assessment_after_application') {
+        throw new HomeAssessmentAfterApplicationError()
+      }
       if (record(failure) && failure.detail === 'home.assessment_unavailable') {
         throw new HomeApiError('This assessment revision is unavailable. Choose another assessment or remove it. Your draft is still here.')
       }
