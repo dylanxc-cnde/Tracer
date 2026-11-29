@@ -1,7 +1,8 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime
+from multiprocessing import get_context
 from threading import Barrier
 from unittest.mock import Mock
 from uuid import UUID, uuid4
@@ -203,26 +204,57 @@ def test_stale_unwatch_preserves_recreated_membership_at_the_same_time(
     assert client.get(WATCHLIST_PATH).json() == []
 
 
-def test_watch_ids_are_backfilled_once_for_concurrent_app_startup(
-    database_path, legacy_memberships
-):
-    start = Barrier(2)
-
-    def startup():
-        start.wait(timeout=5)
-        return create_app(database_path=database_path)
-
-    with ThreadPoolExecutor(2) as workers:
-        pending = (workers.submit(startup), workers.submit(startup))
-        apps = [result.result(timeout=10) for result in pending]
-
-    # Factories compete for the schema upgrade. Inspect each result serially.
-    responses = []
-    for app in apps:
-        with TestClient(app) as client:
+def _read_watchlist_on_startup(database_path, start, result):
+    with result:
+        start.wait(timeout=20)
+        with TestClient(create_app(database_path=database_path)) as client:
             response = client.get(WATCHLIST_PATH)
-            assert response.status_code == 200
-            responses.append(response.json())
+            assert response.status_code == 200, response.text
+            result.send(response.json())
+
+
+def _close_startup_worker(worker):
+    if worker.is_alive():
+        worker.terminate()
+        worker.join(timeout=2)
+    if worker.is_alive():
+        worker.kill()
+        worker.join(timeout=2)
+    worker.close()
+
+
+def test_watch_ids_are_backfilled_once_for_concurrent_app_startup(
+    database_path, legacy_memberships, monkeypatch,
+):
+    # Simulate separate server workers without sharing warning filters.
+    monkeypatch.setenv("PYTHONWARNINGS", "error")
+    context = get_context("spawn")
+    start = context.Barrier(2)
+    with ExitStack() as cleanup:
+        workers = []
+        for _ in range(2):
+            receiver, sender = context.Pipe(duplex=False)
+            cleanup.enter_context(receiver)
+            with sender:
+                worker = context.Process(
+                    target=_read_watchlist_on_startup,
+                    args=(database_path, start, sender),
+                )
+                cleanup.callback(_close_startup_worker, worker)
+                worker.start()
+            workers.append((worker, receiver))
+
+        responses = []
+        for worker, receiver in workers:
+            assert receiver.poll(timeout=25), "Watchlist worker did not return a response"
+            try:
+                responses.append(receiver.recv())
+            except EOFError:
+                worker.join(timeout=5)
+                pytest.fail(f"Watchlist worker exited without a response: {worker.exitcode}")
+            worker.join(timeout=5)
+            assert worker.exitcode == 0, f"Watchlist worker exit code: {worker.exitcode}"
+
     rows, second = responses
     assert second == rows
 
