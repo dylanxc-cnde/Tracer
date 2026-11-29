@@ -59,6 +59,8 @@ class UpdatePostingCardService:
         }
         # Update only these Identity values; preserve the original snapshot and source.
         for field, value in identity_values.items():
+            if not request.changes(field):
+                continue
             saved_field = getattr(saved_identity, field)
             saved_value = saved_field.value if saved_field is not None else None
             if value == saved_value:
@@ -81,7 +83,7 @@ class UpdatePostingCardService:
             saved_summary.value if saved_summary is not None else None
         )
 
-        if request.role_summary != saved_summary_value:
+        if request.changes("role_summary") and request.role_summary != saved_summary_value:
             if request.role_summary is None:
                 payload["posting"]["role_content"]["role_summary"] = None
             else:
@@ -102,7 +104,7 @@ class UpdatePostingCardService:
             responsibility.value
             for responsibility in card.posting.role_content.responsibilities
         )
-        if request.responsibilities != saved_responsibilities:
+        if request.changes("responsibilities") and request.responsibilities != saved_responsibilities:
             updated_responsibilities = []
             original_responsibilities = (
                 original_card.posting.role_content.responsibilities
@@ -124,7 +126,7 @@ class UpdatePostingCardService:
         saved_domains = tuple(
             domain.value for domain in card.posting.role_content.domains
         )
-        if request.role_domains != saved_domains:
+        if request.changes("role_domains") and request.role_domains != saved_domains:
             updated_domains = []
             original_domains = original_card.posting.role_content.domains
 
@@ -146,7 +148,9 @@ class UpdatePostingCardService:
         requested_groups = [group.model_dump() for group in request.requirement_groups]
         # The editor groups boxes by importance; cross-section order is not an edit.
         sorted_requested_groups = sorted(requested_groups, key=lambda group: group["importance"])
-        if sorted_requested_groups != sorted(saved_groups, key=lambda group: group["importance"]):
+        if request.changes("requirement_groups") and sorted_requested_groups != sorted(
+            saved_groups, key=lambda group: group["importance"]
+        ):
             original_groups = original_card.posting.requirements.groups
             original_group_values = [
                 group.model_dump(exclude={"origin"}) for group in original_groups
@@ -176,6 +180,8 @@ class UpdatePostingCardService:
             "eligibility": request.eligibility,
         }
         for field, value in classification_values.items():
+            if not request.changes(field):
+                continue
             saved_field = getattr(saved_classification, field)
             saved_value = saved_field.value if saved_field is not None else None
             if value == saved_value:
@@ -199,6 +205,8 @@ class UpdatePostingCardService:
             ("work_conditions", "work_modes", request.work_modes),
         )
         for section, field, values in selection_values:
+            if not request.changes(field):
+                continue
             saved_field = getattr(getattr(card.posting, section), field)
             saved_values = saved_field.value if saved_field is not None else ()
             if set(values) == set(saved_values):
@@ -223,6 +231,8 @@ class UpdatePostingCardService:
             "duration": request.duration,
         }
         for field, value in work_condition_values.items():
+            if not request.changes(field):
+                continue
             saved_field = getattr(saved_work_conditions, field)
             saved_value = saved_field.value if saved_field is not None else None
             if value == saved_value:
@@ -241,12 +251,13 @@ class UpdatePostingCardService:
                 }
 
         # Candidates are plain address strings, without per-item origin metadata.
-        payload["posting"]["work_conditions"]["address_candidates"] = request.address_candidates
+        if request.changes("address_candidates"):
+            payload["posting"]["work_conditions"]["address_candidates"] = request.address_candidates
 
         saved_hours = saved_work_conditions.weekly_hours
         saved_minimum = saved_hours.minimum if saved_hours is not None else None
         saved_maximum = saved_hours.maximum if saved_hours is not None else None
-        if (
+        if request.changes("weekly_hours_minimum") and (
             request.weekly_hours_minimum != saved_minimum
             or request.weekly_hours_maximum != saved_maximum
         ):
@@ -277,7 +288,7 @@ class UpdatePostingCardService:
         requested_entries = [
             entry.model_dump() for entry in request.compensation_entries
         ]
-        if requested_entries != saved_entries:
+        if request.changes("compensation_entries") and requested_entries != saved_entries:
             updated_entries = []
             original_entries = original_card.posting.compensation.entries
 
@@ -295,7 +306,7 @@ class UpdatePostingCardService:
         saved_benefits = tuple(
             benefit.value for benefit in card.posting.compensation.benefits
         )
-        if request.benefits != saved_benefits:
+        if request.changes("benefits") and request.benefits != saved_benefits:
             updated_benefits = []
             original_benefits = original_card.posting.compensation.benefits
 
@@ -314,7 +325,7 @@ class UpdatePostingCardService:
         saved_vacation_value = (
             saved_vacation.value if saved_vacation is not None else None
         )
-        if request.vacation_days != saved_vacation_value:
+        if request.changes("vacation_days") and request.vacation_days != saved_vacation_value:
             if request.vacation_days is None:
                 payload["posting"]["compensation"]["vacation_days"] = None
             else:
@@ -335,7 +346,9 @@ class UpdatePostingCardService:
         original_application = original_card.posting.application_instructions
         saved_channels = saved_application.channels
         saved_channel_values = saved_channels.value if saved_channels is not None else ()
-        if set(request.application_channels) != set(saved_channel_values):
+        if request.changes("application_channels") and set(request.application_channels) != set(
+            saved_channel_values
+        ):
             original_channels = original_application.channels
             if (
                 original_channels is not None
@@ -357,6 +370,8 @@ class UpdatePostingCardService:
             "required_email_subject": request.required_email_subject,
         }
         for field, value in application_values.items():
+            if not request.changes(field):
+                continue
             saved_field = getattr(saved_application, field)
             saved_value = saved_field.value if saved_field is not None else None
             if value == saved_value:
@@ -378,7 +393,7 @@ class UpdatePostingCardService:
             document.value
             for document in card.posting.application_instructions.required_documents
         )
-        if request.required_documents != saved_documents:
+        if request.changes("required_documents") and request.required_documents != saved_documents:
             updated_documents = []
             original_documents = (
                 original_card.posting.application_instructions.required_documents
@@ -401,7 +416,7 @@ class UpdatePostingCardService:
             instruction.value
             for instruction in card.posting.application_instructions.special_instructions
         )
-        if request.special_instructions != saved_instructions:
+        if request.changes("special_instructions") and request.special_instructions != saved_instructions:
             updated_instructions = []
             original_instructions = (
                 original_card.posting.application_instructions.special_instructions
@@ -421,14 +436,18 @@ class UpdatePostingCardService:
             )
 
         saved_contact = card.posting.contact
-        contact_values = {
+        requested_contact_values = {
             "name": request.contact_name,
             "role": request.contact_role,
             "email": request.contact_email,
             "phone": request.contact_phone,
         }
         saved_contact_values = {
-            field: getattr(saved_contact, field, None) for field in contact_values
+            field: getattr(saved_contact, field, None) for field in requested_contact_values
+        }
+        contact_values = {
+            field: value if request.changes(f"contact_{field}") else saved_contact_values[field]
+            for field, value in requested_contact_values.items()
         }
         if contact_values != saved_contact_values:
             original_contact = original_card.posting.contact
@@ -463,7 +482,7 @@ class UpdatePostingCardService:
         saved_company_summary_value = (
             saved_company_summary.value if saved_company_summary is not None else None
         )
-        if request.company_summary != saved_company_summary_value:
+        if request.changes("company_summary") and request.company_summary != saved_company_summary_value:
             if request.company_summary is None:
                 payload["posting"]["company"]["company_summary"] = None
             else:
@@ -483,7 +502,7 @@ class UpdatePostingCardService:
         saved_industries = tuple(
             industry.value for industry in card.posting.company.industry_tags
         )
-        if request.industry_tags != saved_industries:
+        if request.changes("industry_tags") and request.industry_tags != saved_industries:
             updated_industries = []
             original_industries = original_card.posting.company.industry_tags
 
@@ -502,7 +521,7 @@ class UpdatePostingCardService:
         saved_employee_range_value = (
             saved_employee_range.value if saved_employee_range is not None else None
         )
-        if request.employee_range != saved_employee_range_value:
+        if request.changes("employee_range") and request.employee_range != saved_employee_range_value:
             if request.employee_range is None:
                 payload["posting"]["company"]["employee_range"] = None
             else:
@@ -519,7 +538,7 @@ class UpdatePostingCardService:
                     "origin": origin,
                 }
 
-        payload["posting_alias"] = request.posting_alias
-        payload["user_notes"] = request.user_notes
-        payload["tags"] = request.tags
+        for field in ("posting_alias", "user_notes", "tags"):
+            if request.changes(field):
+                payload[field] = getattr(request, field)
         return PostingCard.model_validate(payload)

@@ -104,6 +104,7 @@ class UpdatePostingCardRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     expected_revision: int | None = Field(default=None, ge=0, strict=True)
+    changed_fields: frozenset[str] | None = None
     canonical_posting_url: AnyHttpUrl | None
     source_platform: str | None
     published_on: date | None
@@ -154,6 +155,23 @@ class UpdatePostingCardRequest(BaseModel):
     posting_alias: str | None
     user_notes: str | None
     tags: tuple[str, ...]
+
+    @field_validator("changed_fields")
+    @classmethod
+    def validate_changed_fields(
+        cls, fields: frozenset[str] | None
+    ) -> frozenset[str] | None:
+        if fields is None:
+            return None
+        editable_fields = cls.model_fields.keys() - {"changed_fields", "expected_revision"}
+        if fields - editable_fields:
+            raise ValueError("changed_fields must name editable Card fields")
+        if ("weekly_hours_minimum" in fields) != ("weekly_hours_maximum" in fields):
+            raise ValueError("Include both weekly hours bounds when editing the range")
+        return fields
+
+    def changes(self, field: str) -> bool:
+        return self.changed_fields is None or field in self.changed_fields
 
     @field_validator("requirement_groups")
     @classmethod
