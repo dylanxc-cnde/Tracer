@@ -208,18 +208,23 @@ def test_watch_ids_are_backfilled_once_for_concurrent_app_startup(
 ):
     start = Barrier(2)
 
-    def read_watchlist():
+    def startup():
         start.wait(timeout=5)
-        with TestClient(create_app(database_path=database_path)) as client:
-            response = client.get(WATCHLIST_PATH)
-            assert response.status_code == 200
-            return response.json()
+        return create_app(database_path=database_path)
 
     with ThreadPoolExecutor(2) as workers:
-        first = workers.submit(read_watchlist)
-        second = workers.submit(read_watchlist)
-        rows = first.result(timeout=10)
-        assert second.result(timeout=10) == rows
+        pending = (workers.submit(startup), workers.submit(startup))
+        apps = [result.result(timeout=10) for result in pending]
+
+    # Factories compete for the schema upgrade. Inspect each result serially.
+    responses = []
+    for app in apps:
+        with TestClient(app) as client:
+            response = client.get(WATCHLIST_PATH)
+            assert response.status_code == 200
+            responses.append(response.json())
+    rows, second = responses
+    assert second == rows
 
     assert [(row["card_key"], row["watched_at"]) for row in rows] == [
         (key, watched_at.replace(".000000+00:00", "Z"))
