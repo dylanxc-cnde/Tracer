@@ -152,7 +152,7 @@ class ApplicationAssessmentReference(HomeModel):
     revision: int = Field(strict=True, ge=1)
 
 
-class CreateApplicationRequest(HomeModel):
+class ApplicationCreation(HomeModel):
     application_id: UUID
     card_key: UUID
     applied_on: date
@@ -180,9 +180,54 @@ class CreateApplicationRequest(HomeModel):
         return visible_home_text(value)
 
 
-class ApplicationRecord(CreateApplicationRequest):
+ApplicationMaterialText = Annotated[
+    str, StringConstraints(strict=True, max_length=20000, strip_whitespace=False)
+]
+
+
+class CreateApplicationRequest(ApplicationCreation):
+    cv_text: ApplicationMaterialText | None = None
+    cover_letter_text: ApplicationMaterialText | None = None
+
+    @field_validator("cv_text", "cover_letter_text", mode="before")
+    @classmethod
+    def normalize_material_line_endings(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.replace("\r\n", "\n").replace("\r", "\n")
+        return value
+
+    @field_validator("cv_text", "cover_letter_text")
+    @classmethod
+    def omit_blank_material(cls, value: str | None) -> str | None:
+        return value if value is not None and value.strip() else None
+
+    @model_validator(mode="after")
+    def require_material_versions(self) -> Self:
+        if (
+            (self.cv_text is not None and self.cv_version is None)
+            or (self.cover_letter_text is not None and self.cover_letter_version is None)
+        ):
+            raise ValueError("Each application material requires its corresponding version")
+        return self
+
+
+class ApplicationRecord(ApplicationCreation):
     created_at: datetime
     updated_at: datetime
+    has_cv_text: Literal[True] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    has_cover_letter_text: Literal[True] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class ApplicationMaterials(HomeModel):
+    application_id: UUID
+    cv_version: str | None
+    cover_letter_version: str | None
+    cv_text: ApplicationMaterialText | None
+    cover_letter_text: ApplicationMaterialText | None
 
 
 class ChangeApplicationRequest(HomeModel):

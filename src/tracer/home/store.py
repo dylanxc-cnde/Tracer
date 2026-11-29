@@ -17,9 +17,11 @@ from .models import (
     ActivityEvent,
     ActivityKind,
     AdjustEventRequest,
+    ApplicationCreation,
     ApplicationEvent,
     ApplicationInterview,
     ApplicationInterviews,
+    ApplicationMaterials,
     ApplicationRecord,
     ChangeApplicationRequest,
     CreateApplicationRequest,
@@ -546,11 +548,24 @@ class HomeStore:
         return event
 
     def create_application(self, request: CreateApplicationRequest) -> ApplicationRecord:
+        creation = ApplicationCreation(
+            **request.model_dump(exclude={"cv_text", "cover_letter_text"})
+        )
+        materials = (request.cv_text, request.cover_letter_text)
         with closing(sqlite3.connect(self.database_path)) as connection, connection:
+            connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("BEGIN IMMEDIATE")
             self.create_tables(connection)
-            saved = self._replay(connection, "home_applications", "application_id", request.application_id, request, ApplicationRecord)
+            saved = self._replay(
+                connection, "home_applications", "application_id",
+                request.application_id, creation, ApplicationRecord,
+            )
             if saved is not None:
+                saved_materials = self._read_application_material_texts(
+                    connection, request.application_id
+                )
+                if saved_materials != materials:
+                    raise HomeError("home.id_conflict")
                 return saved
             if connection.execute("SELECT 1 FROM home_applications WHERE card_key=?", (str(request.card_key),)).fetchone():
                 raise HomeError("home.application_exists")
@@ -572,27 +587,94 @@ class HomeStore:
                 if saved_on > request.applied_on:
                     raise HomeError("home.assessment_after_application")
             now = datetime.now(timezone.utc)
-            record = ApplicationRecord(**request.model_dump(), created_at=now, updated_at=now)
+            record = ApplicationRecord(
+                **creation.model_dump(),
+                created_at=now,
+                updated_at=now,
+                has_cv_text=True if request.cv_text is not None else None,
+                has_cover_letter_text=True if request.cover_letter_text is not None else None,
+            )
             connection.execute("INSERT INTO home_applications VALUES(?,?,?,?)", (
-                str(record.application_id), str(record.card_key), request.model_dump_json(), record.model_dump_json(),
+                str(record.application_id), str(record.card_key),
+                creation.model_dump_json(), record.model_dump_json(),
             ))
+            if materials != (None, None):
+                self._insert_application_materials(connection, record.application_id, materials)
             self._application_event(connection, record, now)
             self._activity(connection, "application_recorded", f"application_recorded:{record.application_id}", now, record.card_key)
             return record
 
-    def read_application_assessment(self, application_id: UUID) -> MatchRecord:
-        with closing(sqlite3.connect(self.database_path)) as connection:
-            connection.execute("BEGIN")
-            if not self._exists(connection, "home_applications"):
-                raise HomeError("home.not_found")
+    @classmethod
+    def _application_creation(
+        cls, connection: sqlite3.Connection, application_id: UUID
+    ) -> tuple[str, ApplicationCreation]:
+        if cls._exists(connection, "home_applications"):
             row = connection.execute(
                 "SELECT card_key, request_json FROM home_applications WHERE application_id=?",
                 (str(application_id),),
             ).fetchone()
-            if row is None:
+            if row is not None:
+                card_key, creation = row
+                return card_key, ApplicationCreation.model_validate_json(creation)
+        raise HomeError("home.not_found")
+
+    @staticmethod
+    def _insert_application_materials(
+        connection: sqlite3.Connection,
+        application_id: UUID,
+        materials: tuple[str | None, str | None],
+    ) -> None:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS home_application_materials (
+                application_id TEXT PRIMARY KEY NOT NULL REFERENCES home_applications(application_id),
+                cv_text TEXT,
+                cover_letter_text TEXT,
+                CHECK (cv_text IS NOT NULL OR cover_letter_text IS NOT NULL)
+            )
+        """)
+        connection.execute(
+            "INSERT INTO home_application_materials "
+            "(application_id, cv_text, cover_letter_text) VALUES (?,?,?)",
+            (str(application_id), *materials),
+        )
+
+    @classmethod
+    def _read_application_material_texts(
+        cls, connection: sqlite3.Connection, application_id: UUID
+    ) -> tuple[str | None, str | None]:
+        if cls._exists(connection, "home_application_materials"):
+            row = connection.execute(
+                "SELECT cv_text, cover_letter_text FROM home_application_materials "
+                "WHERE application_id=?",
+                (str(application_id),),
+            ).fetchone()
+            if row is not None:
+                return row
+        return None, None
+
+    def read_application_materials(self, application_id: UUID) -> ApplicationMaterials:
+        with closing(sqlite3.connect(self.database_path)) as connection:
+            connection.execute("BEGIN")
+            card_key, creation = self._application_creation(connection, application_id)
+            if (creation.application_id, str(creation.card_key)) != (
+                application_id, card_key
+            ):
                 raise HomeError("home.not_found")
-            card_key, creation = row
-            request = CreateApplicationRequest.model_validate_json(creation)
+            cv, cover_letter = self._read_application_material_texts(
+                connection, application_id
+            )
+            return ApplicationMaterials(
+                application_id=application_id,
+                cv_version=creation.cv_version,
+                cover_letter_version=creation.cover_letter_version,
+                cv_text=cv,
+                cover_letter_text=cover_letter,
+            )
+
+    def read_application_assessment(self, application_id: UUID) -> MatchRecord:
+        with closing(sqlite3.connect(self.database_path)) as connection:
+            connection.execute("BEGIN")
+            card_key, request = self._application_creation(connection, application_id)
             assessment = request.assessment
             if assessment is None or (request.application_id, str(request.card_key)) != (
                 application_id, card_key
@@ -743,7 +825,7 @@ class HomeStore:
     ) -> dict[str, object] | None:
         try:
             if activity.kind == "application_recorded":
-                request = CreateApplicationRequest.model_validate_json(payload)
+                request = ApplicationCreation.model_validate_json(payload)
                 if (
                     str(request.application_id) == application_id
                     and activity.subject_key

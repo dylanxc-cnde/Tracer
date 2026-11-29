@@ -67,11 +67,41 @@ def verify_workspace(path: Path) -> None:
                 "payload_json",
             },
         }
+        materials = "home_application_materials"
+        has_materials = any(row[1] == materials for row in table_types)
+        if has_materials:
+            required[materials] = {"application_id", "cv_text", "cover_letter_text"}
+            required["home_applications"] = {
+                "application_id",
+                "card_key",
+                "request_json",
+                "payload_json",
+            }
         for name, expected in required.items():
             rows = database.execute("SELECT name FROM pragma_table_info(?)", (name,))
             if not expected.issubset({row[0] for row in rows}):
                 raise WorkspaceArchiveError(
                     "The database is not a compatible Tracer workspace."
+                )
+        if has_materials:
+            foreign_keys = database.execute(
+                'SELECT "table", "from", "to" FROM pragma_foreign_key_list(?)',
+                (materials,),
+            ).fetchall()
+            application_reference = (
+                "home_applications",
+                "application_id",
+                "application_id",
+            )
+            if (
+                application_reference not in foreign_keys
+                or database.execute(
+                    "PRAGMA foreign_key_check(home_application_materials)"
+                ).fetchone()
+                is not None
+            ):
+                raise WorkspaceArchiveError(
+                    "The database contains incompatible application materials."
                 )
 
         settings = database.execute(

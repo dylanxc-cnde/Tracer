@@ -3,12 +3,13 @@ from datetime import date
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import AwareDatetime, ValidationError
 
 from tracer.home.models import (
     AdjustEventRequest,
     ApplicationInterviews,
+    ApplicationMaterials,
     ApplicationRecord,
     ChangeApplicationRequest,
     CreateApplicationRequest,
@@ -140,6 +141,16 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
     @router.post("/applications", status_code=201, response_model=ApplicationRecord)
     def create_application(request: CreateApplicationRequest) -> ApplicationRecord:
         return perform(lambda: store.create_application(request))
+
+    @router.get(
+        "/applications/{application_id}/materials", response_model=ApplicationMaterials
+    )
+    def read_application_materials(
+        application_id: UUID, response: Response
+    ) -> ApplicationMaterials:
+        materials = perform(lambda: store.read_application_materials(application_id))
+        response.headers["Cache-Control"] = "no-store"
+        return materials
 
     @router.get("/applications/{application_id}/assessment", response_model=MatchRecord)
     def read_application_assessment(application_id: UUID) -> MatchRecord:
