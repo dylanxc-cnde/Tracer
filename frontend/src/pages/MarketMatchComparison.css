@@ -1,0 +1,58 @@
+.market-comparison {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--color-information-soft);
+  container-type: inline-size;
+}
+
+.market-comparison__columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 12px;
+}
+
+.market-comparison__job {
+  padding: 12px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  overflow-wrap: anywhere;
+}
+
+.market-comparison__job h4 {
+  margin: 0;
+  font-size: var(--font-size-body);
+}
+
+.market-comparison__job .market-comparison__label {
+  margin-top: 0;
+  font-weight: 600;
+}
+
+.market-comparison__job > button {
+  margin: 8px 8px 0 0;
+}
+
+.market-comparison__evidence {
+  margin-top: 12px;
+}
+
+.market-comparison :is(h3, h4, summary):focus-visible {
+  outline: 2px solid var(--color-action-primary);
+  outline-offset: 3px;
+}
+
+@container (max-width: 580px) {
+  .market-comparison__columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .market-comparison {
+    animation: market-page-results-in 150ms ease-out;
+  }
+}

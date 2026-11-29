@@ -228,6 +228,9 @@ for (const width of [1440, 900]) {
     await expect(related.getByText(BERLIN_ADDRESS, { exact: true })).toBeVisible()
     await expect(related.getByText(DRESDEN_ADDRESS, { exact: true })).toBeVisible()
     await openBerlin.press('Tab')
+    await expect(related.getByRole('listitem').filter({ hasText: BERLIN_ADDRESS })
+      .getByRole('button', { name: 'Compare saved matches', exact: true })).toBeFocused()
+    await page.keyboard.press('Tab')
     await expect(openDresden).toBeFocused()
     expect(calls).toEqual([LIST])
 
@@ -271,5 +274,189 @@ test('Market identifies same-address Related jobs by saved job ID and preserves 
     await expect(related.getByRole('button', { name: `View saved job: ${MATCHING_TITLE} · ${detail}`, exact: true })).toBeEnabled()
   }
   expect(calls).toEqual([LIST])
+  expect(unexpected).toEqual([])
+})
+
+const matchPath = card => `/matching/card/${card.card_key}`
+const SAME_INPUTS = 'Both saved matches use the same confirmed Profile, Goal and rules.'
+const DIFFERENT_INPUTS = 'These saved matches cannot be compared on the same confirmed inputs.'
+const MATCH_EVIDENCE = 'Auswertung barrierefreier Nahverkehrsdaten für eine interdisziplinäre kommunale Fahrgaststudie (DEMO)'
+const MATCH_QUOTE = 'Erfahrung in der Aufbereitung und statistischen Auswertung regionaler Verkehrsdaten erforderlich (DEMO)'
+
+function savedMatch(card, { profile = 2, version = 2, reason } = {}) {
+  const inputs = { fingerprint: `inputs-${card.card_key}-${profile}`, posting_revision: `posting-${card.card_key}`,
+    profile_revision: profile, goal_revision: 1, rule_revision: 'rules-1' }
+  const source = structuredClone(card.posting)
+  source.requirements.source.excerpts = [MATCH_QUOTE]
+  const group = { group_id: 'transport-analysis', dimension: 'capability', importance: 'required' }
+  return { stale: false, stale_reasons: [], current_inputs: inputs, match: {
+    match_id: `b${card.card_key.slice(1)}`, card_key: card.card_key, version, revision: 3,
+    created_at: card.created_at, updated_at: card.created_at, mode: 'local_review', inputs, posting_snapshot: source,
+    goal_snapshot: { goal_id: 'a0000000-0000-4000-8000-000000000071', revision: 1, confirmed_at: card.created_at,
+      objective: 'Kommunale Verkehrsdatenanalyse (DEMO)', constraints: [] },
+    profile_snapshot: { profile_id: 'a0000000-0000-4000-8000-000000000070', revision: profile, confirmed_at: card.created_at,
+      evidence: [{ evidence_id: 'demo-transit', kind: 'skill', label: 'Verkehrsdatenanalyse', description: MATCH_EVIDENCE }] },
+    groups: [{ ...group, label: 'kommunale Datenanalyse', item_rule: 'all_of', targets: [
+      { target_id: 'transit', label: 'Datenanalyse im Nahverkehr', is_example: false, posting_available: true, constraint_id: null, category: 'skill' },
+    ] }],
+    judgments: [{ judgment_id: 'demo-judgment', target_id: 'transit', status: 'met', reason, confirmed_at: card.created_at,
+      evidence: [{ kind: 'profile', entry_id: 'demo-transit' }], confirmed_importance: null }],
+    summary: { groups: [{ ...group, status: 'met' }], qualification_warnings: [], capability_gaps: [], preference_conflicts: [],
+      evidence_coverage: { total: 1, linked: 1, unknown: 0, explicitly_not_applicable: 0 } },
+  } }
+}
+
+const comparisonIn = main => main.getByRole('region', { name: 'Saved match comparison', exact: true })
+const compareRow = (main, title) => main.getByRole('list', { name: 'Related saved jobs', exact: true })
+  .getByRole('listitem').filter({ hasText: title }).getByRole('button', { name: 'Compare saved matches', exact: true })
+const matchColumn = (page, panel, title) => panel.getByRole('article').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+
+for (const width of [1440, 900]) {
+  test(`Market compares saved matches with isolated column recovery at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const tablet = width === 900
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const referenceReason = 'Bestätigtes Hochschulprojekt zur Fahrgastinformation und regionalen Mobilitätsplanung (DEMO)'
+    const nearReason = 'Nachgewiesene Erfahrung in der Auswertung kommunaler Mobilitäts- und Infrastrukturdaten (DEMO)'
+    const freshTitle = `${NEAR} – aktuelle Aufgaben für den Verkehrsverbund Süd`
+    const freshCard = savedCard(2, freshTitle, ['Datenanalyse', 'Öffentliche Mobilität'])
+    let nearAttempts = 0
+    let detailAttempts = 0
+    const diagnostics = []
+    page.on('pageerror', error => diagnostics.push({ type: 'pageerror', text: error.message }))
+    page.on('console', message => {
+      if (['error', 'warning'].includes(message.type())) diagnostics.push({ type: message.type(), url: message.location().url, text: message.text() })
+    })
+    const { main, reference, calls, unexpected } = await openMarket({ page, context, baseURL }, {
+      [matchPath(cards.reference)]: route => route.fulfill({ json: savedMatch(cards.reference, { reason: referenceReason }) }),
+      [matchPath(cards.near)]: route => {
+        if (++nearAttempts === 1 && tablet) return route.fulfill({ status: 503, json: { detail: 'Synthetic local match read failure' } })
+        return route.fulfill({ json: savedMatch(cards.near, { profile: tablet ? 3 : 2, version: 4, reason: nearReason }) })
+      },
+      [nearPath]: route => ++detailAttempts === 1
+        ? route.fulfill({ status: 503, json: { detail: 'Synthetic local Card read failure' } })
+        : route.fulfill({ json: freshCard }),
+      '/home/overview': route => route.fulfill({ json: {
+        today: { tasks: [], completed_tasks: [], completed_count: 0, events: [] }, upcoming: { tasks: [], events: [] },
+        your_search: { active: 0, awaiting_reply: 0, interviews: 0 }, applications: [], recent_jobs: [], recent_activity: [],
+        ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+      } }),
+      '/home/activity': route => route.fulfill({ json: { events: [], recording_started_at: null } }),
+    })
+    await reference.selectOption(cards.reference.card_key)
+    const compare = compareRow(main, NEAR)
+    await expect(compare).toBeEnabled()
+    const comparison = comparisonIn(main)
+    await expect(comparison).toHaveCount(0)
+    expect(calls).toEqual([LIST])
+    await compare.press('Enter')
+    await expect(comparison.getByRole('heading', { name: 'Saved match comparison', exact: true })).toBeFocused()
+    const referenceMatch = matchColumn(page, comparison, REFERENCE)
+    const relatedMatch = matchColumn(page, comparison, NEAR)
+    await expect(comparison.getByRole('article')).toHaveCount(2)
+    await expect(referenceMatch).toContainText(/Review 2.*revision 3/i)
+    await expect.poll(() => calls.slice(1).sort()).toEqual([matchPath(cards.reference), matchPath(cards.near)].sort())
+    await referenceMatch.getByText('Review saved evidence', { exact: true }).press('Enter')
+    const referenceGroup = referenceMatch.locator('summary').filter({ hasText: 'Abilities · kommunale Datenanalyse' })
+    await referenceGroup.press('Enter')
+    const referenceJudgment = referenceMatch.getByText(`User-confirmed judgment — ${referenceReason}`, { exact: true })
+    await expect(referenceJudgment).toBeVisible()
+    if (tablet) {
+      await expect(relatedMatch.getByRole('alert')).toBeVisible()
+      await expect(comparison.getByText(SAME_INPUTS, { exact: true })).toHaveCount(0)
+      await relatedMatch.getByRole('button', { name: 'Retry saved match', exact: true }).press('Enter')
+      await expect(relatedMatch.getByRole('heading', { name: NEAR, exact: true })).toBeFocused()
+      await expect(referenceJudgment).toBeVisible()
+      await expect(relatedMatch.getByRole('alert')).toHaveCount(0)
+      await expect(comparison.getByText(DIFFERENT_INPUTS, { exact: true })).toBeVisible()
+      expect(calls.slice(3)).toEqual([matchPath(cards.near)])
+    } else {
+      await expect(comparison.getByText(SAME_INPUTS, { exact: true })).toBeVisible()
+      await expect(comparison.getByText(DIFFERENT_INPUTS, { exact: true })).toHaveCount(0)
+    }
+    await expect(relatedMatch).toContainText(/Review 4.*revision 3/i)
+    await relatedMatch.getByText('Review saved evidence', { exact: true }).press('Enter')
+    const relatedGroup = relatedMatch.locator('summary').filter({ hasText: 'Abilities · kommunale Datenanalyse' })
+    await relatedGroup.press('Enter')
+    await expect(relatedMatch.getByText(`User-confirmed judgment — ${nearReason}`, { exact: true })).toBeVisible()
+    await expect(relatedMatch.getByText(`Verkehrsdatenanalyse — ${MATCH_EVIDENCE}`, { exact: true })).toBeVisible()
+    await relatedMatch.getByText('Posting source context (snapshot)', { exact: true }).press('Enter')
+    await expect(relatedMatch.getByText(MATCH_QUOTE, { exact: true })).toBeVisible()
+    await expect(comparison.getByRole('button', { name: /^(Start local review|Review current inputs|Re-evaluate current inputs|Confirm or correct .+|Save judgment)$/ })).toHaveCount(0)
+    expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await comparison.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('market-saved-match-comparison.png'), animations: 'disabled' })
+
+    const beforeClosing = [...calls]
+    if (tablet) {
+      await expect(referenceMatch.getByRole('button', { name: 'Plan follow-up', exact: true })).toBeEnabled()
+      const plan = relatedMatch.getByRole('button', { name: 'Plan follow-up', exact: true })
+      await plan.press('Enter')
+      await expect(relatedMatch.getByRole('alert')).toHaveText('Could not read the current Card. Try planning again.')
+      await expect(plan).toBeFocused()
+      expect(calls.slice(beforeClosing.length)).toEqual([nearPath])
+      await plan.press('Enter')
+      const draft = page.getByRole('form', { name: 'Add event', exact: true })
+      await expect(draft.getByLabel('Event title', { exact: true })).toBeFocused()
+      await expect(draft.getByLabel('Event title', { exact: true })).toHaveValue('Follow up')
+      await expect(draft.getByLabel('Starts (local time)', { exact: true })).toHaveValue('')
+      await expect(draft.getByText(/^Selected job:/)).toContainText(freshTitle)
+      expect(calls.slice(beforeClosing.length, beforeClosing.length + 2)).toEqual([nearPath, nearPath])
+      await expect.poll(() => [...new Set(calls.slice(beforeClosing.length + 2))].sort()).toEqual(['/home/activity', '/home/overview'])
+    } else {
+      await comparison.getByRole('button', { name: 'Close comparison', exact: true }).press('Enter')
+      await expect(comparison).toHaveCount(0)
+      await expect(compare).toBeFocused()
+      expect(calls).toEqual(beforeClosing)
+    }
+    expect(unexpected).toEqual([])
+    expect(diagnostics.length).toBeLessThanOrEqual(tablet ? 2 : 0)
+    for (const diagnostic of diagnostics) {
+      expect(diagnostic).toEqual({ type: 'error', url: expect.any(String), text: expect.stringContaining('503') })
+      expect([`${API}${matchPath(cards.near)}`, `${API}${nearPath}`]).toContain(diagnostic.url)
+    }
+  })
+}
+
+test('Market ignores an older saved match response after a reference change', async ({ page, context, baseURL }) => {
+  const releaseOld = Promise.withResolvers()
+  const oldFinished = Promise.withResolvers()
+  let nearAttempts = 0
+  const { main, reference, calls, unexpected } = await openMarket({ page, context, baseURL }, {
+    [matchPath(cards.reference)]: route => route.fulfill({ json: savedMatch(cards.reference, { reason: 'Erster Bezug (DEMO)' }) }),
+    [matchPath(cards.older)]: route => route.fulfill({ json: { ...savedMatch(cards.older), match: null } }),
+    [matchPath(cards.near)]: async route => {
+      if (++nearAttempts !== 1) return route.fulfill({ json: savedMatch(cards.near, { version: 6, reason: 'Zuletzt bestätigter Vergleich (DEMO)' }) })
+      await releaseOld.promise
+      try {
+        return await route.fulfill({ json: savedMatch(cards.near, { version: 2, reason: 'Überholter Vergleich (DEMO)' }) })
+      } finally {
+        oldFinished.resolve()
+      }
+    },
+  })
+  const comparison = comparisonIn(main)
+  await reference.selectOption(cards.reference.card_key)
+  try {
+    await compareRow(main, NEAR).press('Enter')
+    await expect.poll(() => calls.slice(1).sort()).toEqual([matchPath(cards.reference), matchPath(cards.near)].sort())
+    await reference.focus()
+    await reference.selectOption(cards.older.card_key)
+    await expect(comparison).toHaveCount(0)
+    await expect(reference).toBeFocused()
+    await compareRow(main, NEAR).press('Enter')
+    await expect(comparison.getByRole('heading', { name: 'Saved match comparison', exact: true })).toBeFocused()
+    await expect(matchColumn(page, comparison, cards.older.posting_alias)).toBeVisible()
+    await expect(matchColumn(page, comparison, cards.older.posting_alias).getByText('No saved match review for this job.', { exact: true })).toBeVisible()
+    await expect(matchColumn(page, comparison, NEAR)).toContainText(/Review 6.*revision 3/i)
+    await expect(comparison.getByText(DIFFERENT_INPUTS, { exact: true })).toBeVisible()
+  } finally {
+    releaseOld.resolve()
+  }
+  await oldFinished.promise
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect(comparison.getByRole('heading', { name: REFERENCE, exact: true })).toHaveCount(0)
+  await expect(matchColumn(page, comparison, NEAR)).toContainText(/Review 6.*revision 3/i)
+  expect(calls.slice(3).sort()).toEqual([matchPath(cards.older), matchPath(cards.near)].sort())
   expect(unexpected).toEqual([])
 })

@@ -151,7 +151,8 @@ function App() {
       <main key={currentPage} className={`app-shell__content app-shell__content--${currentPage}`}>
         {currentPage === 'home' && <HomePage homeIntent={location.homeIntent} onViewApplicationActivity={handleOpenActivity}
           applicationHistoryReturn={location.applicationHistoryReturn} />}
-        {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication} />}
+        {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
+          onOpenMatchInLibrary={handleOpenMatchInLibrary} />}
         {currentPage === 'posting-import' && <PostingImportPage />}
         {currentPage === 'card-library' && (
           <CardLibraryPage

@@ -129,7 +129,7 @@ export const getJobSearchGoal = () => request<JobSearchGoal | null>('/goal', 'GE
 export const saveCandidateProfile = (body: SaveProfileRequest) => request<CandidateProfile>('/profile', 'PUT', v => v !== null && profile(v), body)
 export const saveJobSearchGoal = (body: SaveGoalRequest) => request<JobSearchGoal>('/goal', 'PUT', v => v !== null && goal(v), body)
 const base = (key: string) => `/matching/card/${encodeURIComponent(key)}`
-export const getPostingMatch = (key: string) => request<MatchView>(base(key), 'GET', v => matchForCard(v, key))
+export const getPostingMatch = (key: string, signal?: AbortSignal) => request<MatchView>(base(key), 'GET', v => matchForCard(v, key), undefined, signal)
 export async function getPostingMatchHistory(key: string, signal: AbortSignal): Promise<{ records: MatchRecord[]; cardMissing: boolean }> {
   const entries = await request<(MatchView & { match: MatchRecord })[]>(`${base(key)}/history`, 'GET', v => matchHistory(v, key), undefined, signal)
   return { records: entries.map(entry => entry.match), cardMissing: entries[0]?.current_inputs === null }
