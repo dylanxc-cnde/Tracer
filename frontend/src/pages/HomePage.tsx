@@ -179,8 +179,11 @@ export function HomePage({ homeIntent, onViewApplicationActivity, applicationHis
             <header className="home-page__intro">
               <div className="home-page__intro-topline">
                 <time className="home-page__eyebrow" dateTime={date}>{displayDate}</time>
-                <button ref={overviewRefreshButton} className="home-page__refresh" type="button" aria-label="Refresh UI" title="Refresh UI"
-                  aria-disabled={overviewLoading} onClick={handleRefreshHome}><IconRefresh aria-hidden="true" focusable="false" /></button>
+                <div className="home-page__refresh-controls">
+                  <span className="home-page__refresh-status" role="status">{overview && overviewLoading ? 'Refreshing records…' : ''}</span>
+                  <button ref={overviewRefreshButton} className="home-page__refresh" type="button" aria-label="Refresh UI" title="Refresh UI"
+                    aria-disabled={overviewLoading} onClick={handleRefreshHome}><IconRefresh aria-hidden="true" focusable="false" /></button>
+                </div>
               </div>
               <HomeGreeting hour={currentTime.getHours()} displayName={displayName} />
               {settingsError && <div className="home-page__settings-feedback"><p role="alert">{settingsError}</p><button className="home-page__settings-retry" type="button" onClick={handleRetrySettings} aria-label="Retry loading your display name">Retry</button></div>}
@@ -188,7 +191,7 @@ export function HomePage({ homeIntent, onViewApplicationActivity, applicationHis
             </header>
             <div className="home-page__record-status" aria-busy={overviewLoading}>
               {overviewError && <div className="home-page__load-error"><p role="alert">{overviewError}</p>{overview && <p>Showing the last loaded records, not a confirmed current overview. Drafts remain here.</p>}<button ref={bindOverviewRetry} className="home-page__record-action" type="button" aria-disabled={overviewLoading} onClick={handleRefreshHome}>Retry Home</button></div>}
-              {overviewLoading && <p role="status">{overview ? 'Refreshing records…' : 'Loading Home…'}</p>}
+              {overviewLoading && !overview && <p role="status">Loading Home…</p>}
             </div>
             {overview && <HomeRecordPresentation data={overview} skipIntro={!!homeIntent || !!applicationHistoryReturn}>
               <HomeRecords data={overview} today={date} homeIntent={homeIntent} onViewApplicationActivity={onViewApplicationActivity}

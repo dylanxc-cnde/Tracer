@@ -2937,6 +2937,99 @@ test('HF-KEYBOARD a task can be added and completed and an application recorded 
   expect(state.unexpected, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
 
+for (const viewport of VIEWPORTS) {
+  test(`HF-TODAY-LAYOUT keeps the Today surface and same-data reading position at ${viewport.width}×1000`, async ({ page, context, baseURL }) => {
+    const reduced = viewport.width === 900
+    if (reduced) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const card = cardOf(1, LONG_TITLE, LONG_COMPANY)
+    const state = makeState({ cards: [card], tasks: Array.from({ length: 5 }, (_, index) => task(index + 1, `${LONG_TASK} ${index + 1}`)) })
+    let gate
+    async function deferRefresh(_route, _request, ok) {
+      await gate?.promise
+      return ok()
+    }
+    await installHome({ context, baseURL, state, routes: { 'GET /home/overview': deferRefresh, 'GET /home/activity': deferRefresh } })
+    await openHome(page, viewport)
+    await expect(page.locator('.home-page__records-entry')).not.toHaveAttribute('data-arriving', 'true')
+    const refresh = page.getByRole('button', { name: 'Refresh UI', exact: true })
+    const today = region(page, 'Today')
+    const empty = today.getByText(/No more events scheduled today/)
+    const upcoming = today.getByText(LONG_EVENT, { exact: true })
+    const scroller = reduced ? '.app-shell__content--home' : '.home-page__overview'
+    await expect(empty).toBeVisible()
+    await expect(page.locator('.home-page__activity-scroll')).toBeVisible()
+
+    async function startFrames() {
+      return page.evaluateHandle(selector => {
+        const surface = document.querySelector('.home-page__today .home-page__featured-event')
+        const form = document.querySelector('.home-page__task-form')
+        const calendar = document.querySelector('.home-page__activity-scroll')
+        const scrollRoot = document.querySelector(selector)
+        const frames = []
+        const started = performance.now()
+        const finished = new Promise(resolve => {
+          function frame() {
+            const currentSurface = document.querySelector('.home-page__today .home-page__featured-event')
+            frames.push({ sameSurface: currentSurface === surface, height: currentSurface.getBoundingClientRect().height,
+              opacity: Number(getComputedStyle(currentSurface).opacity), top: form.getBoundingClientRect().top,
+              calendar: calendar.getBoundingClientRect().top, scroll: scrollRoot.scrollTop })
+            if (performance.now() - started < 480) requestAnimationFrame(frame)
+            else resolve()
+          }
+          frame()
+        })
+        return { frames, finished }
+      }, scroller)
+    }
+    async function endFrames(capture) {
+      const frames = await capture.evaluate(async run => { await run.finished; return run.frames })
+      await capture.dispose()
+      return frames
+    }
+
+    for (const [addEvent, visible] of [[true, upcoming], [false, empty]]) {
+      const capture = await startFrames()
+      if (addEvent) state.events.push(event(71, LONG_EVENT, 'interview', iso(0, 23, 55), { card_key: card.card_key }))
+      else state.events[0].cancelled = true
+      await refresh.press('Enter')
+      await expect(visible).toBeVisible()
+      const frames = await endFrames(capture)
+      expect(frames.every(frame => frame.sameSurface && frame.opacity === 1)).toBe(true)
+      const heights = [...new Set(frames.map(frame => frame.height))]
+      const formTops = [...new Set(frames.map(frame => frame.top))]
+      expect(addEvent ? heights.at(-1) > heights[0] : heights.at(-1) < heights[0]).toBe(true)
+      if (reduced) {
+        expect(heights).toHaveLength(2)
+        expect(formTops).toHaveLength(2)
+      } else {
+        expect(heights.length).toBeGreaterThan(2)
+        expect(formTops.length).toBeGreaterThan(2)
+      }
+    }
+
+    await refresh.focus()
+    await page.locator(scroller).evaluate(node => { node.scrollTop = 200 })
+    const held = deferred()
+    gate = held
+    const capture = await startFrames()
+    try {
+      await page.keyboard.press('Enter')
+      await expect(page.getByText('Refreshing records…', { exact: true })).toBeVisible()
+      await expect(page.getByText('Refreshing activity…', { exact: true })).toBeVisible()
+      await expect(refresh).toBeFocused()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    } finally { held.resolve() }
+    const frames = await endFrames(capture)
+    expect(frames[0].scroll).toBe(200)
+    for (const property of ['scroll', 'top', 'calendar']) {
+      expect([...new Set(frames.map(frame => frame[property]))]).toEqual([frames[0][property]])
+    }
+    await expect(refresh).toBeFocused()
+    expect(state.writes).toEqual([])
+    expect(state.unexpected).toEqual([])
+  })
+}
+
 // ------------------------------------------------------------------ visual evidence
 
 // Named states per viewport; the unchanged "before" Home pictures are archived from the earlier

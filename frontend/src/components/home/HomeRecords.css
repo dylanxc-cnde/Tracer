@@ -5,6 +5,9 @@
   gap: 12px;
 }
 
+.home-page__refresh-controls { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.home-page__refresh-status { color: var(--color-text-secondary); font-size: var(--font-size-caption); line-height: 1.4; }
+
 .home-page__refresh {
   display: grid;
   flex: none;
@@ -141,7 +144,8 @@
 .home-page__featured-event strong, .home-page__application-history li { overflow-wrap: anywhere; }
 .home-page__personal .home-page__row-copy strong { font-size: var(--font-size-caption); font-weight: 600; line-height: 1.5; }
 .home-page__personal .home-page__row-copy span, .home-page__personal .home-page__row-copy time { font-size: var(--font-size-caption); color: var(--color-text-secondary); line-height: 1.5; }
-.home-page__featured-event { min-height: auto; gap: 12px; }
+.home-page__featured-event { min-height: 0; padding: 0; }
+.home-page__featured-event-content { display: flex; flex-direction: column; gap: 12px; padding: 16px 20px 12px; }
 .home-page__featured-event .home-page__eyebrow { color: inherit; }
 .home-page__featured-event--empty { justify-content: center; min-block-size: 88px; }
 .home-page__featured-event--empty .home-page__empty { margin: 0; color: inherit; }

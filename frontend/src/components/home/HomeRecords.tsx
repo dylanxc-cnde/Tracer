@@ -14,6 +14,7 @@ import type {
 } from '../../home/types/home'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { getPostingCard, MissingPostingCardError } from '../../postings/api/postings'
+import { useInformationHeight } from '../motion/useInformationHeight'
 import { EventForm } from './HomeEventForm'
 import type { EventEditor } from './HomeEventForm'
 import { WriteFeedback } from './HomeRecordWriteFeedback'
@@ -531,18 +532,24 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
     ...data.upcoming.tasks.map(t => ({ key: t.task_id, date: `${t.due_on}T00:00:00`, title: t.title, detail: 'Task due', event: null, cardMissing: false })),
   ].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
   const nextEvent = data.today.events.find(v => new Date(v.event.ends_at ?? v.event.starts_at).getTime() >= Date.now())
+  const { frameRef: todayCard, contentRef: todayCardContent, animateHeight: resizeTodayCard } = useInformationHeight(false)
+  useLayoutEffect(resizeTodayCard, [nextEvent, resizeTodayCard])
   return <>
     <div className="home-page__schedule-columns">
       <section className="home-page__today" aria-labelledby="home-today-title">
         <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-today-title">Today</h2><span className="home-page__count">{data.today.tasks.length} tasks</span></div>
-        {nextEvent ? <article className="home-page__featured-event" data-home-record={`event:${nextEvent.event.event_id}`}>
-          <span className="home-page__eyebrow">Next up · {nextEvent.event.kind}</span><strong>{nextEvent.event.title}</strong>
-          <span>{dateTime(nextEvent.event.starts_at)}{nextEvent.card_missing ? ' · Job deleted' : ''}</span>
-          <button className="home-page__record-action" type="button" disabled={eventEditor !== null} onClick={() => setEventEditor({ kind: 'adjust', event: nextEvent.event })}>Adjust event</button>
-          {renderLinkedJobAction(`today:${nextEvent.event.event_id}`, nextEvent.event.card_key, nextEvent.event.title, nextEvent.card_missing)}
-        </article> : <div className="home-page__featured-event home-page__featured-event--empty">
-          <p className="home-page__empty">No more events scheduled today. Add one in Upcoming.</p>
-        </div>}
+        <div className="home-page__featured-event" ref={todayCard}>
+          <div ref={todayCardContent}>
+            {nextEvent ? <article className="home-page__featured-event-content" data-home-record={`event:${nextEvent.event.event_id}`}>
+              <span className="home-page__eyebrow">Next up · {nextEvent.event.kind}</span><strong>{nextEvent.event.title}</strong>
+              <span>{dateTime(nextEvent.event.starts_at)}{nextEvent.card_missing ? ' · Job deleted' : ''}</span>
+              <button className="home-page__record-action" type="button" disabled={eventEditor !== null} onClick={() => setEventEditor({ kind: 'adjust', event: nextEvent.event })}>Adjust event</button>
+              {renderLinkedJobAction(`today:${nextEvent.event.event_id}`, nextEvent.event.card_key, nextEvent.event.title, nextEvent.card_missing)}
+            </article> : <div className="home-page__featured-event-content home-page__featured-event--empty">
+              <p className="home-page__empty">No more events scheduled today. Add one in Upcoming.</p>
+            </div>}
+          </div>
+        </div>
         <TaskForm today={today} refresh={refresh} />
         <ul className="home-page__task-list home-page__stable-list" aria-label="Today's tasks">{data.today.tasks.map(t => <TaskRow key={t.task_id} task={t} refresh={refresh} />)}</ul>
         {data.today.tasks.length === 0 && <p className="home-page__empty">No pending tasks for today. Add your next step above.</p>}
