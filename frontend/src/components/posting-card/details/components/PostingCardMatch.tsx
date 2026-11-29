@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { evaluatePostingMatch, getPostingMatch, PersonalApiError, savePostingJudgment } from '../../../../profile/api/profileMatch'
+import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react'
+import { evaluatePostingMatch, getPostingMatch, MissingPostingMatchCardError, PersonalApiError, savePostingJudgment } from '../../../../profile/api/profileMatch'
 import { importanceLabels, statusLabels } from '../../../../profile/types/profileMatch'
 import type { EvidenceReference, Judgment, MatchGroup, MatchRecord, MatchStatus, MatchTarget, MatchView } from '../../../../profile/types/profileMatch'
 import type { RequirementImportance } from '../../../../postings/types/postingDetails'
@@ -37,7 +37,9 @@ function preferenceFacts(record: MatchRecord, target: MatchTarget): string {
   }
 }
 
-function MatchReview({ cardKey, onClose }: { cardKey: string; onClose: () => void }) {
+type PostingCardMatchProps = { cardKey: string; isReadOnly: boolean; onCardMissing?: (cardKey: string) => void }
+
+function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onClose }: PostingCardMatchProps & { cardMissing: boolean; onClose: () => void }) {
   const [view, setView] = useState<MatchView | null>(null)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
@@ -52,16 +54,36 @@ function MatchReview({ cardKey, onClose }: { cardKey: string; onClose: () => voi
   const correctionTrigger = useRef<HTMLButtonElement | null>(null)
   const initialRequest = useRef<Promise<MatchView> | null>(null)
 
+  function handleReadError(caught: unknown, fallback: string) {
+    if (!active.current) return
+    if (isReadOnly && caught instanceof MissingPostingMatchCardError) {
+      setMessage('')
+      onCardMissing?.(cardKey)
+    } else {
+      setError(fallback)
+    }
+  }
+
+  const handleInitialReadError = useEffectEvent((caught: unknown) => {
+    handleReadError(caught, 'Could not load this local review. Try reading again or close to continue with the Card.')
+  })
+
   useEffect(() => {
     active.current = true
     heading.current?.focus()
     const request = initialRequest.current ??= getPostingMatch(cardKey)
-    request.then(result => { if (active.current) { setView(result); inFlight.current = false; setBusy(false) } }, () => { if (active.current) { setError('Could not load this local review. Try reading again or close to continue with the Card.'); inFlight.current = false; setBusy(false) } })
-    return () => { active.current = false }
+    let cancelled = false
+    request.then(
+      result => { if (!cancelled) setView(result) },
+      caught => { if (!cancelled) handleInitialReadError(caught) },
+    ).finally(() => {
+      if (!cancelled) { inFlight.current = false; setBusy(false) }
+    })
+    return () => { cancelled = true; active.current = false }
   }, [cardKey])
 
   async function read() {
-    if (inFlight.current) return
+    if (inFlight.current || cardMissing) return
     inFlight.current = true; setBusy(true); setError('')
     try {
       const result = await getPostingMatch(cardKey)
@@ -70,12 +92,12 @@ function MatchReview({ cardKey, onClose }: { cardKey: string; onClose: () => voi
         if (draft) { setNeedsRead(true); setDraft(current => current ? { ...current, confirmed: false } : null) }
         setMessage(needsRead || draft ? 'Saved review read. Compare your retained draft below before using the saved review.' : 'Current inputs and saved review read.')
       }
-    } catch { if (active.current) setError('Could not read the review. Existing results and drafts remain unchanged.') }
+    } catch (caught) { handleReadError(caught, 'Could not read the review. Existing results and drafts remain unchanged.') }
     finally { inFlight.current = false; if (active.current) setBusy(false) }
   }
 
   async function write(operation: () => Promise<MatchView>) {
-    if (inFlight.current || needsRead) return
+    if (isReadOnly || inFlight.current || needsRead) return
     inFlight.current = true; setBusy(true); setError(''); setMessage('')
     try {
       const result = await operation()
@@ -92,7 +114,7 @@ function MatchReview({ cardKey, onClose }: { cardKey: string; onClose: () => voi
   }
 
   function edit(group: MatchGroup, target: MatchTarget, judgment: Judgment | undefined, trigger: HTMLButtonElement) {
-    if (!view?.match || view.stale || needsRead || inFlight.current) return
+    if (isReadOnly || !view?.match || view.stale || needsRead || inFlight.current) return
     setDraft({ group, target, matchId: view.match.match_id, status: judgment?.status ?? 'unknown', reason: judgment?.reason ?? '', evidence: judgment?.evidence ?? [], priority: judgment?.confirmed_importance ?? 'unknown', confirmed: false })
     correctionTrigger.current = trigger
     requestAnimationFrame(() => { if (active.current) editorHeading.current?.focus() })
@@ -111,6 +133,9 @@ function MatchReview({ cardKey, onClose }: { cardKey: string; onClose: () => voi
   }
 
   const m = view?.match
+  const reviewStatus = cardMissing ? 'This job was deleted. The saved review reflects earlier inputs.'
+    : view?.stale ? `Needs re-evaluation: ${view.stale_reasons.join(', ')}. Old judgments are read-only and will not be copied.`
+      : 'Inputs current at last read.'
   const coverage = m?.summary.evidence_coverage
   const advantageGroups = m?.summary.groups.filter(g => g.status === 'met') ?? []
   const groupName = (id: string) => {
@@ -121,28 +146,34 @@ function MatchReview({ cardKey, onClose }: { cardKey: string; onClose: () => voi
   const savedJudgment = draft && m?.judgments.find(j => j.target_id === draft.target.target_id)
 
   return <section className="posting-match__panel" aria-labelledby="posting-match-title" aria-busy={busy} onKeyDown={event => { if (event.key === 'Escape' && !(event.target instanceof HTMLSelectElement) && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); onClose() } }}>
-    <div className="posting-match__heading"><h3 id="posting-match-title" ref={heading} tabIndex={-1}>Local match review</h3><button type="button" onClick={onClose}>Close match review</button></div>
-    <p className="posting-match__notice">You confirm free-text comparisons and link evidence. Tracer only aggregates your judgments using AND/OR rules. No AI assessment, external sending, score or hiring probability.</p>
-    <p>Closing or editing the Card discards the local draft, not a request already sent. Reopen and read saved data to reconcile.</p>
+    <div className="posting-match__heading"><h3 id="posting-match-title" ref={heading} tabIndex={-1}>{isReadOnly ? 'Saved match review' : 'Local match review'}</h3><button type="button" onClick={onClose}>Close match review</button></div>
+    {!isReadOnly && <>
+      <p className="posting-match__notice">You confirm free-text comparisons and link evidence. Tracer only aggregates your judgments using AND/OR rules. No AI assessment, external sending, score or hiring probability.</p>
+      <p>Closing or editing the Card discards the local draft, not a request already sent. Reopen and read saved data to reconcile.</p>
+    </>}
     {error && <p role="alert" className="posting-match__error">{error}</p>}
     <p role="status">{busy ? 'Working…' : message}</p>
-    <div className="posting-match__actions"><button type="button" disabled={busy} onClick={() => void read()}>Read saved review</button>
-      {view?.current_inputs && !draft && <button type="button" className="button--primary" disabled={busy || needsRead} onClick={() => void write(() => evaluatePostingMatch(cardKey, view.current_inputs!.fingerprint))}>{m ? view.stale ? 'Re-evaluate current inputs' : 'Review current inputs' : 'Start local review'}</button>}
+    <div className="posting-match__actions"><button type="button" disabled={!isReadOnly && busy} aria-disabled={isReadOnly && (busy || cardMissing)} onClick={() => void read()}>Read saved review</button>
+      {!isReadOnly && view?.current_inputs && !draft && <button type="button" className="button--primary" disabled={busy || needsRead} onClick={() => void write(() => evaluatePostingMatch(cardKey, view.current_inputs!.fingerprint))}>{m ? view.stale ? 'Re-evaluate current inputs' : 'Review current inputs' : 'Start local review'}</button>}
     </div>
     {needsRead && <div className="posting-match__notice"><p>Writes are locked until you read and compare. No automatic retry. Your correction draft remains below.</p>
       {hasRead && <><p>Saved judgment: {savedJudgment ? `${statusLabels[savedJudgment.status]} — ${savedJudgment.reason ?? 'No reason recorded'}` : 'No corresponding saved judgment in this evaluation'}</p>
         <button type="button" disabled={busy} onClick={() => { setDraft(null); setNeedsRead(false); setHasRead(false); setMessage('Saved review adopted. Open a judgment to explicitly confirm new changes.'); heading.current?.focus() }}>Use saved review</button></>}
     </div>}
-    {!view && !error && <p role="status">Loading local review…</p>}
-    {view && !m && <p>No review recorded. Start a local review to see unknown items, then explicitly confirm the ones supported by your evidence. Configure Profile and Goal in Settings first if needed.</p>}
+    {cardMissing && !m && <p className="posting-match__stale" role="status">This job is no longer available.</p>}
+    {!view && !error && !cardMissing && <p role="status">{isReadOnly ? 'Loading saved match review…' : 'Loading local review…'}</p>}
+    {view && !m && !cardMissing && <p>{isReadOnly ? 'No saved match review for this job.' : 'No review recorded. Start a local review to see unknown items, then explicitly confirm the ones supported by your evidence. Configure Profile and Goal in Settings first if needed.'}</p>}
     {m && <>
-      <p className={view?.stale ? 'posting-match__stale' : 'posting-match__versions'} role="status">{view?.stale ? `Needs re-evaluation: ${view.stale_reasons.join(', ')}. Old judgments are read-only and will not be copied.` : 'Inputs current at last read.'} Review {m.version}, saved revision {m.revision} · Profile {m.inputs.profile_revision} · Goal {m.inputs.goal_revision} · Rules {m.inputs.rule_revision}</p>
-      <details><summary>Input versions and posting context</summary><p className="posting-match__versions">Posting snapshot: {m.inputs.posting_revision}<br />Current posting: {view?.current_inputs?.posting_revision ?? 'Unavailable'}<br />Current Profile {view?.current_inputs?.profile_revision ?? 'unknown'} · Goal {view?.current_inputs?.goal_revision ?? 'unknown'} · Rules {view?.current_inputs?.rule_revision ?? 'unknown'}</p></details>
+      <p className={cardMissing || view?.stale ? 'posting-match__stale' : 'posting-match__versions'} role="status">{reviewStatus} Review {m.version}, saved revision {m.revision} · Profile {m.inputs.profile_revision} · Goal {m.inputs.goal_revision} · Rules {m.inputs.rule_revision}</p>
+      <details><summary>Input versions and posting context</summary><p className="posting-match__versions">Posting snapshot: {m.inputs.posting_revision}
+        {!cardMissing && <><br />Current posting: {view?.current_inputs?.posting_revision ?? 'Unavailable'}<br />Current Profile {view?.current_inputs?.profile_revision ?? 'unknown'} · Goal {view?.current_inputs?.goal_revision ?? 'unknown'} · Rules {view?.current_inputs?.rule_revision ?? 'unknown'}</>}
+      </p></details>
       <div className="posting-match__summary">
         <div><h4>Advantages</h4>{advantageGroups.length ? <ul>{advantageGroups.map(g => <li key={g.group_id}>{dimensionLabels[g.dimension]} · {groupName(g.group_id)}</li>)}</ul> : <p>No confirmed advantages yet.</p>}</div>
         <div><h4>Evidence to add</h4><p>{coverage?.unknown ?? 0} unknown judgments; {coverage?.linked ?? 0} of {coverage?.total ?? 0} items linked to confirmed evidence; {coverage?.explicitly_not_applicable ?? 0} explicitly not applicable. These are counts, not a score.</p></div>
         <div><h4>Explicit gaps</h4>{gaps.length ? <ul>{gaps.map(g => <li key={g.group_id}>{groupName(g.group_id)} · {importanceLabels[g.importance]}{m.summary.qualification_warnings.includes(g.group_id) ? ' — required eligibility gate; abilities do not override it' : g.dimension === 'preference' ? ' — preference conflict, not lack of eligibility' : g.dimension === 'capability' ? ' — ability gap' : ' — eligibility gap; priority as confirmed above'}</li>)}</ul> : <p>No confirmed gaps. Unknown does not mean met.</p>}</div>
-        <div><h4>Next steps</h4><p>{view?.stale ? 'Re-evaluate changed inputs before confirming judgments.' : coverage?.unknown ? 'Add missing Profile evidence or Goal constraints in Settings, then re-evaluate and confirm comparisons below.' : gaps.length ? 'Review the specific gaps before making your own application decision.' : 'Review your evidence and decide your next action. Saving a match never records an application.'}</p></div>
+        {isReadOnly ? !cardMissing && view?.stale && <div><h4>Next steps</h4><p>Open this job in Card library to re-evaluate changed inputs.</p></div>
+          : <div><h4>Next steps</h4><p>{view?.stale ? 'Re-evaluate changed inputs before confirming judgments.' : coverage?.unknown ? 'Add missing Profile evidence or Goal constraints in Settings, then re-evaluate and confirm comparisons below.' : gaps.length ? 'Review the specific gaps before making your own application decision.' : 'Review your evidence and decide your next action. Saving a match never records an application.'}</p></div>}
       </div>
       <p className="posting-match__legend">Met: confirmed evidence satisfies the condition. Partially met: confirmed related evidence is insufficient. Confirmed gap: explicitly not satisfied. Unknown: insufficient information. Not applicable: explicitly irrelevant with a reason.</p>
       {m.groups.map(group => {
@@ -160,7 +191,7 @@ function MatchReview({ cardKey, onClose }: { cardKey: string; onClose: () => voi
               {!target.posting_available && <p>Posting information missing. This cannot be confirmed as satisfied or a gap.</p>}
               <p>{judgment?.confirmed_at ? 'User-confirmed judgment' : 'Not yet confirmed'}{judgment?.reason ? ` — ${judgment.reason}` : ''}</p>
               {judgment?.evidence.length ? <ul>{judgment.evidence.map(ref => <li key={`${ref.kind}:${ref.entry_id}`}>{basis(m, ref)}</li>)}</ul> : <p>No linked confirmed evidence.</p>}
-              {!view?.stale && <button type="button" disabled={busy || needsRead || draft !== null} onClick={event => edit(group, target, judgment, event.currentTarget)}>Confirm or correct {target.label}</button>}
+              {!isReadOnly && !view?.stale && <button type="button" disabled={busy || needsRead || draft !== null} onClick={event => edit(group, target, judgment, event.currentTarget)}>Confirm or correct {target.label}</button>}
             </div>
           })}
         </details>
@@ -190,11 +221,18 @@ function MatchReview({ cardKey, onClose }: { cardKey: string; onClose: () => voi
   </section>
 }
 
-export function PostingCardMatch({ cardKey }: { cardKey: string }) {
+export function PostingCardMatch({ cardKey, isReadOnly, onCardMissing }: PostingCardMatchProps) {
   const [open, setOpen] = useState(false)
+  const [cardMissing, setCardMissing] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
+
+  function handleCardMissing(key: string) {
+    setCardMissing(true)
+    onCardMissing?.(key)
+  }
+
   return <div className="posting-match">
-    {!open && <button type="button" ref={trigger} onClick={() => setOpen(true)}>Review match</button>}
-    {open && <MatchReview cardKey={cardKey} onClose={() => { setOpen(false); requestAnimationFrame(() => trigger.current?.focus()) }} />}
+    {!open && <button type="button" ref={trigger} aria-disabled={cardMissing} onClick={() => { if (!cardMissing) setOpen(true) }}>{isReadOnly ? 'View saved match' : 'Review match'}</button>}
+    {open && <MatchReview cardKey={cardKey} isReadOnly={isReadOnly} cardMissing={cardMissing} onCardMissing={handleCardMissing} onClose={() => { setOpen(false); requestAnimationFrame(() => trigger.current?.focus()) }} />}
   </div>
 }

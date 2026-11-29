@@ -6,6 +6,9 @@ export class PersonalApiError extends Error {
   readonly reconcile: boolean
   constructor(message: string, reconcile = false) { super(message); this.reconcile = reconcile }
 }
+export class MissingPostingMatchCardError extends PersonalApiError {
+  constructor() { super('This Card is unavailable. Close the review and refresh your library.') }
+}
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0
 const optionalText = (v: unknown) => v === null || typeof v === 'string'
@@ -88,7 +91,11 @@ async function request<T>(path: string, method: 'GET' | 'PUT' | 'POST', validate
     // Never display response bodies, personal values or storage exception text.
     if (response.status === 409) throw new PersonalApiError('Inputs changed. Read saved data and compare before confirming again.', true)
     if (response.status === 422) throw new PersonalApiError('Check the entries and confirmed evidence. This change was rejected.')
-    if (response.status === 404) throw new PersonalApiError('This Card is unavailable. Close the review and refresh your library.')
+    if (response.status === 404) {
+      const error: unknown = await response.json().catch(() => undefined)
+      if (record(error) && error.detail === 'match.card_not_found') throw new MissingPostingMatchCardError()
+      throw new PersonalApiError('This Card is unavailable. Close the review and refresh your library.')
+    }
     throw new PersonalApiError(writing ? 'Could not confirm the save. Read saved data before another write.' : 'Local storage is unavailable. Try reading again.', writing)
   }
   const value: unknown = await response.json().catch(() => undefined)
@@ -100,6 +107,7 @@ export const getJobSearchGoal = () => request<JobSearchGoal | null>('/goal', 'GE
 export const saveCandidateProfile = (body: SaveProfileRequest) => request<CandidateProfile>('/profile', 'PUT', v => v !== null && profile(v), body)
 export const saveJobSearchGoal = (body: SaveGoalRequest) => request<JobSearchGoal>('/goal', 'PUT', v => v !== null && goal(v), body)
 const base = (key: string) => `/matching/card/${encodeURIComponent(key)}`
-export const getPostingMatch = (key: string) => request<MatchView>(base(key), 'GET', match)
+export const getPostingMatch = (key: string) => request<MatchView>(base(key), 'GET', v =>
+  match(v) && record(v) && (v.match === null || (record(v.match) && v.match.card_key === key)))
 export const evaluatePostingMatch = (key: string, fingerprint: string) => request<MatchView>(`${base(key)}/evaluate`, 'POST', match, { expected_inputs: fingerprint })
 export const savePostingJudgment = (key: string, matchId: string, targetId: string, body: SaveJudgmentRequest) => request<MatchView>(`${base(key)}/${encodeURIComponent(matchId)}/judgment/${encodeURIComponent(targetId)}`, 'PUT', match, body)

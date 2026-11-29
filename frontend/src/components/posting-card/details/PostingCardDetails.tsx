@@ -46,6 +46,8 @@ type PostingCardDetailsProps = {
   card: PostingCard
   isReadOnly?: boolean
   isOriginalSnapshot?: boolean
+  showSavedMatch?: boolean
+  onMatchCardMissing?: (cardKey: string) => void
   onClose: () => void
   onUpdate: (
     cardKey: string,
@@ -64,6 +66,8 @@ export function PostingCardDetails({
   card,
   isReadOnly: readOnly = false,
   isOriginalSnapshot = false,
+  showSavedMatch = false,
+  onMatchCardMissing,
   onClose,
   onUpdate,
   onSavedVersion,
@@ -338,7 +342,9 @@ export function PostingCardDetails({
       </header>
 
       <div className="posting-card-details__content">
-        {!isReadOnly && !editor.isEditing && <PostingCardMatch key={`${card.card_key}:${JSON.stringify(card.posting)}`} cardKey={card.card_key} />}
+        {!isOriginalSnapshot && (!isReadOnly || showSavedMatch) && !editor.isEditing && (
+          <PostingCardMatch key={`${card.card_key}:${JSON.stringify(card.posting)}`} cardKey={card.card_key} isReadOnly={isReadOnly} onCardMissing={onMatchCardMissing} />
+        )}
         <section className="posting-card-details__section">
           <h3>What you’ll do</h3>
 

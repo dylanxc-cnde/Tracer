@@ -20,7 +20,7 @@
 .posting-match__status--partial { background: var(--color-information-soft); color: var(--color-attention); }
 .posting-match button { padding: 8px 12px; border: 1px solid var(--color-border-subtle); border-radius: var(--radius-control); color: var(--color-text-primary); background: var(--color-surface); cursor: pointer; font-size: var(--font-size-caption); }
 .posting-match button.button--primary { background: var(--color-action-primary); border-color: var(--color-action-primary); color: var(--color-text-inverse); }
-.posting-match button:disabled { opacity: .55; cursor: default; }
+.posting-match button:is(:disabled, [aria-disabled="true"]) { opacity: .55; cursor: default; }
 .posting-match__editor { margin-top: 16px; padding: 16px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-control); }
 .posting-match__editor fieldset { border: 0; margin: 0 0 16px; padding: 0; min-width: 0; }
 .posting-match__editor legend { margin-bottom: 12px; font-size: var(--font-size-caption); }

@@ -88,6 +88,7 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
   const [error, setError] = useState<string | null>(null)
   const [cardRead, setCardRead] = useState<{ row: ActivityRow; error: string | null } | null>(null)
   const [openedCard, setOpenedCard] = useState<{ card: PostingCard; canPlanFollowUp: boolean } | null>(null)
+  const [missingMatchCards, setMissingMatchCards] = useState<ReadonlySet<string>>(() => new Set())
   const activityRequest = useRef<AbortController | null>(null)
   const cardRequest = useRef<AbortController | null>(null)
   const opener = useRef<HTMLButtonElement | null>(null)
@@ -126,6 +127,13 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
         }
         setSnapshot({ window: requestedWindow, data: result })
         setHandedOffJob(scope => updateScope(scope, result.linked_jobs))
+        setMissingMatchCards(current => {
+          const restored = result.linked_jobs?.filter(job => !job.card_missing && current.has(job.card_key))
+          if (!restored?.length) return current
+          const remaining = new Set(current)
+          for (const job of restored) remaining.delete(job.card_key)
+          return remaining
+        })
       } catch {
         if (!request.signal.aborted) setError('Activity could not be loaded. Please retry.')
       } finally {
@@ -194,6 +202,12 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
         linked_jobs: current.data.linked_jobs.map(value => value.card_key === job.card_key ? job : value),
       },
     } : current)
+  }
+
+  function handleMatchCardMissing(cardKey: string) {
+    setOpenedCard(current => current?.card.card_key === cardKey ? { ...current, canPlanFollowUp: false } : current)
+    setMissingMatchCards(cards => new Set(cards).add(cardKey))
+    updateLinkedJob({ card_key: cardKey, card_missing: true, card_title: null })
   }
 
   async function handleOpenJob(row: ActivityRow, button: HTMLButtonElement) {
@@ -283,7 +297,8 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
               const cvVersion = visiblePostingText(materials?.cv_version)
               const coverLetterVersion = visiblePostingText(materials?.cover_letter_version)
               const job = event.card_key ? linkedJobs.get(event.card_key) : undefined
-              const missing = job?.card_missing ?? (handedOffJob?.cardKey === event.card_key && handedOffJob.missing)
+              const missing = (event.card_key && missingMatchCards.has(event.card_key)) ||
+                (job?.card_missing ?? (handedOffJob?.cardKey === event.card_key && handedOffJob.missing))
               const jobLabel = missing ? 'Job deleted' : job ? `Current job: ${job.card_title ?? 'Untitled job'}` : null
               const jobLabelId = jobLabel ? `activity-job-${row.index}` : undefined
               return <li key={row.key}>
@@ -305,7 +320,8 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
           </ul>
         </section>
       })}
-      {openedCard && <PostingCardDetails card={openedCard.card} isReadOnly onClose={handleCloseJob}
+      {openedCard && <PostingCardDetails card={openedCard.card} isReadOnly showSavedMatch onClose={handleCloseJob}
+        onMatchCardMissing={handleMatchCardMissing}
         onPlanFollowUp={openedCard.canPlanFollowUp ? onPlanFollowUp : undefined}
         onUpdate={async () => { throw new Error('Edit this job in Card library.') }} />}
     </section>
