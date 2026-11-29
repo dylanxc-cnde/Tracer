@@ -20,7 +20,7 @@ type PostingCardMatchProps = {
   isReadOnly: boolean
   showHistory?: boolean
   onCardMissing?: (cardKey: string) => void
-  onOpenInLibrary?: () => void
+  onOpenInLibrary?: (trigger: HTMLButtonElement) => void
 }
 
 function MatchReview({ cardKey, isReadOnly, showHistory, cardMissing, onCardMissing, onOpenInLibrary, onClose }: PostingCardMatchProps & { cardMissing: boolean; onClose: () => void }) {
@@ -188,7 +188,8 @@ function MatchReview({ cardKey, isReadOnly, showHistory, cardMissing, onCardMiss
         <div><h4>Evidence to add</h4><p>{coverage?.unknown ?? 0} unknown judgments; {coverage?.linked ?? 0} of {coverage?.total ?? 0} items linked to confirmed evidence; {coverage?.explicitly_not_applicable ?? 0} explicitly not applicable. These are counts, not a score.</p></div>
         <div><h4>Explicit gaps</h4>{gaps.length ? <ul>{gaps.map(g => <li key={g.group_id}>{groupName(g.group_id)} · {importanceLabels[g.importance]}{m.summary.qualification_warnings.includes(g.group_id) ? ' — required eligibility gate; abilities do not override it' : g.dimension === 'preference' ? ' — preference conflict, not lack of eligibility' : g.dimension === 'capability' ? ' — ability gap' : ' — eligibility gap; priority as confirmed above'}</li>)}</ul> : <p>No confirmed gaps. Unknown does not mean met.</p>}</div>
         {isReadOnly ? !cardMissing && view?.stale && <div><h4>Next steps</h4>{onOpenInLibrary
-          ? <button type="button" ref={bindLibraryAction} aria-disabled={busy} onClick={() => { if (!inFlight.current) onOpenInLibrary() }}>Open match in Card library</button>
+          ? <button type="button" ref={bindLibraryAction} aria-disabled={busy}
+            onClick={event => { if (!inFlight.current) onOpenInLibrary(event.currentTarget) }}>Open match in Card library</button>
           : <p>Open this job in Card library to re-evaluate changed inputs.</p>}</div>
           : <div><h4>Next steps</h4><p>{view?.stale ? 'Re-evaluate changed inputs before confirming judgments.' : coverage?.unknown ? 'Add missing Profile evidence or Goal constraints in Settings, then re-evaluate and confirm comparisons below.' : gaps.length ? 'Review the specific gaps before making your own application decision.' : 'Review your evidence and decide your next action. Saving a match never records an application.'}</p></div>}
       </div>

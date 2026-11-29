@@ -81,6 +81,52 @@ test('a new Settings page can read independently and ignore the older avatar res
   assert.equal(readUserAvatar(), '王')
 })
 
+test('an earlier save receipt cannot replace a newer confirmed avatar or discard a pending read', async () => {
+  const older = Promise.withResolvers()
+  const newer = Promise.withResolvers()
+  const read = Promise.withResolvers()
+  const oldUser = { display_name: null, surname: 'Zander' }
+  const newUser = { display_name: null, surname: 'Nguyen' }
+  const settings = user => ({ user, ai: { providers: [], tasks: [] } })
+  mock.method(globalThis, 'fetch', async (_url, options) => {
+    if (options.method === 'GET') return read.promise
+    assert.equal(options.method, 'PATCH')
+    return JSON.parse(options.body).surname === oldUser.surname ? older.promise : newer.promise
+  })
+
+  const firstSave = updateUserSettings(oldUser)
+  const secondSave = updateUserSettings(newUser)
+  newer.resolve(Response.json(settings(newUser)))
+  await secondSave
+  assert.equal(readUserAvatar(), 'N')
+
+  const bootstrap = getInitialSettings()
+  try {
+    older.resolve(Response.json(settings(oldUser)))
+    assert.deepEqual(await firstSave, settings(oldUser))
+    assert.equal(readUserAvatar(), 'N')
+    assert.strictEqual(getInitialSettings(), bootstrap)
+  } finally {
+    read.resolve(Response.json(settings(newUser)))
+    await bootstrap
+  }
+})
+
+test('a newer rejected save leaves an earlier valid receipt eligible', async () => {
+  const older = Promise.withResolvers()
+  const oldUser = { display_name: null, surname: 'Dupré' }
+  const newUser = { display_name: null, surname: 'Ernst' }
+  mock.method(globalThis, 'fetch', async (_url, options) => JSON.parse(options.body).surname === oldUser.surname
+    ? older.promise
+    : Response.json({}, { status: 422 }))
+
+  const firstSave = updateUserSettings(oldUser)
+  await assert.rejects(updateUserSettings(newUser), { message: 'Your profile details are invalid. Please check your entries.' })
+  older.resolve(Response.json({ user: oldUser, ai: { providers: [], tasks: [] } }))
+  await firstSave
+  assert.equal(readUserAvatar(), 'D')
+})
+
 function makeRequest(changes = {}) {
   return {
     provider: 'openai', display_name: 'test_provider', api_key: 'test_secret_api_key',

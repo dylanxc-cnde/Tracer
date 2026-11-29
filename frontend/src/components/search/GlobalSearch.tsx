@@ -6,6 +6,10 @@ import { SearchResultViewer } from './SearchResultViewer'
 import { useInformationHeight } from '../motion/useInformationHeight'
 import './GlobalSearch.css'
 
+function resultKey(result: SearchResult) {
+  return `${result.type}:${result.target.id}`
+}
+
 export function GlobalSearch({ onGoHome }: { onGoHome: () => void }) {
   const [query, setQuery] = useState('')
   const [isOpen, setIsOpen] = useState(false)
@@ -15,8 +19,8 @@ export function GlobalSearch({ onGoHome }: { onGoHome: () => void }) {
   const [activeIndex, setActiveIndex] = useState(-1)
   const [attempt, setAttempt] = useState(0)
   const [selection, setSelection] = useState<SearchResult | null>(null)
-  const [revealResults, setRevealResults] = useState(false)
-  const lastResults = useRef<string | null>(null)
+  const [arrivingResults, setArrivingResults] = useState<ReadonlyMap<string, number>>(new Map())
+  const lastResults = useRef(new Map<string, string>())
   const input = useRef<HTMLInputElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const generation = useRef(0)
@@ -88,9 +92,16 @@ export function GlobalSearch({ onGoHome }: { onGoHome: () => void }) {
     const timer = window.setTimeout(() => {
       void getSearchResults(query.trim(), controller.signal).then(result => {
         if (controller.signal.aborted || current !== generation.current) return
-        const signature = JSON.stringify(result.results)
-        setRevealResults(lastResults.current !== signature)
-        lastResults.current = signature
+        const nextResults = new Map<string, string>()
+        const arrivals = new Map<string, number>()
+        for (const row of result.results) {
+          const key = resultKey(row)
+          const signature = JSON.stringify([row.title, row.source, row.snippet, row.card_missing])
+          nextResults.set(key, signature)
+          if (lastResults.current.get(key) !== signature) arrivals.set(key, Math.min(arrivals.size, 4))
+        }
+        lastResults.current = nextResults
+        setArrivingResults(arrivals)
         setData(result)
         setActiveIndex(result.results.length ? 0 : -1)
         setIsLoading(false)
@@ -164,8 +175,8 @@ export function GlobalSearch({ onGoHome }: { onGoHome: () => void }) {
             {error && <div><p role="alert">{error}</p><button type="button" onClick={handleRetrySearch}>Retry search</button></div>}
             {data && !results.length && <p role="status">No local records match “{query.trim()}”.</p>}
             {data && results.length > 0 && <p className="global-search__count" role="status">{results.length} results{data.has_more ? ' · More matches available; narrow your search.' : ''}</p>}
-            <ul id={listId} role="listbox" aria-label="Search results" aria-busy={isLoading} className={revealResults ? 'information-reveal' : undefined}>
-              {results.map((result, index) => <li key={`${result.type}:${result.target.id}`} role="presentation">
+            <ul id={listId} role="listbox" aria-label="Search results" aria-busy={isLoading} className={arrivingResults.size ? 'information-reveal' : undefined}>
+              {results.map((result, index) => <li key={resultKey(result)} role="presentation" data-result-arrival={arrivingResults.get(resultKey(result))}>
                 <button id={`${listId}-${index}`} type="button" role="option" tabIndex={-1} aria-selected={activeIndex === index}
                   onMouseDown={event => event.preventDefault()} onMouseEnter={() => setActiveIndex(index)} onClick={() => select(result)}>
                   <span className="global-search__meta">{result.type} · {result.source}</span>

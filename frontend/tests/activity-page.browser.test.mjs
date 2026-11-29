@@ -364,6 +364,60 @@ for (const width of [1440, 900]) {
   })
 }
 
+test('Activity withdraws a follow-up when the job is deleted during Card exit', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const { current } = savedMatchFixture()
+  const releaseRead = Promise.withResolvers()
+  const { navigation, activityReads, cardListReads, cardReads, matchReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+    readLinkedJobs: () => [{ card_key: CARD_KEY, card_title: JOB_TITLE, card_missing: false }],
+    readMatch: async (route, attempt) => {
+      if (attempt === 1) return route.fulfill({ json: current })
+      await releaseRead.promise
+      return route.fulfill({ status: 404, json: { detail: 'match.card_not_found' } })
+    },
+  })
+  await page.addStyleTag({ content: 'dialog.posting-card-details { --motion-surface-exit: 15s; }' })
+  await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+  const main = page.getByRole('main')
+  const row = main.getByRole('listitem').filter({ hasText: 'Application status changed' })
+  await row.getByRole('button', { name: 'Open job', exact: true }).press('Enter')
+  const card = page.locator('dialog.posting-card-details')
+  const plan = card.getByRole('button', { name: 'Plan follow-up', exact: true })
+  const rawPlan = card.locator('button').filter({ hasText: /^Plan follow-up$/ })
+  await card.getByRole('button', { name: 'View saved match', exact: true }).press('Enter')
+  await expect(card.getByText(/^Inputs current at last read\./)).toBeVisible()
+  await expect(card).toHaveCSS('opacity', '1')
+  try {
+    await card.getByRole('button', { name: 'Read saved review', exact: true }).press('Enter')
+    await expect.poll(() => matchReads).toEqual([MATCH_PATH, MATCH_PATH])
+    await plan.press('Enter')
+    await expect(card).toHaveAttribute('inert', '')
+    expect(await card.evaluate(element => {
+      const transitions = element.getAnimations()
+      for (const transition of transitions) transition.pause()
+      return transitions.length
+    })).toBeGreaterThan(0)
+    await expect(rawPlan).toHaveCount(1)
+  } finally {
+    releaseRead.resolve()
+  }
+  await expect(rawPlan).toHaveCount(0)
+  await expect(card).toHaveAttribute('open', '')
+  await expect(card.getByText(/^This job was deleted\. The saved review reflects earlier inputs\./)).toBeVisible()
+  await card.evaluate(element => { for (const transition of element.getAnimations()) transition.finish() })
+  await expect(card).toHaveCount(0)
+  await expect(main.getByRole('heading', { name: 'Activity', level: 1, exact: true })).toBeVisible()
+  await expect(row.getByText('Job deleted', { exact: true })).toBeVisible()
+  await expect(row.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
+  await expect(main.getByRole('button', { name: 'Refresh activity', exact: true })).toBeFocused()
+  expect(activityReads).toEqual([RANGE])
+  expect(cardReads).toEqual([CARD_PATH])
+  expect(cardListReads).toEqual([])
+  expect(matchReads).toEqual([MATCH_PATH, MATCH_PATH])
+  expect(unexpected).toEqual([])
+})
+
 async function openActivityMatchHandoff(page, navigation) {
   await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
   const row = page.getByRole('main').getByRole('listitem').filter({ hasText: 'Application status changed' })

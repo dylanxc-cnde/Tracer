@@ -41,7 +41,8 @@ async function openSearch({ page, context, baseURL }, {
           await route.fulfill({ status: 503, json: { detail: 'synthetic failure' } })
           return
         }
-        await route.fulfill({ json: { results, has_more: false } })
+        const rows = typeof results === 'function' ? results(url.searchParams.get('q')) : results
+        await route.fulfill({ json: { results: rows, has_more: false } })
         return
       }
       if (url.pathname === EVENT_PATH) {
@@ -175,6 +176,43 @@ test('Workspace search opens and closes immediately with reduced motion', async 
   await expect(panel).toHaveCSS('visibility', 'hidden')
   await expect(input).toBeFocused()
   expect(searches).toEqual([])
+  expect(unexpected).toEqual([])
+})
+
+test('Workspace search reveals only new or changed results when more results arrive', async ({ page, context, baseURL }) => {
+  const added = { ...RESULTS[0], title: 'Weitere Stelle mit Schwerpunkt Verkehrsplanung',
+    target: { kind: 'task', id: 'a0000000-0000-4000-8000-000000000003' } }
+  const changedSnippet = 'Aktualisierte Rückfragen zur Tarifbindung'
+  const { input, searches, unexpected } = await openSearch({ page, context, baseURL }, {
+    results: query => query === 'first' ? RESULTS : query === 'expanded' ? [...RESULTS, added] :
+      [{ ...RESULTS[0], snippet: changedSnippet }, RESULTS[1], added],
+  })
+  await page.evaluate(() => {
+    window.resultArrivals = []
+    document.addEventListener('animationstart', event => {
+      if (event.animationName === 'information-enter' && event.target.matches('.global-search__panel li')) {
+        window.resultArrivals.push(event.target.querySelector('strong')?.textContent)
+      }
+    })
+  })
+  const readArrivals = () => page.evaluate(() => window.resultArrivals.splice(0))
+  const list = page.getByRole('listbox', { name: 'Search results' })
+  await input.fill('first')
+  await expect(list.getByRole('option')).toHaveCount(2)
+  await expect.poll(() => page.evaluate(() => [...window.resultArrivals])).toEqual([TASK_TITLE, EVENT_TITLE])
+  await readArrivals()
+
+  await input.fill('expanded')
+  await expect(list.getByRole('option')).toHaveCount(3)
+  await expect(list.locator('[data-result-arrival]')).toHaveText(new RegExp(added.title))
+  await expect.poll(() => page.evaluate(() => [...window.resultArrivals])).toEqual([added.title])
+  await readArrivals()
+
+  await input.fill('updated')
+  await expect(list.getByText(changedSnippet, { exact: true })).toBeVisible()
+  await expect(list.locator('[data-result-arrival]')).toHaveText(new RegExp(TASK_TITLE))
+  await expect.poll(() => page.evaluate(() => [...window.resultArrivals])).toEqual([TASK_TITLE])
+  expect(searches).toEqual(['first', 'expanded', 'updated'])
   expect(unexpected).toEqual([])
 })
 

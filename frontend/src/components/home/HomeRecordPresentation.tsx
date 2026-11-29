@@ -18,12 +18,7 @@ export function HomeRecordPresentation({ data, skipIntro, children }: { data: Ho
   const [motionPreference] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)'))
   const [hasEntered, setHasEntered] = useState(() => skipIntro || motionPreference.matches)
   const seenRecords = useRef<Set<string> | null>(null)
-  const resizeAfterAddition = useRef(false)
-  const { frameRef, contentRef } = useInformationHeight(() => {
-    const shouldAnimate = resizeAfterAddition.current
-    resizeAfterAddition.current = false
-    return shouldAnimate
-  })
+  const { frameRef, contentRef, animateHeight } = useInformationHeight(false)
 
   useLayoutEffect(() => {
     function handleMotionPreference() {
@@ -50,7 +45,6 @@ export function HomeRecordPresentation({ data, skipIntro, children }: { data: Ho
       newIds.has(record.dataset.homeRecord ?? '') && !record.closest('details:not([open]), [hidden], [inert]') && record.getClientRects().length > 0)
     if (!arrivals.length) return
 
-    resizeAfterAddition.current = true
     const style = getComputedStyle(content)
     const duration = Number(style.getPropertyValue('--motion-information-ms'))
     const easing = style.getPropertyValue('--motion-enter-ease').trim()
@@ -62,12 +56,9 @@ export function HomeRecordPresentation({ data, skipIntro, children }: { data: Ho
       animation.id = arrivalAnimation
     }
 
-    // A same-height change delivers no resize. Disarm before unrelated edits can grow the frame.
-    let expiration = requestAnimationFrame(() => {
-      expiration = requestAnimationFrame(() => { resizeAfterAddition.current = false })
-    })
-    return () => { cancelAnimationFrame(expiration); resizeAfterAddition.current = false }
-  }, [data, hasEntered, contentRef, motionPreference])
+    // Measure in this commit before the browser can coalesce the resize observation.
+    animateHeight()
+  }, [data, hasEntered, contentRef, motionPreference, animateHeight])
 
   return <div className="home-page__records-entry" data-arriving={!hasEntered || undefined}
     onAnimationEnd={event => { if (event.target === event.currentTarget) setHasEntered(true) }}

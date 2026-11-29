@@ -81,6 +81,12 @@
 .global-search__panel p { margin: 4px 0 12px; }
 .global-search__help, .global-search__meta, .global-search__count { color: var(--color-text-secondary); font-size: 0.75rem; }
 .global-search__panel ul { list-style: none; margin: 0; padding: 0; }
+.global-search__panel .information-reveal > :not([data-result-arrival]) { animation: none; }
+.global-search__panel .information-reveal > [data-result-arrival='0'] { --information-order: 0; }
+.global-search__panel .information-reveal > [data-result-arrival='1'] { --information-order: 1; }
+.global-search__panel .information-reveal > [data-result-arrival='2'] { --information-order: 2; }
+.global-search__panel .information-reveal > [data-result-arrival='3'] { --information-order: 3; }
+.global-search__panel .information-reveal > [data-result-arrival='4'] { --information-order: 4; }
 .global-search__panel li + li { border-top: 1px solid var(--color-border-subtle); }
 .global-search__panel [role='option'] {
   display: flex;

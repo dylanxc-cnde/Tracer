@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import './PostingCardDetails.css'
 import type {
   PostingCard,
@@ -65,6 +65,7 @@ type PostingCardDetailsProps = {
 }
 
 type SourceInspection = { cardKey: string }
+type CardAction = 'planFollowUp' | 'recordApplication' | 'viewActivity' | 'openMatchInLibrary'
 
 export function PostingCardDetails({
   card,
@@ -84,6 +85,7 @@ export function PostingCardDetails({
   onViewActivity,
 }: PostingCardDetailsProps) {
   const { dialog: dialogRef, close: closeDialog } = useModalSurface('dialog')
+  const liveCardActions = useRef<{ card: PostingCard; onClose: () => void; actions: Partial<Record<CardAction, (card: PostingCard) => void>> }>(null)
   // Keep focus in the dialog if a refresh removes its focused action.
   const bindLiveActionButton = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return
@@ -120,6 +122,19 @@ export function PostingCardDetails({
     source_urls: [...new Set(jobDetailsSources.flatMap((source) => source.source_urls))],
   }
 
+  useLayoutEffect(() => {
+    liveCardActions.current = {
+      card,
+      onClose,
+      actions: {
+        planFollowUp: onPlanFollowUp,
+        recordApplication: onRecordApplication,
+        viewActivity: onViewActivity,
+        openMatchInLibrary: onOpenMatchInLibrary && (job => onOpenMatchInLibrary(job.card_key)),
+      },
+    }
+  }, [card, onClose, onOpenMatchInLibrary, onPlanFollowUp, onRecordApplication, onViewActivity])
+
   useEffect(() => {
     if (sourceInspection?.cardKey !== card.card_key || isOriginalSnapshot) {
       return
@@ -151,10 +166,15 @@ export function PostingCardDetails({
     closeDialog(onClose)
   }
 
-  function handleCardAction(action: (card: PostingCard) => void) {
+  function handleCardAction(action: CardAction, trigger: HTMLButtonElement) {
+    const cardKey = card.card_key
     closeDialog(() => {
-      onClose()
-      action(card)
+      const current = liveCardActions.current
+      if (!current) return
+      const canFollow = current.card.card_key === cardKey && trigger.isConnected && trigger.closest('dialog') === dialogRef.current &&
+        !trigger.disabled && trigger.getAttribute('aria-disabled') !== 'true'
+      current.onClose()
+      if (canFollow) current.actions[action]?.(current.card)
     })
   }
 
@@ -279,17 +299,17 @@ export function PostingCardDetails({
         {!isOriginalSnapshot && !editor.isEditing && (onPlanFollowUp || onRecordApplication || onViewActivity) && (
           <div className="posting-card-details__job-actions">
             {onPlanFollowUp && (
-              <button ref={bindLiveActionButton} type="button" onClick={() => handleCardAction(onPlanFollowUp)}>
+              <button ref={bindLiveActionButton} type="button" onClick={event => handleCardAction('planFollowUp', event.currentTarget)}>
                 Plan follow-up
               </button>
             )}
             {onRecordApplication && (
-              <button ref={bindLiveActionButton} type="button" onClick={() => handleCardAction(onRecordApplication)}>
+              <button ref={bindLiveActionButton} type="button" onClick={event => handleCardAction('recordApplication', event.currentTarget)}>
                 Record application
               </button>
             )}
             {onViewActivity && (
-              <button ref={bindLiveActionButton} type="button" onClick={() => handleCardAction(onViewActivity)}>
+              <button ref={bindLiveActionButton} type="button" onClick={event => handleCardAction('viewActivity', event.currentTarget)}>
                 View activity
               </button>
             )}
@@ -348,7 +368,7 @@ export function PostingCardDetails({
         {!isOriginalSnapshot && (!isReadOnly || showSavedMatch) && !editor.isEditing && (
           <PostingCardMatch key={`${card.card_key}:${JSON.stringify(card.posting)}`} cardKey={card.card_key} isReadOnly={isReadOnly}
             initiallyOpen={openMatchOnMount} showHistory={showMatchHistory} onCardMissing={onMatchCardMissing}
-            onOpenInLibrary={onOpenMatchInLibrary ? () => handleCardAction(job => onOpenMatchInLibrary(job.card_key)) : undefined} />
+            onOpenInLibrary={onOpenMatchInLibrary ? trigger => handleCardAction('openMatchInLibrary', trigger) : undefined} />
         )}
         <section className="posting-card-details__section">
           <h3>What you’ll do</h3>

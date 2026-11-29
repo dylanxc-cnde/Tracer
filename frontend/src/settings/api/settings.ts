@@ -15,6 +15,8 @@ const API_BASE_URL = 'http://127.0.0.1:8000'
 let initialSettings: { result: Promise<AppSettings>; claimed: boolean } | null = null
 let nextAvatarObservation = 0
 let acceptedAvatarObservation = 0
+let nextUserSettingsSave = 0
+let acceptedUserSettingsSave = 0
 let userAvatar: string | null = null
 const userAvatarListeners = new Set<() => void>()
 
@@ -88,6 +90,7 @@ export function getSettings(): Promise<AppSettings> {
 export async function updateUserSettings(
   request: UpdateUserSettingsRequest,
 ): Promise<AppSettings> {
+  const save = ++nextUserSettingsSave
   const unconfirmed = 'Could not confirm your saved profile. Refresh Settings before trying again.'
   let response: Response
   try {
@@ -110,8 +113,11 @@ export async function updateUserSettings(
 
   const settings: unknown = await response.json().catch(() => null)
   if (!isAppSettings(settings)) throw new Error(unconfirmed)
-  initialSettings = null
-  publishUserAvatar(settings, ++nextAvatarObservation)
+  if (save > acceptedUserSettingsSave) {
+    acceptedUserSettingsSave = save
+    initialSettings = null
+    publishUserAvatar(settings, ++nextAvatarObservation)
+  }
   return settings
 }
 
