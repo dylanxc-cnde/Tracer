@@ -20,15 +20,31 @@ function activityWindow(days: ActivityRange) {
 
 type ActivityWindow = ReturnType<typeof activityWindow>
 type ActivitySnapshot = { window: ActivityWindow; data: HomeActivityData }
+type ActivityRow = { key: string; index: number; event: ActivityEvent }
 
-function groupActivity(events: ActivityEvent[]) {
-  const days = new Map<string, ActivityEvent[]>()
-  const latestFirst = [...events].sort((left, right) => Date.parse(right.occurred_at) - Date.parse(left.occurred_at))
-  for (const event of latestFirst) {
-    const date = localDate(new Date(event.occurred_at))
+function isApplicationEvent(event: ActivityEvent) {
+  return event.kind === 'application_recorded' || event.kind === 'application_status_changed'
+}
+
+function activityRows(events: ActivityEvent[]): ActivityRow[] {
+  // Legacy payloads can repeat event IDs. Assign row keys before filtering.
+  const occurrences = new Map<string, number>()
+  return events.map((event, index) => {
+    const identity = JSON.stringify([event.event_id, event.kind, event.occurred_at, event.subject_key, event.card_key])
+    const occurrence = (occurrences.get(identity) ?? 0) + 1
+    occurrences.set(identity, occurrence)
+    return { key: `${identity}:${occurrence}`, index, event }
+  })
+}
+
+function groupActivity(rows: ActivityRow[]) {
+  const days = new Map<string, ActivityRow[]>()
+  const latestFirst = [...rows].sort((left, right) => Date.parse(right.event.occurred_at) - Date.parse(left.event.occurred_at))
+  for (const row of latestFirst) {
+    const date = localDate(new Date(row.event.occurred_at))
     const day = days.get(date)
-    if (day) day.push(event)
-    else days.set(date, [event])
+    if (day) day.push(row)
+    else days.set(date, [row])
   }
   return [...days.values()]
 }
@@ -53,9 +69,10 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
   })
   const [requestedWindow, setRequestedWindow] = useState(() => activityWindow(30))
   const [snapshot, setSnapshot] = useState<ActivitySnapshot | null>(null)
+  const [applicationsOnly, setApplicationsOnly] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [cardRead, setCardRead] = useState<{ eventId: string; error: string | null } | null>(null)
+  const [cardRead, setCardRead] = useState<{ row: ActivityRow; error: string | null } | null>(null)
   const [openedCard, setOpenedCard] = useState<PostingCard | null>(null)
   const activityRequest = useRef<AbortController | null>(null)
   const cardRequest = useRef<AbortController | null>(null)
@@ -64,7 +81,8 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
   const heading = useRef<HTMLHeadingElement>(null)
   const activity = snapshot?.window.from.getTime() === requestedWindow.from.getTime() &&
     snapshot.window.to.getTime() === requestedWindow.to.getTime() ? snapshot.data : null
-  const events = scopedJob ? activity?.events.filter(event => event.card_key === scopedJob.cardKey) : activity?.events
+  const rows = activity && activityRows(activity.events).filter(({ event }) =>
+    (!scopedJob || event.card_key === scopedJob.cardKey) && (!applicationsOnly || isApplicationEvent(event)))
   const linkedJobs = new Map(activity?.linked_jobs?.map(job => [job.card_key, job]))
   const applicationStatuses = new Map(activity?.application_statuses?.map(item => [item.event_id, item]))
 
@@ -86,11 +104,9 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
         })
         if (request.signal.aborted) return
         const focused = document.activeElement
-        if (focused instanceof HTMLButtonElement && focused.dataset.activityEventId) {
-          const { activityEventId, activityCardKey } = focused.dataset
-          const event = result.events.find(item => item.event_id === activityEventId)
-          if (!event || event.card_key !== activityCardKey ||
-            result.linked_jobs?.some(job => job.card_key === event.card_key && job.card_missing)) {
+        if (focused instanceof HTMLButtonElement && focused.dataset.activityRowKey) {
+          const row = activityRows(result.events).find(item => item.key === focused.dataset.activityRowKey)
+          if (!row || result.linked_jobs?.some(job => job.card_key === row.event.card_key && job.card_missing)) {
             refreshButton.current?.focus({ preventScroll: true })
           }
         }
@@ -122,6 +138,11 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
     cancelCardRead()
     setScopedJob(undefined)
     heading.current?.focus({ preventScroll: true })
+  }
+
+  function handleApplicationFilter(only: boolean) {
+    if (only && cardRead && !isApplicationEvent(cardRead.row.event)) cancelCardRead()
+    setApplicationsOnly(only)
   }
 
   function startActivityRead(days: ActivityRange) {
@@ -159,14 +180,14 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
     } : current)
   }
 
-  async function handleOpenJob(event: ActivityEvent, button: HTMLButtonElement) {
-    const cardKey = event.card_key
-    if (isLoading || !cardKey || (cardRead?.eventId === event.event_id && cardRead.error === null)) return
+  async function handleOpenJob(row: ActivityRow, button: HTMLButtonElement) {
+    const cardKey = row.event.card_key
+    if (isLoading || !cardKey || (cardRead?.row.key === row.key && cardRead.error === null)) return
     cardRequest.current?.abort()
     const request = new AbortController()
     cardRequest.current = request
     opener.current = button
-    setCardRead({ eventId: event.event_id, error: null })
+    setCardRead({ row, error: null })
     try {
       const card = await getPostingCard(cardKey, request.signal)
       if (request.signal.aborted) return
@@ -178,7 +199,7 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
       if (request.signal.aborted || !button.isConnected) return
       const missing = caught instanceof MissingPostingCardError
       if (missing) updateLinkedJob({ card_key: cardKey, card_missing: true, card_title: null })
-      setCardRead({ eventId: event.event_id, error: missing
+      setCardRead({ row, error: missing
         ? 'This saved job is no longer available. Its activity remains here.'
         : 'Could not open the saved job. Try again.' })
     } finally {
@@ -214,31 +235,35 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
       </header>
       {scopedJob && <div className="activity-page__scope">
         <p id="activity-job-scope">Activity for <strong>{scopedJob.title}</strong>{scopedJob.missing && ' · Job deleted'}</p>
-        <button type="button" onClick={handleClearScope}>View all activity</button>
+        <button type="button" onClick={handleClearScope}>{applicationsOnly ? 'Clear job filter' : 'View all activity'}</button>
       </div>}
+      <label className="activity-page__application-filter">
+        <input type="checkbox" checked={applicationsOnly} onChange={event => handleApplicationFilter(event.target.checked)} />
+        Application activity only
+      </label>
       {isLoading && <p role="status">Loading activity…</p>}
-      {error && <p role="alert">{error}{events && ' Showing the last loaded activity.'}</p>}
-      {events?.length === 0 && <p>{scopedJob
-        ? `No activity recorded for this job in the last ${requestedWindow.days} days.`
-        : `No activity recorded in the last ${requestedWindow.days} days.`}</p>}
-      {events && groupActivity(events).map(day => {
-        const date = new Date(day[0].occurred_at)
+      {error && <p role="alert">{error}{rows && ' Showing the last loaded activity.'}</p>}
+      {rows?.length === 0 && <p>
+        No {applicationsOnly ? 'application activity' : 'activity'} recorded{scopedJob ? ' for this job' : ''} in the last {requestedWindow.days} days.
+      </p>}
+      {rows && groupActivity(rows).map(day => {
+        const date = new Date(day[0].event.occurred_at)
         const dateLabel = date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
         return <section className="activity-page__day" key={localDate(date)} aria-label={dateLabel}>
           <h2>{dateLabel}</h2>
           <ul>
-            {day.map(event => {
-              const read = cardRead?.eventId === event.event_id ? cardRead : null
+            {day.map(row => {
+              const { event } = row
+              const read = cardRead?.row.key === row.key ? cardRead : null
               const isApplicationRecorded = event.kind === 'application_recorded'
-              const application = isApplicationRecorded || event.kind === 'application_status_changed'
-                ? applicationStatuses.get(event.event_id) : undefined
+              const application = isApplicationEvent(event) ? applicationStatuses.get(event.event_id) : undefined
               const materials = isApplicationRecorded ? application : undefined
               const cvVersion = visiblePostingText(materials?.cv_version)
               const coverLetterVersion = visiblePostingText(materials?.cover_letter_version)
               const job = event.card_key ? linkedJobs.get(event.card_key) : undefined
               const jobLabel = job ? (job.card_missing ? 'Job deleted' : `Current job: ${job.card_title ?? 'Untitled job'}`) : null
-              const jobLabelId = jobLabel ? `activity-job-${event.event_id}` : undefined
-              return <li key={event.event_id}>
+              const jobLabelId = jobLabel ? `activity-job-${row.index}` : undefined
+              return <li key={row.key}>
                 <time dateTime={event.occurred_at}>{new Date(event.occurred_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</time>
                 <div className="activity-page__entry">
                   <span>{activityLabels[event.kind]}{application && ` · ${applicationStatusLabels[application.status]}`}</span>
@@ -247,8 +272,8 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
                   {coverLetterVersion && <small>Cover letter version: {coverLetterVersion}</small>}
                 </div>
                 {event.card_key && !job?.card_missing && <button type="button" aria-disabled={isLoading || read?.error === null}
-                  data-activity-event-id={event.event_id} data-activity-card-key={event.card_key}
-                  aria-describedby={jobLabelId} aria-haspopup="dialog" onClick={e => void handleOpenJob(event, e.currentTarget)}>
+                  data-activity-row-key={row.key} data-activity-card-key={event.card_key}
+                  aria-describedby={jobLabelId} aria-haspopup="dialog" onClick={e => void handleOpenJob(row, e.currentTarget)}>
                   {read?.error === null ? 'Opening job…' : 'Open job'}
                 </button>}
                 {read?.error && <p role="alert">{read.error}</p>}

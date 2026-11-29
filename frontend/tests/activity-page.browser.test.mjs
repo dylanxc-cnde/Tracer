@@ -118,6 +118,173 @@ async function openWorkspace({ page, context, baseURL }, {
 
 const test = base.extend({ timezoneId: 'Europe/Berlin', locale: 'en-GB' })
 
+test('Activity locally filters applications and cancels only omitted Card reads at 1440×1000', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const title = `${JOB_TITLE} – Schwerpunkt Schieneninfrastruktur und kommunale Verkehrsnetze`
+  const recorded = operation(41, 'application_recorded', '2026-12-31T23:15:00.000Z', CARD_KEY)
+  const saved = operation(42, 'card_saved', '2026-12-31T23:10:00.000Z', CARD_KEY)
+  const unknown = { ...operation(43, 'application_status_changed', '2026-12-31T23:08:00.000Z', CARD_KEY), event_id: saved.event_id }
+  const deleted = operation(44, 'application_status_changed', '2026-12-31T23:04:00.000Z', MISSING_CARD_KEY)
+  const task = operation(45, 'task_completed', '2026-12-31T23:01:00.000Z')
+  const events = [recorded, unknown, saved, deleted, task]
+  const cvVersion = 'Lebenslauf – Fassung für Fahrgastinformationssysteme und barrierefreie Mobilitätsplanung (DEMO)'
+  const coverVersion = 'Anschreiben – Fassung für regionale Schienenverkehrsentwicklung (DEMO)'
+  const linkedJobs = [
+    { card_key: CARD_KEY, card_title: title, card_missing: false },
+    { card_key: MISSING_CARD_KEY, card_title: null, card_missing: true },
+  ]
+  const applicationStatuses = [
+    { event_id: recorded.event_id, status: 'applied', cv_version: cvVersion, cover_letter_version: coverVersion },
+    { event_id: deleted.event_id, status: 'withdrawn' },
+  ]
+  const omitted = Promise.withResolvers()
+  const included = Promise.withResolvers()
+  const omittedSent = Promise.withResolvers()
+  const aborted = []
+  const diagnostics = []
+  let reads = 0
+  page.on('requestfailed', request => {
+    if (request.url() === `${API}${CARD_PATH}`) aborted.push(request.failure()?.errorText)
+  })
+  page.on('pageerror', error => diagnostics.push(error.message))
+  page.on('console', message => { if (['error', 'warning'].includes(message.type())) diagnostics.push(message.text()) })
+  const { navigation, activityReads, cardListReads, cardReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+    events, applicationStatuses, readLinkedJobs: () => linkedJobs,
+    readCard: async route => {
+      const first = ++reads === 1
+      try {
+        await (first ? omitted.promise : included.promise)
+        await route.fulfill({ json: CARD })
+      } finally {
+        if (first) omittedSent.resolve()
+      }
+    },
+  })
+  await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+  const main = page.getByRole('main')
+  const filter = main.getByRole('checkbox', { name: 'Application activity only', exact: true })
+  const rows = main.getByRole('listitem')
+  const recordedRow = rows.filter({ hasText: 'Application recorded · Applied' })
+  const savedRow = rows.filter({ hasText: 'Job saved' })
+  const legacyRow = rows.filter({ has: page.getByText('Application status changed', { exact: true }) })
+  const dialog = page.getByRole('dialog')
+  await expect(filter).not.toBeChecked()
+  await expect(rows).toHaveCount(5)
+  expect(activityReads).toEqual([RANGE])
+
+  try {
+    await savedRow.getByRole('button', { name: 'Open job', exact: true }).press('Enter')
+    await expect.poll(() => cardReads).toEqual([CARD_PATH])
+    await expect(legacyRow.getByRole('button', { name: 'Open job', exact: true })).toBeEnabled()
+    await filter.press('Space')
+    await expect(filter).toBeChecked()
+    await expect(filter).toBeFocused()
+    await expect.poll(() => aborted).toEqual(['net::ERR_ABORTED'])
+  } finally {
+    omitted.resolve()
+  }
+  await omittedSent.promise
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect(dialog).toHaveCount(0)
+  await expect(rows).toHaveCount(3)
+  await expect(legacyRow).toBeVisible()
+  await expect(legacyRow.getByText(/^(CV|Cover letter) version:/)).toHaveCount(0)
+  await expect(recordedRow.getByText(`CV version: ${cvVersion}`, { exact: true })).toBeVisible()
+  await expect(recordedRow.getByText(`Cover letter version: ${coverVersion}`, { exact: true })).toBeVisible()
+  await expect(rows.filter({ hasText: 'Application status changed · Withdrawn' }).getByText('Job deleted', { exact: true })).toBeVisible()
+  await expect(savedRow).toHaveCount(0)
+  await expect(rows.filter({ hasText: 'Task completed' })).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('activity-application-only.png'), animations: 'disabled' })
+
+  await filter.press('Space')
+  await expect(rows).toHaveCount(5)
+  try {
+    await legacyRow.getByRole('button', { name: 'Open job', exact: true }).press('Enter')
+    await expect.poll(() => cardReads).toEqual([CARD_PATH, CARD_PATH])
+    await filter.press('Space')
+    await expect(filter).toBeChecked()
+    await expect(filter).toBeFocused()
+    await expect(legacyRow.getByRole('button', { name: 'Opening job…', exact: true })).toBeDisabled()
+  } finally {
+    included.resolve()
+  }
+  await expect(dialog.getByRole('heading', { name: JOB_TITLE, exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(rows).toHaveCount(3)
+  await expect(filter).toBeChecked()
+  expect(aborted).toEqual(['net::ERR_ABORTED'])
+  expect(activityReads).toEqual([RANGE])
+  expect(cardReads).toEqual([CARD_PATH, CARD_PATH])
+  expect(cardListReads).toEqual([])
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
+
+test('Activity combines application, date and Card filters without refetching at 900×1000', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const title = `${JOB_TITLE} – kommunale Nahverkehrsentwicklung und barrierefreie Linienkommunikation`
+  const current = structuredClone(CARD)
+  current.posting.identity.position_title.value = title
+  const ownSaved = operation(46, 'card_saved', '2026-03-29T22:05:00.000Z', CARD_KEY)
+  const ownApplication = operation(47, 'application_status_changed', '2026-03-12T09:00:00.000Z', CARD_KEY)
+  const otherApplication = operation(48, 'application_recorded', '2026-03-11T09:00:00.000Z', MISSING_CARD_KEY)
+  const diagnostics = []
+  page.on('pageerror', error => diagnostics.push(error.message))
+  page.on('console', message => { if (['error', 'warning'].includes(message.type())) diagnostics.push(message.text()) })
+  const { navigation, activityReads, cardListReads, cardReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+    now: SPRING_NOW, cards: [CARD], readCard: route => route.fulfill({ json: current }),
+    readActivity: (route, query) => route.fulfill({ json: {
+      events: [ownSaved, ownApplication, otherApplication].filter(item => item.occurred_at >= query.from && item.occurred_at < query.to),
+      recording_started_at: otherApplication.occurred_at,
+      linked_jobs: [CARD_KEY, MISSING_CARD_KEY].map(card_key => ({ card_key, card_title: title, card_missing: false })),
+      application_statuses: [{ event_id: ownApplication.event_id, status: 'rejected' }, { event_id: otherApplication.event_id, status: 'applied' }],
+    } }),
+  })
+  await navigation.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+  await page.getByRole('button', { name: `View details: ${JOB_TITLE} at Unknown company`, exact: true }).press('Enter')
+  await page.getByRole('dialog').getByRole('button', { name: 'View activity', exact: true }).press('Enter')
+  const main = page.getByRole('main')
+  const heading = main.getByRole('heading', { name: 'Activity', level: 1, exact: true })
+  const filter = main.getByRole('checkbox', { name: 'Application activity only', exact: true })
+  const range = main.getByRole('combobox', { name: 'Time range', exact: true })
+  const scope = main.getByText(/^Activity for /)
+  const rows = main.getByRole('listitem')
+  await expect(rows).toHaveCount(2)
+  await expect(filter).not.toBeChecked()
+  await expect(main.getByRole('button', { name: 'View all activity', exact: true })).toBeVisible()
+  await filter.press('Space')
+  await expect(filter).toBeFocused()
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('Application status changed · Rejected')
+  expect(activityReads).toEqual([SPRING_RANGE])
+  await range.press('Home')
+  await expect(range).toHaveValue('7')
+  await expect(filter).toBeChecked()
+  await expect(scope).toHaveText(`Activity for ${title}`)
+  await expect(main.getByText('No application activity recorded for this job in the last 7 days.', { exact: true })).toBeVisible()
+  await expect(rows).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('activity-application-only-scoped-empty.png'), animations: 'disabled' })
+  await main.getByRole('button', { name: 'Clear job filter', exact: true }).press('Enter')
+  await expect(scope).toHaveCount(0)
+  await expect(heading).toBeFocused()
+  await expect(filter).toBeChecked()
+  await expect(range).toHaveValue('7')
+  await expect(main.getByText('No application activity recorded in the last 7 days.', { exact: true })).toBeVisible()
+  await filter.press('Space')
+  await expect(filter).not.toBeChecked()
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('Job saved')
+  await expect(rows).toContainText(`Current job: ${title}`)
+  expect(activityReads).toEqual([SPRING_RANGE, SPRING_WEEK])
+  expect(cardReads).toEqual([CARD_PATH])
+  expect(cardListReads).toEqual(['/posting/card'])
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+  await page.screenshot({ path: testInfo.outputPath('activity-application-filters-cleared.png'), animations: 'disabled' })
+})
+
 test('Activity switches local time ranges and ignores superseded reads at 1440×1000', async ({ page, context, baseURL }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 })
   const title = `${JOB_TITLE} – Schwerpunkt barrierefreie Schieneninfrastruktur und kommunale Verkehrsnetze`
