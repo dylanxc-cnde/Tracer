@@ -27,9 +27,9 @@ export function jobIdentityDistinctions(jobs: ReturnType<typeof savedJobIdentity
   const jobCounts = new Map<string, number>()
   const addressCounts = new Map<string, number>()
   const entries = jobs.map(({ cardKey, title, company, address, jobId }) => {
-    const name = [title, company].map(text => text.trim().replace(/\s+/g, ' '))
-    const jobKey = JSON.stringify(name)
-    const addressKey = JSON.stringify([...name, address])
+    const renderedFacts = [title, company, address].map(text => text?.normalize('NFC').trim().replace(/\s+/g, ' ') ?? null)
+    const jobKey = JSON.stringify(renderedFacts.slice(0, 2))
+    const addressKey = JSON.stringify(renderedFacts)
     jobCounts.set(jobKey, (jobCounts.get(jobKey) ?? 0) + 1)
     if (address) addressCounts.set(addressKey, (addressCounts.get(addressKey) ?? 0) + 1)
     return { cardKey, address, jobId, jobKey, addressKey }

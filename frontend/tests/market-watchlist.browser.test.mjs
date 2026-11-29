@@ -265,14 +265,14 @@ test('R009-01 a legacy or null Watchlist projection cannot borrow location from 
 
 for (const width of [1440, 900]) {
   for (const sameLocation of [false, true]) {
-    test(`R009-01 Watchlist distinguishes ${sameLocation ? 'same-address IDs' : 'different confirmed addresses'} at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    test(`R009-01 Watchlist distinguishes ${sameLocation ? 'visually identical addresses by job ID' : 'different confirmed addresses'} at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
       await page.setViewportSize({ width, height: 1000 })
       if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
       const company = 'Verkehrsverbund für nachhaltige Schienenverkehrsentwicklung (DEMO)'
       const berlin = 'Invalidenstraße 1, 10115 Berlin, Deutschland'
-      const targetAddress = sameLocation ? berlin : 'Wiener Platz 4, 01069 Dresden, Deutschland'
+      const targetAddress = sameLocation ? 'Invalidenstraße  1, 10115 Berlin, Deutschland' : 'Wiener Platz 4, 01069 Dresden, Deutschland'
       const otherKey = 'a0000000-0000-4000-8000-000000000063'
-      const targetDetails = sameLocation ? `${targetAddress} · Job ID: DE-22` : targetAddress
+      const targetDetails = sameLocation ? `${berlin} · Job ID: DE-22` : targetAddress
       const otherDetails = sameLocation ? `${berlin} · Job ID: DE-11` : berlin
       const confirmed = (key, alias, address, jobId) => {
         const posting = structuredClone(card.posting)
