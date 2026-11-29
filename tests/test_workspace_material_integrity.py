@@ -83,6 +83,15 @@ def write_archive_with_current_checksum(database, archive_path):
         "json_set(payload_json, '$.application_id', 'another-id')",
         "UPDATE home_applications SET payload_json = "
         "json_set(payload_json, '$.has_cv_text', json('false'))",
+        "UPDATE home_applications SET request_json = "
+        "json_set(request_json, '$.application_id', '11111111-aaaa-4aaa-8aaa-111111111111')",
+        "UPDATE home_applications SET request_json = "
+        "json_set(request_json, '$.card_key', '22222222-aaaa-4aaa-8aaa-222222222222')",
+        "UPDATE home_applications SET request_json = "
+        "json_set(request_json, '$.cv_version', 'Other version')",
+        "UPDATE home_applications SET request_json = "
+        "json_remove(request_json, '$.cover_letter_version')",
+        "UPDATE home_applications SET card_key = '33333333-aaaa-4aaa-8aaa-333333333333'",
     ],
 )
 def test_verify_rejects_a_missing_or_incompatible_declared_body(tmp_path, damage):
@@ -134,12 +143,21 @@ def test_current_receipt_does_not_accept_an_undeclared_companion_body(tmp_path):
         verify_workspace(database)
 
 
-def test_invalid_materials_never_publish_export_or_restore(tmp_path):
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "DELETE FROM home_application_materials",
+        "UPDATE home_applications SET payload_json = json_remove(payload_json, '$.has_cv_text')",
+        "UPDATE home_applications SET request_json = "
+        "json_set(request_json, '$.application_id', '11111111-aaaa-4aaa-8aaa-111111111111')",
+    ],
+)
+def test_invalid_materials_never_publish_export_or_restore(tmp_path, damage):
     database = tmp_path / "source.sqlite3"
     with TestClient(create_app(database_path=database)) as client:
         record_application(client, cv="Lebenslauf")
     with closing(sqlite3.connect(database)) as connection, connection:
-        connection.execute("DELETE FROM home_application_materials")
+        connection.execute(damage)
 
     output = tmp_path / "export.tracer-workspace"
     with pytest.raises(WorkspaceArchiveError, match=ERROR):

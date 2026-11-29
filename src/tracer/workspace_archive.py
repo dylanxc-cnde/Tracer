@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from tracer.home.models import ApplicationCreation
 from tracer.settings.models import AppSettings
 
 
@@ -54,7 +55,8 @@ def _verify_application_material_receipts(
         # Bound the text transferred from SQLite even if the database is corrupted.
         rows = database.execute(
             """
-            SELECT application.application_id, application.payload_json,
+            SELECT application.application_id, application.card_key,
+                   application.payload_json, application.request_json,
                    materials.cv_text IS NOT NULL,
                    CASE WHEN length(CAST(materials.cv_text AS BLOB)) <= :max_bytes
                         THEN materials.cv_text END,
@@ -68,10 +70,20 @@ def _verify_application_material_receipts(
         )
     else:
         rows = database.execute(
-            "SELECT application_id, payload_json, 0, NULL, 0, NULL FROM home_applications"
+            "SELECT application_id, card_key, payload_json, request_json, "
+            "0, NULL, 0, NULL FROM home_applications"
         )
 
-    for application_id, payload, cv_present, cv_text, cover_present, cover_text in rows:
+    for (
+        application_id,
+        card_key,
+        payload,
+        request,
+        cv_present,
+        cv_text,
+        cover_present,
+        cover_text,
+    ) in rows:
         try:
             receipt = json.loads(payload)
         except (TypeError, ValueError):
@@ -81,15 +93,34 @@ def _verify_application_material_receipts(
 
         has_cv_text = receipt.get("has_cv_text")
         has_cover_letter_text = receipt.get("has_cover_letter_text")
-        # A legacy receipt can predate both presence flags.
-        if has_cv_text is None and has_cover_letter_text is None:
+        # Pre-flag receipts had no material sidecar.
+        if (
+            has_cv_text is None
+            and has_cover_letter_text is None
+            and not cv_present
+            and not cover_present
+        ):
             continue
         if (
-            receipt.get("application_id") != application_id
+            (receipt.get("application_id"), receipt.get("card_key"))
+            != (application_id, card_key)
             or not _matches_material_body(has_cv_text, cv_present, cv_text)
             or not _matches_material_body(
                 has_cover_letter_text, cover_present, cover_text
             )
+        ):
+            raise WorkspaceArchiveError(INVALID_APPLICATION_MATERIALS)
+        try:
+            creation = ApplicationCreation.model_validate_json(request)
+        except ValueError:
+            raise WorkspaceArchiveError(INVALID_APPLICATION_MATERIALS) from None
+        if (
+            (str(creation.application_id), str(creation.card_key))
+            != (application_id, card_key)
+            or creation.cv_version != receipt.get("cv_version")
+            or creation.cover_letter_version != receipt.get("cover_letter_version")
+            or (cv_present and creation.cv_version is None)
+            or (cover_present and creation.cover_letter_version is None)
         ):
             raise WorkspaceArchiveError(INVALID_APPLICATION_MATERIALS)
 
