@@ -391,3 +391,40 @@ test('AI settings writes do not display a non-JSON server error body', async () 
   })
   assert.equal(fetchMock.mock.callCount(), 1)
 })
+
+test('a newer saved read keeps the avatar when an earlier legacy write receipt arrives', async () => {
+  const held = Promise.withResolvers()
+  const user = surname => ({ user: { display_name: null, surname }, ai: { providers: [], tasks: [] } })
+  mock.method(globalThis, 'fetch', async (_url, options) => options.method === 'PATCH'
+    ? held.promise
+    : Response.json(user('王明')))
+
+  const save = updateUserSettings({ surname: 'Bauer' })
+  await getSettings()
+  assert.equal(readUserAvatar(), '王')
+  held.resolve(Response.json(user('Bauer')))
+  assert.deepEqual(await save, user('Bauer'))
+  assert.equal(readUserAvatar(), '王')
+})
+
+test('profile revisions order readings and successful receipts by saved state', async () => {
+  const held = Promise.withResolvers()
+  let readRevision = 7
+  const reply = (surname, revision) => Response.json({
+    user: { display_name: null, surname }, ai: { providers: [], tasks: [] },
+  }, { headers: { 'X-Tracer-Profile-Revision': String(revision) } })
+  mock.method(globalThis, 'fetch', async (_url, options) => options.method === 'PATCH'
+    ? held.promise
+    : reply(readRevision === 7 ? 'Müller' : 'Dreyer', readRevision))
+
+  const saving = updateUserSettings({ surname: 'E\u0301berhardt' })
+  await getSettings()
+  assert.equal(readUserAvatar(), 'M')
+  held.resolve(reply('E\u0301berhardt', 8))
+  await saving
+  assert.equal(readUserAvatar(), 'E\u0301')
+
+  readRevision = 6
+  await getSettings()
+  assert.equal(readUserAvatar(), 'E\u0301')
+})

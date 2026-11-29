@@ -19,7 +19,7 @@ from .matching import create_matching_router
 from .postings import create_postings_router
 from .profiles import create_profiles_router
 from .search import create_search_router
-from .settings import create_settings_router
+from .settings import PROFILE_REVISION_HEADER, create_settings_router
 
 
 DEFAULT_DATABASE_PATH = Path(".local/tracer.sqlite3")
@@ -85,6 +85,7 @@ def create_app(
         ],
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=[PROFILE_REVISION_HEADER],
     )
 
     @app.get("/health")

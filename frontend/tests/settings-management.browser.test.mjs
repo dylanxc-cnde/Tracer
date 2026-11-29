@@ -1338,6 +1338,70 @@ for (const { width, surname, first } of [
   })
 }
 
+for (const { width, surname, glyph, versioned } of [
+  { width: 1440, surname: '王明', glyph: '王', versioned: true },
+  { width: 900, surname: 'E\u0301berhardt', glyph: 'E\u0301', versioned: false },
+]) {
+  test(`R045 Home keeps a newer avatar after a delayed successful Settings receipt at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const received = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const delivered = Promise.withResolvers()
+    const unexpectedRequests = []
+    let saved = 'Neumann'
+    let revision = 4
+    const settings = name => ({
+      user: { display_name: 'Synthetic Student', surname: name, avatar_character: null },
+      ai: { providers: [], tasks: [] },
+    })
+    const reply = (route, name, version) => route.fulfill({
+      json: settings(name),
+      ...(versioned ? { headers: {
+        'X-Tracer-Profile-Revision': String(version),
+        'Access-Control-Expose-Headers': 'X-Tracer-Profile-Revision',
+      } } : {}),
+    })
+    await installMocks({
+      context, baseURL, unexpectedRequests,
+      settings: route => reply(route, saved, revision),
+      handlers: {
+        'PATCH http://127.0.0.1:8000/settings/user?include_identity=true': async (route, request) => {
+          expect(request.postDataJSON()).toEqual({ surname: 'Bauer', expected: { surname: 'Neumann' } })
+          saved = 'Bauer'
+          revision = 5
+          received.resolve()
+          await release.promise
+          await reply(route, 'Bauer', 5)
+          delivered.resolve()
+        },
+      },
+    })
+
+    await page.goto('/')
+    const nav = page.getByRole('navigation', { name: 'Main navigation' })
+    const avatar = page.getByRole('img', { name: 'Profile avatar', exact: true }).locator('bdi')
+    await expect(avatar).toHaveText('N')
+    await nav.getByRole('button', { name: 'Settings', exact: true }).press('Enter')
+    const profile = page.getByRole('region', { name: 'User information', exact: true })
+    await profile.getByLabel('Surname', { exact: true }).fill('Bauer')
+    await profile.getByRole('button', { name: 'Save changes', exact: true }).press('Enter')
+    await received.promise
+    try {
+      saved = surname
+      revision = 6
+      await nav.getByRole('button', { name: 'Home', exact: true }).press('Enter')
+      await expect(avatar).toHaveText(glyph)
+    } finally {
+      release.resolve()
+    }
+
+    await delivered.promise
+    await settle(page)
+    await expect(avatar).toHaveText(glyph)
+    expect(unexpectedRequests).toEqual([])
+  })
+}
+
 test('posting parsing validates, blocks controls while saving, retains a failed draft, and restores on re-entry', async ({ page, context, baseURL }) => {
   const settings = {
     user: { display_name: null },

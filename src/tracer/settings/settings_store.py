@@ -27,6 +27,13 @@ _SELECT_SETTINGS = """
     WHERE settings_key = 'app'
 """
 
+_CREATE_PROFILE_REVISION = """
+    CREATE TABLE IF NOT EXISTS app_profile_revision (
+        settings_key TEXT PRIMARY KEY NOT NULL CHECK (settings_key = 'app'),
+        revision INTEGER NOT NULL CHECK (revision >= 0)
+    )
+"""
+
 
 class SettingsStore:
     """SQLite store for one local application's non-secret settings.
@@ -64,6 +71,23 @@ class SettingsStore:
 
         return AppSettings.model_validate_json(row[0])
 
+    @staticmethod
+    def _read_profile_revision(connection: sqlite3.Connection) -> int:
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'app_profile_revision'"
+        ).fetchone()
+        if table is None:
+            return 0
+        row = connection.execute(
+            "SELECT revision FROM app_profile_revision WHERE settings_key = 'app'"
+        ).fetchone()
+        return row[0] if row is not None else 0
+
+    def get_with_profile_revision(self) -> tuple[AppSettings | None, int]:
+        with closing(sqlite3.connect(self._database_path)) as connection:
+            connection.execute("BEGIN")
+            return self._read(connection), self._read_profile_revision(connection)
+
     def save(self, settings: AppSettings) -> None:
         """Insert or replace the complete validated settings snapshot.
 
@@ -76,14 +100,26 @@ class SettingsStore:
     def _write(self, connection: sqlite3.Connection, settings: AppSettings) -> None:
         connection.execute(_SAVE_SETTINGS, (settings.model_dump_json(),))
 
-    def update_user(self, update: Callable[[UserSettings], UserSettings]) -> AppSettings:
+    def update_user(self, update: Callable[[UserSettings], UserSettings]) -> tuple[AppSettings, int]:
         """Apply the identity check and edit to one committed settings snapshot."""
         with closing(sqlite3.connect(self._database_path)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             current = self._read(connection) or AppSettings()
             updated = current.model_copy(update={"user": update(current.user)})
+            revision = self._read_profile_revision(connection)
+            if updated.user != current.user:
+                revision += 1
+                connection.execute(_CREATE_PROFILE_REVISION)
+                connection.execute(
+                    """
+                    INSERT INTO app_profile_revision(settings_key, revision)
+                    VALUES('app', ?)
+                    ON CONFLICT(settings_key) DO UPDATE SET revision = excluded.revision
+                    """,
+                    (revision,),
+                )
             self._write(connection, updated)
-            return updated
+            return updated, revision
 
     def get_provider_by_key(self, provider_key: UUID) -> AIProviderSettings | None:
         """Return one provider configuration, or None if it is not configured."""

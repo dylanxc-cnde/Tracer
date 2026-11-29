@@ -95,6 +95,49 @@ def test_profile_confirmation_opts_in_to_explicit_unknown_identity(tmp_path):
     assert SettingsStore(database).get().user.model_dump() == {"display_name": None}
 
 
+def test_profile_revision_tracks_the_committed_snapshot_without_changing_the_body(tmp_path, saved_settings):
+    database = tmp_path / "tracer.sqlite3"
+    origin = {"Origin": "http://127.0.0.1:5173"}
+    revision = "x-tracer-profile-revision"
+    with (
+        TestClient(create_app(database_path=database)) as first,
+        TestClient(create_app(database_path=database)) as second,
+    ):
+        original = first.get("/settings", headers=origin)
+        assert original.json() == saved_settings.model_dump(mode="json")
+        assert original.headers[revision] == "0"
+        assert revision in original.headers["access-control-expose-headers"].lower()
+        former = first.patch(
+            "/settings/user", params={"include_identity": "true"}, headers=origin,
+            json={"surname": "Bauer", "expected": {"surname": None}},
+        )
+        assert former.status_code == 200
+        assert former.headers[revision] == "1"
+        assert revision in former.headers["access-control-expose-headers"].lower()
+        assert set(former.json()) == {"user", "ai"}
+        assert former.json()["user"]["surname"] == "Bauer"
+        later = second.patch(
+            "/settings/user", json={"surname": "王明", "expected": {"surname": "Bauer"}},
+        )
+        assert later.status_code == 200
+        assert later.headers[revision] == "2"
+        no_change = second.patch(
+            "/settings/user", json={"surname": "王明", "expected": {"surname": "王明"}},
+        )
+        assert no_change.headers[revision] == "2"
+        stale = first.patch(
+            "/settings/user", json={"surname": "Roth", "expected": {"surname": "Bauer"}},
+        )
+        assert stale.status_code == 409
+        assert revision not in stale.headers
+
+    with TestClient(create_app(database_path=database)) as reopened:
+        current = reopened.get("/settings")
+        assert current.headers[revision] == "2"
+        assert current.json() == later.json()
+        assert current.json()["user"]["surname"] == "王明"
+
+
 def test_first_user_update_persists_across_app_instances(tmp_path):
     database_path = tmp_path / "tracer.sqlite3"
 

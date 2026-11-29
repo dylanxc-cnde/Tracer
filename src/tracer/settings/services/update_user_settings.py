@@ -17,6 +17,9 @@ class UpdateUserSettingsService:
         self._settings_store = store
 
     def update(self, request: "UpdateUserSettingsRequest") -> AppSettings:
+        return self.update_with_profile_revision(request)[0]
+
+    def update_with_profile_revision(self, request: "UpdateUserSettingsRequest") -> tuple[AppSettings, int]:
         fields = request.model_fields_set - {"expected"}
         expected = request.expected
         if expected is None and len(fields) > 1:

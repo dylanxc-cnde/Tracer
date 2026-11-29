@@ -5,7 +5,7 @@ from pathlib import Path
 from threading import Lock
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
@@ -41,17 +41,23 @@ from .models.settings_models import (
 )
 
 
+PROFILE_REVISION_HEADER = "X-Tracer-Profile-Revision"
+
+
 def _profile_response(
-    settings: AppSettings, include_identity: bool
+    snapshot: tuple[AppSettings, int], include_identity: bool, response: Response
 ) -> AppSettings | JSONResponse:
+    settings, revision = snapshot
+    headers = {PROFILE_REVISION_HEADER: str(revision)}
     if not include_identity:
+        response.headers.update(headers)
         return settings
     payload = settings.model_dump(mode="json")
     payload["user"].update(
         surname=settings.user.surname,
         avatar_character=settings.user.avatar_character,
     )
-    return JSONResponse(payload)
+    return JSONResponse(payload, headers=headers)
 
 
 def create_settings_router(
@@ -112,19 +118,21 @@ def create_settings_router(
             }) from None
 
     @router.get("", response_model=AppSettings)
-    def read_settings(include_identity: bool = False) -> AppSettings | JSONResponse:
-        return _profile_response(read_settings_service.read(), include_identity)
+    def read_settings(response: Response, include_identity: bool = False) -> AppSettings | JSONResponse:
+        return _profile_response(
+            read_settings_service.read_with_profile_revision(), include_identity, response
+        )
 
     @router.patch("/user", response_model=AppSettings)
     def update_user_settings(
-        request: UpdateUserSettingsRequest, include_identity: bool = False
+        request: UpdateUserSettingsRequest, response: Response, include_identity: bool = False
     ) -> AppSettings | JSONResponse:
         try:
             with settings_write_lock:
-                settings = update_user_settings_service.update(request)
+                snapshot = update_user_settings_service.update_with_profile_revision(request)
         except (UserSettingsBaselineRequired, UserSettingsRevisionConflict) as error:
             raise HTTPException(status_code=409, detail=error.as_dict()) from None
-        return _profile_response(settings, include_identity)
+        return _profile_response(snapshot, include_identity, response)
 
     @router.post("/ai/providers", status_code=201)
     def create_ai_provider(request: CreateAIProviderRequest) -> AIProviderSettings:

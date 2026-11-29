@@ -12,13 +12,13 @@ import type {
 import { firstVisibleGrapheme, isAvatarCharacter, normalizeVisibleText } from '../userAvatar.ts'
 
 const API_BASE_URL = 'http://127.0.0.1:8000'
+const profileRevisionHeader = 'X-Tracer-Profile-Revision'
 const profileFields = ['display_name', 'surname', 'avatar_character'] as const
 
 let initialSettings: { result: Promise<AppSettings>; claimed: boolean } | null = null
 let nextAvatarObservation = 0
 let acceptedAvatarObservation = 0
-let nextUserSettingsSave = 0
-let acceptedUserSettingsSave = 0
+let acceptedProfileRevision: number | null = null
 let userAvatar: string | null = null
 const userAvatarListeners = new Set<() => void>()
 
@@ -31,14 +31,26 @@ export function subscribeUserAvatar(listener: () => void) {
   return () => { userAvatarListeners.delete(listener) }
 }
 
-function publishUserAvatar(settings: AppSettings, observation: number) {
-  if (observation < acceptedAvatarObservation) return
-  acceptedAvatarObservation = observation
+function readProfileRevision(response: Response): number | null {
+  const value = response.headers.get(profileRevisionHeader)
+  if (value === null || !/^\d+$/.test(value)) return null
+  const revision = Number(value)
+  return Number.isSafeInteger(revision) ? revision : null
+}
+
+function publishUserAvatar(settings: AppSettings, observation: number, revision: number | null) {
+  if (acceptedProfileRevision === null
+    ? observation < acceptedAvatarObservation
+    : revision === null || revision < acceptedProfileRevision) return false
+  acceptedAvatarObservation = Math.max(observation, acceptedAvatarObservation)
+  acceptedProfileRevision = revision
   const custom = normalizeVisibleText(settings.user.avatar_character)
   const avatar = custom && isAvatarCharacter(custom) ? custom : firstVisibleGrapheme(settings.user.surname)
-  if (avatar === userAvatar) return
-  userAvatar = avatar
-  userAvatarListeners.forEach(listener => listener())
+  if (avatar !== userAvatar) {
+    userAvatar = avatar
+    userAvatarListeners.forEach(listener => listener())
+  }
+  return true
 }
 
 function isAppSettings(settings: unknown): settings is AppSettings {
@@ -57,13 +69,13 @@ function identityQuery(fields: readonly (keyof UserSettings)[]) {
     : ''
 }
 
-async function loadSettings(query: string): Promise<AppSettings> {
+async function loadSettings(query: string): Promise<{ settings: AppSettings; revision: number | null }> {
   try {
     const response = await fetch(`${API_BASE_URL}/settings${query}`, { method: 'GET', cache: 'no-store' })
     if (!response.ok) throw new Error('Settings unavailable')
     const settings: unknown = await response.json()
     if (!isAppSettings(settings)) throw new Error('Invalid settings response')
-    return settings
+    return { settings, revision: readProfileRevision(response) }
   } catch {
     throw new Error('Could not load valid settings. Please try again.')
   }
@@ -71,11 +83,11 @@ async function loadSettings(query: string): Promise<AppSettings> {
 
 function readSettings(requiredFields: readonly (keyof UserSettings)[] = []): Promise<AppSettings> {
   const observation = ++nextAvatarObservation
-  return loadSettings(identityQuery(requiredFields)).then((settings) => {
+  return loadSettings(identityQuery(requiredFields)).then(({ settings, revision }) => {
     if (requiredFields.some(field => !Object.hasOwn(settings.user, field))) {
       throw new UserSettingsFieldsMissingError()
     }
-    publishUserAvatar(settings, observation)
+    publishUserAvatar(settings, observation, revision)
     return settings
   })
 }
@@ -118,7 +130,7 @@ export class UserSettingsReceiptUncertainError extends Error {
 export async function updateUserSettings(
   request: UpdateUserSettingsRequest,
 ): Promise<AppSettings> {
-  const save = ++nextUserSettingsSave
+  const observation = ++nextAvatarObservation
   const editedFields = profileFields.filter(field => request[field] !== undefined)
   let response: Response
   try {
@@ -153,11 +165,7 @@ export async function updateUserSettings(
     !Object.hasOwn(settings.user, field) || settings.user[field] !== request[field])) {
     throw new UserSettingsReceiptUncertainError()
   }
-  if (save > acceptedUserSettingsSave) {
-    acceptedUserSettingsSave = save
-    initialSettings = null
-    publishUserAvatar(settings, ++nextAvatarObservation)
-  }
+  if (publishUserAvatar(settings, observation, readProfileRevision(response))) initialSettings = null
   return settings
 }
 
