@@ -3,6 +3,7 @@ from contextlib import closing
 from unittest.mock import Mock
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tracer.api.app import create_app
@@ -182,6 +183,7 @@ def test_wrong_scope_and_invalid_reflections_do_not_create_reflection_storage(tm
                 "Private",
                 0,
             )
+
             assert (response.status_code, response.json()) == (
                 404,
                 {"detail": "home.not_found"},
@@ -206,3 +208,40 @@ def test_wrong_scope_and_invalid_reflections_do_not_create_reflection_storage(tm
                 ).fetchone()
                 is None
             )
+
+
+@pytest.mark.parametrize("kind", ["preparation", "reflection"])
+def test_interview_note_writes_reject_a_misassociated_saved_link(tmp_path, kind):
+    database = tmp_path / "tracer.sqlite3"
+    with workspace(database) as client:
+        application = save_application(client)
+        another = save_application(client)
+        linked = interview(client, application)
+        event_id = linked["event_id"]
+        original_path = f"/home/applications/{application['application_id']}/interviews"
+        prepared = write_note(
+            client, f"{original_path}/{event_id}/preparation", "Eigene Vorbereitung", 0
+        )
+        assert (prepared.status_code, prepared.json()) == (
+            200,
+            {"text": "Eigene Vorbereitung", "revision": 1},
+        )
+
+        another_id = another["application_id"]
+        with closing(sqlite3.connect(database)) as connection, connection:
+            result = connection.execute(
+                "UPDATE home_application_interviews SET application_id=? WHERE event_id=?",
+                (another_id, event_id),
+            )
+            assert result.rowcount == 1
+        snapshot = database.read_bytes()
+        path = f"/home/applications/{another_id}/interviews"
+        unavailable = (503, {"detail": "home.storage_unavailable"})
+        listing = client.get(path)
+        assert (listing.status_code, listing.json()) == unavailable
+        revision = 1 if kind == "preparation" else 0
+        response = write_note(
+            client, f"{path}/{event_id}/{kind}", "Fremde Änderung", revision
+        )
+        assert (response.status_code, response.json()) == unavailable
+        assert database.read_bytes() == snapshot

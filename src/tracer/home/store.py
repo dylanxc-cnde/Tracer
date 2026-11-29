@@ -348,6 +348,24 @@ class HomeStore:
                 self._record_adjustment(connection, adjustment_id, request_json, event)
             return event
 
+    @staticmethod
+    def _verified_linked_interview(
+        application_id: UUID,
+        card_key: str,
+        event_id: str,
+        payload: str,
+        receipt: str,
+    ) -> tuple[ScheduleEvent, CreateEventRequest]:
+        event = ScheduleEvent.model_validate_json(payload)
+        creation = CreateEventRequest.model_validate_json(receipt)
+        if any(
+            (str(record.event_id), record.application_id, str(record.card_key))
+            != (event_id, application_id, card_key)
+            for record in (event, creation)
+        ):
+            raise sqlite3.DatabaseError("Invalid saved interview linkage")
+        return event, creation
+
     def application_interviews(self, application_id: UUID) -> ApplicationInterviews:
         with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute("BEGIN")
@@ -366,18 +384,9 @@ class HomeStore:
                     (str(application_id),),
                 )
                 for event_id, payload, receipt, text, revision in rows:
-                    event = ScheduleEvent.model_validate_json(payload)
-                    creation = CreateEventRequest.model_validate_json(receipt)
-                    if any(
-                        (
-                            str(record.event_id),
-                            record.application_id,
-                            str(record.card_key),
-                        )
-                        != (event_id, application_id, card_key)
-                        for record in (event, creation)
-                    ):
-                        raise sqlite3.DatabaseError("Invalid saved interview linkage")
+                    event, creation = self._verified_linked_interview(
+                        application_id, card_key, event_id, payload, receipt
+                    )
                     preparation = (
                         InterviewPreparation(text=text, revision=revision)
                         if text is not None
@@ -429,12 +438,12 @@ class HomeStore:
         application_id: UUID,
         event_id: UUID,
     ) -> tuple[str | None, int]:
-        self._application_card_key(connection, application_id)
+        card_key = self._application_card_key(connection, application_id)
         if not self._exists(connection, "home_application_interviews"):
             raise HomeError("home.not_found")
         row = connection.execute(
             """
-            SELECT i.preparation_text, i.preparation_revision
+            SELECT e.payload_json, e.request_json, i.preparation_text, i.preparation_revision
             FROM home_application_interviews AS i
             JOIN home_events AS e ON e.event_id=i.event_id
             WHERE i.application_id=? AND i.event_id=?
@@ -443,7 +452,11 @@ class HomeStore:
         ).fetchone()
         if row is None:
             raise HomeError("home.not_found")
-        return row
+        payload, receipt, text, revision = row
+        self._verified_linked_interview(
+            application_id, card_key, str(event_id), payload, receipt
+        )
+        return text, revision
 
     @staticmethod
     def _next_interview_note(
