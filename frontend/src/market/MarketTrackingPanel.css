@@ -1,0 +1,66 @@
+.market-tracking {
+  min-width: 0;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+}
+
+.market-tracking > summary {
+  min-height: 44px;
+  padding: 11px 12px;
+  color: var(--color-action-primary);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.market-tracking__body {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 0 12px 12px;
+}
+
+.market-tracking__body > ul {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.market-tracking :is(.market-tracking__scope, .market-tracking__recovery, .market-tracking__controls, .market-tracking__change) {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  min-width: 0;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-control);
+}
+
+.market-tracking :is(.market-tracking__recovery, .market-tracking__scope) { background: var(--color-surface-muted); }
+.market-tracking__controls > p,
+.market-tracking__change p,
+.market-tracking__comparison p { font-size: var(--font-size-caption); }
+
+.market-tracking__job-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.market-tracking__job-title > span {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--color-highlight-warm);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+}
+
+.market-tracking__job-title > h4 { flex: 1 1 240px; min-width: 0; }
+.market-tracking__scope a { display: inline-flex; align-items: center; min-height: 44px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .market-tracking button { transition: none; }
+}

@@ -66,6 +66,12 @@ class MarketObservationSource(_MarketModel):
     reuse_basis: Literal["licensed", "user-provided"]
     license_url: WebUrl | None = None
     attribution: Text | None = None
+    posting_id_namespace: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=120,
+        exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def require_license_evidence(self) -> "MarketObservationSource":
@@ -207,3 +213,68 @@ class ImportedMarketObservation(MarketObservation):
     file_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     imported_at: AwareDatetime
     comparable: bool
+
+
+TrackingState = Literal["active", "paused"]
+SnapshotDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class MarketTrackingConditions(_MarketModel):
+    region: GermanRegion | Literal["unknown"] | None
+    role: Annotated[str, Field(min_length=1, max_length=200)] | None
+
+
+class SaveMarketTracking(_MarketModel):
+    expected_revision: Annotated[int, Field(ge=0)]
+    state: TrackingState
+    conditions: MarketTrackingConditions
+    baseline_file_sha256: SnapshotDigest | None = None
+
+
+class MarketTrackingSettings(_MarketModel):
+    revision: Annotated[int, Field(ge=1)]
+    state: TrackingState
+    conditions: MarketTrackingConditions
+    source: MarketObservationSource
+    cohort: MarketObservationCohort
+
+
+class MarketSnapshotRef(_MarketModel):
+    file_sha256: SnapshotDigest
+    observed_on: date
+    imported_at: AwareDatetime
+
+    @classmethod
+    def from_observation(
+        cls, observation: ImportedMarketObservation
+    ) -> "MarketSnapshotRef":
+        return cls(
+            file_sha256=observation.file_sha256,
+            observed_on=observation.observed_on,
+            imported_at=observation.imported_at,
+        )
+
+
+class MarketObservationChange(_MarketModel):
+    kind: Literal["new", "changed", "reposted"]
+    job: ImportedMarketObservationJob
+    changed_fields: tuple[str, ...]
+    prior_observation: MarketSnapshotRef | None
+    previous_published_on: date | None
+
+
+class MarketObservationComparison(_MarketModel):
+    previous: MarketSnapshotRef
+    current: MarketSnapshotRef
+    changes: tuple[MarketObservationChange, ...]
+
+
+class MarketTracking(_MarketModel):
+    settings: MarketTrackingSettings | None = None
+    latest: MarketSnapshotRef | None = None
+    comparison: MarketObservationComparison | None = None
+
+
+class MarketTrackedPosting(_MarketModel):
+    job: MarketObservationJob
+    snapshot: MarketSnapshotRef

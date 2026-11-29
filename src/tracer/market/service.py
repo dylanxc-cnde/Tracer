@@ -5,13 +5,27 @@ from .models import (
     ImportedMarketObservation,
     ImportedMarketObservationJob,
     MarketObservation,
+    MarketSnapshotRef,
+    MarketTracking,
+    MarketTrackingSettings,
     ObservationPeriod,
+    SaveMarketTracking,
 )
-from .store import MarketObservationStore
+from .store import MarketObservationStore, StoredMarketTracking
+from .tracking import (
+    compare_snapshots,
+    follows_tracked_snapshot,
+    observed_postings,
+    supports_tracking,
+)
 
 
 class FutureMarketObservation(ValueError):
     """A supplied observation date is later than the server date."""
+
+
+class MarketTrackingError(ValueError):
+    pass
 
 
 class MarketObservationService:
@@ -19,7 +33,8 @@ class MarketObservationService:
         self._store = store
 
     def read(self) -> ImportedMarketObservation | None:
-        observation = self._store.get()
+        with self._store.transaction() as connection:
+            observation = self._store.get(connection)
         return self._refresh_periods(observation) if observation is not None else None
 
     def import_json(self, payload: bytes) -> ImportedMarketObservation:
@@ -51,7 +66,93 @@ class MarketObservationService:
             imported_at=imported_at,
             comparable=comparable,
         )
-        return self._refresh_periods(self._store.replace(observation))
+        with self._store.transaction(write=True) as connection:
+            accepted = self._refresh_periods(
+                self._store.replace(connection, observation)
+            )
+            tracked = self._store.get_tracking(connection)
+            if (
+                tracked is not None
+                and tracked.settings.state == "active"
+                and follows_tracked_snapshot(tracked.latest, accepted)
+            ):
+                jobs = observed_postings(accepted)
+                known = self._store.get_tracked_postings(
+                    connection,
+                    tuple(job.source_posting_id for job in jobs),
+                )
+                comparison = compare_snapshots(tracked.latest, accepted, jobs, known)
+                self._store.advance_tracking(connection, accepted, comparison)
+                self._store.record_tracked_postings(
+                    connection, jobs, comparison.current
+                )
+        return accepted
+
+    def read_tracking(self) -> MarketTracking:
+        with self._store.transaction() as connection:
+            return self._tracking_view(self._store.get_tracking(connection))
+
+    def save_tracking(self, request: SaveMarketTracking) -> MarketTracking:
+        with self._store.transaction(write=True) as connection:
+            tracked = self._store.get_tracking(connection)
+            revision = tracked.settings.revision if tracked is not None else 0
+            if request.expected_revision != revision:
+                raise MarketTrackingError("market.tracking_revision_conflict")
+            if tracked is None:
+                if request.baseline_file_sha256 is None:
+                    raise MarketTrackingError("market.invalid_tracking")
+                baseline = self._store.get(connection)
+                if (
+                    baseline is None
+                    or baseline.file_sha256 != request.baseline_file_sha256
+                ):
+                    raise MarketTrackingError("market.tracking_baseline_conflict")
+                baseline = self._refresh_periods(baseline)
+                if not supports_tracking(baseline):
+                    raise MarketTrackingError("market.tracking_baseline_ineligible")
+                settings = MarketTrackingSettings(
+                    revision=1,
+                    conditions=request.conditions,
+                    state=request.state,
+                    source=baseline.source,
+                    cohort=baseline.cohort,
+                )
+                tracked = StoredMarketTracking(settings, baseline, None)
+                self._store.start_tracking(connection, tracked)
+                self._store.record_tracked_postings(
+                    connection,
+                    observed_postings(baseline),
+                    MarketSnapshotRef.from_observation(baseline),
+                )
+            else:
+                if request.baseline_file_sha256 is not None:
+                    raise MarketTrackingError("market.invalid_tracking")
+                if (
+                    request.state != tracked.settings.state
+                    or request.conditions != tracked.settings.conditions
+                ):
+                    settings = tracked.settings.model_copy(
+                        update={
+                            "revision": revision + 1,
+                            "state": request.state,
+                            "conditions": request.conditions,
+                        }
+                    )
+                    self._store.set_tracking_settings(connection, settings)
+                    tracked = StoredMarketTracking(
+                        settings, tracked.latest, tracked.comparison
+                    )
+            return self._tracking_view(tracked)
+
+    @staticmethod
+    def _tracking_view(tracked: StoredMarketTracking | None) -> MarketTracking:
+        if tracked is None:
+            return MarketTracking()
+        return MarketTracking(
+            settings=tracked.settings,
+            latest=MarketSnapshotRef.from_observation(tracked.latest),
+            comparison=tracked.comparison,
+        )
 
     @classmethod
     def _refresh_periods(

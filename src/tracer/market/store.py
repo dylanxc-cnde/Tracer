@@ -1,64 +1,199 @@
+import json
 import sqlite3
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
-from .models import ImportedMarketObservation
+from .models import (
+    ImportedMarketObservation,
+    ImportedMarketObservationJob,
+    MarketObservationComparison,
+    MarketObservationJob,
+    MarketSnapshotRef,
+    MarketTrackedPosting,
+    MarketTrackingSettings,
+)
 
 
 _SELECT = "SELECT payload_json FROM market_observation WHERE singleton = 1"
 
 
-def _read_observation(payload: str) -> ImportedMarketObservation:
+def _decode[T: BaseModel](model: type[T], payload: str) -> T:
     try:
-        return ImportedMarketObservation.model_validate_json(payload)
+        return model.model_validate_json(payload)
     except ValidationError:
         raise sqlite3.DataError("Stored Market observation is invalid") from None
 
 
+def _table_exists(connection: sqlite3.Connection, table: str) -> bool:
+    return (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (table,),
+        ).fetchone()
+        is not None
+    )
+
+
+@dataclass(frozen=True)
+class StoredMarketTracking:
+    settings: MarketTrackingSettings
+    latest: ImportedMarketObservation
+    comparison: MarketObservationComparison | None
+
+
 class MarketObservationStore:
-    """Keep the currently accepted observation in the application's SQLite file."""
+    """Keep browsable observations and the active tracking series in one SQLite file."""
 
     def __init__(self, database_path: Path):
         self._database_path = database_path
 
-    def get(self) -> ImportedMarketObservation | None:
-        with closing(sqlite3.connect(self._database_path)) as connection:
-            connection.execute("BEGIN")
-            exists = connection.execute(
-                "SELECT 1 FROM sqlite_master "
-                "WHERE type = 'table' AND name = 'market_observation'"
-            ).fetchone()
-            if exists is None:
-                return None
-            row = connection.execute(_SELECT).fetchone()
-        return _read_observation(row[0]) if row else None
-
-    def replace(
-        self, observation: ImportedMarketObservation
-    ) -> ImportedMarketObservation:
+    @contextmanager
+    def transaction(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
         with closing(sqlite3.connect(self._database_path)) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
-            connection.execute("""
-                CREATE TABLE IF NOT EXISTS market_observation (
-                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-                    file_sha256 TEXT NOT NULL,
-                    payload_json TEXT NOT NULL
-                )
-            """)
-            written = connection.execute(
-                """
-                INSERT INTO market_observation (singleton, file_sha256, payload_json)
-                VALUES (1, ?, ?)
-                ON CONFLICT (singleton) DO UPDATE SET
-                    file_sha256 = excluded.file_sha256,
-                    payload_json = excluded.payload_json
-                WHERE market_observation.file_sha256 <> excluded.file_sha256
-                """,
-                (observation.file_sha256, observation.model_dump_json()),
+            connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield connection
+
+    @staticmethod
+    def get(connection: sqlite3.Connection) -> ImportedMarketObservation | None:
+        if not _table_exists(connection, "market_observation"):
+            return None
+        row = connection.execute(_SELECT).fetchone()
+        return _decode(ImportedMarketObservation, row[0]) if row else None
+
+    @staticmethod
+    def replace(
+        connection: sqlite3.Connection,
+        observation: ImportedMarketObservation,
+    ) -> ImportedMarketObservation:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS market_observation (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                file_sha256 TEXT NOT NULL,
+                payload_json TEXT NOT NULL
             )
-            if written.rowcount:
-                return observation
-            (payload,) = connection.execute(_SELECT).fetchone()
-            return _read_observation(payload)
+        """)
+        written = connection.execute(
+            """
+            INSERT INTO market_observation (singleton, file_sha256, payload_json)
+            VALUES (1, ?, ?)
+            ON CONFLICT (singleton) DO UPDATE SET
+                file_sha256 = excluded.file_sha256,
+                payload_json = excluded.payload_json
+            WHERE market_observation.file_sha256 <> excluded.file_sha256
+            """,
+            (observation.file_sha256, observation.model_dump_json()),
+        )
+        if written.rowcount:
+            return observation
+        (payload,) = connection.execute(_SELECT).fetchone()
+        return _decode(ImportedMarketObservation, payload)
+
+    @staticmethod
+    def get_tracking(connection: sqlite3.Connection) -> StoredMarketTracking | None:
+        if not _table_exists(connection, "market_observation_tracking"):
+            return None
+        row = connection.execute(
+            "SELECT settings_json, latest_json, comparison_json "
+            "FROM market_observation_tracking WHERE singleton=1",
+        ).fetchone()
+        if row is None:
+            return None
+        settings, latest, comparison = row
+        return StoredMarketTracking(
+            settings=_decode(MarketTrackingSettings, settings),
+            latest=_decode(ImportedMarketObservation, latest),
+            comparison=_decode(MarketObservationComparison, comparison)
+            if comparison is not None
+            else None,
+        )
+
+    @staticmethod
+    def start_tracking(
+        connection: sqlite3.Connection, tracked: StoredMarketTracking
+    ) -> None:
+        connection.execute("""
+            CREATE TABLE market_observation_tracking (
+                singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+                settings_json TEXT NOT NULL,
+                latest_json TEXT NOT NULL,
+                comparison_json TEXT
+            )
+        """)
+        connection.execute("""
+            CREATE TABLE market_observation_tracked_postings (
+                source_posting_id TEXT PRIMARY KEY NOT NULL,
+                evidence_json TEXT NOT NULL
+            )
+        """)
+        connection.execute(
+            "INSERT INTO market_observation_tracking VALUES (1,?,?,NULL)",
+            (tracked.settings.model_dump_json(), tracked.latest.model_dump_json()),
+        )
+
+    @staticmethod
+    def set_tracking_settings(
+        connection: sqlite3.Connection, settings: MarketTrackingSettings
+    ) -> None:
+        connection.execute(
+            "UPDATE market_observation_tracking SET settings_json=? WHERE singleton=1",
+            (settings.model_dump_json(),),
+        )
+
+    @staticmethod
+    def advance_tracking(
+        connection: sqlite3.Connection,
+        latest: ImportedMarketObservation,
+        comparison: MarketObservationComparison,
+    ) -> None:
+        connection.execute(
+            "UPDATE market_observation_tracking SET latest_json=?, comparison_json=? WHERE singleton=1",
+            (latest.model_dump_json(), comparison.model_dump_json()),
+        )
+
+    @staticmethod
+    def get_tracked_postings(
+        connection: sqlite3.Connection,
+        ids: tuple[str, ...],
+    ) -> dict[str, MarketTrackedPosting]:
+        rows = connection.execute(
+            """
+            SELECT posting.source_posting_id, posting.evidence_json
+            FROM json_each(?) AS requested
+            JOIN market_observation_tracked_postings AS posting
+                ON posting.source_posting_id = requested.value
+            """,
+            (json.dumps(ids),),
+        )
+        return {
+            identity: _decode(MarketTrackedPosting, evidence)
+            for identity, evidence in rows
+        }
+
+    @staticmethod
+    def record_tracked_postings(
+        connection: sqlite3.Connection,
+        jobs: tuple[ImportedMarketObservationJob, ...],
+        snapshot: MarketSnapshotRef,
+    ) -> None:
+        connection.executemany(
+            """
+            INSERT INTO market_observation_tracked_postings VALUES (?,?)
+            ON CONFLICT (source_posting_id) DO UPDATE SET evidence_json=excluded.evidence_json
+            """,
+            (
+                (
+                    job.source_posting_id,
+                    MarketTrackedPosting(
+                        job=MarketObservationJob(
+                            **job.model_dump(exclude={"card_key", "period"})
+                        ),
+                        snapshot=snapshot,
+                    ).model_dump_json(),
+                )
+                for job in jobs
+            ),
+        )

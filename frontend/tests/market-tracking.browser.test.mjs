@@ -1,0 +1,219 @@
+import { expect, test } from '@playwright/test'
+import { answerAppSettings } from './fixtures/app-settings.mjs'
+import { postingFixture } from './fixtures/posting.mjs'
+
+const api = 'http://127.0.0.1:8000'
+const observationsPath = '/market/observation'
+const trackingPath = `${observationsPath}/tracking`
+const source = 'https://public-observations.example.test'
+const role = 'Werkstudentin für barrierefreie Mobilitätsdaten und Verkehrsmodellierung (DEMO)'
+const title = 'Werkstudentin für barrierefreie Fahrgastinformation und regionale Schienenverkehrsplanung in Berlin (DEMO)'
+const cardKey = 'a0000000-0000-4000-8000-000000000021'
+const cardPath = `/posting/card/${cardKey}`
+const baseline = { file_sha256: 'a'.repeat(64), observed_on: '2026-11-23', imported_at: '2026-11-23T13:00:00Z' }
+const latest = { file_sha256: 'b'.repeat(64), observed_on: '2026-11-28', imported_at: '2026-11-28T13:00:00Z' }
+const marketSource = {
+  name: 'Synthetisches Karriereportal (DEMO)', url: `${source}/feed`, reuse_basis: 'licensed', license_url: `${source}/license`,
+  attribution: 'Synthetische Beobachtungen (DEMO)', posting_id_namespace: 'campus-transport',
+}
+const cohort = { label: 'Studentische Verkehrsstellen (DEMO)', method_version: 'documented-2026-11', country_code: 'DE' }
+const conditions = { region: 'DE-BE', role }
+const aJob = (id, name, facts = {}) => ({ source_posting_id: id, title: name, employer: null, role, industry: null,
+  source_url: `${source}/jobs/${id}`, published_on: '2026-11-26', region: 'DE-BE', work_mode: null, workplace: null,
+  card_key: null, period: 'current', ...facts })
+const changes = [
+  { kind: 'new', job: aJob('new-job', title, { card_key: cardKey }), changed_fields: [], prior_observation: null, previous_published_on: null },
+  { kind: 'changed', job: aJob('changed-job', 'Neue Arbeitgeberangabe (DEMO)'), changed_fields: ['employer'], prior_observation: baseline, previous_published_on: '2026-11-20' },
+  { kind: 'reposted', job: aJob('reposted-job', 'Erneut veröffentlichtes Praktikum (DEMO)'), changed_fields: ['published_on'], prior_observation: baseline, previous_published_on: '2026-11-21' },
+]
+const comparison = { previous: baseline, current: latest, changes }
+const batch = (ref, jobRows, values = {}) => ({ schema_version: 1, ...ref, source: marketSource, cohort, comparable: true,
+  previous: { start_on: '2026-11-14', end_before: '2026-11-21', complete: true },
+  current: { start_on: '2026-11-21', end_before: '2026-11-28', complete: true }, jobs: jobRows, ...values })
+const initial = batch(baseline, [aJob('prior', 'Frühere Beobachtung (DEMO)', { published_on: '2026-11-22' })])
+const update = batch(latest, changes.map(item => item.job))
+const fixture = postingFixture('a0000000-0000-4000-8000-000000000022', title, { kind: 'text', text: title, source_url: null })
+const card = { card_key: cardKey, import_key: fixture.importKey, schema_version: 1, created_at: latest.imported_at,
+  posting: fixture.details, posting_alias: null, user_notes: null, tags: [] }
+const empty = { settings: null, latest: null, comparison: null }
+const settings = (revision, state, currentConditions = conditions) => ({ revision, state, conditions: currentConditions, source: marketSource, cohort })
+
+async function mockMarket({ page, context, baseURL }, options) {
+  const writes = []
+  const reads = []
+  const unexpected = []
+  const diagnostics = []
+  page.on('pageerror', error => diagnostics.push(error.message))
+  page.on('console', message => {
+    if (['warning', 'error'].includes(message.type())) diagnostics.push(message.text())
+  })
+  await context.route('**/*', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.origin === api) {
+      if (request.method() === 'GET') {
+        reads.push(url.pathname)
+        if (url.pathname === '/posting/card') return route.fulfill({ json: [card] })
+        if (url.pathname === cardPath) return route.fulfill({ json: card })
+        if (url.pathname === observationsPath) return route.fulfill({ json: options.observation })
+        if (url.pathname === trackingPath) return route.fulfill({ json: options.tracking })
+      }
+      if (request.method() === 'PUT' && url.pathname === observationsPath) {
+        writes.push({ path: url.pathname, body: request.postDataJSON() })
+        options.importObservation()
+        return route.fulfill({ json: options.observation })
+      }
+      if (request.method() === 'PUT' && url.pathname === trackingPath) {
+        const body = request.postDataJSON()
+        writes.push({ path: url.pathname, body })
+        return options.saveTracking(route, body)
+      }
+    }
+    if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) return route.continue()
+    unexpected.push(`${request.method()} ${request.url()}`)
+    return route.abort('blockedbyclient')
+  })
+  await context.routeWebSocket('**/*', socket => {
+    const url = new URL(socket.url())
+    if (url.origin === baseURL.replace('http:', 'ws:') && url.pathname === '/') return socket.connectToServer()
+    unexpected.push(`WebSocket ${socket.url()}`)
+    socket.close()
+  })
+  await answerAppSettings(context)
+  return { writes, reads, unexpected, diagnostics }
+}
+
+async function openTracking(page, { enter = true } = {}) {
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Market', exact: true }).press('Enter')
+  const explorer = page.locator('.market-evidence')
+  await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+  const panel = explorer.locator('.market-tracking')
+  if (enter) await panel.getByText('Observation tracking', { exact: true }).press('Enter')
+  return { explorer, panel }
+}
+
+async function submitFile(explorer) {
+  await explorer.getByLabel('Observation file', { exact: true }).setInputFiles({
+    name: 'synthetic-observation.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
+  })
+  await explorer.getByRole('button', { name: 'Import observations', exact: true }).press('Enter')
+  await expect(explorer.getByText('Observation imported.', { exact: true })).toBeVisible()
+}
+
+test('saved observation tracking compares successive eligible imports at 1440×1000', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const options = {
+    observation: initial, tracking: empty,
+    saveTracking(route, body) {
+      this.tracking = { settings: settings(1, body.state, body.conditions), latest: baseline, comparison: null }
+      return route.fulfill({ json: this.tracking })
+    },
+    importObservation() {
+      this.observation = update
+      this.tracking = { ...this.tracking, latest, comparison }
+    },
+  }
+  const { reads, writes, unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, options)
+  await page.goto('/')
+  const { explorer, panel } = await openTracking(page, { enter: false })
+  const filters = explorer.getByRole('group', { name: 'Observation filters' })
+  await filters.getByRole('combobox', { name: 'Region', exact: true }).selectOption('DE-BE')
+  await filters.getByRole('combobox', { name: 'Role', exact: true }).selectOption(role)
+  expect(reads.filter(path => path === trackingPath)).toEqual([])
+  expect(writes).toEqual([])
+  await panel.getByText('Observation tracking', { exact: true }).press('Enter')
+  await expect(panel.getByText(/stable posting IDs/)).toBeVisible()
+  await panel.getByRole('button', { name: 'Save tracking conditions', exact: true }).press('Enter')
+  await expect(panel.getByRole('heading', { name: `${role} · Berlin`, exact: true })).toBeVisible()
+  await expect(panel.getByText('Tracking conditions saved.', { exact: true })).toBeVisible()
+  expect(writes).toEqual([{ path: trackingPath, body: { expected_revision: 0, state: 'active', conditions, baseline_file_sha256: baseline.file_sha256 } }])
+
+  await submitFile(explorer)
+  const rows = panel.getByRole('list', { name: 'Tracked job changes', exact: true }).getByRole('listitem')
+  await expect(rows).toHaveCount(3)
+  await expect(rows.nth(0)).toContainText('New')
+  await expect(rows.nth(1)).toContainText('Changed fields · Employer')
+  await expect(rows.nth(2)).toContainText('Previous publication 21 Nov 2026')
+  await expect(rows.nth(0).getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', `${source}/jobs/new-job`)
+  await expect(panel.getByRole('link', { name: 'Source reuse terms', exact: true })).toHaveAttribute('href', marketSource.license_url)
+  const opener = rows.nth(0).getByRole('button', { name: 'Open saved Card', exact: true })
+  await opener.press('Enter')
+  await expect(page.getByRole('dialog').getByRole('heading', { name: title, exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(opener).toBeFocused()
+  await rows.nth(0).scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath('desktop-tracked-changes.png'), animations: 'disabled' })
+
+  await page.reload()
+  const returned = await openTracking(page)
+  await expect(returned.panel.getByRole('heading', { name: `${role} · Berlin`, exact: true })).toBeVisible()
+  await expect(returned.panel.getByRole('list', { name: 'Tracked job changes' }).getByRole('listitem')).toHaveCount(3)
+  expect(writes).toHaveLength(2)
+  expect(reads.filter(path => path === cardPath)).toEqual([cardPath])
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
+
+test('tracking preserves a retained condition conflict and ignores incomparable batches at 900×1000', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const external = { settings: settings(3, 'paused', { region: 'DE-BE', role: null }), latest, comparison }
+  const incompatible = batch({ ...latest, observed_on: '2026-11-29', file_sha256: 'f'.repeat(64) }, [aJob('uncomparable', 'Unvergleichbare Beobachtung (DEMO)')],
+    { comparable: false, source: { ...marketSource, posting_id_namespace: undefined } })
+  let reject = true
+  const options = {
+    observation: update, tracking: { settings: settings(2, 'active', { region: null, role: null }), latest, comparison },
+    saveTracking(route, body) {
+      if (reject) {
+        reject = false
+        this.tracking = external
+        return route.fulfill({ status: 409, json: { detail: { code: 'market.tracking_revision_conflict' } } })
+      }
+      this.tracking = { ...this.tracking, settings: settings(body.expected_revision + 1, body.state, body.conditions) }
+      return route.fulfill({ json: this.tracking })
+    },
+    importObservation() { this.observation = incompatible },
+  }
+  const { reads, writes, unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, options)
+  await page.goto('/')
+  const { explorer, panel } = await openTracking(page)
+  await expect(panel.getByText(/Tracking active/)).toBeVisible()
+  const filters = explorer.getByRole('group', { name: 'Observation filters' })
+  await filters.getByRole('combobox', { name: 'Region', exact: true }).selectOption('DE-BE')
+  await filters.getByRole('combobox', { name: 'Role', exact: true }).selectOption(role)
+  await panel.getByRole('button', { name: 'Save tracking conditions', exact: true }).press('Enter')
+  await expect(panel.getByRole('alert')).toContainText('Saved tracking changed')
+  await expect(panel.getByText(`Retained change · ${role} · Berlin · active`, { exact: true })).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Apply retained tracking change', exact: true })).toHaveCount(0)
+  expect(writes).toHaveLength(1)
+
+  await panel.getByRole('button', { name: 'Read saved tracking', exact: true }).press('Enter')
+  await expect(panel.getByText(/Tracking paused/)).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Apply retained tracking change', exact: true })).toBeEnabled()
+  expect(writes).toHaveLength(1)
+  await panel.getByRole('button', { name: 'Apply retained tracking change', exact: true }).press('Enter')
+  await expect(panel.getByRole('heading', { name: `${role} · Berlin`, exact: true })).toBeVisible()
+  expect(writes.at(-1)).toEqual({ path: trackingPath, body: { expected_revision: 3, state: 'paused', conditions } })
+
+  const resume = panel.getByRole('button', { name: 'Resume tracking', exact: true })
+  await resume.press('Enter')
+  await expect(panel.getByText('Tracking resumed.', { exact: true })).toBeVisible()
+  expect(writes.at(-1)).toEqual({ path: trackingPath, body: { expected_revision: 4, state: 'active', conditions } })
+  await panel.getByRole('button', { name: 'Pause tracking', exact: true }).press('Enter')
+  await expect(panel.getByText('Tracking paused.', { exact: true })).toBeVisible()
+  expect(writes.at(-1)).toEqual({ path: trackingPath, body: { expected_revision: 5, state: 'paused', conditions } })
+
+  const trackedReads = reads.filter(path => path === trackingPath).length
+  await submitFile(explorer)
+  await expect.poll(() => reads.filter(path => path === trackingPath).length).toBeGreaterThan(trackedReads)
+  await expect(panel.getByText(/The browsing batch observed.*is separate/)).toBeVisible()
+  await expect(panel.getByText(/Latest tracked observation 28 Nov 2026/)).toBeVisible()
+  await expect(panel.getByRole('list', { name: 'Tracked job changes' }).getByRole('listitem')).toHaveCount(3)
+  await expect(panel.getByText(/Unvergleichbare Beobachtung/)).toHaveCount(0)
+  await panel.getByRole('heading', { name: 'Tracked changes', exact: true }).scrollIntoViewIfNeeded()
+  expect(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath('tablet-tracked-changes.png'), animations: 'disabled' })
+  expect(writes).toHaveLength(5)
+  expect(unexpected).toEqual([])
+  expect(diagnostics.filter(message => !message.includes('status of 409'))).toEqual([])
+})

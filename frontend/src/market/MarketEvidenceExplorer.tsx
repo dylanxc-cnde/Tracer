@@ -1,9 +1,11 @@
 import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react'
 import { MarketObservedJob } from './MarketObservedJob'
 import { MarketObservationTrends } from './MarketObservationTrends'
+import { MarketTrackingPanel } from './MarketTrackingPanel'
 import { formatDay, getMarketObservation, importMarketObservation, matchesObservationRegion, regions, workplacesFor } from './observations'
 import type { MarketObservation, ObservedJob, ObservedPeriod } from './observations'
 import type { MarketObservationReturn, ObservationPeriodSelection } from './observationNavigation'
+import type { TrackingConditions } from './marketTracking'
 import type { MarketJobRead } from '../pages/marketJobs'
 import './MarketEvidenceExplorer.css'
 
@@ -163,6 +165,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
   const selected = mapped.find(point => point.id === selectedId)
   const mappedJobs = visiblePlaces.filter(({ places }) => places.length > 0).length
   const initialReadPending = !hasRead && !error
+  const trackingRegion = conditions.region === 'unknown' || Object.hasOwn(regions, conditions.region)
+    ? conditions.region as TrackingConditions['region'] : null
 
   return <details className="market-evidence" open={expanded} onToggle={event => {
     if (event.target !== event.currentTarget) return
@@ -204,6 +208,11 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
           <button type="button" onClick={handleSaveConditions}>Save observation conditions</button>
           {industry && <button type="button" onClick={() => { setIndustry(''); setLimit(pageSize) }}>Clear industry filter {industry}</button>}
         </div>
+      </>}
+      <MarketTrackingPanel observation={observation} conditions={{ region: trackingRegion, role: conditions.role || null }}
+        onOpenCard={onOpenCard} cardRead={cardRead} missingCardKeys={missingCardKeys} />
+      {cardRead?.status === 'failed' && <p role="alert" className="market-evidence__error">{cardRead.message}</p>}
+      {observation && <>
         <MarketObservationTrends observation={observation} jobs={scopedJobs} onPeriod={handleDrilldown}
           onIndustry={next => handleDrilldown('current', next)} />
         <h3 ref={resultsTitle} tabIndex={-1}>Observed postings</h3>
@@ -219,7 +228,6 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
           </div>
         </div>
         <p role="status">{visibleJobs.length} {visibleJobs.length === 1 ? 'posting' : 'postings'} · {mappedJobs} with a mappable workplace</p>
-        {cardRead?.status === 'failed' && <p role="alert" className="market-evidence__error">{cardRead.message}</p>}
         <div className="market-evidence__results" data-view={view}>
           <div>
             {visibleJobs.length > 0 ? <ul className="market-evidence__jobs" aria-label="Observed job results">

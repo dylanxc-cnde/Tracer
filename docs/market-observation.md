@@ -45,3 +45,23 @@ For one example job, add an object like this to `jobs` and replace the example v
 ```
 
 A rejected upload keeps the previous batch. Refresh reads the last accepted batch stored in the local workspace. The offline map uses Natural Earth as its basemap. It has no live feed, geocoder or travel routing service. [Basemap source and license](../frontend/src/market/germany-boundary.LICENSE.md)
+
+## Track a source over time
+
+If the publisher documents that its posting IDs persist across observations,
+declare that ID system with `source.posting_id_namespace`. Keep the source URL,
+namespace, cohort, method and window length consistent across files. In Market,
+pick the region and role, open **Observation tracking** and save the conditions
+with a complete comparable batch loaded. Tracking is saved in the workspace.
+
+Later complete batches from the same scope can classify a posting as new,
+changed or reposted. A new posting needs a first-seen ID and a publication date
+after the last accepted observation. A repost needs the same known ID and a new
+publication date in the next covered windows. Changes show the source facts
+that differ along with the prior observation where available. An undated job
+can show changed evidence, but cannot establish a new posting or a repost.
+
+Use **Pause tracking** to keep the last comparison while browsing other batches.
+After resuming, another comparable import can advance the comparison from the
+last tracked observation. Older, incomplete or unrelated files remain available
+for browsing.

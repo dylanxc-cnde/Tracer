@@ -18,6 +18,7 @@ import './market-watchlist.browser.test.mjs'
 import './market-saved-domains.browser.test.mjs'
 import './market-domain-normalization.browser.test.mjs'
 import './market-observation.browser.test.mjs'
+import './market-tracking.browser.test.mjs'
 import './home-linked-interviews.browser.test.mjs'
 
 // These provider scenarios enter the app on Home. Home reads are answered with an empty,

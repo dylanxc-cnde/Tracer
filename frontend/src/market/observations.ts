@@ -32,13 +32,18 @@ export type ObservedJob = {
   card_key: string | null
   period: ObservedPeriod
 }
+export type ObservationSource = {
+  name: string; url: string; reuse_basis: 'licensed' | 'user-provided'; license_url: string | null; attribution: string | null
+  posting_id_namespace?: string
+}
+export type ObservationCohort = { label: string; method_version: string; country_code: 'DE' }
 export type MarketObservation = {
   schema_version: 1
   file_sha256: string
   imported_at: string
   observed_on: string
-  source: { name: string; url: string; reuse_basis: 'licensed' | 'user-provided'; license_url: string | null; attribution: string | null }
-  cohort: { label: string; method_version: string; country_code: 'DE' }
+  source: ObservationSource
+  cohort: ObservationCohort
   previous: ObservationWindow
   current: ObservationWindow
   comparable: boolean
@@ -68,12 +73,12 @@ function webUrl(value: unknown): value is string {
   }
 }
 
-function day(value: unknown): value is string {
+export function isObservationDay(value: unknown): value is string {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
 }
 
 function observationWindow(value: unknown) {
-  return record(value) && day(value.start_on) && day(value.end_before) && typeof value.complete === 'boolean'
+  return record(value) && isObservationDay(value.start_on) && isObservationDay(value.end_before) && typeof value.complete === 'boolean'
 }
 
 function workplace(value: unknown) {
@@ -83,10 +88,10 @@ function workplace(value: unknown) {
     typeof value.longitude === 'number' && Math.abs(value.longitude) <= 180
 }
 
-function observedJob(value: unknown) {
+export function isObservedJob(value: unknown): value is ObservedJob {
   return record(value) && text(value.source_posting_id) && text(value.title) && text(value.role) && webUrl(value.source_url) &&
     (value.employer === null || text(value.employer)) && (value.industry === null || text(value.industry)) &&
-    (value.published_on === null || day(value.published_on)) && (value.region === null || member(value.region, regions)) &&
+    (value.published_on === null || isObservationDay(value.published_on)) && (value.region === null || member(value.region, regions)) &&
     (value.work_mode === null || member(value.work_mode, workModes)) &&
     (value.workplace === null || workplace(value.workplace)) &&
     (value.workplaces === undefined || (value.workplace === null && Array.isArray(value.workplaces) &&
@@ -95,16 +100,24 @@ function observedJob(value: unknown) {
     ['previous', 'current', 'outside', 'unknown', 'after_observation'].some(period => period === value.period)
 }
 
+export function isObservationSource(value: unknown): value is ObservationSource {
+  return record(value) && text(value.name) && webUrl(value.url) &&
+    (value.reuse_basis === 'licensed' || value.reuse_basis === 'user-provided') &&
+    (value.license_url === null || webUrl(value.license_url)) &&
+    (value.attribution === null || text(value.attribution)) &&
+    (value.posting_id_namespace === undefined || text(value.posting_id_namespace))
+}
+
+export function isObservationCohort(value: unknown): value is ObservationCohort {
+  return record(value) && text(value.label) && text(value.method_version) && value.country_code === 'DE'
+}
+
 function isObservation(value: unknown): value is MarketObservation {
   return record(value) && value.schema_version === 1 && text(value.file_sha256) && /^[a-f0-9]{64}$/.test(value.file_sha256) &&
-    text(value.imported_at) && Number.isFinite(Date.parse(value.imported_at)) && day(value.observed_on) &&
-    record(value.source) && text(value.source.name) && webUrl(value.source.url) &&
-    (value.source.reuse_basis === 'licensed' || value.source.reuse_basis === 'user-provided') &&
-    (value.source.license_url === null || webUrl(value.source.license_url)) &&
-    (value.source.attribution === null || text(value.source.attribution)) &&
-    record(value.cohort) && text(value.cohort.label) && text(value.cohort.method_version) && value.cohort.country_code === 'DE' &&
+    text(value.imported_at) && Number.isFinite(Date.parse(value.imported_at)) && isObservationDay(value.observed_on) &&
+    isObservationSource(value.source) && isObservationCohort(value.cohort) &&
     observationWindow(value.previous) && observationWindow(value.current) && typeof value.comparable === 'boolean' &&
-    Array.isArray(value.jobs) && value.jobs.every(observedJob) &&
+    Array.isArray(value.jobs) && value.jobs.every(isObservedJob) &&
     new Set(value.jobs.map(job => job.source_posting_id)).size === value.jobs.length
 }
 

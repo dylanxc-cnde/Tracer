@@ -6,8 +6,16 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
-from tracer.market.models import ImportedMarketObservation
-from tracer.market.service import FutureMarketObservation, MarketObservationService
+from tracer.market.models import (
+    ImportedMarketObservation,
+    MarketTracking,
+    SaveMarketTracking,
+)
+from tracer.market.service import (
+    FutureMarketObservation,
+    MarketObservationService,
+    MarketTrackingError,
+)
 from tracer.market.store import MarketObservationStore
 
 
@@ -40,6 +48,27 @@ def _validation_issues(error: ValidationError) -> list[dict]:
     return issues
 
 
+async def _json_body(request: Request) -> bytes:
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip()
+    if content_type.lower() != "application/json":
+        raise HTTPException(415, detail={"code": "market.unsupported_media_type"})
+    payload = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(payload) + len(chunk) > _MAX_BODY_BYTES:
+                raise HTTPException(
+                    413, detail={"code": "market.observation_too_large"}
+                )
+            payload.extend(chunk)
+    except ClientDisconnect:
+        raise HTTPException(400, detail={"code": "market.incomplete_upload"}) from None
+    return bytes(payload)
+
+
+def _storage_unavailable() -> HTTPException:
+    return HTTPException(503, detail={"code": "market.storage_unavailable"})
+
+
 def create_market_router(*, database_path: Path) -> APIRouter:
     router = APIRouter(prefix="/market", tags=["market"])
     service = MarketObservationService(MarketObservationStore(database_path))
@@ -49,31 +78,13 @@ def create_market_router(*, database_path: Path) -> APIRouter:
         try:
             return service.read()
         except sqlite3.Error:
-            raise HTTPException(
-                503, detail={"code": "market.storage_unavailable"}
-            ) from None
+            raise _storage_unavailable() from None
 
     @router.put("/observation")
     async def import_market_observation(request: Request) -> ImportedMarketObservation:
-        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip()
-        if content_type.lower() != "application/json":
-            raise HTTPException(415, detail={"code": "market.unsupported_media_type"})
-
-        payload = bytearray()
+        payload = await _json_body(request)
         try:
-            async for chunk in request.stream():
-                if len(payload) + len(chunk) > _MAX_BODY_BYTES:
-                    raise HTTPException(
-                        413, detail={"code": "market.observation_too_large"}
-                    )
-                payload.extend(chunk)
-        except ClientDisconnect:
-            raise HTTPException(
-                400, detail={"code": "market.incomplete_upload"}
-            ) from None
-
-        try:
-            return await run_in_threadpool(service.import_json, bytes(payload))
+            return await run_in_threadpool(service.import_json, payload)
         except ValidationError as error:
             raise _invalid_observation(_validation_issues(error)) from None
         except FutureMarketObservation:
@@ -81,8 +92,31 @@ def create_market_router(*, database_path: Path) -> APIRouter:
                 [{"path": ["observed_on"], "code": "market.future_observation"}]
             ) from None
         except sqlite3.Error:
+            raise _storage_unavailable() from None
+
+    @router.get("/observation/tracking")
+    def read_market_tracking() -> MarketTracking:
+        try:
+            return service.read_tracking()
+        except sqlite3.Error:
+            raise _storage_unavailable() from None
+
+    @router.put("/observation/tracking")
+    async def save_market_tracking(request: Request) -> MarketTracking:
+        payload = await _json_body(request)
+        try:
+            settings = SaveMarketTracking.model_validate_json(payload)
+        except ValidationError:
             raise HTTPException(
-                503, detail={"code": "market.storage_unavailable"}
+                422, detail={"code": "market.invalid_tracking"}
             ) from None
+        try:
+            return await run_in_threadpool(service.save_tracking, settings)
+        except MarketTrackingError as error:
+            code = str(error)
+            status = 422 if code == "market.invalid_tracking" else 409
+            raise HTTPException(status, detail={"code": code}) from None
+        except sqlite3.Error:
+            raise _storage_unavailable() from None
 
     return router
