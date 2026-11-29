@@ -20,7 +20,12 @@ export function materialVersion(text: string): string | null {
 
 function materialText(text: string): string | null {
   const normalized = text.replace(/\r\n?/g, '\n')
-  return /[^\p{White_Space}\u001c-\u001f]/u.test(normalized) ? normalized : null
+  for (const character of normalized) {
+    const code = character.charCodeAt(0)
+    // Python treats the information separators as whitespace too.
+    if ((code < 28 || code > 31) && !/\p{White_Space}/u.test(character)) return normalized
+  }
+  return null
 }
 
 function tooLong(text: string): boolean {
