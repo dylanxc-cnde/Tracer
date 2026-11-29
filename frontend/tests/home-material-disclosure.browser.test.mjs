@@ -84,7 +84,11 @@ async function sampleFrames(trigger, target, { key = 'Enter', followedBy, revers
     const eventType = key === 'Escape' ? 'keydown' : 'click'
     const sample = () => {
       const bounds = locator.getBoundingClientRect()
-      return { height: Math.round(bounds.height), nextOffset: next && Math.round(next.getBoundingClientRect().top - bounds.top) }
+      return {
+        height: Math.round(bounds.height),
+        nextOffset: next && Math.round(next.getBoundingClientRect().top - bounds.top),
+        overflow: locator instanceof HTMLDetailsElement ? getComputedStyle(locator, '::details-content').overflow : null,
+      }
     }
     window.materialFrames = new Promise(resolve => {
       function measure(event) {
@@ -153,6 +157,8 @@ for (const width of [1440, 900]) {
       await writeFile(testInfo.outputPath('entry-frames.json'), JSON.stringify({ enter, exit, reversed, reducedExit, reducedEnter }, null, 2))
       expect.soft(hasIntermediate(enter, true), 'enter height includes a genuine intermediate frame').toBe(true)
       expect.soft(hasIntermediate(exit, false), 'exit height includes a genuine intermediate frame').toBe(true)
+      const partial = enter.filter(({ height }) => height > enter[0].height + 6 && height < enter.at(-1).height - 6)
+      expect.soft(partial.every(frame => frame.overflow === 'clip'), 'focused entry content cannot overlap the actions below').toBe(true)
       expect.soft(enter.some(({ nextOffset }) => nextOffset > enter[0].nextOffset + 6 && nextOffset < enter.at(-1).nextOffset - 6),
         'following form action moves with the animation').toBe(true)
       expect.soft(reversed.at(-1).height, 'interrupt finishes closed').toBe(reversed[0].height)

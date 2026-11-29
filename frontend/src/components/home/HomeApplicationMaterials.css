@@ -20,7 +20,7 @@
   font-size: var(--font-size-caption);
   cursor: pointer;
 }
-.home-application-materials__draft[open]:focus-within::details-content {
+.home-application-materials__draft.information-details[open]:focus-within::details-content {
   overflow: clip;
   overflow-clip-margin: 5px;
 }
