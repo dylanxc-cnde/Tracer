@@ -1,26 +1,23 @@
+from datetime import date
+from typing import get_args
+
 from .models import (
     ImportedMarketObservation,
     ImportedMarketObservationJob,
+    MarketFieldEvidence,
     MarketObservationChange,
     MarketObservationComparison,
     MarketObservationJob,
     MarketSnapshotRef,
+    MarketSourceField,
+    MarketSourceValue,
     MarketTrackedPosting,
     MarketTrackingConditions,
     MarketWorkplace,
 )
 
 
-_SOURCE_FIELDS = (
-    "title",
-    "employer",
-    "role",
-    "industry",
-    "source_url",
-    "published_on",
-    "region",
-    "work_mode",
-)
+_SOURCE_FIELDS = get_args(MarketSourceField)
 
 
 def supports_tracking(observation: ImportedMarketObservation) -> bool:
@@ -88,19 +85,78 @@ def comparison_in_scope(
     return comparison.model_copy(update={"changes": changes})
 
 
-def _changed_fields(
-    previous: MarketObservationJob, current: MarketObservationJob
-) -> tuple[str, ...]:
-    changed = []
+def _source_values(
+    job: MarketObservationJob,
+) -> dict[MarketSourceField, MarketSourceValue]:
+    values = {}
     for field in _SOURCE_FIELDS:
-        old, new = getattr(previous, field), getattr(current, field)
-        if old is not None and new is not None and old != new:
-            changed.append(field)
-    old_places = _workplaces(previous)
-    new_places = _workplaces(current)
-    if old_places and new_places and set(old_places) != set(new_places):
-        changed.append("workplaces")
-    return tuple(changed)
+        if field == "workplaces":
+            if places := _workplaces(job):
+                values[field] = places
+        elif (value := getattr(job, field)) is not None:
+            values[field] = str(value)
+    return values
+
+
+def _prior_evidence(
+    known: MarketTrackedPosting,
+    field: MarketSourceField,
+    latest_value: MarketSourceValue | None,
+) -> MarketFieldEvidence | None:
+    if latest_value is None:
+        return known.earlier_evidence.get(field)
+    return MarketFieldEvidence(
+        value=latest_value, source_url=known.job.source_url, observation=known.snapshot
+    )
+
+
+def retain_tracked_postings(
+    jobs: tuple[ImportedMarketObservationJob, ...],
+    snapshot: MarketSnapshotRef,
+    known_postings: dict[str, MarketTrackedPosting],
+) -> tuple[MarketTrackedPosting, ...]:
+    postings = []
+    for job in jobs:
+        earlier = {}
+        if known := known_postings.get(job.source_posting_id):
+            seen = _source_values(job)
+            previously_seen = _source_values(known.job)
+            for field in _SOURCE_FIELDS:
+                if field not in seen and (
+                    prior := _prior_evidence(known, field, previously_seen.get(field))
+                ):
+                    earlier[field] = prior
+        postings.append(
+            MarketTrackedPosting(
+                job=MarketObservationJob(
+                    **job.model_dump(exclude={"card_key", "period"})
+                ),
+                snapshot=snapshot,
+                earlier_evidence=earlier,
+            )
+        )
+    return tuple(postings)
+
+
+def _changed_evidence(
+    job: MarketObservationJob,
+    known: MarketTrackedPosting,
+    previously_seen: dict[MarketSourceField, MarketSourceValue],
+) -> dict[MarketSourceField, MarketFieldEvidence]:
+    changed = {}
+    for field, value in _source_values(job).items():
+        latest_value = previously_seen.get(field)
+        if value == latest_value:
+            continue
+        prior = _prior_evidence(known, field, latest_value)
+        if prior is None:
+            continue
+        if isinstance(prior.value, tuple) and isinstance(value, tuple):
+            if set(prior.value) != set(value):
+                changed[field] = prior
+        elif prior.value != value:
+            changed[field] = prior
+    return changed
 
 
 def compare_snapshots(
@@ -129,17 +185,38 @@ def compare_snapshots(
                     )
                 )
             continue
-        changed = _changed_fields(known.job, job)
+        previously_seen = _source_values(known.job)
+        changed = _changed_evidence(job, known, previously_seen)
         if changed:
+            publication = changed.get("published_on")
+            prior_observation = (
+                publication.observation
+                if publication is not None
+                else max(
+                    (fact.observation for fact in changed.values()),
+                    key=lambda observation: observation.observed_on,
+                )
+            )
+            prior_publication = publication or _prior_evidence(
+                known, "published_on", previously_seen.get("published_on")
+            )
+            previous_published_on = (
+                date.fromisoformat(prior_publication.value)
+                if prior_publication is not None
+                and prior_publication.observation == prior_observation
+                and isinstance(prior_publication.value, str)
+                else None
+            )
             changes.append(
                 MarketObservationChange(
                     kind="reposted"
-                    if newly_published and "published_on" in changed
+                    if newly_published and publication is not None
                     else "changed",
                     job=job,
-                    changed_fields=changed,
-                    prior_observation=known.snapshot,
-                    previous_published_on=known.job.published_on,
+                    changed_fields=tuple(changed),
+                    prior_observation=prior_observation,
+                    previous_published_on=previous_published_on,
+                    previous_evidence=changed,
                 )
             )
     return MarketObservationComparison(

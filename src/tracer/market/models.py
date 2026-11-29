@@ -255,12 +255,52 @@ class MarketSnapshotRef(_MarketModel):
         )
 
 
+MarketSourceField = Literal[
+    "title",
+    "employer",
+    "role",
+    "industry",
+    "source_url",
+    "published_on",
+    "region",
+    "work_mode",
+    "workplaces",
+]
+MarketSourceValue = Text | Annotated[tuple[MarketWorkplace, ...], Field(min_length=1)]
+
+
+class MarketFieldEvidence(_MarketModel):
+    value: MarketSourceValue
+    source_url: WebUrl
+    observation: MarketSnapshotRef
+
+
+def _valid_field_evidence(
+    evidence: dict[MarketSourceField, MarketFieldEvidence],
+) -> dict[MarketSourceField, MarketFieldEvidence]:
+    for field, fact in evidence.items():
+        if (field == "workplaces") != isinstance(fact.value, tuple):
+            raise ValueError("Market evidence value does not match its field")
+        if field == "published_on" and isinstance(fact.value, str):
+            if date.fromisoformat(fact.value).isoformat() != fact.value:
+                raise ValueError("Market publication evidence requires an ISO date")
+    return evidence
+
+
+MarketEvidenceByField = Annotated[
+    dict[MarketSourceField, MarketFieldEvidence], AfterValidator(_valid_field_evidence)
+]
+
+
 class MarketObservationChange(_MarketModel):
     kind: Literal["new", "changed", "reposted"]
     job: ImportedMarketObservationJob
     changed_fields: tuple[str, ...]
     prior_observation: MarketSnapshotRef | None
     previous_published_on: date | None
+    previous_evidence: MarketEvidenceByField = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
 
 
 class MarketObservationComparison(_MarketModel):
@@ -278,3 +318,6 @@ class MarketTracking(_MarketModel):
 class MarketTrackedPosting(_MarketModel):
     job: MarketObservationJob
     snapshot: MarketSnapshotRef
+    earlier_evidence: MarketEvidenceByField = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )

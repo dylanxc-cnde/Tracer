@@ -1,8 +1,10 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { formatDay, regions } from './observations'
+import { formatDay, regions, workModes } from './observations'
 import type { MarketObservation } from './observations'
 import { changedFieldLabels, getMarketTracking, MarketTrackingError, sameTrackingConditions, sameTrackingScope, saveMarketTracking } from './marketTracking'
-import type { MarketTracking, ObservationChange, SaveMarketTracking, TrackingChoice, TrackingConditions, TrackingScope } from './marketTracking'
+import type {
+  MarketTracking, ObservationChange, PreviousFieldEvidence, SaveMarketTracking, TrackingChoice, TrackingConditions, TrackingScope,
+} from './marketTracking'
 import type { MarketJobRead } from '../pages/marketJobs'
 import './MarketTrackingPanel.css'
 
@@ -29,12 +31,25 @@ function matchesChoice(tracking: MarketTracking, draft: Draft) {
     sameTrackingConditions(saved.conditions, draft.choice.conditions)
 }
 
+function EvidenceValue({ field, evidence }: { field: ObservationChange['changed_fields'][number]; evidence: PreviousFieldEvidence }) {
+  const { value } = evidence
+  if (Array.isArray(value)) return value.map(place => place.label).join(', ')
+  if (field === 'published_on') return <time dateTime={value}>{formatDay(value)}</time>
+  if (field === 'region') return regions[value as keyof typeof regions]
+  if (field === 'work_mode') return workModes[value as keyof typeof workModes]
+  return value
+}
+
 function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing }: {
   change: ObservationChange; observedOn: string; onOpenCard: (key: string, trigger: HTMLButtonElement) => void
   opening: boolean; cardMissing: boolean
 }) {
   const { job } = change
   const cardKey = job.card_key
+  const previousFields = change.changed_fields.flatMap(field => {
+    const evidence = change.previous_evidence?.[field]
+    return evidence ? [{ field, evidence }] : []
+  })
   return <li>
     <article className="market-tracking__change" aria-label={job.title}>
       <div className="market-tracking__job-title"><span>{kindLabels[change.kind]}</span><h4>{job.title}</h4></div>
@@ -44,6 +59,17 @@ function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing }: {
       {change.changed_fields.length > 0 && <p>Changed fields · {change.changed_fields.map(field => changedFieldLabels[field]).join(', ')}</p>}
       {change.prior_observation && <p>Previously observed <time dateTime={change.prior_observation.observed_on}>{formatDay(change.prior_observation.observed_on)}</time>
         {change.previous_published_on && <> · Previous publication <time dateTime={change.previous_published_on}>{formatDay(change.previous_published_on)}</time></>}</p>}
+      {previousFields.length > 0 && <details className="market-tracking__previous-evidence information-details">
+        <summary>Previous field evidence</summary>
+        <dl className="information-reveal">{previousFields.map(({ field, evidence }) => <div key={field}>
+          <dt>{changedFieldLabels[field]}</dt>
+          <dd><EvidenceValue field={field} evidence={evidence} /> · Observed{' '}
+            <time dateTime={evidence.observation.observed_on}>{formatDay(evidence.observation.observed_on)}</time>{' '}
+            <a href={evidence.source_url} target="_blank" rel="noreferrer"
+              aria-label={`Prior source posting for ${changedFieldLabels[field]}`}>Prior source posting</a>
+          </dd>
+        </div>)}</dl>
+      </details>}
       <div className="market-evidence__actions">
         <a href={job.source_url} target="_blank" rel="noreferrer">Open original posting</a>
         {cardKey && !cardMissing && <button type="button" data-card-key={cardKey} aria-disabled={opening}

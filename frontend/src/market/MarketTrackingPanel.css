@@ -61,6 +61,28 @@
 .market-tracking__job-title > h4 { flex: 1 1 240px; min-width: 0; }
 .market-tracking__scope a { display: inline-flex; align-items: center; min-height: 44px; }
 
+.market-tracking__previous-evidence {
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-caption);
+}
+
+.market-tracking__previous-evidence summary,
+.market-tracking__previous-evidence a {
+  min-height: 44px;
+  color: var(--color-action-primary);
+}
+
+.market-tracking__previous-evidence summary {
+  padding-block: 12px;
+  cursor: pointer;
+}
+
+.market-tracking__previous-evidence dl { margin: 0; }
+.market-tracking__previous-evidence dt { font-weight: 600; }
+.market-tracking__previous-evidence dd { margin: 0; }
+.market-tracking__previous-evidence a { display: inline-flex; align-items: center; }
+.market-tracking__previous-evidence:not([open]) .information-reveal > * { animation-name: none; }
+
 @media (prefers-reduced-motion: reduce) {
   .market-tracking button { transition: none; }
 }

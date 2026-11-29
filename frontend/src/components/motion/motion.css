@@ -56,14 +56,14 @@
 }
 
 @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
-  .app-modal details::details-content {
+  :is(.app-modal details, .information-details)::details-content {
     interpolate-size: allow-keywords;
     block-size: 0;
     overflow: clip;
     transition: block-size var(--motion-information-duration) var(--motion-standard), content-visibility var(--motion-information-duration) allow-discrete;
   }
-  .app-modal details[open]::details-content { block-size: auto; }
-  .app-modal details[open]:focus-within::details-content { overflow: visible; }
+  :is(.app-modal details, .information-details)[open]::details-content { block-size: auto; }
+  :is(.app-modal details, .information-details)[open]:focus-within::details-content { overflow: visible; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -72,7 +72,7 @@
   .app-modal[inert],
   .app-modal[inert]::backdrop,
   .information-disclosure { transition: none; }
-  .app-modal details::details-content { transition: none; }
+  :is(.app-modal details, .information-details)::details-content { transition: none; }
   .app-modal,
   .app-modal[inert] { transform: none; }
   .information-reveal > * { animation: none; }

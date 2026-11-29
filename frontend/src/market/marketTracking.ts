@@ -1,5 +1,7 @@
-import { isObservationCohort, isObservationDay, isObservationSource, isObservedJob, regions } from './observations'
-import type { ObservationCohort, ObservationSource, ObservedJob } from './observations'
+import {
+  isObservationCohort, isObservationDay, isObservationSource, isObservationWorkplace, isObservedJob, regions, webUrl, workModes,
+} from './observations'
+import type { ObservationCohort, ObservationSource, ObservedJob, Workplace } from './observations'
 
 export type TrackingConditions = { region: keyof typeof regions | 'unknown' | null; role: string | null }
 export type TrackingChoice = { state: 'active' | 'paused'; conditions: TrackingConditions }
@@ -13,12 +15,16 @@ export const changedFieldLabels = {
   published_on: 'Publication date', region: 'Region', work_mode: 'Work mode', workplaces: 'Workplaces',
 } as const
 
+type ChangedField = keyof typeof changedFieldLabels
+export type PreviousFieldEvidence = { value: string | Workplace[]; source_url: string; observation: SnapshotRef }
+
 export type ObservationChange = {
   kind: 'new' | 'changed' | 'reposted'
   job: ObservedJob
-  changed_fields: (keyof typeof changedFieldLabels)[]
+  changed_fields: ChangedField[]
   prior_observation: SnapshotRef | null
   previous_published_on: string | null
+  previous_evidence?: Partial<Record<ChangedField, PreviousFieldEvidence>>
 }
 
 export type MarketTracking = {
@@ -48,9 +54,27 @@ function isSettings(value: unknown): value is TrackingSettings {
     value.source.posting_id_namespace !== undefined && isObservationCohort(value.cohort)
 }
 
-function isChange(value: unknown): value is ObservationChange {
-  if (!record(value) || !isObservedJob(value.job) || !Array.isArray(value.changed_fields) ||
-    !value.changed_fields.every(field => typeof field === 'string' && Object.hasOwn(changedFieldLabels, field))) return false
+function isPreviousFieldEvidence(field: string, evidence: unknown, observedOn: string) {
+  if (!record(evidence) || !isSnapshot(evidence.observation) ||
+    evidence.observation.observed_on >= observedOn || !webUrl(evidence.source_url)) return false
+  const value = evidence.value
+  if (field === 'workplaces') return Array.isArray(value) && value.length > 0 && value.every(isObservationWorkplace)
+  if (typeof value !== 'string' || value.trim() === '') return false
+  if (field === 'published_on') return isObservationDay(value)
+  if (field === 'region') return Object.hasOwn(regions, value)
+  if (field === 'work_mode') return Object.hasOwn(workModes, value)
+  return field !== 'source_url' || webUrl(value)
+}
+
+function isChange(value: unknown, observedOn: string): value is ObservationChange {
+  if (!record(value) || !isObservedJob(value.job) || !Array.isArray(value.changed_fields)) return false
+  const fields = value.changed_fields
+  if (!fields.every(field => typeof field === 'string' && Object.hasOwn(changedFieldLabels, field))) return false
+  if (value.previous_evidence !== undefined && (!record(value.previous_evidence) ||
+    !Object.entries(value.previous_evidence).every(([field, evidence]) =>
+      fields.includes(field) && isPreviousFieldEvidence(field, evidence, observedOn)))) {
+    return false
+  }
   if (value.kind === 'new') {
     return value.changed_fields.length === 0 && value.prior_observation === null && value.previous_published_on === null &&
       value.job.published_on !== null
@@ -67,9 +91,10 @@ function isTracking(value: unknown): value is MarketTracking {
   if (!isSettings(value.settings) || !(value.latest === null || isSnapshot(value.latest))) return false
   const comparison = value.comparison
   if (comparison === null) return true
-  return record(comparison) && isSnapshot(comparison.previous) && isSnapshot(comparison.current) &&
-    comparison.previous.observed_on < comparison.current.observed_on && value.latest?.file_sha256 === comparison.current.file_sha256 &&
-    Array.isArray(comparison.changes) && comparison.changes.every(isChange) &&
+  if (!record(comparison) || !isSnapshot(comparison.previous) || !isSnapshot(comparison.current)) return false
+  const { current } = comparison
+  return comparison.previous.observed_on < current.observed_on && value.latest?.file_sha256 === current.file_sha256 &&
+    Array.isArray(comparison.changes) && comparison.changes.every(change => isChange(change, current.observed_on)) &&
     new Set(comparison.changes.map(change => change.job.source_posting_id)).size === comparison.changes.length
 }
 

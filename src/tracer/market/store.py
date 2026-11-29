@@ -9,10 +9,7 @@ from pydantic import BaseModel, ValidationError
 
 from .models import (
     ImportedMarketObservation,
-    ImportedMarketObservationJob,
     MarketObservationComparison,
-    MarketObservationJob,
-    MarketSnapshotRef,
     MarketTrackedPosting,
     MarketTrackingSettings,
 )
@@ -176,8 +173,7 @@ class MarketObservationStore:
     @staticmethod
     def record_tracked_postings(
         connection: sqlite3.Connection,
-        jobs: tuple[ImportedMarketObservationJob, ...],
-        snapshot: MarketSnapshotRef,
+        postings: tuple[MarketTrackedPosting, ...],
     ) -> None:
         connection.executemany(
             """
@@ -186,14 +182,9 @@ class MarketObservationStore:
             """,
             (
                 (
-                    job.source_posting_id,
-                    MarketTrackedPosting(
-                        job=MarketObservationJob(
-                            **job.model_dump(exclude={"card_key", "period"})
-                        ),
-                        snapshot=snapshot,
-                    ).model_dump_json(),
+                    posting.job.source_posting_id,
+                    posting.model_dump_json(),
                 )
-                for job in jobs
+                for posting in postings
             ),
         )

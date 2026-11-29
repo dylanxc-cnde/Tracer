@@ -64,7 +64,7 @@ function member(value: unknown, entries: object) {
   return typeof value === 'string' && Object.hasOwn(entries, value)
 }
 
-function webUrl(value: unknown): value is string {
+export function webUrl(value: unknown): value is string {
   if (!text(value)) return false
   try {
     return ['http:', 'https:'].includes(new URL(value).protocol)
@@ -81,7 +81,7 @@ function observationWindow(value: unknown) {
   return record(value) && isObservationDay(value.start_on) && isObservationDay(value.end_before) && typeof value.complete === 'boolean'
 }
 
-function workplace(value: unknown) {
+export function isObservationWorkplace(value: unknown): value is Workplace {
   return record(value) && text(value.label) && member(value.precision, precisionLabels) && webUrl(value.source_url) &&
     (value.region === undefined || member(value.region, regions)) &&
     typeof value.latitude === 'number' && Math.abs(value.latitude) <= 90 &&
@@ -93,9 +93,9 @@ export function isObservedJob(value: unknown): value is ObservedJob {
     (value.employer === null || text(value.employer)) && (value.industry === null || text(value.industry)) &&
     (value.published_on === null || isObservationDay(value.published_on)) && (value.region === null || member(value.region, regions)) &&
     (value.work_mode === null || member(value.work_mode, workModes)) &&
-    (value.workplace === null || workplace(value.workplace)) &&
+    (value.workplace === null || isObservationWorkplace(value.workplace)) &&
     (value.workplaces === undefined || (value.workplace === null && Array.isArray(value.workplaces) &&
-      value.workplaces.length > 0 && value.workplaces.every(workplace))) &&
+      value.workplaces.length > 0 && value.workplaces.every(isObservationWorkplace))) &&
     (value.card_key === null || (text(value.card_key) && /^[\da-f-]{36}$/i.test(value.card_key))) &&
     ['previous', 'current', 'outside', 'unknown', 'after_observation'].some(period => period === value.period)
 }

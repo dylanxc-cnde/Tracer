@@ -1,7 +1,9 @@
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import date, timedelta
+from hashlib import sha256
 
 import pytest
 from fastapi.testclient import TestClient
@@ -240,6 +242,7 @@ def test_cumulative_snapshots_classify_only_verified_source_changes_after_restar
         }
         assert changes["new"]["prior_observation"] is None
         assert changes["new"]["previous_published_on"] is None
+        assert "previous_evidence" not in changes["new"]
         assert changes["reposted"]["prior_observation"] == ref(first)
         assert changes["reposted"]["previous_published_on"] == "2024-01-20"
         assert changes["reposted"]["job"]["published_on"] == "2024-02-02"
@@ -258,6 +261,210 @@ def test_cumulative_snapshots_classify_only_verified_source_changes_after_restar
         assert returned["kind"] == "reposted"
         assert returned["prior_observation"] == ref(first)
         assert returned["previous_published_on"] == "2024-01-24"
+
+
+def test_unknown_observations_keep_last_sourced_fact_per_field_after_restart(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    old_date = "2024-01-22"
+    new_date = "2024-02-15"
+    first_jobs = (
+        posting("stable", employer="Werk A", published_on=old_date),
+        posting("same", employer="Werk A", published_on=old_date),
+        posting("first-known"),
+        posting("gap", published_on=old_date),
+        posting("still-unknown", published_on=old_date),
+        posting("workplace", workplace=BERLIN),
+        posting("date-correction", published_on=old_date),
+    )
+    with TestClient(create_app(database_path=database)) as client:
+        first, _ = start_tracking(
+            client,
+            snapshot(FIRST, *first_jobs),
+            conditions={"region": None, "role": None},
+        )
+    with TestClient(create_app(database_path=database)) as client:
+        middle_jobs = (
+            posting("stable", industry="Forschung"),
+            posting("same"),
+            posting("first-known"),
+            posting("still-unknown"),
+            posting("workplace"),
+            posting("date-correction"),
+        )
+        payload = json.dumps(snapshot(SECOND, *middle_jobs)).encode()
+        result = client.put(
+            OBSERVATION, content=payload, headers={"Content-Type": "application/json"}
+        )
+        assert result.status_code == 200, result.text
+        middle = result.json()
+        assert middle["file_sha256"] == sha256(payload).hexdigest()
+        assert client.get(OBSERVATION).json() == middle
+        assert middle["jobs"][0]["employer"] is None
+        assert middle["jobs"][0]["published_on"] is None
+        assert middle["jobs"][0]["period"] == "unknown"
+        assert client.get(TRACKING).json()["comparison"]["changes"] == []
+
+    with closing(sqlite3.connect(database)) as connection:
+        (stored_raw,) = connection.execute(
+            "SELECT payload_json FROM market_observation"
+        ).fetchone()
+        assert json.loads(stored_raw) == middle
+        (stored,) = connection.execute(
+            "SELECT evidence_json FROM market_observation_tracked_postings "
+            "WHERE source_posting_id = 'stable'"
+        ).fetchone()
+        persisted = json.loads(stored)
+        assert persisted["job"]["employer"] is None
+        assert persisted["job"]["published_on"] is None
+        assert persisted["snapshot"] == ref(middle)
+        expected_prior = {
+            field: {
+                "value": value,
+                "source_url": first_jobs[0]["source_url"],
+                "observation": ref(first),
+            }
+            for field, value in (("employer", "Werk A"), ("published_on", old_date))
+        }
+        assert persisted["earlier_evidence"] == expected_prior
+
+    with TestClient(create_app(database_path=database)) as reopened:
+        assert reopened.get(OBSERVATION).json() == middle
+        latest = accept(
+            reopened,
+            snapshot(
+                THIRD,
+                posting(
+                    "stable",
+                    employer="Werk B",
+                    industry="Software",
+                    published_on=new_date,
+                ),
+                posting("same", employer="Werk A", published_on=old_date),
+                posting("first-known", employer="Werk C", published_on=new_date),
+                posting("gap", published_on=new_date),
+                posting("still-unknown", title="Neuer Titel"),
+                posting("workplace", workplaces=[HAMBURG]),
+                posting("date-correction", published_on="2024-02-04"),
+            ),
+        )
+        tracked = reopened.get(TRACKING).json()
+        comparison = tracked["comparison"]
+        assert (comparison["previous"], comparison["current"], tracked["latest"]) == (
+            ref(middle),
+            ref(latest),
+            ref(latest),
+        )
+        assert len({batch["file_sha256"] for batch in (first, middle, latest)}) == 3
+        changes = {
+            change["job"]["source_posting_id"]: change
+            for change in comparison["changes"]
+        }
+        assert {key: change["kind"] for key, change in changes.items()} == {
+            "stable": "reposted",
+            "gap": "reposted",
+            "still-unknown": "changed",
+            "workplace": "changed",
+            "date-correction": "changed",
+        }
+        assert changes["stable"] == {
+            "kind": "reposted",
+            "job": latest["jobs"][0],
+            "changed_fields": ["employer", "industry", "published_on"],
+            "prior_observation": ref(first),
+            "previous_published_on": old_date,
+            "previous_evidence": {
+                **expected_prior,
+                "industry": {
+                    "value": "Forschung",
+                    "source_url": middle_jobs[0]["source_url"],
+                    "observation": ref(middle),
+                },
+            },
+        }
+        assert changes["gap"]["prior_observation"] == ref(first)
+        assert changes["still-unknown"]["job"]["published_on"] is None
+        assert changes["still-unknown"]["previous_published_on"] is None
+        assert set(changes["still-unknown"]["previous_evidence"]) == {"title"}
+        assert changes["workplace"]["previous_evidence"]["workplaces"] == {
+            "value": [BERLIN],
+            "source_url": first_jobs[5]["source_url"],
+            "observation": ref(first),
+        }
+        for change in changes.values():
+            assert set(change["previous_evidence"]) == set(change["changed_fields"])
+            assert all(
+                fact["observation"]["observed_on"] < latest["observed_on"]
+                for fact in change["previous_evidence"].values()
+            )
+    with TestClient(create_app(database_path=database)) as reopened:
+        assert reopened.get(TRACKING).json() == tracked
+        assert reopened.get(OBSERVATION).json() == latest
+
+
+def test_old_market_evidence_json_remains_readable_and_failed_update_rolls_back(
+    tmp_path,
+):
+    database = tmp_path / "tracer.sqlite3"
+    with TestClient(create_app(database_path=database)) as client:
+        start_tracking(
+            client,
+            snapshot(
+                FIRST, posting("stable", employer="Werk A", published_on="2024-01-22")
+            ),
+            conditions={"region": None, "role": None},
+        )
+        second = accept(
+            client,
+            snapshot(
+                SECOND, posting("stable", employer="Werk B", published_on="2024-01-22")
+            ),
+        )
+        historical = client.get(TRACKING).json()
+
+    historical["comparison"]["changes"][0].pop("previous_evidence", None)
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(
+            "UPDATE market_observation_tracking SET comparison_json = ?",
+            (json.dumps(historical["comparison"]),),
+        )
+        (evidence_json,) = connection.execute(
+            "SELECT evidence_json FROM market_observation_tracked_postings"
+        ).fetchone()
+        assert set(json.loads(evidence_json)) == {"job", "snapshot"}
+        connection.execute("""
+            CREATE TRIGGER reject_evidence_write
+            BEFORE UPDATE ON market_observation_tracked_postings
+            BEGIN SELECT RAISE(ABORT, 'synthetic evidence storage failure'); END
+        """)
+
+    with TestClient(create_app(database_path=database)) as client:
+        assert client.get(TRACKING).json() == historical
+        next_batch = snapshot(THIRD, posting("stable"))
+        rejected = client.put(OBSERVATION, json=next_batch)
+        assert (rejected.status_code, rejected.json()) == (
+            503,
+            {"detail": {"code": "market.storage_unavailable"}},
+        )
+        assert client.get(OBSERVATION).json() == second
+        assert client.get(TRACKING).json() == historical
+        with closing(sqlite3.connect(database)) as connection, connection:
+            assert connection.execute(
+                "SELECT evidence_json FROM market_observation_tracked_postings"
+            ).fetchone() == (evidence_json,)
+            connection.execute("DROP TRIGGER reject_evidence_write")
+        latest = accept(client, next_batch)
+        assert client.get(TRACKING).json()["comparison"]["changes"] == []
+        assert latest["jobs"][0]["employer"] is None
+
+    with closing(sqlite3.connect(database)) as connection:
+        (stored,) = connection.execute(
+            "SELECT evidence_json FROM market_observation_tracked_postings"
+        ).fetchone()
+        assert json.loads(stored)["earlier_evidence"]["employer"] == {
+            "value": "Werk B",
+            "source_url": "https://example.test/jobs/stable",
+            "observation": ref(second),
+        }
 
 
 def test_saved_region_and_role_filter_the_visible_comparison_without_losing_evidence(

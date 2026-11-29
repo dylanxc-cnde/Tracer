@@ -17,6 +17,7 @@ from .tracking import (
     comparison_in_scope,
     follows_tracked_snapshot,
     observed_postings,
+    retain_tracked_postings,
     supports_tracking,
 )
 
@@ -85,7 +86,7 @@ class MarketObservationService:
                 comparison = compare_snapshots(tracked.latest, accepted, jobs, known)
                 self._store.advance_tracking(connection, accepted, comparison)
                 self._store.record_tracked_postings(
-                    connection, jobs, comparison.current
+                    connection, retain_tracked_postings(jobs, comparison.current, known)
                 )
         return accepted
 
@@ -122,8 +123,11 @@ class MarketObservationService:
                 self._store.start_tracking(connection, tracked)
                 self._store.record_tracked_postings(
                     connection,
-                    observed_postings(baseline),
-                    MarketSnapshotRef.from_observation(baseline),
+                    retain_tracked_postings(
+                        observed_postings(baseline),
+                        MarketSnapshotRef.from_observation(baseline),
+                        {},
+                    ),
                 )
             else:
                 if request.baseline_file_sha256 is not None:

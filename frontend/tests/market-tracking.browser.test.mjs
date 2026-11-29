@@ -154,6 +154,58 @@ test('saved observation tracking compares successive eligible imports at 1440×1
   expect(diagnostics).toEqual([])
 })
 
+for (const width of [1440, 900]) {
+  test(`R042 shows each changed Market field with its own prior source at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const middle = { file_sha256: 'c'.repeat(64), observed_on: '2026-11-27', imported_at: '2026-11-27T13:00:00Z' }
+    const olderEmployer = { file_sha256: 'd'.repeat(64), observed_on: '2026-11-25', imported_at: '2026-11-25T13:00:00Z' }
+    const currentJob = aJob('returning', title, { employer: 'Neuer Verkehrsbetrieb (DEMO)', published_on: '2026-11-28' })
+    const oldEmployer = 'Verkehrsforschungsgesellschaft für nachhaltige Mobilität und Nahverkehr (DEMO)'
+    const reposted = {
+      kind: 'reposted', job: currentJob, changed_fields: ['published_on', 'employer'],
+      prior_observation: baseline, previous_published_on: '2026-11-21',
+      previous_evidence: {
+        published_on: { value: '2026-11-21', source_url: `${source}/jobs/dated-returning`, observation: baseline },
+        employer: { value: oldEmployer, source_url: `${source}/jobs/employer-returning`, observation: olderEmployer },
+      },
+    }
+    const displayedBatch = batch(latest, [currentJob])
+    const options = {
+      observation: displayedBatch,
+      tracking: { settings: settings(1, 'active'), latest, comparison: { previous: middle, current: latest, changes: [reposted] } },
+    }
+    const { writes, unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, options)
+    await page.goto('/')
+    const { panel } = await openTracking(page)
+    const reveal = async region => {
+      const row = region.getByRole('article', { name: title, exact: true })
+      await expect(row.getByText('Reposted', { exact: true })).toBeVisible()
+      await expect(row.getByText(currentJob.employer, { exact: true })).toBeVisible()
+      await expect(row.getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', currentJob.source_url)
+      const summary = row.getByText('Previous field evidence', { exact: true })
+      await summary.press('Enter')
+      await expect(summary).toBeFocused()
+      const employer = row.locator('dd').filter({ hasText: oldEmployer })
+      await expect(employer).toContainText('25 Nov 2026')
+      await expect(employer.getByRole('link', { name: 'Prior source posting for Employer', exact: true })).toHaveAttribute('href', reposted.previous_evidence.employer.source_url)
+      const publication = row.locator('dd').filter({ hasText: '21 Nov 2026' })
+      await expect(publication).toContainText('23 Nov 2026')
+      await expect(publication.getByRole('link', { name: 'Prior source posting for Publication date', exact: true })).toHaveAttribute('href', reposted.previous_evidence.published_on.source_url)
+      expect((await summary.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+      expect(await row.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    }
+    await reveal(panel)
+    await page.screenshot({ path: testInfo.outputPath('prior-field-source-evidence.png'), animations: 'disabled' })
+    await page.reload()
+    const reopened = await openTracking(page)
+    await reveal(reopened.panel)
+    expect(writes).toEqual([])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
 test('tracking preserves a retained condition conflict and ignores incomparable batches at 900×1000', async ({ page, context, baseURL }, testInfo) => {
   await page.setViewportSize({ width: 900, height: 1000 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
