@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
+import { useInformationHeight } from '../components/motion/useInformationHeight'
 import { formatDay, isObservationDay, webUrl } from './observations'
 import './MarketNationalContext.css'
 
@@ -17,13 +18,15 @@ type Snapshot = {
   rows: Month[]
 }
 type LoadState =
-  | { status: 'idle' | 'failed' }
+  | { status: 'idle' | 'failed' | 'ready' }
   | { status: 'loading'; retrying: boolean }
-  | { status: 'ready'; snapshot: Snapshot }
 
 const asset = `${import.meta.env.BASE_URL}market-national-context.json`
 const monthFormat = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
 const countFormat = new Intl.NumberFormat('en-GB')
+
+// Keep the public edition available when Market remounts within the same workspace session.
+let acceptedSnapshot: Snapshot | null = null
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -82,11 +85,14 @@ function NationalStock({ snapshot }: { snapshot: Snapshot }) {
 
 export function MarketNationalContext() {
   const [load, setLoad] = useState<LoadState>({ status: 'idle' })
+  const [snapshot, setSnapshot] = useState(() => acceptedSnapshot)
+  const { frameRef, contentRef, animateHeight } = useInformationHeight()
   const pending = useRef<AbortController | null>(null)
   const summary = useRef<HTMLElement>(null)
   const retry = useRef<HTMLButtonElement>(null)
 
   useEffect(() => () => pending.current?.abort(), [])
+  useLayoutEffect(animateHeight, [animateHeight, load])
 
   async function handleLoad(retrying: boolean) {
     if (pending.current) return
@@ -100,7 +106,9 @@ export function MarketNationalContext() {
       if (!isSnapshot(snapshot)) throw new Error('Invalid national snapshot.')
       if (request.signal.aborted) return
       if (retry.current && retry.current === document.activeElement) summary.current?.focus({ preventScroll: true })
-      setLoad({ status: 'ready', snapshot })
+      acceptedSnapshot = snapshot
+      setSnapshot(snapshot)
+      setLoad({ status: 'ready' })
     } catch {
       if (!request.signal.aborted) setLoad({ status: 'failed' })
     } finally {
@@ -114,12 +122,14 @@ export function MarketNationalContext() {
     if (event.currentTarget.open && load.status === 'idle') void handleLoad(false)
   }}>
     <summary ref={summary}>German labour market context</summary>
-    <div className="market-national-context__body information-reveal">
-      {loading && <p role="status">Loading national snapshot…</p>}
-      {failed && <p role="alert">Could not load the national snapshot.</p>}
-      {(failed || loading && load.retrying) && <button type="button" ref={retry} className="market-page__action"
-        aria-disabled={loading} onClick={() => void handleLoad(true)}>Retry loading national snapshot</button>}
-      {load.status === 'ready' && <NationalStock snapshot={load.snapshot} />}
-    </div>
+    <div className="information-height" ref={frameRef}><div ref={contentRef}>
+      <div className="market-national-context__body information-reveal">
+        {loading && <p role="status">{snapshot ? 'Refreshing national snapshot…' : 'Loading national snapshot…'}</p>}
+        {failed && <p role="alert">Could not load the national snapshot.{snapshot && ' The last loaded snapshot is still available.'}</p>}
+        {(failed || loading && load.retrying) && <button type="button" ref={retry} className="market-page__action"
+          aria-disabled={loading} onClick={() => void handleLoad(true)}>Retry loading national snapshot</button>}
+        {snapshot && <NationalStock snapshot={snapshot} />}
+      </div>
+    </div></div>
   </details>
 }

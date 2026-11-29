@@ -2,7 +2,7 @@ import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react'
 import { MarketObservedJob } from './MarketObservedJob'
 import { MarketObservationTrends } from './MarketObservationTrends'
 import { MarketTrackingPanel } from './MarketTrackingPanel'
-import { formatDay, getMarketObservation, importMarketObservation, matchesObservationRegion, regions, workplacesFor } from './observations'
+import { formatDay, getMarketObservation, importMarketObservation, matchesObservationRegion, observedWorkplaceChoices, regions } from './observations'
 import type { MarketObservation, ObservedJob, ObservedPeriod } from './observations'
 import type { MarketObservationReturn, ObservationPeriodSelection, ObservationReturnFocus } from './observationNavigation'
 import type { TrackingConditions } from './marketTracking'
@@ -167,10 +167,10 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const scopedJobs = jobs.filter(job => matchesObservationRegion(job, conditions.region) &&
     (!conditions.role || conditions.role === job.role) && (!industry || industry === job.industry))
   const visibleJobs = scopedJobs.filter(job => period === 'all' || job.period === period)
-  const visiblePlaces = visibleJobs.map(job => ({ job, places: workplacesFor(job, conditions.region) }))
+  const visiblePlaces = observedWorkplaceChoices(visibleJobs, conditions.region)
   const mapped = visiblePlaces.flatMap(({ job, places }) => places.map(place => ({
     id: locationId(job, place.index), job, place, title: job.title, locationLabel: place.workplace.label,
-    hasAlternatives: (job.workplaces?.length ?? 0) > 1,
+    locationDistinction: place.distinction, hasAlternatives: (job.workplaces?.length ?? 0) > 1,
     latitude: place.workplace.latitude, longitude: place.workplace.longitude, precision: place.workplace.precision,
   })))
   const selected = mapped.find(point => point.id === selectedId)

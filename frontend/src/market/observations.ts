@@ -162,13 +162,53 @@ export function formatWindow(window: ObservationWindow) {
   return `${formatDay(window.start_on)} – ${displayDay.format(end)}`
 }
 
-export type WorkplaceChoice = { index: number; workplace: Workplace }
+export type WorkplaceChoice = { index: number; workplace: Workplace; distinction: string | null }
+
+function displayName(value: string) {
+  return value.normalize('NFC').trim().replace(/\s+/g, ' ')
+}
+
+function workplaceDistinction(workplace: Workplace) {
+  return [workplace.region && regions[workplace.region], `${workplace.latitude}°, ${workplace.longitude}°`].filter(Boolean).join(' · ')
+}
 
 export function workplacesFor(job: ObservedJob, region = ''): WorkplaceChoice[] {
   if (job.work_mode === 'remote') return []
   const places = job.workplaces ?? (job.workplace ? [job.workplace] : [])
-  return places.map((workplace, index) => ({ workplace, index })).filter(({ workplace }) =>
-    !region || (workplace.region ?? job.region ?? 'unknown') === region)
+  const counts = new Map<string, number>()
+  const identities = places.map(({ label, precision }) => JSON.stringify([displayName(label), precision]))
+  for (const identity of identities) counts.set(identity, (counts.get(identity) ?? 0) + 1)
+  return places.flatMap((workplace, index) => {
+    if (region && (workplace.region ?? job.region ?? 'unknown') !== region) return []
+    const distinction = (counts.get(identities[index]) ?? 0) > 1
+      ? workplaceDistinction(workplace)
+      : null
+    return [{ workplace, index, distinction }]
+  })
+}
+
+export function observedWorkplaceChoices(jobs: ObservedJob[], region: string) {
+  const locationsByName = new Map<string, Set<string>>()
+  const rows = jobs.map(job => ({
+    job,
+    choices: workplacesFor(job, region).map(place => {
+      const { label, precision, latitude, longitude } = place.workplace
+      const title = displayName(job.title)
+      const names = [JSON.stringify([title, precision, displayName(label)])]
+      if ((job.workplaces?.length ?? 0) < 2) names.push(JSON.stringify([title, precision]))
+      for (const name of names) {
+        const coordinates = locationsByName.get(name) ?? new Set<string>()
+        coordinates.add(JSON.stringify([latitude, longitude]))
+        locationsByName.set(name, coordinates)
+      }
+      return { place, names }
+    }),
+  }))
+  return rows.map(({ job, choices }) => ({
+    job,
+    places: choices.map(({ place, names }) => place.distinction || !names.some(name => (locationsByName.get(name)?.size ?? 0) > 1)
+      ? place : { ...place, distinction: workplaceDistinction(place.workplace) }),
+  }))
 }
 
 export function matchesObservationRegion(job: ObservedJob, region: string) {

@@ -11,6 +11,7 @@ type MapPoint = {
   id: string
   title: string
   locationLabel: string
+  locationDistinction: string | null
   hasAlternatives: boolean
   latitude: number
   longitude: number
@@ -122,8 +123,10 @@ function updateMarker(marker: Marker, group: MapGroup, selected: boolean, expand
 
   const point = group.points[0]
   const count = group.points.length
-  const singleLabel = [point.title, point.hasAlternatives ? point.locationLabel : null, precisionLabels[point.precision]].filter(Boolean).join(' · ')
-  const label = count > 1 ? `${count} workplaces at the same location` : singleLabel
+  const singleLabel = [point.title, point.hasAlternatives ? point.locationLabel : null,
+    precisionLabels[point.precision], point.locationDistinction].filter(Boolean).join(' · ')
+  const groupLocation = group.points.some(item => item.locationDistinction) ? ` · ${group.latitude}°, ${group.longitude}°` : ''
+  const label = count > 1 ? `${count} workplaces at the same location${groupLocation}` : singleLabel
   element.title = label
   element.setAttribute('aria-label', label)
   element.setAttribute('aria-pressed', String(selected))
@@ -307,7 +310,8 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
       <ul>
         {choices.map(point => <li key={point.id}>
           <button type="button" aria-pressed={selectedId === point.id} onClick={() => onSelect(point.id)}>
-            <span>{point.title}</span><small>{point.locationLabel} · {precisionLabels[point.precision]}</small>
+            <span>{point.title}</span><small>{point.locationLabel} · {precisionLabels[point.precision]}
+              {point.locationDistinction && ` · ${point.locationDistinction}`}</small>
           </button>
         </li>)}
       </ul>

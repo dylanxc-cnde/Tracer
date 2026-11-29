@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { answerAppSettings } from './fixtures/app-settings.mjs'
 
@@ -135,4 +136,163 @@ for (const width of [1440, 900]) {
     await trigger.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath('national-context.png'), animations: 'allow' })
   })
+}
+
+async function mountNationalMarket({ page, context, baseURL }, onSnapshot) {
+  const unexpected = []
+  const diagnostics = []
+  page.on('pageerror', error => diagnostics.push(error.message))
+  page.on('console', message => {
+    if (['error', 'warning'].includes(message.type()) && !message.text().includes('503')) diagnostics.push(message.text())
+  })
+  await context.route('**/*', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() === 'GET') {
+      if (url.origin === baseURL && url.pathname === snapshotPath) return onSnapshot(route)
+      if (url.origin === api && url.pathname === '/posting/card') return route.fulfill({ json: [] })
+      if (url.origin === baseURL && !['fetch', 'xhr'].includes(request.resourceType())) return route.continue()
+    }
+    unexpected.push(`${request.method()} ${request.url()}`)
+    return route.abort('blockedbyclient')
+  })
+  await answerAppSettings(context)
+  await page.goto('/')
+  const navigation = page.getByRole('navigation', { name: 'Main navigation' })
+  const market = navigation.getByRole('button', { name: 'Market', exact: true })
+  await market.press('Enter')
+  const trigger = page.getByRole('main').getByText('German labour market context', { exact: true })
+  const panel = trigger.locator('..')
+  return { navigation, market, trigger, panel, unexpected, diagnostics }
+}
+
+async function recordNationalGeometry(panel) {
+  await panel.evaluate(element => {
+    const after = element.nextElementSibling
+    const frames = []
+    const run = { frames, active: true }
+    window.marketNationalGeometry = run
+    function sample() {
+      const { height } = element.getBoundingClientRect()
+      frames.push({ height, following: after.getBoundingClientRect().top + window.scrollY })
+      if (run.active) requestAnimationFrame(sample)
+    }
+    sample()
+  })
+}
+
+for (const width of [1440, 900]) {
+  test(`R046-04 Market retains the accepted national edition across navigation and a failed refresh at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const releaseFailedRefresh = Promise.withResolvers()
+    const edition = { ...snapshot, source_snapshot_date: '2026-12-10', source_snapshot_time: '09:04:51',
+      rows: snapshot.rows.map(row => row.period === '2026-11' ? { ...row, value: 2345 } : row) }
+    let reads = 0
+    const { navigation, market, trigger, panel, unexpected, diagnostics } = await mountNationalMarket({ page, context, baseURL }, async route => {
+      if (++reads === 1) return route.fulfill({ json: snapshot })
+      if (reads === 2) {
+        await releaseFailedRefresh.promise
+        return route.fulfill({ status: 503 })
+      }
+      return route.fulfill({ json: edition })
+    })
+    const table = panel.getByRole('table', { name: 'Monthly stock of registered vacant positions' })
+    const previousEdition = panel.locator('time[datetime="2026-11-20T06:19:26"]')
+    await trigger.press('Enter')
+    await expect(previousEdition).toHaveText('20 Nov 2026 06:19:26')
+    await expect(table.getByRole('row', { name: 'November 2026 Unavailable' })).toBeVisible()
+    await navigation.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+    await expect(trigger).toHaveCount(0)
+    await market.press('Enter')
+    await expect(trigger).toBeVisible()
+    expect(reads).toBe(1)
+    await trigger.press('Enter')
+    await expect.poll(() => reads).toBe(2)
+    await expect(panel.getByRole('status')).toHaveText('Refreshing national snapshot…')
+    await expect(previousEdition).toBeVisible()
+    releaseFailedRefresh.resolve()
+    await expect(panel.getByRole('alert')).toBeVisible()
+    await expect(previousEdition).toBeVisible()
+    await expect(table.getByRole('row', { name: 'November 2026 Unavailable' })).toBeVisible()
+    await expect(panel.getByRole('alert')).toContainText('The last loaded snapshot is still available.')
+    await expect(trigger).toBeFocused()
+    const retry = panel.getByRole('button', { name: 'Retry loading national snapshot' })
+    await page.keyboard.press('Tab')
+    await expect(retry).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(panel.locator('time[datetime="2026-12-10T09:04:51"]')).toHaveText('10 Dec 2026 09:04:51')
+    await expect(table.getByRole('row', { name: 'November 2026 2,345' })).toBeVisible()
+    await expect(previousEdition).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+    await page.screenshot({ path: testInfo.outputPath('national-edition.png'), animations: 'disabled' })
+    expect(reads).toBe(3)
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    test(`R046-06 a delayed Market table and the following content resize together at ${width}×1000 with ${reducedMotion === 'reduce' ? 'reduced' : 'normal'} motion`, async ({ page, context, baseURL }, testInfo) => {
+      await page.setViewportSize({ width, height: 1000 })
+      await page.emulateMedia({ reducedMotion })
+      const delayedEdition = {
+        ...snapshot,
+        rows: [
+          ...Array.from({ length: 9 }, (_, index) => {
+            const month = new Date(Date.UTC(2025, 10 + index, 1)).toISOString().slice(0, 7)
+            return { period: month, value: 1300 + index * 24 }
+          }),
+          ...snapshot.rows,
+        ],
+      }
+      const releaseRead = Promise.withResolvers()
+      let reads = 0
+      const { trigger, panel, unexpected, diagnostics } = await mountNationalMarket({ page, context, baseURL }, async route => {
+        reads++
+        await releaseRead.promise
+        return route.fulfill({ json: delayedEdition })
+      })
+      await trigger.press('Enter')
+      await expect(panel.getByRole('status')).toHaveText('Loading national snapshot…')
+      await trigger.press('Enter')
+      await expect(panel).not.toHaveAttribute('open')
+      await trigger.press('Enter')
+      await expect(panel.getByRole('status')).toHaveText('Loading national snapshot…')
+      await expect.poll(() => panel.evaluate(element => element.getAnimations({ subtree: true }).some(animation => animation.playState === 'running'))).toBe(false)
+      await recordNationalGeometry(panel)
+      releaseRead.resolve()
+      const table = panel.getByRole('table', { name: 'Monthly stock of registered vacant positions' })
+      await expect(table).toBeVisible()
+      if (reducedMotion === 'no-preference') {
+        await page.screenshot({ path: testInfo.outputPath('national-in-flight.png'), animations: 'allow' })
+      }
+      await expect.poll(() => panel.evaluate(element => element.getAnimations({ subtree: true }).some(animation => animation.playState === 'running'))).toBe(false)
+      const frames = await panel.evaluate(() => {
+        const run = window.marketNationalGeometry
+        run.active = false
+        return run.frames
+      })
+      await writeFile(testInfo.outputPath('national-height-frames.json'), JSON.stringify(frames, null, 2))
+      const start = frames[0]
+      const finish = frames.at(-1)
+      expect(finish.height - start.height).toBeGreaterThan(120)
+      expect(finish.following - start.following).toBeCloseTo(finish.height - start.height)
+      const intermediate = frames.filter(({ height, following }) =>
+        start.height + 5 < height && height < finish.height - 5 && start.following + 5 < following && following < finish.following - 5)
+      if (reducedMotion === 'no-preference') {
+        expect(intermediate.length).toBeGreaterThanOrEqual(2)
+        for (let i = 1; i < frames.length; i++) {
+          expect(frames[i].following).toBeGreaterThanOrEqual(frames[i - 1].following - 1)
+        }
+      } else expect(intermediate).toHaveLength(0)
+      await expect(trigger).toBeFocused()
+      await trigger.press('Enter')
+      await trigger.press('Enter')
+      await expect(table).toBeVisible()
+      expect(reads).toBe(1)
+      expect(unexpected).toEqual([])
+      expect(diagnostics).toEqual([])
+      await page.screenshot({ path: testInfo.outputPath('national-motion.png'), animations: 'disabled' })
+    })
+  }
 }

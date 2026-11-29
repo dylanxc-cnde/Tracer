@@ -763,3 +763,64 @@ test('R041 returning from a list posting restores that row with an older map sel
   expect(unexpected).toEqual([])
   expect(diagnostics).toEqual([])
 })
+
+for (const width of [1440, 900]) {
+  test(`R046-05 Market distinguishes same-label precise workplaces in list and map at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const title = 'Werkstudent für Infrastrukturplanung (DEMO)'
+    const label = 'Projektbüro am Campus (DEMO)'
+    const berlin = { label, precision: 'worksite', latitude: 52.5186, longitude: 13.4081,
+      region: 'DE-BE', source_url: `${SOURCE}/evidence/berlin-campus` }
+    const hamburg = { label, precision: 'worksite', latitude: 53.5511, longitude: 9.9937,
+      region: 'DE-HH', source_url: `${SOURCE}/evidence/hamburg-campus` }
+    const job = observedJob('same-workplaces', title, 'current', {
+      workplace: null, workplaces: [berlin, hamburg], work_mode: 'hybrid', published_on: '2026-11-25',
+    })
+    const singularTitle = 'Praktikum für Bürologistik im Hochschulumfeld (DEMO)'
+    const colocated = observedJob('separate-cologne', singularTitle, 'current', {
+      workplace: { ...berlin, latitude: 50.94, longitude: 6.96, region: 'DE-NW', source_url: `${SOURCE}/evidence/cologne` },
+      work_mode: 'onsite', published_on: '2026-11-24',
+    })
+    const other = observedJob('separate-stuttgart', singularTitle.normalize('NFD').replace(' im ', '  im '), 'current', {
+      workplace: { ...hamburg, label: label.normalize('NFD'), latitude: 48.78, longitude: 9.18,
+        region: 'DE-BW', source_url: `${SOURCE}/evidence/stuttgart` },
+      work_mode: 'onsite', published_on: '2026-11-24',
+    })
+    const { main, explorer, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+      [READ]: route => route.fulfill({ json: { ...batch, jobs: [job, colocated, other] } }),
+    })
+    await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+    const row = resultsIn(explorer).getByRole('article', { name: title })
+    await expect(explorer.getByRole('combobox', { name: 'Region', exact: true })).toHaveValue('')
+    for (const [workplace, region] of [[berlin, 'Berlin'], [hamburg, 'Hamburg']]) {
+      const location = row.getByRole('listitem').filter({ hasText: String(workplace.latitude) })
+      await expect(location).toContainText(region)
+      await expect(location.getByRole('link', { name: label })).toHaveAttribute('href', workplace.source_url)
+      await expect(location.getByRole('button', { name: new RegExp(`Show .* ${region}.*${workplace.latitude}.* on map`) })).toBeVisible()
+    }
+    await expect(resultsIn(explorer).getByRole('button', { name: /Show .* Nordrhein-Westfalen.*50\.94.* on map/ })).toBeVisible()
+    await expect(resultsIn(explorer).getByRole('button', { name: /Show .* Baden-Württemberg.*48\.78.* on map/ })).toBeVisible()
+    await row.getByRole('button', { name: /Show .* Berlin.*52\.5186.* on map/ }).press('Enter')
+    const map = explorer.getByRole('group', { name: 'Map viewport' })
+    const berlinPin = map.getByRole('button', { name: /Projektbüro.*Berlin.*52\.5186/ })
+    const hamburgPin = map.getByRole('button', { name: /Projektbüro.*Hamburg.*53\.5511/ })
+    await expect(map.getByRole('button', { name: /Praktikum.*Nordrhein-Westfalen.*50\.94/ })).toBeVisible()
+    await expect(map.getByRole('button', { name: /Praktikum.*Baden-Württemberg.*48\.78/ })).toBeVisible()
+    await expect(berlinPin).toHaveAttribute('aria-pressed', 'true')
+    await expect(hamburgPin).toHaveAttribute('aria-pressed', 'false')
+    await hamburgPin.press('Enter')
+    const selectedHeading = explorer.getByRole('heading', { name: 'Selected workplace' })
+    await expect(selectedHeading).toBeFocused()
+    const selected = selectedHeading.locator('..')
+    await expect(selected).toContainText('53.5511')
+    await expect(selected.getByRole('link', { name: label })).toHaveAttribute('href', hamburg.source_url)
+    await expect(berlinPin).toHaveAttribute('aria-pressed', 'false')
+    await expect(hamburgPin).toHaveAttribute('aria-pressed', 'true')
+    await expect(explorer.getByRole('combobox', { name: 'Region', exact: true })).toHaveValue('')
+    expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+    await page.screenshot({ path: testInfo.outputPath('same-place-labels.png'), animations: 'disabled' })
+  })
+}
