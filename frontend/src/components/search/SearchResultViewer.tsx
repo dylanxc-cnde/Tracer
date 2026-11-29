@@ -48,7 +48,12 @@ function RecordDialog({ children, initialFocusRef, onClose, onCloseStart }: Reco
   </dialog>
 }
 
-export function SearchResultViewer({ target, onClose, onGoHome }: { target: SearchTarget; onClose: () => void; onGoHome: () => void }) {
+export function SearchResultViewer({ target, onClose, onGoHome, onMatchCardMissing }: {
+  target: SearchTarget
+  onClose: () => void
+  onGoHome: () => void
+  onMatchCardMissing?: (cardKey: string) => void
+}) {
   const [card, setCard] = useState<PostingCard | null>(null)
   const [record, setRecord] = useState<SearchRecord | null>(null)
   const [linkedCard, setLinkedCard] = useState<string | null>(null)
@@ -57,6 +62,7 @@ export function SearchResultViewer({ target, onClose, onGoHome }: { target: Sear
   const [isClosing, setIsClosing] = useState(false)
   const [focusLinkedJobOnOpen, setFocusLinkedJobOnOpen] = useState(false)
   const linkedJobButton = useRef<HTMLButtonElement>(null)
+  const recordHeading = useRef<HTMLHeadingElement>(null)
   const { kind, id } = target
   useEffect(() => {
     if (isClosing) return
@@ -78,13 +84,29 @@ export function SearchResultViewer({ target, onClose, onGoHome }: { target: Sear
     void load()
     return () => controller.abort()
   }, [kind, id, attempt, isClosing])
+
+  function handleLinkedCardMissing(cardKey: string) {
+    setRecord(current => {
+      if (!current || current.card_key !== cardKey || current.card_missing) return current
+      return {
+        ...current,
+        card_missing: true,
+        title: current.type === 'application' ? 'Deleted job' : current.title,
+        // Search adds these display fields from the live Card.
+        fields: current.fields.filter(field => field.label !== 'Job' && field.label !== 'Company'),
+      }
+    })
+  }
+
   if (linkedCard) return <SearchResultViewer key={linkedCard} target={{ kind: 'card', id: linkedCard }} onClose={() => {
     setFocusLinkedJobOnOpen(true)
     setLinkedCard(null)
-  }} onGoHome={onGoHome} />
-  if (card && !isClosing) return <PostingCardDetails card={card} isReadOnly onClose={onClose} onUpdate={async () => { throw new Error('Edit this job in Card library.') }} />
+  }} onGoHome={onGoHome} onMatchCardMissing={handleLinkedCardMissing} />
+  if (card && !isClosing) return <PostingCardDetails card={card} isReadOnly showSavedMatch onMatchCardMissing={onMatchCardMissing}
+    onClose={onClose} onUpdate={async () => { throw new Error('Edit this job in Card library.') }} />
+  const linkedJobReturnTarget = record?.card_missing ? recordHeading : linkedJobButton
   return <RecordDialog
-    initialFocusRef={focusLinkedJobOnOpen ? linkedJobButton : undefined}
+    initialFocusRef={focusLinkedJobOnOpen ? linkedJobReturnTarget : undefined}
     onClose={onClose}
     onCloseStart={() => setIsClosing(true)}
   >
@@ -92,7 +114,7 @@ export function SearchResultViewer({ target, onClose, onGoHome }: { target: Sear
       : !record ? <p role="status">Loading saved record…</p>
         : <>
           <p className="global-search__meta">{record.type} · {record.source}</p>
-          <h2>{record.title}</h2>
+          <h2 ref={recordHeading} tabIndex={-1}>{record.title}</h2>
           <dl>{record.fields.map(field => <div key={field.label}><dt>{field.label}</dt><dd>{field.value}</dd></div>)}</dl>
           {record.card_missing && <p>Linked job deleted. This saved record is retained; it does not recreate the job.</p>}
           <div className="search-record__actions">
