@@ -292,7 +292,7 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
       </span>
       <div className="home-page__record-actions">
         {linkedJobAction}
-        <button ref={activityActionRef} type="button" className="home-page__record-action" aria-describedby={titleId}
+        <button ref={activityActionRef} type="button" className="home-page__record-action home-page__record-action--activity" aria-describedby={titleId}
           onClick={onViewActivity} disabled={isEditing || write.pending}>View application activity</button>
         {!isEditing && <button ref={action} type="button" className="home-page__record-action" aria-describedby={titleId}
           onClick={handleChangeStatus} disabled={write.pending}>Change status</button>}

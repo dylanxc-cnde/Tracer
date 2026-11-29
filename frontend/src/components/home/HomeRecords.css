@@ -64,6 +64,7 @@
 }
 
 .home-page__record-action svg { width: 18px; height: 18px; flex: none; }
+.home-page__record-action--activity { min-width: 44px; min-height: 44px; }
 .home-page__record-primary { color: var(--color-text-inverse); background: var(--color-action-primary); border-color: var(--color-action-primary); }
 .home-page__record-primary:hover:not(:disabled, [aria-disabled='true']) { background: var(--color-action-hover); }
 .home-page__record-action:hover:not(:disabled),
