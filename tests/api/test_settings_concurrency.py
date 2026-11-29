@@ -2,12 +2,14 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event, Lock
 from unittest.mock import Mock
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tracer.api.app import create_app
 from tracer.settings.api_key_store import ApiKeyStore
+from tracer.settings.models import AIProvider, AIProviderSettings, AISettings, AppSettings, UserSettings
 from tracer.settings.settings_store import SettingsStore
 
 from tests.api.factories import make_create_ai_provider_request
@@ -247,12 +249,12 @@ def test_failed_provider_patch_releases_lock(locked_client, monkeypatch):
         provider="openai", display_name="test_openai",
     ))
     provider_key = created.json()["provider_key"]
-    original_save = SettingsStore.save
+    original_save = SettingsStore.save_ai
 
     def fail_save(store, settings):
         raise sqlite3.OperationalError("test_save_failure")
 
-    monkeypatch.setattr(SettingsStore, "save", fail_save)
+    monkeypatch.setattr(SettingsStore, "save_ai", fail_save)
     failed = client.patch(
         f"/settings/ai/providers/{provider_key}",
         json={"display_name": "test_renamed", "monthly_budget_usd": 5},
@@ -260,7 +262,101 @@ def test_failed_provider_patch_releases_lock(locked_client, monkeypatch):
     assert failed.status_code == 500
     assert not lock.mutex.locked()
 
-    monkeypatch.setattr(SettingsStore, "save", original_save)
+    monkeypatch.setattr(SettingsStore, "save_ai", original_save)
     succeeded = client.patch("/settings/user", json={"display_name": "test_recovered"})
     assert succeeded.status_code == 200
     assert succeeded.json()["user"] == {"display_name": "test_recovered"}
+
+
+def test_ai_metadata_write_preserves_profile_committed_by_another_app_instance(
+    tmp_path, monkeypatch,
+):
+    database = tmp_path / "tracer.sqlite3"
+    provider_key = UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+    store = SettingsStore(database)
+    store.save(AppSettings(
+        user=UserSettings(display_name="Synthetic Student", surname="Bauer"),
+        ai=AISettings(providers=(AIProviderSettings(
+            provider_key=provider_key, provider=AIProvider.OPENAI, display_name="Synthetic AI",
+        ),)),
+    ))
+    initial_read = Event()
+    resume_provider = Event()
+    original_get = SettingsStore.get
+
+    def pause_after_read(instance):
+        snapshot = original_get(instance)
+        initial_read.set()
+        assert resume_provider.wait(timeout=5)
+        return snapshot
+
+    with (
+        TestClient(create_app(database_path=database, api_key_store=Mock(spec=ApiKeyStore))) as ai,
+        TestClient(create_app(database_path=database, api_key_store=Mock(spec=ApiKeyStore))) as profile,
+        ThreadPoolExecutor(max_workers=1) as pool,
+        monkeypatch.context() as patch,
+    ):
+        patch.setattr(SettingsStore, "get", pause_after_read)
+        saving = pool.submit(ai.patch, f"/settings/ai/providers/{provider_key}", json={
+            "display_name": "Renamed synthetic AI", "monthly_budget_usd": None,
+        })
+        try:
+            assert initial_read.wait(timeout=5)
+            written = profile.patch("/settings/user", json={
+                "surname": "王明", "expected": {"surname": "Bauer"},
+            })
+            assert written.status_code == 200
+            assert written.headers["x-tracer-profile-revision"] == "1"
+        finally:
+            resume_provider.set()
+        assert saving.result(timeout=5).status_code == 200
+        current = profile.get("/settings")
+        assert current.headers["x-tracer-profile-revision"] == "1"
+        assert current.json()["user"] == written.json()["user"]
+        assert current.json()["ai"]["providers"][0]["display_name"] == "Renamed synthetic AI"
+
+
+def test_ai_deletion_compensation_preserves_profile_committed_after_ai_save(
+    tmp_path, monkeypatch,
+):
+    database = tmp_path / "tracer.sqlite3"
+    provider_key = UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+    provider = AIProviderSettings(provider_key=provider_key, provider=AIProvider.OPENAI, display_name="Synthetic AI")
+    SettingsStore(database).save(AppSettings(
+        user=UserSettings(surname="Bauer"), ai=AISettings(providers=(provider,)),
+    ))
+    credentials = {provider_key: "synthetic credential"}
+    key_store = Mock(spec=ApiKeyStore)
+    key_store.get.side_effect = credentials.get
+    key_store.delete.side_effect = lambda key: credentials.pop(key, None) is not None
+    key_store.save.side_effect = lambda key, value: credentials.update({key: value})
+
+    with (
+        TestClient(create_app(database_path=database, api_key_store=key_store)) as ai,
+        TestClient(create_app(database_path=database, api_key_store=Mock(spec=ApiKeyStore))) as profile,
+    ):
+        original_save = SettingsStore.save_ai
+        attempted_ai = []
+
+        def commit_then_fail(instance, settings):
+            attempted_ai.append(settings.ai)
+            original_save(instance, settings)
+            if len(attempted_ai) == 1:
+                written = profile.patch("/settings/user", json={
+                    "surname": "王明", "expected": {"surname": "Bauer"},
+                })
+                assert written.status_code == 200
+                assert written.headers["x-tracer-profile-revision"] == "1"
+                raise sqlite3.OperationalError("Synthetic AI write acknowledgement lost")
+
+        monkeypatch.setattr(SettingsStore, "save_ai", commit_then_fail)
+        deletion = ai.delete(f"/settings/ai/providers/{provider_key}")
+        assert (deletion.status_code, deletion.json()["detail"]["code"]) == (
+            500, "settings.ai_operation_failed",
+        )
+        assert attempted_ai == [AISettings(), AISettings(providers=(provider,))]
+        current = profile.get("/settings")
+        assert current.headers["x-tracer-profile-revision"] == "1"
+        assert current.json()["user"]["surname"] == "王明"
+        assert current.json()["ai"]["providers"] == [provider.model_dump(mode="json")]
+        assert credentials[provider_key] == "synthetic credential"

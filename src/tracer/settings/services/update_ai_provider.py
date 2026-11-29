@@ -30,5 +30,5 @@ class UpdateAIProviderService:
         else:
             raise AIProviderNotFoundError("Provider not found.")
         updated = AppSettings.model_validate(payload)
-        self._settings_store.save(updated)
+        self._settings_store.save_ai(updated)
         return next(p for p in updated.ai.providers if p.provider_key == provider_key)

@@ -2,6 +2,8 @@ import sqlite3
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
+from pydantic import ValidationError
+
 from tracer.errors.settings_errors import (
     AIProviderCleanupError,
     AIProviderCreationError,
@@ -61,8 +63,8 @@ class CreateAIProviderService:
             ) from None
 
         try:
-            self._settings_store.save(updated_settings)
-        except sqlite3.Error:
+            self._settings_store.save_ai(updated_settings)
+        except (sqlite3.Error, ValidationError):
             self._remove_new_api_key(provider.provider_key)
             raise AIProviderCreationError(
                 "Could not save the provider settings. The new API key was removed.",

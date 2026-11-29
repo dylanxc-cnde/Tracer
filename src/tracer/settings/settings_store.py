@@ -100,6 +100,13 @@ class SettingsStore:
     def _write(self, connection: sqlite3.Connection, settings: AppSettings) -> None:
         connection.execute(_SAVE_SETTINGS, (settings.model_dump_json(),))
 
+    def save_ai(self, settings: AppSettings) -> None:
+        """Save the AI configuration alongside the profile committed at write time."""
+        with closing(sqlite3.connect(self._database_path)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            current = self._read(connection) or AppSettings()
+            self._write(connection, current.model_copy(update={"ai": settings.ai}))
+
     def update_user(self, update: Callable[[UserSettings], UserSettings]) -> tuple[AppSettings, int]:
         """Apply the identity check and edit to one committed settings snapshot."""
         with closing(sqlite3.connect(self._database_path)) as connection, connection:

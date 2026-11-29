@@ -52,4 +52,4 @@ class UpdateAITaskService:
     def _save_tasks(self, settings: AppSettings, tasks: tuple[AITaskSettings, ...]) -> None:
         payload = settings.model_dump()
         payload["ai"]["tasks"] = tuple(t.model_dump() for t in tasks)
-        self._settings_store.save(AppSettings.model_validate(payload))
+        self._settings_store.save_ai(AppSettings.model_validate(payload))

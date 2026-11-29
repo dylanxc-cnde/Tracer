@@ -132,7 +132,7 @@ def test_creation_preserves_latest_user_settings_providers_tasks_and_credentials
         user=UserSettings(display_name="test_updated_name"), ai=saved_settings.ai
     )
     SettingsStore(tmp_path / "user.sqlite3").save(latest)
-    original_save = store.save
+    original_save = store.save_ai
 
     def save_after_credential(settings):
         new_provider = settings.ai.providers[-1]
@@ -140,7 +140,7 @@ def test_creation_preserves_latest_user_settings_providers_tasks_and_credentials
         assert store.get() == latest
         original_save(settings)
 
-    monkeypatch.setattr(store, "save", save_after_credential)
+    monkeypatch.setattr(store, "save_ai", save_after_credential)
 
     created = service.create(request_model)
 
@@ -190,7 +190,7 @@ def test_read_failure_propagates_before_any_write(
     with monkeypatch.context() as patch:
         patch.setattr(store, "get", Mock(side_effect=sqlite3.OperationalError("test_read_failure")))
         save = Mock()
-        patch.setattr(store, "save", save)
+        patch.setattr(store, "save_ai", save)
 
         with pytest.raises(sqlite3.OperationalError, match="test_read_failure"):
             CreateAIProviderService(store, key_store).create(request_model)
@@ -290,7 +290,7 @@ def test_already_absent_key_counts_as_successful_cleanup(
     store, key_store, credentials, request_model, monkeypatch
 ):
     key_store.save.side_effect = None
-    monkeypatch.setattr(store, "save", Mock(side_effect=sqlite3.OperationalError("test_write_failure")))
+    monkeypatch.setattr(store, "save_ai", Mock(side_effect=sqlite3.OperationalError("test_write_failure")))
 
     with pytest.raises(AIProviderCreationError):
         CreateAIProviderService(store, key_store).create(request_model)
@@ -305,7 +305,7 @@ def test_cleanup_failure_reports_the_uuid_without_exposing_secret_exception_deta
     store, key_store, credentials, saved_settings, request_model, monkeypatch, failed_store
 ):
     if failed_store == "settings":
-        monkeypatch.setattr(store, "save", Mock(side_effect=sqlite3.OperationalError(TEST_API_KEY)))
+        monkeypatch.setattr(store, "save_ai", Mock(side_effect=sqlite3.OperationalError(TEST_API_KEY)))
     else:
         def fail_after_key_save(provider_key, api_key):
             credentials[provider_key] = api_key

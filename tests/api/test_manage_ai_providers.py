@@ -476,7 +476,7 @@ def test_delete_sqlite_failure_restores_credential_and_reports_compensation(
     def fail_save(self, settings):
         raise sqlite3.OperationalError("test_sql_failure")
 
-    monkeypatch.setattr(SettingsStore, "save", fail_save)
+    monkeypatch.setattr(SettingsStore, "save_ai", fail_save)
 
     response = client.delete(f"/settings/ai/providers/{DEEPSEEK_KEY}")
 
@@ -504,7 +504,7 @@ def test_delete_sqlite_commit_then_error_reports_verified_or_residual_states(
             }],
         },
     }
-    original_save = SettingsStore.save
+    original_save = SettingsStore.save_ai
     writes = []
     committed_states = []
     credentials_at_commit = []
@@ -524,7 +524,7 @@ def test_delete_sqlite_commit_then_error_reports_verified_or_residual_states(
             raise sqlite3.OperationalError("test_settings_restore_failure")
         original_save(store, settings)
 
-    monkeypatch.setattr(SettingsStore, "save", commit_then_fail)
+    monkeypatch.setattr(SettingsStore, "save_ai", commit_then_fail)
     if outcome in {"credential_uncertain", "both_uncertain"}:
         key_store.save.side_effect = ApiKeyStoreError("test_deepseek_key test_key_restore_failure")
 
@@ -566,7 +566,7 @@ def test_patch_sqlite_failure_returns_safe_error(client, key_store, saved_settin
     def fail_save(self, settings):
         raise sqlite3.OperationalError("test_sql_failure")
 
-    monkeypatch.setattr(SettingsStore, "save", fail_save)
+    monkeypatch.setattr(SettingsStore, "save_ai", fail_save)
 
     response = client.patch(
         f"/settings/ai/providers/{OPENAI_KEY}",

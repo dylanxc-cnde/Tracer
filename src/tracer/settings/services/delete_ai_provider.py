@@ -58,7 +58,7 @@ class DeleteAIProviderService:
             ) from None
 
         try:
-            self._settings_store.save(updated)
+            self._settings_store.save_ai(updated)
         except Exception:
             # A save may report failure after commit. Verify or restore SQLite too,
             # rather than claiming that restoring the credential rolls both back.
@@ -81,17 +81,19 @@ class DeleteAIProviderService:
 
     def _restore_settings(self, previous: AppSettings) -> bool:
         try:
-            if self._settings_store.get() == previous:
+            current = self._settings_store.get()
+            if current is not None and current.ai == previous.ai:
                 return True
         except Exception:
             # An unreadable snapshot must not be overwritten with defaults or a
             # guessed rollback. Report uncertainty and preserve it for recovery.
             return False
         try:
-            self._settings_store.save(previous)
+            self._settings_store.save_ai(previous)
         except Exception:
             pass
         try:
-            return self._settings_store.get() == previous
+            current = self._settings_store.get()
+            return current is not None and current.ai == previous.ai
         except Exception:
             return False

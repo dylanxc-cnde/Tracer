@@ -156,7 +156,7 @@ def test_create_failure_reports_cleanup_outcome_and_preserves_settings(
     if failure == "credential_save":
         key_store.save.side_effect = fail_credential_save
     else:
-        monkeypatch.setattr(SettingsStore, "save", fail_settings_save)
+        monkeypatch.setattr(SettingsStore, "save_ai", fail_settings_save)
     if failure == "cleanup":
         key_store.delete.side_effect = ApiKeyStoreError("test_secret_api_key test_delete_failure")
 

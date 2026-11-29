@@ -343,7 +343,7 @@ def test_delete_sqlite_failure_restores_credential(store, key_store, credentials
     def fail_save(self, settings):
         raise sqlite3.OperationalError("test_write_failure")
 
-    monkeypatch.setattr(SettingsStore, "save", fail_save)
+    monkeypatch.setattr(SettingsStore, "save_ai", fail_save)
 
     with pytest.raises(AISettingsOperationError):
         DeleteAIProviderService(store, key_store).delete(DEEPSEEK_KEY)
@@ -353,7 +353,7 @@ def test_delete_sqlite_failure_restores_credential(store, key_store, credentials
 def test_delete_postcommit_corrupt_snapshot_is_preserved_not_overwritten(
     store, key_store, credentials, saved_settings, tmp_path, monkeypatch
 ):
-    original_save = SettingsStore.save
+    original_save = SettingsStore.save_ai
     writes = []
     committed_states = []
     corrupt_payload = "test_invalid_json test_deepseek_key"
@@ -369,7 +369,7 @@ def test_delete_postcommit_corrupt_snapshot_is_preserved_not_overwritten(
             )
         raise sqlite3.OperationalError("test_deepseek_key test_postcommit_failure")
 
-    monkeypatch.setattr(SettingsStore, "save", commit_corrupt_then_fail)
+    monkeypatch.setattr(SettingsStore, "save_ai", commit_corrupt_then_fail)
     with pytest.raises(AISettingsStateUncertainError) as raised:
         DeleteAIProviderService(store, key_store).delete(DEEPSEEK_KEY)
 
