@@ -272,12 +272,12 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
           <p className="market-page__error" role="alert">Could not load saved jobs.</p>
           <button className="market-page__action" type="button" onClick={handleRetryList}>Retry loading saved jobs</button>
         </>}
-        {cards.length > 0 && <label className="market-page__reference">
+        {cards.length > 0 && <label className="market-page__reference market-page__reference--related">
           Reference saved job
           <select ref={referenceSelect} value={referenceKey} onChange={(event) => handleReferenceChange(event.target.value)}>
             <option value="">Choose a saved job</option>
             {cards.map((card) => <option key={card.card_key} value={card.card_key}>
-              {[optionDistinctions.get(card.card_key), savedJobTitle(card), savedJobCompany(card)].filter(Boolean).join(' · ')}
+              {[savedJobTitle(card), optionDistinctions.get(card.card_key), savedJobCompany(card)].filter(Boolean).join(' · ')}
             </option>)}
           </select>
         </label>}

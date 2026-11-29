@@ -88,6 +88,59 @@ async function enterMarket({ page, context, baseURL }, savedCards, overrides = {
 }
 
 for (const width of [1440, 900]) {
+  test(`Market finds same-title reference jobs by typing and arrow keys at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const title = 'Werkstudentin für barrierefreie Fahrgastinformation und fachbereichsübergreifende Nahverkehrsentwicklung im Rheinland (DEMO)'
+    const company = 'Verbund für Schienenpersonennahverkehr und nachhaltige Mobilität (DEMO)'
+    const berlin = 'Invalidenstraße 1, 10115 Berlin, Deutschland'
+    const dresden = 'Wiener Platz 4, 01069 Dresden, Deutschland'
+    const candidates = [berlin, berlin, dresden].map((address, i) => {
+      const card = savedCard(31 + i, title, ['Datenanalyse'])
+      card.posting.identity.company_name = { value: company, origin: 'source' }
+      card.posting.identity.external_job_id = { value: `DE-${31 + i}`, origin: 'source' }
+      card.posting.work_conditions.primary_address = { value: address, origin: 'source' }
+      return card
+    })
+    const alias = savedCard(34, title, ['Datenanalyse'])
+    alias.posting_alias = 'Meine Auswahl für das Wintersemester (DEMO)'
+    const { main, calls, unexpected, diagnostics } = await enterMarket({ page, context, baseURL }, [...candidates, alias])
+    const reference = main.getByRole('combobox', { name: 'Reference saved job', exact: true })
+    await expect(reference).toHaveValue('')
+    await reference.focus()
+    await reference.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('reference-before-typing.png'), animations: 'disabled' })
+    for (const key of ['w', 'e', 'r', 'k']) await page.keyboard.press(key)
+    const selected = main.locator('.market-page__reference-title')
+    await page.screenshot({ path: testInfo.outputPath('reference-after-typing.png'), animations: 'disabled' })
+    await expect(reference).toHaveValue(candidates[0].card_key)
+    await expect(selected).toContainText(`${berlin} · Job ID: DE-31`)
+    await page.keyboard.press('ArrowDown')
+    await expect(reference).toHaveValue(candidates[1].card_key)
+    await expect(selected).toContainText(`${berlin} · Job ID: DE-32`)
+    if (width === 900) {
+      await page.keyboard.press('ArrowDown')
+      await expect(reference).toHaveValue(candidates[2].card_key)
+      await expect(selected).toContainText(dresden)
+    }
+    const options = reference.getByRole('option')
+    await expect(options.filter({ hasText: `${berlin} · Job ID: DE-31` })).toHaveCount(1)
+    await expect(options.filter({ hasText: `${berlin} · Job ID: DE-32` })).toHaveCount(1)
+    await expect(options.filter({ hasText: dresden })).toHaveCount(1)
+    await expect(reference).toBeFocused()
+    await expect(reference).toBeInViewport({ ratio: 1 })
+    await expect(selected).toBeVisible()
+    expect(await reference.evaluate(element => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44)
+    expect(await selected.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('reference-selected-by-keyboard.png'), animations: 'disabled' })
+    expect(calls).toEqual([CARDS])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
   test(`Market compares saved role-domain counts with one Card per domain at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -310,7 +363,7 @@ for (const width of [1440, 900]) {
     })
     const reference = main.getByRole('combobox', { name: 'Reference saved job', exact: true })
     for (const { detail } of cases) {
-      if (detail) await expect(reference.getByRole('option', { name: `${detail} · ${title} · ${company}`, exact: true })).toHaveCount(1)
+      if (detail) await expect(reference.getByRole('option', { name: `${title} · ${detail} · ${company}`, exact: true })).toHaveCount(1)
     }
     await expect(reference.getByRole('option', { name: `${alias} · ${company}`, exact: true })).toHaveCount(1)
 
@@ -605,7 +658,7 @@ for (const { width, status, inInitialList, retry } of [
     await expect(summary).toBeVisible()
     await expect(status === 200 ? opener : unavailable).toBeFocused()
     expect(await watchedOption.allTextContents()).toEqual(status === 200
-      ? [expect.stringContaining(`${NEW_ADDRESS} · ${WATCHED_TITLE} · ${WATCHED_COMPANY}`)]
+      ? [expect.stringContaining(`${WATCHED_TITLE} · ${NEW_ADDRESS} · ${WATCHED_COMPANY}`)]
       : [])
     await reference.press('Home')
     await page.keyboard.press('ArrowDown')

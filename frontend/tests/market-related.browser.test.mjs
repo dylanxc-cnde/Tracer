@@ -210,8 +210,8 @@ for (const width of [1440, 900]) {
     await expect(related.getByRole('listitem')).toHaveCount(2)
     await page.screenshot({ path: testInfo.outputPath('same-company-related-results.png'), animations: 'disabled' })
     const company = berlin.posting.identity.company_name.value
-    await expect(berlinOption).toHaveText(`${BERLIN_ADDRESS} · ${MATCHING_TITLE} · ${company}`)
-    await expect(dresdenOption).toHaveText(`${DRESDEN_ADDRESS} · ${MATCHING_TITLE} · ${company}`)
+    await expect(berlinOption).toHaveText(`${MATCHING_TITLE} · ${BERLIN_ADDRESS} · ${company}`)
+    await expect(dresdenOption).toHaveText(`${MATCHING_TITLE} · ${DRESDEN_ADDRESS} · ${company}`)
 
     await page.keyboard.press('ArrowDown')
     await expect(reference).toHaveValue(berlin.card_key)
@@ -243,7 +243,7 @@ for (const width of [1440, 900]) {
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
     await expect(related.getByRole('button', { name: `View saved job: ${MATCHING_TITLE} · ${CORRECTED_DRESDEN_ADDRESS}`, exact: true })).toBeFocused()
-    await expect(dresdenOption).toHaveText(`${CORRECTED_DRESDEN_ADDRESS} · ${MATCHING_TITLE} · ${company}`)
+    await expect(dresdenOption).toHaveText(`${MATCHING_TITLE} · ${CORRECTED_DRESDEN_ADDRESS} · ${company}`)
     await expect(openBerlin).toBeEnabled()
     expect(calls).toEqual([LIST, dresdenPath])
     expect(unexpected).toEqual([])
@@ -270,7 +270,7 @@ test('Market identifies same-address Related jobs by saved job ID and preserves 
     [second, `${BERLIN_ADDRESS} · Job ID: BE-DEMO-131`],
     [unidentified, 'No distinguishing details recorded'],
   ]) {
-    await expect(reference.locator(`option[value="${saved.card_key}"]`)).toHaveText(`${detail} · ${MATCHING_TITLE} · ${company}`)
+    await expect(reference.locator(`option[value="${saved.card_key}"]`)).toHaveText(`${MATCHING_TITLE} · ${detail} · ${company}`)
     await expect(related.getByText(detail, { exact: true })).toBeVisible()
     await expect(related.getByRole('button', { name: `View saved job: ${MATCHING_TITLE} · ${detail}`, exact: true })).toBeEnabled()
   }

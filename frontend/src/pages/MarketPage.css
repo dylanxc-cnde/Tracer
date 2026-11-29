@@ -41,6 +41,14 @@
   min-width: 0;
 }
 
+.market-page__reference--related {
+  width: 100%;
+}
+
+.market-page__reference--related select {
+  min-height: 44px;
+}
+
 .market-page__reference-title {
   max-width: 540px;
   margin: 6px 0 0;
