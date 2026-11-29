@@ -695,3 +695,62 @@ for (const { width, status, inInitialList, retry } of [
     else expectOnlyDetailDiagnostic(diagnostics, path, 404)
   })
 }
+
+for (const width of [1440, 900]) {
+  test(`R006 Market retains the newest Card across both list and detail arrival orders at ${width}×1000`, async ({ page, context, baseURL }) => {
+    const older = { ...watchedLocationCard(7, OLD_ADDRESS, STALE_DOMAIN), revision: 1 }
+    const current = { ...watchedLocationCard(7, NEW_ADDRESS, 'Datenanalyse'), revision: 2 }
+    const peer = watchedLocationCard(8, PEER_ADDRESS, 'Datenanalyse')
+    const path = cardPath(older)
+    const releaseList = Promise.withResolvers()
+    const releaseSecondRead = Promise.withResolvers()
+    const secondStarted = Promise.withResolvers()
+    let detailReads = 0
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const { main, calls, unexpected, diagnostics } = await enterMarket({ page, context, baseURL }, [], {
+      [CARDS]: async route => {
+        await releaseList.promise
+        await route.fulfill({ json: [peer, current] })
+      },
+      [WATCHLIST]: route => route.fulfill({ json: [{
+        card_key: older.card_key, watch_id: 'a0000000-0000-4000-8000-000000000017', watched_at: '2026-11-27T12:00:00Z',
+        card_identity: { posting_alias: null, position_title: WATCHED_TITLE, company_name: WATCHED_COMPANY },
+      }] }),
+      [path]: async route => {
+        if (++detailReads === 2) {
+          secondStarted.resolve()
+          await releaseSecondRead.promise
+        }
+        await route.fulfill({ json: older })
+      },
+    }, { waitForChart: false })
+    await main.getByText('Watchlist', { exact: true }).press('Enter')
+    const opener = main.getByRole('list', { name: 'Watched jobs', exact: true })
+      .getByRole('button', { name: /^View saved job: / })
+    const dialog = page.getByRole('dialog')
+    try {
+      await opener.press('Enter')
+      await expect(dialog.locator('header').getByText(OLD_ADDRESS, { exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(opener).toBeFocused()
+      await opener.press('Enter')
+      await secondStarted.promise
+      releaseList.resolve()
+      const reference = main.getByRole('combobox', { name: 'Reference saved job', exact: true })
+      await expect(reference.locator(`option[value="${current.card_key}"]`)).toContainText(NEW_ADDRESS)
+      releaseSecondRead.resolve()
+      await expect(dialog.locator('header').getByText(NEW_ADDRESS, { exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(opener).toBeFocused()
+      await expect(opener).toHaveAccessibleName(`View saved job: ${WATCHED_TITLE} at ${WATCHED_COMPANY} · ${NEW_ADDRESS}`)
+      await expect(reference.locator(`option[value="${current.card_key}"]`)).toContainText(NEW_ADDRESS)
+      expect(calls).toEqual([CARDS, WATCHLIST, path, path])
+      expect(unexpected).toEqual([])
+      expect(diagnostics).toEqual([])
+    } finally {
+      releaseList.resolve()
+      releaseSecondRead.resolve()
+    }
+  })
+}

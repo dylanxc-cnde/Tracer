@@ -7,6 +7,7 @@ import { applicationStatusLabels } from '../home/applicationStatuses'
 import { getHomeActivityInWindow, localDate } from '../home/api/home'
 import type { ActivityEvent, ActivityIntent, ActivityLinkedJob, HomeActivityData } from '../home/types/home'
 import { getPostingCard, MissingPostingCardError } from '../postings/api/postings'
+import { rememberMissingPostingCard } from '../postings/currentPostingCards'
 import type { PostingCard } from '../postings/types/postingCard'
 import './ActivityPage.css'
 
@@ -231,7 +232,10 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
     } catch (caught) {
       if (request.signal.aborted || !button.isConnected) return
       const missing = caught instanceof MissingPostingCardError
-      if (missing) updateLinkedJob({ card_key: cardKey, card_missing: true, card_title: null })
+      if (missing) {
+        rememberMissingPostingCard(cardKey)
+        updateLinkedJob({ card_key: cardKey, card_missing: true, card_title: null })
+      }
       setCardRead({ row, error: missing
         ? 'This saved job is no longer available. Its activity remains here.'
         : 'Could not open the saved job. Try again.' })

@@ -4,6 +4,7 @@ import { MarketEvidenceExplorer } from '../market/MarketEvidenceExplorer'
 import { MarketNationalContext } from '../market/MarketNationalContext'
 import type { MarketObservationReturn } from '../market/observationNavigation'
 import { getPostingCard, listPostingCards, MissingPostingCardError } from '../postings/api/postings'
+import { preferCurrentPostingCard, rememberMissingPostingCard } from '../postings/currentPostingCards'
 import type { PostingCard } from '../postings/types/postingCard'
 import { savedCardsWithRoleDomains, savedJobCompany, savedJobDistinctions, savedJobTitle } from './marketJobs'
 import type { MarketJobRead } from './marketJobs'
@@ -77,7 +78,10 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         if (!active) return
         // A pending list can predate a detail read accepted while it was loading.
         const reconciled = new Map(cards.map(card => [card.card_key, card]))
-        for (const [key, card] of confirmedDuringList) reconciled.set(key, card)
+        for (const [key, card] of confirmedDuringList) {
+          const listed = reconciled.get(key)
+          reconciled.set(key, listed ? preferCurrentPostingCard(listed, card) : card)
+        }
         for (const key of confirmedMissingCards.current) reconciled.delete(key)
         setSavedJobs({ status: 'ready', cards: [...reconciled.values()] })
       } catch {
@@ -137,13 +141,14 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
       const index = current.cards.findIndex((card) => card.card_key === cardKey)
       if (index === -1) return updated ? { status: 'ready', cards: [...current.cards, updated] } : current
       const cards = current.cards.slice()
-      if (updated) cards[index] = updated
+      if (updated) cards[index] = (cards[index].revision ?? 0) > (updated.revision ?? 0) ? cards[index] : updated
       else cards.splice(index, 1)
       return { status: 'ready', cards }
     })
   }, [])
 
   const handleMissingCard = useCallback((cardKey: string) => {
+    rememberMissingPostingCard(cardKey)
     reconcileSavedJob(cardKey)
     watchlist.current?.observeCardIdentity(cardKey, null)
     const next = new Set(confirmedMissingCards.current).add(cardKey)
@@ -240,6 +245,8 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   }) : []
   const resultDistinctions = savedJobDistinctions(relatedJobs.map(({ card }) => card))
   const comparedKey = comparison?.related.card_key
+  const currentReference = comparison && cards.find(card => card.card_key === comparison.reference.card_key)
+  const currentRelated = comparison && cards.find(card => card.card_key === comparison.related.card_key)
   const missingNotice = detail?.status === 'failed' && detail.missing ? detail.message : null
 
   let resultStatus: string | undefined
@@ -336,7 +343,10 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
           })}
         </ul>}
         {comparison && <MarketMatchComparison key={`${comparison.reference.card_key}:${comparison.related.card_key}`}
-          ref={comparisonActions} {...comparison} missingCardKeys={missingCardKeys} onClose={handleCloseComparison}
+          ref={comparisonActions} reference={currentReference ?? comparison.reference} related={currentRelated ?? comparison.related}
+          referenceDistinction={currentReference ? optionDistinctions.get(currentReference.card_key) : comparison.referenceDistinction}
+          relatedDistinction={currentRelated ? optionDistinctions.get(currentRelated.card_key) : comparison.relatedDistinction}
+          missingCardKeys={missingCardKeys} onClose={handleCloseComparison}
           onActionStart={discardPendingDetail} onCardMissing={handleMissingCard}
           onPlanFollowUp={onPlanFollowUp} onRecordApplication={onRecordApplication} onOpenMatchInLibrary={onOpenMatchInLibrary} />}
       </section>

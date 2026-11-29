@@ -9,6 +9,7 @@ import {
   updatePostingCard,
   getOriginalPostingCard,
 } from '../postings/api/postings'
+import { rememberMissingPostingCard } from '../postings/currentPostingCards'
 import { usePostingImportSession } from '../postings/context/usePostingImportSession'
 import type {
   PostingCard,
@@ -205,6 +206,7 @@ export function CardLibraryPage({ matchReviewCardKey, onPlanFollowUp, onRecordAp
     } catch (caughtError: unknown) {
       if (!isCurrent()) return
       if (caughtError instanceof MissingPostingCardError) {
+        rememberMissingPostingCard(cardKey)
         if (document.activeElement === (opener ?? matchOpener)) listRegion.current?.focus({ preventScroll: true })
         replaceSavedCard(cardKey, null)
         syncPostingCardDeletion(cardKey)
@@ -248,6 +250,7 @@ export function CardLibraryPage({ matchReviewCardKey, onPlanFollowUp, onRecordAp
       return updatedCard
     } catch (caughtError) {
       if (caughtError instanceof MissingPostingCardError) {
+        rememberMissingPostingCard(cardKey)
         replaceSavedCard(cardKey, null)
         syncPostingCardDeletion(cardKey)
         setError(caughtError.message)
@@ -264,6 +267,7 @@ export function CardLibraryPage({ matchReviewCardKey, onPlanFollowUp, onRecordAp
 
   function handleMatchCardMissing(cardKey: string) {
     if (openedCard?.card_key !== cardKey) return
+    rememberMissingPostingCard(cardKey)
     replaceSavedCard(cardKey, null)
     syncPostingCardDeletion(cardKey)
     setMatchCardMissing(true)

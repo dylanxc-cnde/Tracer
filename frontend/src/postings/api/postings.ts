@@ -18,6 +18,10 @@ import type {
 import type { PostingParseResult } from '../types/postingParse'
 import { isPostingCardResponse } from './postingCardResponse'
 import { postingCardUpdateReceiptMatches } from '../postingCardFieldComparisons'
+import {
+  isCurrentPostingCardMissing, preferCurrentPostingCard, readCurrentPostingCards,
+  rememberCurrentPostingCard, rememberMissingPostingCard, rememberProjectedPostingCards,
+} from '../currentPostingCards'
 
 const API_BASE_URL = 'http://127.0.0.1:8000'
 
@@ -164,6 +168,7 @@ export async function listPostingCards(): Promise<PostingCard[]> {
     const response = await fetch(`${API_BASE_URL}/posting/card`,
         {
             method: 'GET',
+            cache: 'no-store',
         }
     )
     if (!response.ok) {
@@ -173,17 +178,28 @@ export async function listPostingCards(): Promise<PostingCard[]> {
             `Failed to get posting cards from library (${response.status}): ${errorBody}`
         )
     }
-    return (await response.json()) as PostingCard[]
+    const responseBody: PostingCard[] = await response.json()
+    if (!Array.isArray(responseBody)) return responseBody
+    const value = responseBody.filter(card => !isCurrentPostingCardMissing(card?.card_key))
+    const current = readCurrentPostingCards()
+    const usable = new Set(value.filter(card => (card?.revision !== undefined || current.has(card?.card_key)) &&
+      isPostingCardResponse(card, card.card_key)))
+    rememberProjectedPostingCards(usable)
+    const updated = readCurrentPostingCards()
+    return value.map(card => usable.has(card) ? preferCurrentPostingCard(card, updated.get(card.card_key)) : card)
 }
 
 export async function getPostingCard(cardKey: string, signal: AbortSignal): Promise<PostingCard> {
   const response = await fetch(`${API_BASE_URL}/posting/card/${encodeURIComponent(cardKey)}`, { signal, cache: 'no-store' })
+  signal.throwIfAborted()
   if (response.status === 404) throw new MissingPostingCardError()
   if (!response.ok) throw new Error('Could not load the saved Card.')
 
   const card: unknown = await response.json()
   if (!isPostingCardResponse(card, cardKey)) throw new Error('The saved Card response could not be read.')
-  return card
+  signal.throwIfAborted()
+  if (isCurrentPostingCardMissing(cardKey)) throw new MissingPostingCardError()
+  return rememberCurrentPostingCard(card)
 }
 
 const watchIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -359,6 +375,7 @@ export async function deletePostingCard(
             `Failed to delete posting card (${response.status}): ${errorBody}`,
         )
     }
+    rememberMissingPostingCard(cardKey)
 }
 
 export async function updatePostingCard(
@@ -406,5 +423,7 @@ export async function updatePostingCard(
     !postingCardUpdateReceiptMatches(card, request, expectedResponsibilities)) {
     throw new PostingCardUpdateUncertainError()
   }
+  if (isCurrentPostingCardMissing(cardKey)) throw new MissingPostingCardError()
+  rememberCurrentPostingCard(card)
   return card
 }
