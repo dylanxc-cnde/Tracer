@@ -4417,7 +4417,7 @@ for (const viewport of VIEWPORTS) {
           snippet: 'Regionale Buslinien (DEMO)', target: { kind: 'card', id: gone.card_key }, card_missing: false }],
         has_more: false,
       } }),
-      [cardRead]: route => route.fulfill({ status: 404, json: { detail: 'posting.card_not_found' } }),
+      [cardRead]: route => route.fulfill({ status: 404, json: { detail: 'Posting card not found' } }),
     } })
 
     const { form, date, cv, letter, submit } = await openAssessmentDraft(page, viewport, other)
