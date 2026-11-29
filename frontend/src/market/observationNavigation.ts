@@ -10,4 +10,5 @@ export type MarketObservationReturn = {
   view: 'list' | 'map'
   selectedId: string | null
   limit: number
+  missingCardKeys: ReadonlySet<string>
 }

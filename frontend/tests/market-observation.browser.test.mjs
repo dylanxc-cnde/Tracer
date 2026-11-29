@@ -519,3 +519,60 @@ test('R040 map restores Market filters and selected workplace after keeping the 
   expect(unexpected).toEqual([])
   expect(diagnostics).toEqual([])
 })
+
+test('Market retains a confirmed missing Card when returning from its original posting', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const { explorer, requests, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+    [READ]: route => route.fulfill({ json: batch }),
+    [CARD_READ]: route => route.fulfill({ status: 404, json: { detail: 'Posting card not found' } }),
+  })
+  await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+  await postingIn(resultsIn(explorer), BERLIN).getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+  const heading = explorer.getByRole('heading', { name: 'Selected workplace' })
+  const selected = postingIn(heading.locator('..'), BERLIN)
+  const openCard = selected.getByRole('button', { name: 'Open saved Card', exact: true })
+  const reviewSource = selected.getByRole('button', { name: 'Review source for a Card', exact: true })
+  await openCard.press('Enter')
+  await expect(explorer.getByRole('alert')).toHaveText('This saved job is no longer available.')
+  await reviewSource.press('Enter')
+  await page.getByRole('button', { name: 'Back to Market', exact: true }).press('Enter')
+  await expect(explorer.getByText('Saved observation loaded.', { exact: true })).toBeVisible()
+  await expect(heading).toBeFocused()
+  await expect(reviewSource).toBeEnabled()
+  await expect(openCard).toHaveCount(0)
+  expect(requests.filter(request => request === CARD_READ)).toHaveLength(1)
+  expect(unexpected).toEqual([])
+  for (const diagnostic of diagnostics) {
+    expect(diagnostic).toEqual({ type: 'error', url: `${API}${LIST}/${CARD_KEY}`, text: expect.stringMatching(/404/) })
+  }
+})
+
+test('Market hands focus back to the map when the return refresh replaces a focused workplace', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const refresh = Promise.withResolvers()
+  let reads = 0
+  const replacement = { ...batch, file_sha256: 'd'.repeat(64), jobs: batch.jobs.filter(job => job.title !== HAMBURG) }
+  const { explorer, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+    [READ]: async route => {
+      if (++reads === 1) return route.fulfill({ json: batch })
+      await refresh.promise
+      return route.fulfill({ json: replacement })
+    },
+  })
+  await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+  await postingIn(resultsIn(explorer), HAMBURG).getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+  const map = explorer.getByRole('region', { name: 'Map results', exact: true })
+  const heading = map.getByRole('heading', { name: 'Selected workplace' })
+  await postingIn(heading.locator('..'), HAMBURG).getByRole('button', { name: 'Review source for a Card', exact: true }).press('Enter')
+  await page.getByRole('button', { name: 'Back to Market', exact: true }).press('Enter')
+  try {
+    await expect.poll(() => reads).toBe(2)
+    await expect(heading).toBeFocused()
+  } finally {
+    refresh.resolve()
+  }
+  await expect(heading).toHaveCount(0)
+  await expect(map).toBeFocused()
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})

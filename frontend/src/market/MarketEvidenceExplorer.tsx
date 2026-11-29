@@ -15,7 +15,7 @@ const periodLabels = {
   after_observation: 'After observation date', all: 'All dates',
 } as const
 const pageSize = 15
-type FocusRequest = { target: 'map' | 'results' | 'selection' } | { target: 'posting'; id: string }
+type FocusRequest = { target: 'map' | 'results' | 'selection' | 'summary' } | { target: 'posting'; id: string }
 
 function locationId(job: ObservedJob, index: number) {
   return JSON.stringify([job.source_posting_id, index])
@@ -65,6 +65,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
   const selectedFile = useRef<File | null>(null)
   const activeRequest = useRef<AbortController | null>(null)
   const firstRead = useRef(false)
+  const summary = useRef<HTMLElement>(null)
   const mapRegion = useRef<HTMLDivElement>(null)
   const resultsTitle = useRef<HTMLHeadingElement>(null)
   const selectedTitle = useRef<HTMLHeadingElement>(null)
@@ -75,6 +76,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
     if (focusRequest?.target === 'map') mapRegion.current?.focus()
     else if (focusRequest?.target === 'results') resultsTitle.current?.focus()
     else if (focusRequest?.target === 'selection') (selectedTitle.current ?? mapRegion.current)?.focus()
+    else if (focusRequest?.target === 'summary') summary.current?.focus()
     else if (focusRequest?.target === 'posting') (postingRows.current.get(focusRequest.id) ?? resultsTitle.current)?.focus()
   }, [focusRequest])
 
@@ -88,7 +90,12 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
     try {
       const batch = nextFile ? await importMarketObservation(nextFile, request.signal) : await getMarketObservation(request.signal)
       if (request.signal.aborted) return
-      if (observation?.file_sha256 !== batch?.file_sha256) setSelectedId(null)
+      if (observation?.file_sha256 !== batch?.file_sha256) {
+        if (selectedTitle.current?.parentElement?.contains(document.activeElement)) {
+          setFocusRequest({ target: batch ? 'map' : 'summary' })
+        }
+        setSelectedId(null)
+      }
       setObservation(batch)
       setHasRead(true)
       if (nextFile && selectedFile.current === nextFile) {
@@ -132,7 +139,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
   }
 
   function handleReviewSource(url: string) {
-    if (observation) onReviewSource(url, { observation, conditions, period, industry, view, selectedId, limit })
+    if (observation) onReviewSource(url, { observation, conditions, period, industry, view, selectedId, limit, missingCardKeys })
   }
 
   function handleDrilldown(nextPeriod: ObservedPeriod, nextIndustry = industry) {
@@ -164,7 +171,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
     firstRead.current = true
     void handleObservation()
   }}>
-    <summary>Explore observed jobs</summary>
+    <summary ref={summary}>Explore observed jobs</summary>
     <div className="market-evidence__content">
       <form className="market-evidence__import" onSubmit={event => {
         event.preventDefault()
