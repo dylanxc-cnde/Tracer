@@ -9,7 +9,7 @@ import { MarketPage } from './pages/MarketPage'
 import { PostingImportPage } from './pages/PostingImportPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { GlobalSearch } from './components/search/GlobalSearch'
-import type { ActivityIntent, HomeCardIntent } from './home/types/home'
+import type { ActivityIntent, HomeApplicationHistoryReturn, HomeCardIntent } from './home/types/home'
 import type { PostingCard } from './postings/types/postingCard'
 
 type AppPage =
@@ -21,7 +21,9 @@ type AppPage =
   | 'import-history'
   | 'settings'
 
-type AppLocation = { page: AppPage; homeIntent?: HomeCardIntent; activityIntent?: ActivityIntent }
+type AppLocation = {
+  page: AppPage; homeIntent?: HomeCardIntent; activityIntent?: ActivityIntent; applicationHistoryReturn?: HomeApplicationHistoryReturn
+}
 
 function App() {
   const [location, setLocation] = useState<AppLocation>({ page: 'posting-import' })
@@ -41,6 +43,12 @@ function App() {
 
   function handleOpenActivity(intent: ActivityIntent) {
     setLocation({ page: 'activity', activityIntent: intent })
+  }
+
+  function handleReturnToApplications() {
+    if (location.activityIntent?.kind === 'application') {
+      setLocation({ page: 'home', applicationHistoryReturn: location.activityIntent.returnTo })
+    }
   }
 
   return (
@@ -130,7 +138,8 @@ function App() {
 
       {/* Recreate only the page container so its scroll position starts at the top. */}
       <main key={currentPage} className={`app-shell__content app-shell__content--${currentPage}`}>
-        {currentPage === 'home' && <HomePage homeIntent={location.homeIntent} onViewApplicationActivity={handleOpenActivity} />}
+        {currentPage === 'home' && <HomePage homeIntent={location.homeIntent} onViewApplicationActivity={handleOpenActivity}
+          applicationHistoryReturn={location.applicationHistoryReturn} />}
         {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication} />}
         {currentPage === 'posting-import' && <PostingImportPage />}
         {currentPage === 'card-library' && (
@@ -140,7 +149,8 @@ function App() {
             onViewActivity={card => handleOpenActivity({ kind: 'job', card })}
           />
         )}
-        {currentPage === 'activity' && <ActivityPage initialIntent={location.activityIntent} />}
+        {currentPage === 'activity' && <ActivityPage initialIntent={location.activityIntent}
+          onReturnToApplications={location.activityIntent?.kind === 'application' ? handleReturnToApplications : undefined} />}
         {currentPage === 'import-history' && <ImportHistoryPage />}
         {currentPage === 'settings' && <SettingsPage />}
       </main>

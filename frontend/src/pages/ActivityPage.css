@@ -12,7 +12,8 @@
 }
 
 .activity-page__header .page-title { margin: 0; }
-.activity-page__controls {
+.activity-page__controls,
+.activity-page__title-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

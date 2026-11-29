@@ -62,7 +62,7 @@ function updateScope(scope: ActivityScope | undefined, jobs?: ActivityLinkedJob[
   }
 }
 
-export function ActivityPage({ initialIntent }: { initialIntent?: ActivityIntent }) {
+export function ActivityPage({ initialIntent, onReturnToApplications }: { initialIntent?: ActivityIntent; onReturnToApplications?: () => void }) {
   const [handedOffJob, setHandedOffJob] = useState<ActivityScope | undefined>(() => {
     if (!initialIntent) return undefined
     if (initialIntent.kind === 'application') {
@@ -234,8 +234,11 @@ export function ActivityPage({ initialIntent }: { initialIntent?: ActivityIntent
   return (
     <section className="activity-page" aria-labelledby="activity-page-title">
       <header className="activity-page__header">
-        <h1 ref={heading} tabIndex={-1} id="activity-page-title" className="page-title"
-          aria-describedby={scopedJob ? 'activity-job-scope' : undefined}>Activity</h1>
+        <div className="activity-page__title-actions">
+          <h1 ref={heading} tabIndex={-1} id="activity-page-title" className="page-title"
+            aria-describedby={scopedJob ? 'activity-job-scope' : undefined}>Activity</h1>
+          {onReturnToApplications && <button type="button" onClick={onReturnToApplications}>Back to recorded applications</button>}
+        </div>
         <div className="activity-page__controls">
           <label>Time range
             <select value={requestedWindow.days} onChange={event => handleRangeChange(event.target.value)}>

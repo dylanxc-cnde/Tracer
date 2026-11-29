@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { HomeGreeting } from '../components/home/HomeGreeting'
 import { HomeRecords } from '../components/home/HomeRecords'
 import type { HomeRecordsRefresh } from '../components/home/useRecordWrite'
 import { HomeActivity } from '../components/home/HomeActivity'
 import { getHomeActivity, getHomeOverview, HomeApiError, localDate, overviewWindow } from '../home/api/home'
-import type { ApplicationActivityIntent, HomeActivityData, HomeCardIntent, HomeOverview } from '../home/types/home'
+import type { ApplicationActivityIntent, HomeActivityData, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview } from '../home/types/home'
 import { getSettings } from '../settings/api/settings'
 import type { AppSettings } from '../settings/types/appSettings'
 import {
@@ -35,8 +35,9 @@ function homeSummary(data: HomeOverview): string {
   return `${tasks} pending ${tasks === 1 ? 'task' : 'tasks'} for today, ${events} scheduled ${events === 1 ? 'event' : 'events'} and ${data.your_search.active} active ${data.your_search.active === 1 ? 'application' : 'applications'}.`
 }
 
-export function HomePage({ homeIntent, onViewApplicationActivity }: {
+export function HomePage({ homeIntent, onViewApplicationActivity, applicationHistoryReturn }: {
   homeIntent?: HomeCardIntent; onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
+  applicationHistoryReturn?: HomeApplicationHistoryReturn
 }) {
   const [hasScrolledDiscover, setHasScrolledDiscover] = useState(false)
   const [displayName, setDisplayName] = useState<string | null>(null)
@@ -47,6 +48,7 @@ export function HomePage({ homeIntent, onViewApplicationActivity }: {
   const [overviewError, setOverviewError] = useState<string | null>(null)
   const [overviewLoading, setOverviewLoading] = useState(true)
   const [overviewGeneration, setOverviewGeneration] = useState(0)
+  const overviewRetryButton = useRef<HTMLButtonElement>(null)
   const [activity, setActivity] = useState<HomeActivityData | null>(null)
   const [activityError, setActivityError] = useState<string | null>(null)
   const [activityLoading, setActivityLoading] = useState(true)
@@ -145,6 +147,12 @@ export function HomePage({ homeIntent, onViewApplicationActivity }: {
     void refreshRecords().result.catch(() => {})
   }, [date, refreshRecords])
 
+  useLayoutEffect(() => {
+    if (applicationHistoryReturn && !overview && overviewError && !overviewLoading && document.activeElement === document.body) {
+      overviewRetryButton.current?.focus()
+    }
+  }, [applicationHistoryReturn, overview, overviewError, overviewLoading])
+
   function handleRefreshHome() {
     void refreshRecords().result.catch(() => {})
   }
@@ -161,11 +169,12 @@ export function HomePage({ homeIntent, onViewApplicationActivity }: {
               {overview && <p className="home-page__summary">{homeSummary(overview)}</p>}
             </header>
             <div className="home-page__record-status" aria-busy={overviewLoading}>
-              {overviewError && <div className="home-page__load-error"><p role="alert">{overviewError}</p>{overview && <p>Showing the last loaded records, not a confirmed current overview. Drafts remain here.</p>}<button className="home-page__record-action" type="button" disabled={overviewLoading} onClick={handleRefreshHome}>Retry Home</button></div>}
+              {overviewError && <div className="home-page__load-error"><p role="alert">{overviewError}</p>{overview && <p>Showing the last loaded records, not a confirmed current overview. Drafts remain here.</p>}<button ref={overviewRetryButton} className="home-page__record-action" type="button" disabled={overviewLoading} onClick={handleRefreshHome}>Retry Home</button></div>}
               {overviewLoading && <p role="status">{overview ? 'Refreshing records…' : 'Loading Home…'}</p>}
               {overview && <button className="home-page__record-action" type="button" disabled={overviewLoading} onClick={handleRefreshHome}>Refresh Home</button>}
             </div>
             {overview && <HomeRecords data={overview} today={date} homeIntent={homeIntent} onViewApplicationActivity={onViewApplicationActivity}
+              applicationHistoryReturn={applicationHistoryReturn}
               refresh={{ generation: overviewGeneration, isCurrent: isCurrentOverview, start: refreshRecords }} />}
           </div>
           <HomeActivity overview={overviewError ? null : overview} activity={activity} error={activityError} loading={activityLoading} year={year} today={date} retry={() => void refreshActivity(new Date().getFullYear())} />

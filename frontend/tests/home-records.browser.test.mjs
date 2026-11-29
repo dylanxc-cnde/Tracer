@@ -1343,11 +1343,13 @@ for (const viewport of VIEWPORTS) {
     const duplicate = cardOf(8, currentTitle, LONG_COMPANY)
     const missingKey = uuid(998)
     const targetKey = tablet ? missingKey : older.card_key
+    const version = 'Lebenslauf – Überarbeitung für Verkehrsplanung und barrierefreie Fahrgastinformation (DEMO)'
+    const versionQuery = 'U\u0308BERARBEITUNG'
     const recentCards = Array.from({ length: 5 }, (_, index) => cardOf(index + 1, `Neuere gespeicherte Stelle ${index + 1} (DEMO)`, LONG_COMPANY))
     const applications = [
-      { application_id: uuid(730), card_key: older.card_key, status: 'interviewing' },
-      { application_id: uuid(731), card_key: duplicate.card_key, status: 'offer' },
-      { application_id: uuid(732), card_key: missingKey, status: 'withdrawn' },
+      { application_id: uuid(730), card_key: older.card_key, status: 'interviewing', cv_version: tablet ? undefined : version },
+      { application_id: uuid(731), card_key: duplicate.card_key, status: 'offer', cv_version: version },
+      { application_id: uuid(732), card_key: missingKey, status: 'withdrawn', cv_version: tablet ? version : undefined },
     ].map(record => ({ ...record, applied_on: dateOf(-12), created_at: iso(-12, 9), updated_at: iso(-12, 9) }))
     const target = activity(41, tablet ? 'application_status_changed' : 'application_recorded', iso(-12, 9), 'application:target', targetKey)
     const other = activity(42, 'application_status_changed', iso(0, 9), 'application:other', duplicate.card_key)
@@ -1358,7 +1360,12 @@ for (const viewport of VIEWPORTS) {
     }
     const week = { ...period, from: iso(-6, 0) }
     const activityReads = []
+    const overviewReads = []
+    const annualActivityReads = []
     const releaseActivity = deferred()
+    let heldHomeOverview
+    let overviewUnavailable = false
+    let failedOverviewReads = 0
     const diagnostics = []
     page.on('pageerror', error => diagnostics.push({ type: 'pageerror', text: error.message }))
     page.on('console', message => {
@@ -1367,9 +1374,21 @@ for (const viewport of VIEWPORTS) {
       }
     })
     await installHome({ context, baseURL, state, routes: {
+      'GET /home/overview': async (route, request, ok) => {
+        overviewReads.push(Object.fromEntries(new URL(request.url()).searchParams))
+        if (heldHomeOverview) await heldHomeOverview.promise
+        if (overviewUnavailable) {
+          failedOverviewReads += 1
+          return route.fulfill({ status: 503, json: { detail: 'Synthetic overview unavailable' } })
+        }
+        return ok()
+      },
       'GET /home/activity': async (route, request, ok) => {
         const query = Object.fromEntries(new URL(request.url()).searchParams)
-        if (!query.include_linked_jobs) return ok()
+        if (!query.include_linked_jobs) {
+          annualActivityReads.push(query)
+          return ok()
+        }
         activityReads.push(query)
         if (activityReads.length === 1) {
           if (tablet) return route.fulfill({ status: 503, json: { detail: 'Synthetic activity unavailable' } })
@@ -1396,10 +1415,14 @@ for (const viewport of VIEWPORTS) {
     await history.getByText('Recorded applications (3)', { exact: true }).press('Enter')
     const targetRow = history.getByRole('listitem').filter({ hasText: tablet ? 'Job deleted · withdrawn' : `${currentTitle} · interviewing` })
     const open = targetRow.getByRole('button', { name: 'View application activity', exact: true })
+    const duplicateOpen = history.getByRole('listitem').filter({ hasText: `${currentTitle} · offer` })
+      .getByRole('button', { name: 'View application activity', exact: true })
+    const versionFilter = history.getByRole('textbox', { name: 'Filter by CV or cover letter version', exact: true })
+    await versionFilter.fill(versionQuery)
+    await expect(history.getByRole('status')).toHaveText('2 matching applications')
     await expect(open).toHaveAccessibleDescription(tablet ? 'Job deleted' : currentTitle)
     if (!tablet) {
-      const duplicateRow = history.getByRole('listitem').filter({ hasText: `${currentTitle} · offer` })
-      await expect(duplicateRow.getByRole('button', { name: 'View application activity', exact: true })).toHaveAccessibleDescription(currentTitle)
+      await expect(duplicateOpen).toHaveAccessibleDescription(currentTitle)
       const change = targetRow.getByRole('button', { name: 'Change status', exact: true })
       await change.press('Enter')
       const draft = targetRow.getByRole('form', { name: 'Change application status', exact: true })
@@ -1418,12 +1441,18 @@ for (const viewport of VIEWPORTS) {
     const range = main.getByRole('combobox', { name: 'Time range', exact: true })
     const scope = main.getByText(/^Activity for /)
     const rows = main.getByRole('listitem')
+    const back = main.getByRole('button', { name: 'Back to recorded applications', exact: true })
     try {
       await open.press('Enter')
       await expect(heading).toBeFocused()
       await expect(filter).toBeChecked()
       await expect(range).toHaveValue('30')
       await expect(scope).toHaveText(tablet ? 'Activity for a deleted job' : `Activity for ${currentTitle}`)
+      await expect(back).toBeVisible()
+      if (!tablet) {
+        await page.keyboard.press('Tab')
+        await expect(back).toBeFocused()
+      }
       await expect.poll(() => activityReads).toEqual([period])
       if (tablet) {
         await expect(main.getByRole('alert')).toHaveText('Activity could not be loaded. Please retry.')
@@ -1453,6 +1482,7 @@ for (const viewport of VIEWPORTS) {
     await main.getByRole('button', { name: 'Clear job filter', exact: true }).press('Enter')
     await expect(scope).toHaveCount(0)
     await expect(heading).toBeFocused()
+    await expect(back).toBeVisible()
     await expect(filter).toBeChecked()
     await expect(range).toHaveValue(tablet ? '7' : '30')
     await expect(rows).toHaveCount(tablet ? 1 : 2)
@@ -1481,6 +1511,82 @@ for (const viewport of VIEWPORTS) {
       expect(state.calls.filter(call => call.startsWith('GET /posting/'))).toEqual([])
       expect(state.writes).toEqual([])
       expect(state.unexpected).toEqual([])
+    }
+
+    const overviewBeforeBack = overviewReads.length
+    const annualBeforeBack = annualActivityReads.length
+    const activityBeforeBack = activityReads.length
+    if (tablet) state.applications = state.applications.filter(record => record.card_key !== targetKey)
+    else overviewUnavailable = true
+    await back.press('Enter')
+    if (!tablet) {
+      const retryHome = main.getByRole('button', { name: 'Retry Home', exact: true })
+      await expect(retryHome).toBeEnabled()
+      await expect(retryHome).toBeFocused()
+      await expect(history).toHaveCount(0)
+      expect(failedOverviewReads).toBeGreaterThan(0)
+      overviewUnavailable = false
+      const overviewBeforeRetry = overviewReads.length
+      await page.keyboard.press('Enter')
+      await expect(history).toHaveAttribute('open', '')
+      expect(overviewReads).toHaveLength(overviewBeforeRetry + 1)
+    }
+    await expect(history).toHaveAttribute('open', '')
+    await expect(versionFilter).toHaveValue(versionQuery)
+    await expect.poll(() => annualActivityReads.length).toBeGreaterThan(annualBeforeBack)
+    expect(overviewReads.length).toBeGreaterThan(overviewBeforeBack)
+    for (const query of overviewReads.slice(overviewBeforeBack)) expect(query).toEqual(overviewReads[0])
+    for (const query of annualActivityReads.slice(annualBeforeBack)) expect(query).toEqual(annualActivityReads[0])
+    expect(activityReads).toHaveLength(activityBeforeBack)
+    if (tablet) {
+      const summary = history.getByText('Recorded applications (2)', { exact: true })
+      await expect(summary).toBeFocused()
+      await expect(summary).toBeInViewport()
+      await expect(open).toHaveCount(0)
+      await expect(history.getByRole('listitem')).toHaveCount(1)
+      await expect(duplicateOpen).toBeVisible()
+    } else {
+      await expect(open).toBeFocused()
+      await expect(open).toBeInViewport()
+      await expect(duplicateOpen).not.toBeFocused()
+      await expect(history.getByRole('listitem')).toHaveCount(2)
+    }
+    await page.screenshot({ path: testInfo.outputPath('home-return-to-recorded-applications.png'), animations: 'disabled' })
+
+    if (tablet) {
+      await duplicateOpen.press('Enter')
+      await expect(back).toBeVisible()
+      heldHomeOverview = deferred()
+      const search = page.getByRole('combobox', { name: 'Search your workspace', exact: true })
+      try {
+        await back.press('Enter')
+        await expect(main.getByText('Loading Home…', { exact: true })).toBeVisible()
+        await page.keyboard.press('Control+k')
+        await expect(search).toBeFocused()
+      } finally {
+        heldHomeOverview.resolve()
+      }
+      await expect(history).toHaveAttribute('open', '')
+      await expect(versionFilter).toHaveValue(versionQuery)
+      await expect(search).toBeFocused()
+      await page.keyboard.press('Escape')
+    } else {
+      await mainNavigation(page).getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+      await expect(heading).toBeVisible()
+      await expect(back).toHaveCount(0)
+      await expect(scope).toHaveCount(0)
+      await expect(filter).not.toBeChecked()
+    }
+    await expect.poll(() => activityReads.length).toBe(activityBeforeBack + 1)
+    expect(activityReads.at(-1)).toEqual(period)
+    expect(state.calls.filter(call => call.startsWith('GET /posting/'))).toEqual([])
+    expect(state.writes).toEqual([])
+    expect(state.unexpected).toEqual([])
+    if (!tablet) {
+      expect(diagnostics.length).toBeLessThanOrEqual(failedOverviewReads)
+      for (const diagnostic of diagnostics) {
+        expect(diagnostic).toEqual({ type: 'error', url: expect.stringContaining(`${API}/home/overview?`), text: expect.stringContaining('503') })
+      }
     }
   })
 }

@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
+import type { FormEvent, ReactNode, RefObject } from 'react'
 import { IconBuilding, IconCalendarEvent, IconFileText, IconMail, IconPlus } from '@tabler/icons-react'
 import { PostingCardDetails } from '../posting-card/details/PostingCardDetails'
 import { visiblePostingText } from '../posting-card/details/PostingCardFormatters'
@@ -8,7 +8,7 @@ import {
   adjustEvent, changeApplication, completeTask, createApplication, createEvent, createTask,
   getApplicationJobs, HomeApiError, localDateTime,
 } from '../../home/api/home'
-import type { ApplicationActivityIntent, ApplicationRecord, ApplicationStatus, CreateApplicationRequest, CreateEventRequest, CreateTaskRequest, HomeCardIntent, HomeOverview, ScheduleEvent, Task } from '../../home/types/home'
+import type { ApplicationActivityIntent, ApplicationRecord, ApplicationStatus, CreateApplicationRequest, CreateEventRequest, CreateTaskRequest, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview, ScheduleEvent, Task } from '../../home/types/home'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { getPostingCard, MissingPostingCardError } from '../../postings/api/postings'
 import { HomeEventJobField } from './HomeEventJobField'
@@ -229,9 +229,10 @@ function canUseCardOpener({ trigger, sourceKey }: CardOpener) {
     (sourceKey === undefined || trigger.dataset.jobSource === sourceKey)
 }
 
-function ApplicationRow({ record, title, refresh, linkedJobAction, hidden, onViewActivity }: {
+function ApplicationRow({ record, title, refresh, linkedJobAction, hidden, onViewActivity, activityActionRef }: {
   record: ApplicationRecord; title: string; refresh: HomeRecordsRefresh; linkedJobAction: ReactNode; hidden: boolean
   onViewActivity: () => void
+  activityActionRef?: RefObject<HTMLButtonElement | null>
 }) {
   const [draft, setDraft] = useState<{ initial: ApplicationStatus; status: ApplicationStatus } | null>(null)
   const [receipt, setReceipt] = useState<{ previous: ApplicationRecord; status: ApplicationStatus } | null>(null)
@@ -310,7 +311,7 @@ function ApplicationRow({ record, title, refresh, linkedJobAction, hidden, onVie
       </span>
       <div className="home-page__record-actions">
         {linkedJobAction}
-        <button type="button" className="home-page__record-action" aria-describedby={titleId}
+        <button ref={activityActionRef} type="button" className="home-page__record-action" aria-describedby={titleId}
           onClick={onViewActivity} disabled={isEditing || write.pending}>View application activity</button>
         {!isEditing && <button ref={action} type="button" className="home-page__record-action" aria-describedby={titleId}
           onClick={handleChangeStatus} disabled={write.pending}>Change status</button>}
@@ -331,9 +332,10 @@ function ApplicationRow({ record, title, refresh, linkedJobAction, hidden, onVie
   </li>
 }
 
-export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicationActivity }: {
+export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicationActivity, applicationHistoryReturn }: {
   data: HomeOverview; today: string; refresh: HomeRecordsRefresh; homeIntent?: HomeCardIntent
   onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
+  applicationHistoryReturn?: HomeApplicationHistoryReturn
 }) {
   const [eventEditor, setEventEditor] = useState<EventEditor | null>(() =>
     homeIntent?.kind === 'follow-up' ? { kind: 'create', initialJob: homeIntent.card } : null)
@@ -347,7 +349,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   const [jobsLoading, setJobsLoading] = useState(false)
   const [openedJob, setOpenedJob] = useState<OpenedJob | null>(null)
   const [linkedJobRead, setLinkedJobRead] = useState<LinkedJobRead | null>(null)
-  const [applicationVersionFilter, setApplicationVersionFilter] = useState('')
+  const [applicationVersionFilter, setApplicationVersionFilter] = useState(applicationHistoryReturn?.versionFilter ?? '')
   const pendingLinkedJob = useRef<(LinkedJobRead & { controller: AbortController }) | null>(null)
   const active = useRef(false)
   const jobsGuard = useRef(false)
@@ -355,6 +357,8 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   const applicationHistory = useRef<HTMLDetailsElement>(null)
   const applicationHistorySummary = useRef<HTMLElement>(null)
   const applicationVersionFilterInput = useRef<HTMLInputElement>(null)
+  const returnedApplicationAction = useRef<HTMLButtonElement>(null)
+  const pendingApplicationHistoryReturn = useRef(applicationHistoryReturn !== undefined)
   const eventHeading = useRef<HTMLHeadingElement>(null)
   const canPlanApplicationFollowUp = eventEditor === null && openedJob !== null && data.applications.some(({ record, card_missing }) =>
     !card_missing && openedJob.card.card_key === record.card_key && openedJob.opener.sourceKey === `application:${record.application_id}`)
@@ -371,6 +375,16 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   useEffect(() => {
     active.current = true
     return () => { active.current = false; pendingLinkedJob.current?.controller.abort() }
+  }, [])
+  useLayoutEffect(() => {
+    if (!pendingApplicationHistoryReturn.current) return
+    pendingApplicationHistoryReturn.current = false
+    const history = applicationHistory.current
+    if (history) history.open = true
+    if (document.activeElement !== document.body) return
+    const action = returnedApplicationAction.current
+    if (action && !action.disabled && action.closest('[hidden]') === null) action.focus()
+    else (applicationHistorySummary.current ?? applicationHeading.current)?.focus()
   }, [])
   useLayoutEffect(() => {
     if (!alreadyRecorded) return
@@ -539,8 +553,12 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
         const rowTitle = card_missing ? 'Job deleted' : title ?? 'Saved job'
         return <ApplicationRow key={record.application_id} record={record} title={rowTitle} refresh={refresh}
           hidden={matchingApplications !== null && !matchingApplications.has(record.application_id)}
+          activityActionRef={record.application_id === applicationHistoryReturn?.applicationId ? returnedApplicationAction : undefined}
           linkedJobAction={renderLinkedJobAction(`application:${record.application_id}`, record.card_key, rowTitle, card_missing)}
-          onViewActivity={() => onViewApplicationActivity({ kind: 'application', cardKey: record.card_key, title, missing: card_missing })} />
+          onViewActivity={() => onViewApplicationActivity({
+            kind: 'application', cardKey: record.card_key, title, missing: card_missing,
+            returnTo: { applicationId: record.application_id, versionFilter: applicationVersionFilter },
+          })} />
       })}</ul></details>}
     </section>
     <section className="home-page__recent-jobs" aria-labelledby="home-recent-jobs-title"><div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-recent-jobs-title">Recent jobs</h2><span className="home-page__count">Latest saved jobs</span></div>
