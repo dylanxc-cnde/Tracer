@@ -76,7 +76,6 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, cardR
   const recoveryFocus = useRef<HTMLButtonElement | null>(null)
   const settings = tracking?.settings
   const candidate = observation?.comparable && observation.source.posting_id_namespace ? observation : null
-  const digest = observation?.file_sha256
 
   useEffect(() => () => { readRequest.current?.abort(); writeRequest.current?.abort() }, [])
   useEffect(() => {
@@ -122,7 +121,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, cardR
   }
 
   const onLatestObservation = useEffectEvent(() => { void read() })
-  useEffect(() => { if (open) onLatestObservation() }, [open, digest])
+  useEffect(() => { if (open) onLatestObservation() }, [open, observation])
 
   async function save(draft: Draft, trigger: HTMLButtonElement, fromRecovery = false) {
     if (readRequest.current || writeRequest.current || !tracking || readFailed) return

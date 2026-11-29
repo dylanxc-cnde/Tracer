@@ -92,9 +92,11 @@ def configure(client, revision, *, state="active", conditions=CONDITIONS, **fiel
     )
 
 
-def start_tracking(client, batch):
+def start_tracking(client, batch, *, conditions=CONDITIONS):
     accepted = accept(client, batch)
-    response = configure(client, 0, baseline_file_sha256=accepted["file_sha256"])
+    response = configure(
+        client, 0, conditions=conditions, baseline_file_sha256=accepted["file_sha256"]
+    )
     assert response.status_code == 200, response.text
     return accepted, response.json()
 
@@ -103,6 +105,13 @@ def ref(snapshot):
     return {
         name: snapshot[name] for name in ("file_sha256", "observed_on", "imported_at")
     }
+
+
+def change_ids(tracking):
+    return [
+        change["job"]["source_posting_id"]
+        for change in tracking["comparison"]["changes"]
+    ]
 
 
 def test_tracking_starts_only_from_explicit_good_current_baseline_and_preserves_legacy(
@@ -169,6 +178,7 @@ def test_cumulative_snapshots_classify_only_verified_source_changes_after_restar
     tmp_path,
 ):
     database = tmp_path / "tracer.sqlite3"
+    all_conditions = {"region": None, "role": None}
     first_jobs = [
         posting("changed", published_on="2024-01-22", region="DE-BE"),
         posting("reposted", published_on="2024-01-20"),
@@ -201,7 +211,9 @@ def test_cumulative_snapshots_classify_only_verified_source_changes_after_restar
         posting("after-observation", published_on="2024-02-13"),
     ]
     with TestClient(create_app(database_path=database)) as client:
-        first, _ = start_tracking(client, snapshot(FIRST, *first_jobs))
+        first, _ = start_tracking(
+            client, snapshot(FIRST, *first_jobs), conditions=all_conditions
+        )
         second_payload = snapshot(SECOND, *second_jobs)
         second = accept(client, second_payload)
         assert accept(client, second_payload) == second
@@ -231,7 +243,7 @@ def test_cumulative_snapshots_classify_only_verified_source_changes_after_restar
         assert changes["reposted"]["prior_observation"] == ref(first)
         assert changes["reposted"]["previous_published_on"] == "2024-01-20"
         assert changes["reposted"]["job"]["published_on"] == "2024-02-02"
-        assert stored["settings"]["conditions"] == CONDITIONS
+        assert stored["settings"]["conditions"] == all_conditions
     with TestClient(create_app(database_path=database)) as reopened:
         assert reopened.get(TRACKING).json() == stored
         third = accept(
@@ -246,6 +258,154 @@ def test_cumulative_snapshots_classify_only_verified_source_changes_after_restar
         assert returned["kind"] == "reposted"
         assert returned["prior_observation"] == ref(first)
         assert returned["previous_published_on"] == "2024-01-24"
+
+
+def test_saved_region_and_role_filter_the_visible_comparison_without_losing_evidence(
+    tmp_path,
+):
+    database = tmp_path / "tracer.sqlite3"
+    with TestClient(create_app(database_path=database)) as client:
+        first, _ = start_tracking(client, snapshot(FIRST))
+        second = accept(
+            client,
+            snapshot(
+                SECOND,
+                posting("hamburg-student", region="DE-HH", published_on="2024-02-05"),
+                posting(
+                    "berlin-intern",
+                    region="DE-BE",
+                    role="Praktikum",
+                    published_on="2024-02-06",
+                ),
+            ),
+        )
+        hidden = client.get(TRACKING).json()
+        assert hidden["settings"]["conditions"] == CONDITIONS
+        assert hidden["comparison"] == {
+            "previous": ref(first),
+            "current": ref(second),
+            "changes": [],
+        }
+        hamburg = configure(
+            client, 1, conditions={"region": "DE-HH", "role": "Werkstudent"}
+        )
+        assert hamburg.status_code == 200, hamburg.text
+        assert change_ids(hamburg.json()) == ["hamburg-student"]
+        assert hamburg.json()["comparison"]["current"] == ref(second)
+        berlin = configure(
+            client, 2, conditions={"region": "DE-BE", "role": "Praktikum"}
+        )
+        assert berlin.status_code == 200, berlin.text
+        assert change_ids(berlin.json()) == ["berlin-intern"]
+        assert berlin.json()["comparison"]["previous"] == ref(first)
+
+    with TestClient(create_app(database_path=database)) as reopened:
+        assert reopened.get(TRACKING).json() == berlin.json()
+        assert reopened.get(OBSERVATION).json() == second
+
+
+def test_tracking_region_matches_browsable_sites_fallback_and_remote_rules(tmp_path):
+    with TestClient(create_app(database_path=tmp_path / "tracer.sqlite3")) as client:
+        start_tracking(client, snapshot(FIRST))
+        no_site_region = {
+            key: value for key, value in BERLIN.items() if key != "region"
+        }
+        published = "2024-02-06"
+        accept(
+            client,
+            snapshot(
+                SECOND,
+                posting(
+                    "dual",
+                    region="DE-HE",
+                    workplaces=[BERLIN, HAMBURG],
+                    published_on=published,
+                ),
+                posting(
+                    "fallback",
+                    region="DE-HE",
+                    workplace=no_site_region,
+                    published_on=published,
+                ),
+                posting("unmapped", region="DE-HE", published_on=published),
+                posting(
+                    "known-and-unknown",
+                    workplaces=[HAMBURG, no_site_region],
+                    published_on=published,
+                ),
+                posting(
+                    "remote-known",
+                    work_mode="remote",
+                    region="DE-HH",
+                    workplace=BERLIN,
+                    published_on=published,
+                ),
+                posting(
+                    "remote-unknown",
+                    work_mode="remote",
+                    workplace=BERLIN,
+                    published_on=published,
+                ),
+            ),
+        )
+        assert change_ids(client.get(TRACKING).json()) == ["dual"]
+        for revision, region, expected in (
+            (1, "DE-HH", ["dual", "known-and-unknown", "remote-known"]),
+            (2, "DE-HE", ["fallback", "unmapped"]),
+            (3, "unknown", ["known-and-unknown", "remote-unknown"]),
+            (
+                4,
+                None,
+                [
+                    "dual",
+                    "fallback",
+                    "unmapped",
+                    "known-and-unknown",
+                    "remote-known",
+                    "remote-unknown",
+                ],
+            ),
+        ):
+            updated = configure(
+                client, revision, conditions={"region": region, "role": "Werkstudent"}
+            )
+            assert updated.status_code == 200, updated.text
+            assert change_ids(updated.json()) == expected
+
+
+def test_tracking_uses_latest_tracked_source_terms_when_browsing_another_origin(
+    tmp_path,
+):
+    with TestClient(create_app(database_path=tmp_path / "tracer.sqlite3")) as client:
+        first, started = start_tracking(client, snapshot(FIRST))
+        second_payload = snapshot(SECOND)
+        second_payload["source"].update(
+            {
+                "name": "Updated Bulletin",
+                "reuse_basis": "licensed",
+                "license_url": "https://example.test/terms-updated",
+                "attribution": "Updated Binder",
+            }
+        )
+        second = accept(client, second_payload)
+        another_payload = snapshot(THIRD)
+        another_payload["source"].update(
+            {"name": "Unrelated Bulletin", "url": "https://example.test/unrelated"}
+        )
+        another = accept(client, another_payload)
+        assert client.get(OBSERVATION).json() == another
+        expected = {
+            "settings": {**started["settings"], "source": second["source"]},
+            "latest": ref(second),
+            "comparison": {
+                "previous": ref(first),
+                "current": ref(second),
+                "changes": [],
+            },
+        }
+        assert client.get(TRACKING).json() == expected
+        unchanged = configure(client, 1)
+        assert (unchanged.status_code, unchanged.json()) == (200, expected)
 
 
 @pytest.mark.parametrize(
@@ -320,7 +480,7 @@ def test_pause_resume_and_failed_import_preserve_both_data_sets_and_settings(tmp
         assert resume["settings"]["conditions"] == CONDITIONS
         assert resume["latest"] == ref(first)
         third_payload = snapshot(
-            THIRD, posting("subsequent", published_on="2024-02-16")
+            THIRD, posting("subsequent", region="DE-BE", published_on="2024-02-16")
         )
         with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute("""

@@ -217,3 +217,28 @@ test('tracking preserves a retained condition conflict and ignores incomparable 
   expect(unexpected).toEqual([])
   expect(diagnostics.filter(message => !message.includes('status of 409'))).toEqual([])
 })
+
+test('tracking refreshes when a batch browsed during pause is imported again after resume', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const options = {
+    observation: update, tracking: { settings: settings(2, 'paused', conditions), latest: baseline, comparison: null },
+    saveTracking(route, body) {
+      this.tracking = { ...this.tracking, settings: settings(3, body.state, body.conditions) }
+      return route.fulfill({ json: this.tracking })
+    },
+    importObservation() { this.tracking = { ...this.tracking, latest, comparison } },
+  }
+  const { reads, writes, unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, options)
+  await page.goto('/')
+  const { explorer, panel } = await openTracking(page)
+  await expect(panel.getByText(/Tracking paused/)).toBeVisible()
+  await panel.getByRole('button', { name: 'Resume tracking', exact: true }).press('Enter')
+  await expect(panel.getByText('Tracking resumed.', { exact: true })).toBeVisible()
+  const priorReads = reads.filter(path => path === trackingPath).length
+  await submitFile(explorer)
+  await expect(panel.getByRole('list', { name: 'Tracked job changes', exact: true }).getByRole('listitem')).toHaveCount(3)
+  expect(reads.filter(path => path === trackingPath)).toHaveLength(priorReads + 1)
+  expect(writes).toHaveLength(2)
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})

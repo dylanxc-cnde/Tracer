@@ -6,6 +6,8 @@ from .models import (
     MarketObservationJob,
     MarketSnapshotRef,
     MarketTrackedPosting,
+    MarketTrackingConditions,
+    MarketWorkplace,
 )
 
 
@@ -53,6 +55,39 @@ def observed_postings(
     )
 
 
+def _workplaces(job: MarketObservationJob) -> tuple[MarketWorkplace, ...]:
+    return job.workplaces or ((job.workplace,) if job.workplace else ())
+
+
+def _matches_tracking_conditions(
+    job: MarketObservationJob,
+    conditions: MarketTrackingConditions,
+) -> bool:
+    if conditions.role is not None and conditions.role != job.role:
+        return False
+    if conditions.region is None:
+        return True
+    region = job.region or "unknown"
+    places = _workplaces(job)
+    if not places or job.work_mode == "remote":
+        return region == conditions.region
+    return any((place.region or region) == conditions.region for place in places)
+
+
+def comparison_in_scope(
+    comparison: MarketObservationComparison | None,
+    conditions: MarketTrackingConditions,
+) -> MarketObservationComparison | None:
+    if comparison is None:
+        return None
+    changes = tuple(
+        change
+        for change in comparison.changes
+        if _matches_tracking_conditions(change.job, conditions)
+    )
+    return comparison.model_copy(update={"changes": changes})
+
+
 def _changed_fields(
     previous: MarketObservationJob, current: MarketObservationJob
 ) -> tuple[str, ...]:
@@ -61,12 +96,8 @@ def _changed_fields(
         old, new = getattr(previous, field), getattr(current, field)
         if old is not None and new is not None and old != new:
             changed.append(field)
-    old_places = previous.workplaces or (
-        (previous.workplace,) if previous.workplace else ()
-    )
-    new_places = current.workplaces or (
-        (current.workplace,) if current.workplace else ()
-    )
+    old_places = _workplaces(previous)
+    new_places = _workplaces(current)
     if old_places and new_places and set(old_places) != set(new_places):
         changed.append("workplaces")
     return tuple(changed)

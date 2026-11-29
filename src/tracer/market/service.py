@@ -14,6 +14,7 @@ from .models import (
 from .store import MarketObservationStore, StoredMarketTracking
 from .tracking import (
     compare_snapshots,
+    comparison_in_scope,
     follows_tracked_snapshot,
     observed_postings,
     supports_tracking,
@@ -148,10 +149,11 @@ class MarketObservationService:
     def _tracking_view(tracked: StoredMarketTracking | None) -> MarketTracking:
         if tracked is None:
             return MarketTracking()
+        settings = tracked.settings.model_copy(update={"source": tracked.latest.source})
         return MarketTracking(
-            settings=tracked.settings,
+            settings=settings,
             latest=MarketSnapshotRef.from_observation(tracked.latest),
-            comparison=tracked.comparison,
+            comparison=comparison_in_scope(tracked.comparison, settings.conditions),
         )
 
     @classmethod
