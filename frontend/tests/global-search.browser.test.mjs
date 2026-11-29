@@ -620,8 +620,11 @@ for (const width of [1440, 900]) {
       : 'The original application could not be verified')
     await expect(record.getByText('2026-11-18', { exact: true })).toHaveCount(0)
     applicationReady = true
-    await record.getByRole('button', { name: 'Retry opening record', exact: true }).press('Enter')
+    const retry = record.getByRole('button', { name: 'Retry opening record', exact: true })
+    await retry.focus()
+    await page.keyboard.press('Enter')
     await expect(record.getByText('2026-11-18', { exact: true })).toBeVisible()
+    await expect(back).toBeFocused()
     await expect(record.getByText('interviewing', { exact: true })).toBeVisible()
     await back.press('Enter')
     await expect(original).toBeFocused()
@@ -658,6 +661,87 @@ for (const width of [1440, 900]) {
     expect(searches).toEqual(['gespräch'])
     expect(recordReads.filter((path, index) => path !== recordReads[index - 1])).toEqual([EVENT_PATH, applicationPath, reflectionPath, applicationPath])
     expect(reflectionAttempts).toBe(2)
+    expect(unexpected).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
+  test(`Search retains the interview after its linked job disappears below it at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const tablet = width === 900
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const applicationId = 'a0000000-0000-4000-8000-000000000042'
+    const wrongCard = 'c0000000-0000-4000-8000-0000000000c2'
+    const company = 'Verkehrsverbund für klimafreundliche Regionalentwicklung (DEMO)'
+    const note = 'Aufgaben zur regionalen Fahrgastinformation und Verkehrsentwicklung (DEMO)'
+    const applicationPath = `/search/records/application/${applicationId}`
+    const reflectionPath = `/home/applications/${applicationId}/interviews/${EVENT_ID}/reflection`
+    const currentJobFields = [{ label: 'Job', value: JOB_TITLE }, { label: 'Company', value: company }]
+    let exactApplication = tablet
+    const { input, searches, recordReads, matchReads, unexpected } = await openSearch({ page, context, baseURL }, {
+      results: [RESULTS[1]], linkedCard: CARD, eventFields: [{ label: 'Kind', value: 'interview' }, ...currentJobFields],
+      eventDetail: { interview: { application_id: applicationId, has_saved_reflection: true } },
+      applicationPath, reflectionPath,
+      readApplication: route => route.fulfill({ json: {
+        id: applicationId, type: 'application', title: tablet ? JOB_TITLE : 'Deleted job', source: 'Home',
+        card_key: exactApplication ? CARD_KEY : wrongCard, card_missing: !tablet,
+        fields: [{ label: 'Applied on', value: '2026-11-18' }, ...(tablet ? currentJobFields : [])],
+      } }),
+      readReflection: route => route.fulfill({ json: { application_id: applicationId, event_id: EVENT_ID, text: note, revision: 3 } }),
+      readMatch: route => route.fulfill({ status: 404, json: { detail: 'match.card_not_found' } }),
+    })
+    await input.fill('gespräch')
+    await expect(page.getByRole('option')).toHaveCount(1)
+    await input.press('Enter')
+    const record = page.getByRole('dialog', { name: 'Search record', exact: true })
+    const interviewHeading = record.getByRole('heading', { name: EVENT_TITLE, exact: true })
+    const linkedJob = record.getByRole('button', { name: 'Open linked job', exact: true })
+    await expect(interviewHeading).toBeVisible()
+    await expect(record.getByText(company, { exact: true })).toBeVisible()
+    await expect(linkedJob).toBeVisible()
+    await record.getByRole('button', { name: 'View saved reflection', exact: true }).press('Enter')
+    const reflection = record.getByRole('region', { name: 'Saved interview reflection', exact: true })
+    await expect(reflection.getByText(note, { exact: true })).toBeVisible()
+    const original = reflection.getByRole('button', { name: 'Open original application', exact: true })
+    const back = record.getByRole('button', { name: 'Back to interview', exact: true })
+    const missing = record.getByText(/^Linked job deleted\./)
+    if (!tablet) {
+      await original.press('Enter')
+      await expect(record.getByRole('alert')).toContainText('could not be verified')
+      await back.press('Enter')
+      await expect(original).toBeFocused()
+      await expect(linkedJob).toBeVisible()
+      await expect(record.getByText(company, { exact: true })).toBeVisible()
+      await expect(missing).toHaveCount(0)
+      exactApplication = true
+    }
+
+    await original.press('Enter')
+    await expect(record.getByText('2026-11-18', { exact: true })).toBeVisible()
+    if (tablet) {
+      await linkedJob.press('Enter')
+      const card = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: JOB_TITLE, exact: true }) })
+      await card.getByRole('button', { name: 'View saved match', exact: true }).press('Enter')
+      await expect(card.getByText('This job is no longer available.', { exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await page.keyboard.press('Escape')
+      await expect(record.getByRole('heading', { name: 'Deleted job', exact: true })).toBeFocused()
+      await expect(linkedJob).toHaveCount(0)
+    }
+    await expect(missing).toBeVisible()
+    const beforeReturn = [...recordReads]
+    await back.press('Enter')
+    await expect(interviewHeading).toBeVisible()
+    await expect(original).toBeFocused()
+    await expect(reflection.getByText(note, { exact: true })).toBeVisible()
+    await expect(missing).toBeVisible()
+    for (const stale of ['Job', JOB_TITLE, 'Company', company]) {
+      await expect(record.getByText(stale, { exact: true })).toHaveCount(0)
+    }
+    await expect(linkedJob).toHaveCount(0)
+    expect(recordReads).toEqual(beforeReturn)
+    expect(matchReads).toEqual(tablet ? [MATCH_PATH] : [])
+    expect(searches).toEqual(['gespräch'])
     expect(unexpected).toEqual([])
   })
 }

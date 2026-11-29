@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import type { ReactNode, RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { MouseEvent, ReactNode, RefObject } from 'react'
 import { getSavedInterviewReflection } from '../../home/api/interviews'
 import { getSearchCard, getSearchRecord } from '../../search/api/search'
 import type { SearchRecord, SearchTarget } from '../../search/types/search'
@@ -13,11 +13,12 @@ type RecordDialogProps = {
   children: (dismiss: (finish: () => void) => void) => ReactNode
   initialFocusRef?: RefObject<HTMLElement | null>
   closeLabel: string
+  closeActionRef: RefObject<HTMLButtonElement | null>
   onClose: () => void
   onCloseStart: () => void
 }
 
-function RecordDialog({ children, initialFocusRef, closeLabel, onClose, onCloseStart }: RecordDialogProps) {
+function RecordDialog({ children, initialFocusRef, closeLabel, closeActionRef, onClose, onCloseStart }: RecordDialogProps) {
   const { dialog, close } = useModalSurface(initialFocusRef)
   const { frameRef, contentRef } = useInformationHeight()
   function handleClose(finish = onClose) {
@@ -28,7 +29,7 @@ function RecordDialog({ children, initialFocusRef, closeLabel, onClose, onCloseS
     event.preventDefault()
     handleClose()
   }}>
-    <div className="search-record__header"><span>Saved local record</span><button type="button" onClick={() => handleClose()}>{closeLabel}</button></div>
+    <div className="search-record__header"><span>Saved local record</span><button ref={closeActionRef} type="button" onClick={() => handleClose()}>{closeLabel}</button></div>
     <div className="information-height" ref={frameRef}><div ref={contentRef}>{children(handleClose)}</div></div>
   </dialog>
 }
@@ -51,7 +52,9 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
   const linkedJobButton = useRef<HTMLButtonElement>(null)
   const originalApplicationButton = useRef<HTMLButtonElement>(null)
   const recordHeading = useRef<HTMLHeadingElement>(null)
+  const closeAction = useRef<HTMLButtonElement>(null)
   const { kind, id } = target
+  const recordCardKey = record?.card_key
   const reflectionError = 'Could not read the saved reflection. Try again.'
   const reflection = useHomeRecordRead(signal => {
     if (!record?.interview) throw new Error(reflectionError)
@@ -67,7 +70,11 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
           if (!controller.signal.aborted) setCard(result)
         } else {
           const result = await getSearchRecord({ kind, id }, controller.signal, expectedCard)
-          if (!controller.signal.aborted) setRecord(result)
+          if (controller.signal.aborted) return
+          setRecord(result)
+          if (result.type === 'application' && expectedCard && result.card_key === expectedCard && result.card_missing) {
+            onMatchCardMissing?.(expectedCard)
+          }
         }
       } catch (caught) {
         if (controller.signal.aborted) return
@@ -81,9 +88,10 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
     }
     void load()
     return () => controller.abort()
-  }, [kind, id, expectedCard, attempt, isClosing, card, record])
+  }, [kind, id, expectedCard, attempt, isClosing, card, record, onMatchCardMissing])
 
-  function handleLinkedCardMissing(cardKey: string) {
+  const handleLinkedCardMissing = useCallback((cardKey: string) => {
+    if (recordCardKey !== cardKey) return
     setRecord(current => {
       if (!current || current.card_key !== cardKey || current.card_missing) return current
       return {
@@ -94,6 +102,13 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
         fields: current.fields.filter(field => field.label !== 'Job' && field.label !== 'Company'),
       }
     })
+    onMatchCardMissing?.(cardKey)
+  }, [onMatchCardMissing, recordCardKey])
+
+  function handleRetry(event: MouseEvent<HTMLButtonElement>) {
+    if (document.activeElement === event.currentTarget) closeAction.current?.focus({ preventScroll: true })
+    setError(null)
+    setAttempt(value => value + 1)
   }
 
   if (linkedTarget) {
@@ -111,11 +126,12 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
   return <RecordDialog
     initialFocusRef={returningTo === 'card' ? linkedJobReturnTarget : returningTo === 'application' ? originalApplicationButton : undefined}
     closeLabel={closeLabel}
+    closeActionRef={closeAction}
     onClose={onClose}
     onCloseStart={() => setIsClosing(true)}
   >
     {dismiss => {
-      if (error) return <div><p role="alert">{error}</p><button type="button" onClick={() => { setError(null); setAttempt(value => value + 1) }}>Retry opening record</button></div>
+      if (error) return <div><p role="alert">{error}</p><button type="button" onClick={handleRetry}>Retry opening record</button></div>
       if (!record) return <p role="status">Loading saved record…</p>
       const { interview, card_key: cardKey } = record
       function openLinkedRecord(next: SearchTarget) {
