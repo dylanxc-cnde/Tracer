@@ -873,6 +873,7 @@ for (const width of [1440, 900]) {
     if (tablet) {
       const retry = main.getByRole('button', { name: 'Retry Home', exact: true })
       await expect(retry).toBeFocused()
+      await expect(retry).toBeEnabled()
       overviewReply = 'hold'
       await page.keyboard.press('Enter')
       await expect(retry).toHaveAttribute('aria-disabled', 'true')
@@ -952,6 +953,91 @@ for (const width of [1440, 900]) {
     await expect(dialog.getByText(company, { exact: true })).toHaveCount(0)
     await expect(dialog.getByText(JOB_TITLE, { exact: true })).toHaveCount(0)
     expect(recordReads).toEqual(readsBeforeReturn)
+    expect(searches).toEqual(['gespräch'])
+    expect(unexpected).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
+  test(`Search can retry Home after backing out of a linked Card at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const applicationId = 'a0000000-0000-4000-8000-000000000044'
+    const applicationPath = `/search/records/application/${applicationId}`
+    const record = {
+      application_id: applicationId, card_key: CARD_KEY, status: 'applied', applied_on: '2026-11-18',
+      created_at: '2026-11-18T10:00:00Z', updated_at: '2026-11-18T10:00:00Z',
+    }
+    const overview = {
+      today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] },
+      upcoming: { tasks: [], events: [] },
+      your_search: { active: 1, awaiting_reply: 1, interviews: 0 },
+      applications: [{ record, card_title: JOB_TITLE, card_missing: false }],
+      recent_jobs: [], recent_activity: [],
+      ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+    }
+    let releaseRetired
+    let releaseCurrent
+    let finishRetired
+    const retired = new Promise(resolve => { releaseRetired = resolve })
+    const current = new Promise(resolve => { releaseCurrent = resolve })
+    const retiredFinished = new Promise(resolve => { finishRetired = resolve })
+    let verification
+    const verifications = []
+    const homeReads = []
+    const { input, searches, unexpected } = await openSearch({ page, context, baseURL }, {
+      results: [RESULTS[1]], linkedCard: CARD, applicationPath,
+      eventDetail: { interview: { application_id: applicationId, has_saved_reflection: false } },
+      readApplication: async route => {
+        const pending = verification
+        if (pending) {
+          verifications.push(pending)
+          await pending
+        }
+        await route.fulfill({ json: {
+          id: applicationId, type: 'application', title: JOB_TITLE, source: 'Home', card_key: CARD_KEY, card_missing: false,
+          fields: [{ label: 'Applied on', value: record.applied_on }],
+        } }).catch(error => { if (pending !== retired) throw error })
+        if (pending === retired) finishRetired()
+      },
+      readHome: async (route, path) => {
+        if (path !== '/home/activity' && path !== '/home/overview') return false
+        homeReads.push(path)
+        await route.fulfill({ json: path === '/home/overview' ? overview : { events: [], recording_started_at: null } })
+        return true
+      },
+    })
+    await input.fill('gespräch')
+    await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toHaveCount(1)
+    await input.press('Enter')
+    const dialog = page.getByRole('dialog', { name: 'Search record', exact: true })
+    await dialog.getByRole('button', { name: 'Open original application', exact: true }).press('Enter')
+    await expect(dialog.getByText(record.applied_on, { exact: true })).toBeVisible()
+    const openHome = dialog.getByRole('button', { name: 'Open application in Home', exact: true })
+    const linkedJob = dialog.getByRole('button', { name: 'Open linked job', exact: true })
+    const checking = dialog.getByText('Checking original application…', { exact: true })
+    verification = retired
+    await openHome.press('Enter')
+    await expect(checking).toBeVisible()
+    await expect.poll(() => verifications.length).toBe(1)
+    await linkedJob.press('Enter')
+    await expect(page.getByRole('button', { name: 'View saved match', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(linkedJob).toBeFocused()
+    await expect(checking).toHaveCount(0)
+    await expect(openHome).toBeEnabled()
+    verification = current
+    await openHome.press('Enter')
+    await expect.poll(() => verifications.length).toBe(2)
+    releaseRetired()
+    await retiredFinished
+    await expect(checking).toBeVisible()
+    await expect(openHome).toBeFocused()
+    expect(homeReads).toEqual([])
+    releaseCurrent()
+    await expect(dialog).toHaveCount(0)
+    const row = page.locator(`[data-home-record="application:${applicationId}"]`)
+    await expect(row.getByRole('button', { name: 'View application activity', exact: true })).toBeFocused()
     expect(searches).toEqual(['gespräch'])
     expect(unexpected).toEqual([])
   })

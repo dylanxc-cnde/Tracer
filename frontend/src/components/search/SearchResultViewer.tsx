@@ -166,7 +166,12 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
     closeActionRef={closeAction}
     onClose={onClose}
     onCloseStart={() => {
-      homeRequest.current?.abort()
+      const pendingHome = homeRequest.current
+      if (pendingHome) {
+        homeRequest.current = null
+        pendingHome.abort()
+        setHomeRead(null)
+      }
       recordRequest.current?.abort()
       setIsClosing(true)
     }}
