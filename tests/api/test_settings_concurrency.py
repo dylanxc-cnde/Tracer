@@ -1,6 +1,6 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event, Lock
+from threading import Barrier, Event, Lock
 from unittest.mock import Mock
 
 import pytest
@@ -64,7 +64,15 @@ def test_separate_app_instances_cannot_both_replace_the_same_identity_value(tmp_
         TestClient(create_app(database_path=database)) as first,
         TestClient(create_app(database_path=database)) as second,
     ):
+        for client in (first, second):
+            baseline = client.get("/settings")
+            assert baseline.status_code == 200, baseline.text
+            assert baseline.json()["user"]["display_name"] is None
+
+        both_ready = Barrier(2, timeout=5)
+
         def save(client, name):
+            both_ready.wait()
             return client.patch("/settings/user", json={
                 "display_name": name, "expected": {"display_name": None},
             })
