@@ -540,6 +540,7 @@ async function submitCardDraft({ page, context, baseURL }, outcome) {
   let current = savedCard(A_KEY, A_IMPORT, A_CURRENT)
   const original = savedCard(A_KEY, A_IMPORT, A_ORIGINAL)
   const saved = savedCard(A_KEY, A_IMPORT, DRAFT_TITLE)
+  saved.revision = 1
   saved.posting.identity.position_title.origin = 'user_defined'
   // A value absent from the draft distinguishes adopting the read from rebuilding it locally.
   saved.user_notes = SERVER_NOTE
@@ -550,7 +551,8 @@ async function submitCardDraft({ page, context, baseURL }, outcome) {
     [`GET ${A_PATH}`]: route => route.fulfill({ json: current }),
     [`GET ${ORIGINAL_PATH}`]: route => route.fulfill({ json: original }),
     [`PATCH ${A_PATH}`]: async (route, request) => {
-      patches.push(request.postDataJSON())
+      const submitted = request.postDataJSON()
+      patches.push(submitted)
       if (patches.length === 1) {
         if (outcome === 'rejected') {
           await route.fulfill({ status: 422, json: { detail: 'Synthetic rejection' } })
@@ -560,8 +562,10 @@ async function submitCardDraft({ page, context, baseURL }, outcome) {
         await route.abort('failed')
         return
       }
-      current = saved
-      await route.fulfill({ json: saved })
+      current = outcome === 'committed'
+        ? { ...saved, revision: saved.revision + 1, user_notes: submitted.user_notes }
+        : saved
+      await route.fulfill({ json: current })
     },
   })
   await page.getByRole('button', { name: `View details: ${A_CURRENT} at Unknown company`, exact: true }).click()
@@ -643,7 +647,9 @@ test('Discarding recovery keeps the verified Card for the next edit', async ({ p
   await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter')
   await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toBeVisible()
   expect(patches).toHaveLength(2)
-  expect(patches[1]).toMatchObject({ position_title: DRAFT_TITLE, user_notes: note })
+  expect(patches[1]).toMatchObject({
+    expected_revision: 1, changed_fields: ['user_notes'], position_title: DRAFT_TITLE, user_notes: note,
+  })
   expect(calls).toEqual([`GET ${LIST_PATH}`, `GET ${A_PATH}`, `PATCH ${A_PATH}`, `GET ${A_PATH}`, `GET ${A_PATH}`, `PATCH ${A_PATH}`])
   expect(unexpected).toEqual([])
 })
