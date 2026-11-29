@@ -55,6 +55,16 @@
   font-weight: 400;
 }
 
+.application-interviews__reflection {
+  margin-block-start: 4px;
+  padding: 8px;
+  border-block-start: 1px solid var(--color-border-subtle);
+}
+
+.application-interviews__reflection .application-interviews__notes {
+  padding-inline: 0;
+}
+
 .application-interviews__saved-note {
   padding: 8px 10px;
   border: 1px solid var(--color-border-subtle);

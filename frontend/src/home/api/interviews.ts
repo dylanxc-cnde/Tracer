@@ -1,9 +1,10 @@
 import type { CreateEventRequest, ScheduleEvent } from '../types/home'
 
 const API = 'http://127.0.0.1:8000/home/applications'
-export const maxInterviewPreparationLength = 8_000
+export const maxInterviewNoteLength = 8_000
 
-export type InterviewPreparation = { text: string; revision: number }
+export type InterviewNote = { text: string; revision: number }
+export type InterviewNoteKind = 'preparation' | 'reflection'
 type InterviewCreation = CreateEventRequest & {
   application_id: string
   card_key: string
@@ -14,11 +15,12 @@ type InterviewCreation = CreateEventRequest & {
 export type ApplicationInterview = {
   event: ScheduleEvent & InterviewCreation
   creation: InterviewCreation
-  preparation: InterviewPreparation | null
+  preparation: InterviewNote | null
+  reflection?: InterviewNote | null
 }
 type ApplicationInterviewList = { application_id: string; interviews: ApplicationInterview[] }
 
-export class InterviewPreparationError extends Error {
+export class InterviewNoteError extends Error {
   readonly needsRead: boolean
 
   constructor(message: string, needsRead = false) {
@@ -33,7 +35,7 @@ const text = (value: unknown): value is string => typeof value === 'string'
 const timestamp = (value: unknown): value is string => text(value) &&
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value) && Number.isFinite(Date.parse(value))
 
-export function normalizeInterviewPreparation(value: string) {
+export function normalizeInterviewNote(value: string) {
   for (const character of value) {
     const code = character.charCodeAt(0)
     // Python also treats the four information separators as whitespace.
@@ -42,7 +44,7 @@ export function normalizeInterviewPreparation(value: string) {
   return ''
 }
 
-function isPreparation(value: unknown): value is InterviewPreparation {
+function isInterviewNote(value: unknown): value is InterviewNote {
   return record(value) && text(value.text) && Number.isSafeInteger(value.revision) && Number(value.revision) > 0
 }
 
@@ -58,7 +60,8 @@ function isInterview(value: unknown, applicationId: string): value is Applicatio
   const { event, creation } = value
   return timestamp(event.created_at) && isInterviewCreation(event, applicationId) && isInterviewCreation(creation, applicationId) &&
     event.event_id === creation.event_id && event.card_key === creation.card_key &&
-    (value.preparation === null || isPreparation(value.preparation))
+    (value.preparation === null || isInterviewNote(value.preparation)) &&
+    (value.reflection == null || isInterviewNote(value.reflection))
 }
 
 function isInterviewList(value: unknown, applicationId: string): value is ApplicationInterviewList {
@@ -81,31 +84,33 @@ export async function getApplicationInterviews(applicationId: string, signal?: A
   return value
 }
 
-export async function saveInterviewPreparation(applicationId: string, eventId: string, draft: string, expectedRevision: number): Promise<InterviewPreparation> {
-  const text = normalizeInterviewPreparation(draft)
-  const unconfirmed = 'Could not confirm this save. Read saved preparation before trying again.'
+export async function saveInterviewNote(
+  applicationId: string, eventId: string, kind: InterviewNoteKind, draft: string, expectedRevision: number,
+): Promise<InterviewNote> {
+  const text = normalizeInterviewNote(draft)
+  const unconfirmed = `Could not confirm this save. Read saved ${kind} before trying again.`
   let response: Response
   try {
-    response = await fetch(`${interviewsUrl(applicationId)}/${encodeURIComponent(eventId)}/preparation`, {
+    response = await fetch(`${interviewsUrl(applicationId)}/${encodeURIComponent(eventId)}/${kind}`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, expected_revision: expectedRevision }),
     })
   } catch {
-    throw new InterviewPreparationError(unconfirmed, true)
+    throw new InterviewNoteError(unconfirmed, true)
   }
 
   if (response.status === 409) {
-    throw new InterviewPreparationError('Saved preparation changed. Read the saved version before trying again.', true)
+    throw new InterviewNoteError(`Saved ${kind} changed. Read the saved version before trying again.`, true)
   }
   if (response.status === 404) {
-    throw new InterviewPreparationError('This interview is no longer available. Your draft is still here.', true)
+    throw new InterviewNoteError('This interview is no longer available. Your draft is still here.', true)
   }
-  if (response.status === 422) throw new InterviewPreparationError('Check your preparation notes and try again.')
-  if (!response.ok) throw new InterviewPreparationError(unconfirmed, true)
+  if (response.status === 422) throw new InterviewNoteError(`Check your ${kind} notes and try again.`)
+  if (!response.ok) throw new InterviewNoteError(unconfirmed, true)
 
   const value: unknown = await response.json().catch(() => null)
-  if (!isPreparation(value) || value.text !== text || value.revision < expectedRevision || value.revision > expectedRevision + 1) {
-    throw new InterviewPreparationError(unconfirmed, true)
+  if (!isInterviewNote(value) || value.text !== text || value.revision < expectedRevision || value.revision > expectedRevision + 1) {
+    throw new InterviewNoteError(unconfirmed, true)
   }
   return value
 }

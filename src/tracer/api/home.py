@@ -14,7 +14,9 @@ from tracer.home.models import (
     CreateApplicationRequest,
     CreateEventRequest,
     CreateTaskRequest,
+    InterviewNote,
     InterviewPreparation,
+    SaveInterviewNoteRequest,
     SaveInterviewPreparationRequest,
     ScheduleEvent,
     Task,
@@ -43,6 +45,7 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
                 "home.assessment_unavailable": 409,
                 "home.event_revision_conflict": 409,
                 "home.preparation_conflict": 409,
+                "home.reflection_conflict": 409,
             }[error.code]
             raise HTTPException(status, detail=error.code) from None
         except (sqlite3.Error, ValidationError):
@@ -160,5 +163,18 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
         request: SaveInterviewPreparationRequest,
     ) -> InterviewPreparation:
         return perform(lambda: store.save_interview_preparation(application_id, event_id, request))
+
+    @router.put(
+        "/applications/{application_id}/interviews/{event_id}/reflection",
+        response_model=InterviewNote,
+    )
+    def save_interview_reflection(
+        application_id: UUID,
+        event_id: UUID,
+        request: SaveInterviewNoteRequest,
+    ) -> InterviewNote:
+        return perform(
+            lambda: store.save_interview_reflection(application_id, event_id, request)
+        )
 
     return router

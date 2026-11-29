@@ -24,7 +24,9 @@ from .models import (
     CreateApplicationRequest,
     CreateEventRequest,
     CreateTaskRequest,
+    InterviewNote,
     InterviewPreparation,
+    SaveInterviewNoteRequest,
     SaveInterviewPreparationRequest,
     ScheduleEvent,
     Task,
@@ -352,6 +354,7 @@ class HomeStore:
             card_key = self._application_card_key(connection, application_id)
             interviews = []
             if self._exists(connection, "home_application_interviews"):
+                reflections = self._interview_reflections(connection, application_id)
                 rows = connection.execute(
                     """
                     SELECT i.event_id, e.payload_json, e.request_json,
@@ -366,21 +369,98 @@ class HomeStore:
                     event = ScheduleEvent.model_validate_json(payload)
                     creation = CreateEventRequest.model_validate_json(receipt)
                     if any(
-                        (str(record.event_id), record.application_id, str(record.card_key))
+                        (
+                            str(record.event_id),
+                            record.application_id,
+                            str(record.card_key),
+                        )
                         != (event_id, application_id, card_key)
                         for record in (event, creation)
                     ):
                         raise sqlite3.DatabaseError("Invalid saved interview linkage")
                     preparation = (
-                        InterviewPreparation(text=text, revision=revision) if text is not None else None
+                        InterviewPreparation(text=text, revision=revision)
+                        if text is not None
+                        else None
                     )
                     interviews.append(
-                        ApplicationInterview(event=event, creation=creation, preparation=preparation)
+                        ApplicationInterview(
+                            event=event,
+                            creation=creation,
+                            preparation=preparation,
+                            reflection=reflections.get(event_id),
+                        )
                     )
                 interviews.sort(
-                    key=lambda interview: (interview.event.starts_at, interview.event.event_id)
+                    key=lambda interview: (
+                        interview.event.starts_at,
+                        interview.event.event_id,
+                    )
                 )
-            return ApplicationInterviews(application_id=application_id, interviews=interviews)
+            return ApplicationInterviews(
+                application_id=application_id, interviews=interviews
+            )
+
+    @classmethod
+    def _interview_reflections(
+        cls,
+        connection: sqlite3.Connection,
+        application_id: UUID,
+    ) -> dict[str, InterviewNote]:
+        if not cls._exists(connection, "home_interview_reflections"):
+            return {}
+        rows = connection.execute(
+            """
+            SELECT r.event_id, r.text, r.revision
+            FROM home_interview_reflections AS r
+            JOIN home_application_interviews AS i ON i.event_id=r.event_id
+            WHERE i.application_id=?
+            """,
+            (str(application_id),),
+        )
+        return {
+            event_id: InterviewNote(text=text, revision=revision)
+            for event_id, text, revision in rows
+        }
+
+    def _linked_interview_preparation(
+        self,
+        connection: sqlite3.Connection,
+        application_id: UUID,
+        event_id: UUID,
+    ) -> tuple[str | None, int]:
+        self._application_card_key(connection, application_id)
+        if not self._exists(connection, "home_application_interviews"):
+            raise HomeError("home.not_found")
+        row = connection.execute(
+            """
+            SELECT i.preparation_text, i.preparation_revision
+            FROM home_application_interviews AS i
+            JOIN home_events AS e ON e.event_id=i.event_id
+            WHERE i.application_id=? AND i.event_id=?
+            """,
+            (str(application_id), str(event_id)),
+        ).fetchone()
+        if row is None:
+            raise HomeError("home.not_found")
+        return row
+
+    @staticmethod
+    def _next_interview_note(
+        text: str | None,
+        revision: int,
+        request: SaveInterviewNoteRequest,
+        conflict_code: str,
+    ) -> InterviewNote:
+        # Accept the exact preceding revision when a committed response was lost.
+        if text == request.text and request.expected_revision in (
+            revision,
+            revision - 1,
+        ):
+            return InterviewNote(text=request.text, revision=revision)
+        if request.expected_revision != revision:
+            raise HomeError(conflict_code)
+        return InterviewNote(text=request.text, revision=revision + 1)
 
     def save_interview_preparation(
         self,
@@ -390,33 +470,53 @@ class HomeStore:
     ) -> InterviewPreparation:
         with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            self._application_card_key(connection, application_id)
-            if not self._exists(connection, "home_application_interviews"):
-                raise HomeError("home.not_found")
-            row = connection.execute(
-                """
-                SELECT i.preparation_text, i.preparation_revision
-                FROM home_application_interviews AS i
-                JOIN home_events AS e ON e.event_id=i.event_id
-                WHERE i.application_id=? AND i.event_id=?
-                """,
-                (str(application_id), str(event_id)),
-            ).fetchone()
-            if row is None:
-                raise HomeError("home.not_found")
-            text, revision = row
-            # The preceding revision can be retried after a lost response.
-            if text == request.text and request.expected_revision in (revision, revision - 1):
-                return InterviewPreparation(text=text, revision=revision)
-            if request.expected_revision != revision:
-                raise HomeError("home.preparation_conflict")
-            preparation = InterviewPreparation(text=request.text, revision=revision + 1)
-            connection.execute(
-                "UPDATE home_application_interviews SET preparation_text=?, preparation_revision=? "
-                "WHERE application_id=? AND event_id=?",
-                (preparation.text, preparation.revision, str(application_id), str(event_id)),
+            text, revision = self._linked_interview_preparation(
+                connection, application_id, event_id
             )
-            return preparation
+            saved = self._next_interview_note(
+                text, revision, request, "home.preparation_conflict"
+            )
+            if saved.revision != revision:
+                connection.execute(
+                    "UPDATE home_application_interviews SET preparation_text=?, preparation_revision=? "
+                    "WHERE application_id=? AND event_id=?",
+                    (saved.text, saved.revision, str(application_id), str(event_id)),
+                )
+            return InterviewPreparation(text=saved.text, revision=saved.revision)
+
+    def save_interview_reflection(
+        self,
+        application_id: UUID,
+        event_id: UUID,
+        request: SaveInterviewNoteRequest,
+    ) -> InterviewNote:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._linked_interview_preparation(connection, application_id, event_id)
+            row = None
+            if self._exists(connection, "home_interview_reflections"):
+                row = connection.execute(
+                    "SELECT text, revision FROM home_interview_reflections WHERE event_id=?",
+                    (str(event_id),),
+                ).fetchone()
+            text, revision = row if row is not None else (None, 0)
+            saved = self._next_interview_note(
+                text, revision, request, "home.reflection_conflict"
+            )
+            if saved.revision != revision:
+                connection.execute("""
+                    CREATE TABLE IF NOT EXISTS home_interview_reflections (
+                        event_id TEXT PRIMARY KEY NOT NULL REFERENCES home_application_interviews(event_id),
+                        text TEXT NOT NULL,
+                        revision INTEGER NOT NULL CHECK (revision>0)
+                    )
+                """)
+                connection.execute(
+                    "INSERT INTO home_interview_reflections VALUES (?,?,?) "
+                    "ON CONFLICT (event_id) DO UPDATE SET text=excluded.text, revision=excluded.revision",
+                    (str(event_id), saved.text, saved.revision),
+                )
+            return saved
 
     @staticmethod
     def _application_event(connection, record, now):

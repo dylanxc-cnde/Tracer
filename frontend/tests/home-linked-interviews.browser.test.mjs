@@ -20,6 +20,7 @@ const FIRST_RESCHEDULED = `${FIRST} – aktualisierte Einladung`
 const FIRST_NOTES = 'Beispiele zur Auswertung barrierefreier Fahrgastdaten und zur regionalen Mobilitätsplanung vorbereiten (DEMO)'
 const SECOND_NOTES = 'Rückfragen zur Zusammenarbeit mit Kommunen und zur Datenqualität für Verkehrsentwicklungspläne sammeln (DEMO)'
 const prepPath = eventId => `${INTERVIEWS}/${eventId}/preparation`
+const reflectionPath = eventId => `${INTERVIEWS}/${eventId}/reflection`
 
 const test = base.extend({ timezoneId: 'Europe/Berlin', locale: 'en-GB' })
 
@@ -36,7 +37,7 @@ function interview(title, id, date, preparation = null) {
 }
 
 async function openWorkspace({ page, context, baseURL }, { initialSessions = [], sharedSessions, maySchedule = false,
-  lostCreateTitle, writePreparation, adjustments } = {}) {
+  lostCreateTitle, writePreparation, writeReflection, adjustments } = {}) {
   const sessions = sharedSessions ?? structuredClone(initialSessions)
   const writes = []
   const calls = []
@@ -88,6 +89,14 @@ async function openWorkspace({ page, context, baseURL }, { initialSessions = [],
         if (writePreparation) return writePreparation(route, session, body)
         session.preparation = { text: body.text, revision: body.expected_revision + 1 }
         return route.fulfill({ json: session.preparation })
+      }
+      const reflected = sessions.find(({ event }) => key === `PUT ${reflectionPath(event.event_id)}`)
+      if (reflected) {
+        const body = request.postDataJSON()
+        writes.push({ key, body })
+        if (writeReflection) return writeReflection(route, reflected, body)
+        reflected.reflection = { text: body.text, revision: body.expected_revision + 1 }
+        return route.fulfill({ json: reflected.reflection })
       }
       const adjustment = adjustments?.(route, request, url.pathname)
       if (adjustment) return adjustment
@@ -277,6 +286,116 @@ test('Home keeps a preparation draft through a stale save and explicit readback 
     expect(diagnostic).toEqual({ type: 'error', url: `${API}${prepPath(firstId)}`, text: expect.stringContaining('409') })
   }
 })
+
+for (const width of [1440, 900]) {
+  test(`Home saves and clears a reflection on the exact interview at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const firstId = 'a0000000-0000-4000-8000-000000000056'
+    const secondId = 'a0000000-0000-4000-8000-000000000057'
+    const draft = 'Im Gespräch wurde die barrierefreie Fahrgastinformation anhand konkreter Anforderungen zur kommunalen Verkehrsplanung besprochen.\nNächstes Mal Messgrößen zur Datenqualität genauer erläutern (DEMO).'
+    const elsewhere = 'Zeitplan und Rückmeldung zur regionalen Fahrgastinformation wurden separat festgehalten (DEMO).'
+    const secondReflection = 'Das zweite Gespräch konzentrierte sich auf Zusammenarbeit mit den Kommunen (DEMO).'
+    let conflict = width === 900
+    const { history, row, writes, unexpected, diagnostics, interviewReads } = await openWorkspace({ page, context, baseURL }, {
+      initialSessions: [
+        interview(FIRST, firstId, '2026-11-30T13:20:00.000Z', { text: FIRST_NOTES, revision: 1 }),
+        { ...interview(SECOND, secondId, '2026-12-22T15:05:00.000Z', { text: SECOND_NOTES, revision: 1 }),
+          reflection: { text: secondReflection, revision: 1 } },
+      ],
+      writeReflection: (route, interviewSession, body) => {
+        if (conflict) {
+          conflict = false
+          interviewSession.reflection = { text: elsewhere, revision: 1 }
+          return route.fulfill({ status: 409, json: { detail: 'home.reflection_conflict' } })
+        }
+        interviewSession.reflection = { text: body.text, revision: body.expected_revision + 1 }
+        return route.fulfill({ json: interviewSession.reflection })
+      },
+    })
+    await openInterviewSessions(history, row)
+    const first = sessionToggle(row, FIRST)
+    await first.press('Enter')
+    const session = first.locator('..')
+    const action = session.getByRole('button', { name: 'Reflect on interview', exact: true })
+    const form = session.getByRole('form', { name: 'Interview reflection', exact: true })
+    const notes = form.getByRole('textbox', { name: 'Reflection notes', exact: true })
+    const save = form.getByRole('button', { name: 'Save reflection', exact: true })
+    const close = form.getByRole('button', { name: 'Close reflection', exact: true })
+    const prepare = session.getByRole('textbox', { name: 'Preparation notes', exact: true })
+    async function expectTouchTarget(control) {
+      const size = await control.boundingBox()
+      expect(size.width).toBeGreaterThanOrEqual(44)
+      expect(size.height).toBeGreaterThanOrEqual(44)
+    }
+    await expect(prepare).toHaveValue(FIRST_NOTES)
+    await expect(form).toBeHidden()
+    await action.press('Enter')
+    await expect(action).toHaveAttribute('aria-expanded', 'true')
+    await expect(notes).toBeFocused()
+    await expect(notes).toHaveValue('')
+    await Promise.all([action, notes, save, close].map(expectTouchTarget))
+    await notes.fill(draft)
+    await notes.press('Escape')
+    await expect(form).toBeHidden()
+    await expect(action).toBeFocused()
+    expect(writes).toEqual([])
+    await action.press('Enter')
+    await expect(notes).toHaveValue(draft)
+    await save.press('Enter')
+    const write = (text, revision) => ({ key: `PUT ${reflectionPath(firstId)}`,
+      body: { text, expected_revision: revision } })
+    const expectedWrites = [write(draft, 0)]
+    if (width === 900) {
+      await expect(form.getByRole('alert')).toHaveText('Saved reflection changed. Read the saved version before trying again.')
+      await expect(notes).toHaveValue(draft)
+      await expect(save).toBeDisabled()
+      expect(writes).toEqual(expectedWrites)
+      const readsBefore = interviewReads().length
+      const readSaved = form.getByRole('button', { name: 'Read saved reflection', exact: true })
+      await expectTouchTarget(readSaved)
+      await readSaved.press('Enter')
+      await expect.poll(() => interviewReads().length).toBe(readsBefore + 1)
+      await expect(form.getByText(elsewhere, { exact: true })).toBeVisible()
+      await expect(notes).toBeFocused()
+      await expect(notes).toHaveValue(draft)
+      expect(writes).toEqual(expectedWrites)
+      await save.press('Enter')
+      expectedWrites.push(write(draft, 1))
+    }
+    await expect(form.getByRole('status')).toHaveText('Reflection saved.')
+    expect(writes).toEqual(expectedWrites)
+    await expect(row.getByText(JOB, { exact: true })).toBeVisible()
+    await expect(prepare).toHaveValue(FIRST_NOTES)
+    expect(await page.getByRole('main').evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('interview-reflection.png'), animations: 'disabled' })
+    await close.press('Enter')
+    await expect(action).toBeFocused()
+    await expect(form).toBeHidden()
+    await action.press('Enter')
+    await expect(notes).toHaveValue(draft)
+    await notes.fill('  ')
+    await save.press('Enter')
+    await expect(form.getByRole('status')).toHaveText('Reflection saved.')
+    await expect(notes).toHaveValue('')
+    expectedWrites.push(write('', width === 900 ? 2 : 1))
+    expect(writes).toEqual(expectedWrites)
+    await first.press('Enter')
+
+    const second = sessionToggle(row, SECOND)
+    await second.press('Enter')
+    const secondSession = second.locator('..')
+    await secondSession.getByRole('button', { name: 'Reflect on interview', exact: true }).press('Enter')
+    await expect(secondSession.getByRole('textbox', { name: 'Reflection notes', exact: true })).toHaveValue(secondReflection)
+    await expect(secondSession.getByRole('textbox', { name: 'Preparation notes', exact: true })).toHaveValue(SECOND_NOTES)
+    expect(writes).toEqual(expectedWrites)
+    expect(unexpected).toEqual([])
+    expect(diagnostics.length).toBeLessThanOrEqual(width === 900 ? 1 : 0)
+    for (const diagnostic of diagnostics) {
+      expect(diagnostic).toEqual({ type: 'error', url: `${API}${reflectionPath(firstId)}`, text: expect.stringContaining('409') })
+    }
+  })
+}
 
 async function openAdjustmentPair({ browser, page, context, baseURL }, width, loseFirst) {
   const reducedMotion = width === 900 ? 'reduce' : 'no-preference'

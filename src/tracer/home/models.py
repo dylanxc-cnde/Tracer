@@ -85,13 +85,13 @@ class ScheduleEvent(CreateEventRequest):
     revision: int = Field(default=0, strict=True, ge=0)
 
 
-PreparationText = Annotated[
+InterviewNoteText = Annotated[
     str, StringConstraints(strict=True, max_length=8000, strip_whitespace=False)
 ]
 
 
-class SaveInterviewPreparationRequest(HomeModel):
-    text: PreparationText
+class SaveInterviewNoteRequest(HomeModel):
+    text: InterviewNoteText
     expected_revision: int = Field(strict=True, ge=0)
 
     @field_validator("text")
@@ -100,15 +100,26 @@ class SaveInterviewPreparationRequest(HomeModel):
         return value if value.strip() else ""
 
 
-class InterviewPreparation(HomeModel):
-    text: PreparationText
+class SaveInterviewPreparationRequest(SaveInterviewNoteRequest):
+    pass
+
+
+class InterviewNote(HomeModel):
+    text: InterviewNoteText
     revision: int = Field(strict=True, ge=1)
+
+
+class InterviewPreparation(InterviewNote):
+    pass
 
 
 class ApplicationInterview(HomeModel):
     event: ScheduleEvent
     creation: CreateEventRequest
     preparation: InterviewPreparation | None
+    reflection: InterviewNote | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ApplicationInterviews(HomeModel):

@@ -1,57 +1,67 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent, SyntheticEvent } from 'react'
 import {
-  getApplicationInterviews, InterviewPreparationError, maxInterviewPreparationLength,
-  normalizeInterviewPreparation, saveInterviewPreparation,
+  getApplicationInterviews, InterviewNoteError, maxInterviewNoteLength,
+  normalizeInterviewNote, saveInterviewNote,
 } from '../../home/api/interviews'
-import type { ApplicationInterview, InterviewPreparation } from '../../home/api/interviews'
+import type { ApplicationInterview, InterviewNote, InterviewNoteKind } from '../../home/api/interviews'
 import './ApplicationInterviews.css'
 
 type Draft = { text: string; revision: number }
 type Feedback = { kind: 'error' | 'status'; message: string }
 type Operation = { kind: 'save' } | { kind: 'read'; controller: AbortController }
 
-function revision(preparation: InterviewPreparation | null) {
-  return preparation?.revision ?? 0
+function revision(note: InterviewNote | null) {
+  return note?.revision ?? 0
 }
 
-function latest(local: InterviewPreparation | null, received: InterviewPreparation | null) {
+function latest(local: InterviewNote | null, received: InterviewNote | null) {
   return revision(local) >= revision(received) ? local : received
 }
 
 const dateTime = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
 
-function InterviewSession({ interview }: { interview: ApplicationInterview }) {
-  const { event, preparation } = interview
-  const [receipt, setReceipt] = useState<InterviewPreparation | null>(null)
+function InterviewNotes({ interview, kind, titleId, visible = true, onClose }: {
+  interview: ApplicationInterview
+  kind: InterviewNoteKind
+  titleId: string
+  visible?: boolean
+  onClose?: () => void
+}) {
+  const { event } = interview
+  const kindLabel = kind === 'reflection' ? 'Reflection' : 'Preparation'
+  const emptyNote = `No ${kind} notes saved.`
+  const [receipt, setReceipt] = useState<InterviewNote | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [busy, setBusy] = useState<Operation['kind'] | null>(null)
   const [needsRead, setNeedsRead] = useState(false)
   const [hasReadVersion, setHasReadVersion] = useState(false)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
-  const saved = latest(receipt, preparation)
+  const saved = latest(receipt, interview[kind] ?? null)
   const savedRevision = revision(saved)
   const currentSaved = useRef(saved)
   const pending = useRef<Operation | null>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
   const readTrigger = useRef<HTMLButtonElement | null>(null)
-  const titleId = useId()
   const notesId = useId()
   const revisionId = useId()
   const hasNewerVersion = draft !== null && savedRevision > draft.revision
   const requireRead = needsRead || hasNewerVersion
   const canSave = draft !== null && !requireRead && !busy &&
-    normalizeInterviewPreparation(draft.text) !== (saved?.text ?? '')
+    normalizeInterviewNote(draft.text) !== (saved?.text ?? '')
 
   useLayoutEffect(() => { currentSaved.current = saved }, [saved])
+  useLayoutEffect(() => {
+    if (kind === 'reflection' && visible) textarea.current?.focus()
+  }, [kind, visible])
   useLayoutEffect(() => {
     if (busy || !readTrigger.current) return
     const previous = readTrigger.current
     readTrigger.current = null
-    if (document.activeElement === previous || document.activeElement === document.body) {
+    if (visible && (document.activeElement === previous || document.activeElement === document.body)) {
       textarea.current?.focus({ preventScroll: true })
     }
-  }, [busy])
+  }, [busy, visible])
   useEffect(() => () => {
     if (pending.current?.kind === 'read') pending.current.controller.abort()
     pending.current = null
@@ -60,8 +70,9 @@ function InterviewSession({ interview }: { interview: ApplicationInterview }) {
   async function handleSave(formEvent: FormEvent<HTMLFormElement>) {
     formEvent.preventDefault()
     if (!draft || !canSave || pending.current) return
-    if ([...draft.text].length > maxInterviewPreparationLength) {
-      setFeedback({ kind: 'error', message: 'Enter at most 8,000 characters for preparation notes.' })
+    if ([...draft.text].length > maxInterviewNoteLength) {
+      setFeedback({ kind: 'error', message: `Enter at most 8,000 characters for ${kind} notes.` })
+      textarea.current?.focus()
       return
     }
 
@@ -70,21 +81,21 @@ function InterviewSession({ interview }: { interview: ApplicationInterview }) {
     setBusy('save')
     setFeedback(null)
     try {
-      const confirmed = await saveInterviewPreparation(event.application_id, event.event_id, draft.text, draft.revision)
+      const confirmed = await saveInterviewNote(event.application_id, event.event_id, kind, draft.text, draft.revision)
       if (pending.current !== operation) return
       if (confirmed.revision < revision(currentSaved.current)) {
         setNeedsRead(true)
-        setFeedback({ kind: 'error', message: 'A newer preparation revision is available. Read it before saving again.' })
+        setFeedback({ kind: 'error', message: `A newer ${kind} revision is available. Read it before saving again.` })
         return
       }
       setReceipt(confirmed)
       setDraft(null)
       setHasReadVersion(false)
-      setFeedback({ kind: 'status', message: 'Preparation saved.' })
+      setFeedback({ kind: 'status', message: `${kindLabel} saved.` })
     } catch (caught) {
       if (pending.current !== operation) return
-      const error = caught instanceof InterviewPreparationError ? caught :
-        new InterviewPreparationError('Could not confirm this save. Read saved preparation before trying again.', true)
+      const error = caught instanceof InterviewNoteError ? caught :
+        new InterviewNoteError(`Could not confirm this save. Read saved ${kind} before trying again.`, true)
       setNeedsRead(error.needsRead)
       setHasReadVersion(false)
       setFeedback({ kind: 'error', message: error.message })
@@ -110,23 +121,23 @@ function InterviewSession({ interview }: { interview: ApplicationInterview }) {
         setFeedback({ kind: 'error', message: 'This interview is no longer available. Your draft is still here.' })
         return
       }
-      const checked = session.preparation
+      const checked = session[kind] ?? null
       const checkedRevision = revision(checked)
       if (checkedRevision < revision(currentSaved.current)) {
-        setFeedback({ kind: 'error', message: 'The read returned an older revision. Read saved preparation again.' })
+        setFeedback({ kind: 'error', message: `The read returned an older revision. Read saved ${kind} again.` })
         return
       }
       setReceipt(checked)
       setNeedsRead(false)
-      const alreadySaved = (checked?.text ?? '') === normalizeInterviewPreparation(draft.text)
+      const alreadySaved = (checked?.text ?? '') === normalizeInterviewNote(draft.text)
       setDraft(alreadySaved ? null : { text: draft.text, revision: checkedRevision })
       setHasReadVersion(!alreadySaved)
-      setFeedback({ kind: 'status', message: alreadySaved ? 'Saved preparation matches the draft.' :
-        'Saved preparation read. Review the saved version before saving your draft again.' })
+      setFeedback({ kind: 'status', message: alreadySaved ? `Saved ${kind} matches the draft.` :
+        `Saved ${kind} read. Review the saved version before saving your draft again.` })
       if (document.activeElement === trigger) readTrigger.current = trigger
     } catch {
       if (pending.current === operation) {
-        setFeedback({ kind: 'error', message: 'Could not read saved preparation. Your draft is still here.' })
+        setFeedback({ kind: 'error', message: `Could not read saved ${kind}. Your draft is still here.` })
       }
     } finally {
       if (pending.current === operation) {
@@ -134,6 +145,50 @@ function InterviewSession({ interview }: { interview: ApplicationInterview }) {
         setBusy(null)
       }
     }
+  }
+
+  return <form className="application-interviews__notes" aria-label={`Interview ${kind}`} aria-describedby={titleId}
+    onSubmit={event => void handleSave(event)} onKeyDown={onClose ? event => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    } : undefined}>
+      <p id={revisionId}>{savedRevision ? `Saved revision ${savedRevision}` : emptyNote}</p>
+      {hasReadVersion && <div className="application-interviews__saved-note">
+        <strong>Saved {kind}</strong>
+        <p>{saved?.text || emptyNote}</p>
+      </div>}
+      <label htmlFor={notesId}>{kindLabel} notes</label>
+      <textarea ref={textarea} id={notesId} rows={4} value={draft?.text ?? saved?.text ?? ''} disabled={busy !== null}
+        aria-describedby={revisionId}
+        onChange={event => {
+          setDraft({ text: event.target.value, revision: draft?.revision ?? savedRevision })
+          setFeedback(null)
+        }} />
+      <div className="application-interviews__actions">
+        <button type="submit" className="button--primary" aria-disabled={!canSave}>Save {kind}</button>
+        {requireRead && <button type="button" aria-disabled={busy !== null} onClick={event => void handleRead(event.currentTarget)}>
+          Read saved {kind}
+        </button>}
+        {onClose && <button type="button" onClick={onClose}>Close reflection</button>}
+      </div>
+      {busy && <p role="status">{busy === 'save' ? `Saving ${kind}…` : `Reading saved ${kind}…`}</p>}
+      {feedback ? <p role={feedback.kind === 'error' ? 'alert' : 'status'}>{feedback.message}</p> :
+        hasNewerVersion && !busy && <p role="status">Read the newer saved {kind} before saving your draft.</p>}
+  </form>
+}
+
+function InterviewSession({ interview }: { interview: ApplicationInterview }) {
+  const { event } = interview
+  const [reflectionOpen, setReflectionOpen] = useState(false)
+  const reflectionTrigger = useRef<HTMLButtonElement>(null)
+  const titleId = useId()
+  const reflectionId = useId()
+
+  function handleCloseReflection() {
+    setReflectionOpen(false)
+    reflectionTrigger.current?.focus()
   }
 
   return <details className="application-interviews__session">
@@ -145,29 +200,17 @@ function InterviewSession({ interview }: { interview: ApplicationInterview }) {
         {' · '}{event.cancelled ? 'Cancelled' : 'Scheduled'}
       </span>
     </summary>
-    <form className="application-interviews__notes" aria-label="Interview preparation" aria-describedby={titleId} onSubmit={event => void handleSave(event)}>
-      <p id={revisionId}>{savedRevision ? `Saved revision ${savedRevision}` : 'No preparation notes saved.'}</p>
-      {hasReadVersion && <div className="application-interviews__saved-note">
-        <strong>Saved preparation</strong>
-        <p>{saved?.text || 'No preparation notes saved.'}</p>
-      </div>}
-      <label htmlFor={notesId}>Preparation notes</label>
-      <textarea ref={textarea} id={notesId} rows={4} value={draft?.text ?? saved?.text ?? ''} disabled={busy !== null}
-        aria-describedby={revisionId}
-        onChange={event => {
-          setDraft({ text: event.target.value, revision: draft?.revision ?? savedRevision })
-          setFeedback(null)
-        }} />
+    <InterviewNotes interview={interview} kind="preparation" titleId={titleId} />
+    <div className="application-interviews__reflection">
       <div className="application-interviews__actions">
-        <button type="submit" className="button--primary" aria-disabled={!canSave}>Save preparation</button>
-        {requireRead && <button type="button" aria-disabled={busy !== null} onClick={event => void handleRead(event.currentTarget)}>
-          Read saved preparation
-        </button>}
+        <button type="button" ref={reflectionTrigger} aria-controls={reflectionId} aria-expanded={reflectionOpen}
+          onClick={() => reflectionOpen ? handleCloseReflection() : setReflectionOpen(true)}>Reflect on interview</button>
       </div>
-      {busy && <p role="status">{busy === 'save' ? 'Saving preparation…' : 'Reading saved preparation…'}</p>}
-      {feedback ? <p role={feedback.kind === 'error' ? 'alert' : 'status'}>{feedback.message}</p> :
-        hasNewerVersion && !busy && <p role="status">Read the newer saved preparation before saving your draft.</p>}
-    </form>
+      <div id={reflectionId} className="information-reveal" hidden={!reflectionOpen}>
+        <InterviewNotes interview={interview} kind="reflection" titleId={titleId} visible={reflectionOpen}
+          onClose={handleCloseReflection} />
+      </div>
+    </div>
   </details>
 }
 

@@ -68,6 +68,8 @@ the immutable creation request, not the current mutable record. Creation returns
 | POST `/home/applications` | `{application_id, card_key, applied_on, status?, cv_version?, cover_letter_version?, assessment?}` → ApplicationRecord with `created_at`, `updated_at` |
 | PATCH `/home/applications/{application_id}` | `{status}` → current ApplicationRecord |
 | GET `/home/applications/{application_id}/assessment` | Exact saved MatchRecord attached to the application, or 404 when absent |
+| GET `/home/applications/{application_id}/interviews` | Linked sessions, their preparation and any saved reflection |
+| PUT `/home/applications/{application_id}/interviews/{event_id}/reflection` | `{text, expected_revision}` → saved reflection with its own `revision` |
 | GET `/home/activity?from=...&to=...` | `{events: ActivityEvent[], recording_started_at: timestamp|null}` |
 | GET `/home/overview?today=...&day_start=...&day_end=...&upcoming_end=...&interviews_end=...` | Projection below |
 
@@ -82,6 +84,12 @@ saved assessment that informed their decision. The request carries its
 Card's assessment revision returns `409 home.assessment_unavailable`. Match
 history owns the saved evidence. Reading the assessment from the application
 continues to show the selected judgment revision after later Match edits.
+
+Open a session from its original application to prepare or reflect on it.
+Preparation and reflection each have a separate revision. The reflection write
+returns `409 home.reflection_conflict` for an out-of-date edit. Read the saved
+reflection before deciding what to keep in the draft. Save empty text to clear a
+reflection. Other sessions, application status and preparation stay as saved.
 
 Home errors return only fixed `detail`, without request text or raw exceptions:
 
