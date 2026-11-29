@@ -16,6 +16,7 @@ import type {
 } from '../types/postingImport'
 import type { PostingParseResult } from '../types/postingParse'
 import { isPostingCardResponse } from './postingCardResponse'
+import { postingCardUpdateReceiptMatches } from '../postingCardFieldComparisons'
 
 const API_BASE_URL = 'http://127.0.0.1:8000'
 
@@ -397,7 +398,8 @@ export async function updatePostingCard(
 
   const card: unknown = await response.json().catch(() => null)
   if (!isPostingCardResponse(card, cardKey) || card.revision === undefined ||
-    card.revision < request.expected_revision || card.revision > request.expected_revision + 1) {
+    card.revision < request.expected_revision || card.revision > request.expected_revision + 1 ||
+    !postingCardUpdateReceiptMatches(card, request)) {
     throw new PostingCardUpdateUncertainError()
   }
   return card

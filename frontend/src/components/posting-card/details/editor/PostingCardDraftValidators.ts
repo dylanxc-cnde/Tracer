@@ -4,6 +4,16 @@ import type {
 } from '../../../../postings/types/postingCard'
 import type { Requirement } from '../../../../postings/types/postingDetails'
 import { formatRequirementItemRuleLabel } from '../PostingCardFormatters'
+import type { RequirementSectionDraft } from './PostingCardDraft'
+
+// Blank additions disappear from the request, but Save can still clear them.
+export function hasEmptyRequirementDrafts(sections: RequirementSectionDraft[]): boolean {
+  return sections.some((section) =>
+    section.groups.length === 0 || section.groups.some((group) =>
+      group.items.length === 0 || group.items.some((item) => item.name.trim().length === 0),
+    ),
+  )
+}
 
 // Return the first save-time problem, or null; the caller decides how to show it.
 export function getRequirementValidationError(

@@ -68,12 +68,13 @@ for (const { width, action, regionName, formName, field, cancel } of [
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     const currentTitle = 'Aktualisiertes Praktikum für barrierefreie Verkehrsplanung im regionalen Schienenverkehr (DEMO)'
     const editedTitle = `${currentTitle} – überarbeitet`
-    const savedTitle = `${editedTitle} und bestätigt`
+    const savedTitle = editedTitle
     const savedCompany = 'Verkehrsforschungsgesellschaft für nachhaltige Mobilität im Rheinland (DEMO)'
     const listed = savedCard(A_KEY, A_IMPORT, A_CURRENT)
     const current = savedCard(A_KEY, A_IMPORT, currentTitle)
     const original = savedCard(A_KEY, A_IMPORT, A_ORIGINAL)
     const updated = savedCard(A_KEY, A_IMPORT, savedTitle)
+    updated.revision = current.revision + 1
     updated.posting.identity.company_name = { value: savedCompany, origin: 'source' }
     const patches = []
     const diagnostics = []
@@ -722,6 +723,7 @@ for (const width of [1440, 900]) {
     await expect(note).toHaveValue('Mit dem Prüfungsamt abstimmen (DEMO)')
     await expect(save).toBeDisabled()
     expect(updates.map(request => request.expected_revision)).toEqual([0, 0])
+    expect(updates.map(request => request.changed_fields)).toEqual([['position_title', 'contact_email'], ['user_notes']])
     expect(calls.filter(call => call === `GET ${A_PATH}`)).toHaveLength(2)
     await read.press('Enter')
     await expect(title).toHaveValue(firstTitleValue)
@@ -760,6 +762,7 @@ for (const width of [1440, 900]) {
     expect(updates).toHaveLength(5)
     expect(updates.at(-1)).toMatchObject({
       expected_revision: 2, position_title: selectedTitle, contact_email: 'student@example.test',
+      changed_fields: local ? ['position_title', 'user_notes'] : ['user_notes'],
       user_notes: 'Mit dem Prüfungsamt abstimmen (DEMO)',
     })
     expect(calls.filter(call => call === `GET ${A_PATH}`)).toHaveLength(4)
@@ -855,3 +858,49 @@ test('Card library recognizes a saved notes edit after another tab saves unrelat
   expect(updates).toHaveLength(1)
   expect(unexpected).toEqual([])
 })
+
+for (const width of [1440, 900]) {
+  test(`Card library confirms persisted canonical URLs after a lost save response at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const updates = []
+    let current = savedCard(A_KEY, A_IMPORT, A_CURRENT)
+    const { calls, unexpected } = await openCardLibrary({ page, context, baseURL }, {
+      [`GET ${LIST_PATH}`]: route => route.fulfill({ json: [current] }),
+      [`GET ${A_PATH}`]: route => route.fulfill({ json: current }),
+      [`PATCH ${A_PATH}`]: async (route, request) => {
+        updates.push(request.postDataJSON())
+        current = structuredClone(current)
+        current.revision = 1
+        current.posting.identity.canonical_posting_url = { value: 'https://example.test/', origin: 'user_defined' }
+        current.posting.application_instructions.application_url = { value: 'https://apply.example.test/', origin: 'user_defined' }
+        await route.abort('failed')
+      },
+    })
+    await page.getByRole('button', { name: `View details: ${A_CURRENT} at Unknown company`, exact: true }).press('Enter')
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
+    await dialog.getByRole('button', { name: 'Posting info', exact: true }).press('Enter')
+    const posting = dialog.getByRole('textbox', { name: 'Posting URL', exact: true })
+    const application = dialog.getByRole('textbox', { name: 'Application URL', exact: true })
+    await posting.fill('https://EXAMPLE.test')
+    await application.fill('https://APPLY.example.test:443')
+    await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter')
+    const read = dialog.getByRole('button', { name: 'Read saved Card', exact: true })
+    await expect(read).toBeFocused()
+    await expect(posting).toHaveValue('https://EXAMPLE.test')
+    await expect(application).toHaveValue('https://APPLY.example.test:443')
+    await read.press('Enter')
+    await expect(dialog.getByText('The saved Card matches the submitted changes.', { exact: true })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Review changes', exact: true })).toHaveCount(0)
+    await dialog.getByRole('button', { name: 'Use saved version', exact: true }).press('Enter')
+    await expect(dialog.getByRole('link', { name: 'https://example.test/', exact: true })).toHaveAttribute('href', 'https://example.test/')
+    await expect(dialog.getByRole('link', { name: 'https://apply.example.test/', exact: true })).toHaveAttribute('href', 'https://apply.example.test/')
+    expect(calls).toEqual([`GET ${LIST_PATH}`, `GET ${A_PATH}`, `PATCH ${A_PATH}`, `GET ${A_PATH}`])
+    expect(updates).toEqual([expect.objectContaining({
+      expected_revision: 0, canonical_posting_url: 'https://EXAMPLE.test', application_url: 'https://APPLY.example.test:443',
+      changed_fields: ['canonical_posting_url', 'application_url'],
+    })])
+    expect(unexpected).toEqual([])
+  })
+}

@@ -3,11 +3,11 @@ import {
   getPostingCard, PostingCardRevisionConflictError, PostingCardUpdateUncertainError,
 } from '../../../../postings/api/postings'
 import type { PostingCard, UpdatePostingCardFields, UpdatePostingCardRequest } from '../../../../postings/types/postingCard'
+import { getSavedPostingCardFields } from '../../../../postings/postingCardFieldComparisons'
 import type { PostingCardUserDraft } from './PostingCardDraft'
-import { hasPostingCardDraftChanges } from './PostingCardDraftChanges'
 import { createCardUserDraft } from './PostingCardDraftCreator'
 import { createPostingCardUpdateRequest } from './PostingCardDraftRequest'
-import { applyPostingCardConflictChoices, preparePostingCardRebase } from './PostingCardDraftRebase'
+import { applyPostingCardConflictChoices, getPostingCardChangedFields, preparePostingCardRebase } from './PostingCardDraftRebase'
 import type { PostingCardConflictChoices } from './PostingCardDraftRebase'
 
 type SaveAttempt = { baseline: PostingCard; draft: PostingCardUserDraft }
@@ -56,7 +56,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     setRecovery({ state: 'needs-read', reason, attempt, readIssue: null })
   }
 
-  async function save(submitted: UpdatePostingCardFields, draft: PostingCardUserDraft) {
+  async function save(submitted: UpdatePostingCardFields, changedFields: UpdatePostingCardRequest['changed_fields'], draft: PostingCardUserDraft) {
     if (inFlight.current || isRecoveryLocked) return
 
     const attempt = { baseline: card, draft }
@@ -69,7 +69,9 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     inFlight.current = true
     setIsSaving(true)
     try {
-      const updatedCard = await updateCard(card.card_key, { ...submitted, expected_revision: card.revision })
+      const updatedCard = await updateCard(card.card_key, {
+        ...submitted, expected_revision: card.revision, changed_fields: changedFields,
+      })
       if (active.current) onComplete(updatedCard)
     } catch (error) {
       if (!active.current) return
@@ -92,7 +94,9 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     onSavedVersion?.(saved)
     setRecovery({
       state: 'draft-ready',
-      hasChanges: hasPostingCardDraftChanges(createPostingCardUpdateRequest(draft), saved),
+      hasChanges: getPostingCardChangedFields(
+        createPostingCardUpdateRequest(createCardUserDraft(saved)), createPostingCardUpdateRequest(draft),
+      ).length > 0,
     })
   }
 
@@ -134,7 +138,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
 
       const matchesSubmission = !rebase.hasPendingEdits
       const matchesBaseline = saved.revision === baseline.revision &&
-        !hasPostingCardDraftChanges(createPostingCardUpdateRequest(createCardUserDraft(baseline)), saved)
+        getPostingCardChangedFields(getSavedPostingCardFields(baseline), getSavedPostingCardFields(saved)).length === 0
       if (!matchesSubmission && matchesBaseline) {
         onRebase(saved, draft)
         onSavedVersion?.(saved)

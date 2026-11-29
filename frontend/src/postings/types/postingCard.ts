@@ -101,7 +101,10 @@ export type UpdatePostingCardFields = {
   tags: string[]
 }
 
-export type UpdatePostingCardRequest = UpdatePostingCardFields & { expected_revision: number }
+export type UpdatePostingCardRequest = UpdatePostingCardFields & {
+  expected_revision: number
+  changed_fields: Array<keyof UpdatePostingCardFields>
+}
 
 export type PostingSourceCheckResult = 'listed' | 'not_listed' | 'unable_to_confirm'
 

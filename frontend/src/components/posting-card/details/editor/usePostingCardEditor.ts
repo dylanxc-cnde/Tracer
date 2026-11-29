@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { PostingCard, UpdatePostingCardRequest } from '../../../../postings/types/postingCard'
 import type {
   ApplicationChannel,
@@ -21,10 +21,11 @@ import {
   getCompensationValidationError,
   getRequirementValidationError,
   hasDuplicateTags,
+  hasEmptyRequirementDrafts,
   isValidIsoDate,
 } from './PostingCardDraftValidators'
 import { createPostingCardUpdateRequest } from './PostingCardDraftRequest'
-import { hasEmptyRequirementDrafts, hasPostingCardDraftChanges } from './PostingCardDraftChanges'
+import { getPostingCardChangedFields } from './PostingCardDraftRebase'
 import { createCardUserDraft } from './PostingCardDraftCreator'
 import { visiblePostingText } from '../PostingCardFormatters'
 import { getSafeHttpUrl } from '../PostingCardSanitizers'
@@ -47,6 +48,8 @@ export function usePostingCardEditor(
   const isSavingCardChanges = save.isSaving || save.isRecoveryLocked
   const { setSaveError } = save
   const updateRequest = createPostingCardUpdateRequest(draft)
+  const baselineFields = useMemo(() => createPostingCardUpdateRequest(createCardUserDraft(baseline)), [baseline])
+  const changedFields = getPostingCardChangedFields(baselineFields, updateRequest)
   // This is the saved position title, not the creation-time original snapshot.
   const positionTitle = card.posting.identity.position_title?.value ?? null
   const displayedAlias = visiblePostingText(isEditing
@@ -54,8 +57,7 @@ export function usePostingCardEditor(
     : card.posting_alias)
   const displayedTitle =
     displayedAlias ?? positionTitle ?? 'Unknown Position'
-  const hasChanges = hasPostingCardDraftChanges(updateRequest, baseline) ||
-    hasEmptyRequirementDrafts(draft.requirements)
+  const hasChanges = changedFields.length > 0 || hasEmptyRequirementDrafts(draft.requirements)
 
   function finishEditing(savedCard: PostingCard) {
     setDraft(createCardUserDraft(savedCard))
@@ -112,9 +114,9 @@ export function usePostingCardEditor(
     }
 
     // Incomplete groups are fine while typing; stop here before sending an invalid save.
-    const requirementError = getRequirementValidationError(
-      updateRequest.requirement_groups, baseline.posting.requirements.groups,
-    )
+    const requirementError = changedFields.includes('requirement_groups')
+      ? getRequirementValidationError(updateRequest.requirement_groups, baseline.posting.requirements.groups)
+      : null
     if (requirementError !== null) {
       // Show the existing save-error UI and keep the draft available for corrections.
       setSaveError(requirementError)
@@ -140,7 +142,9 @@ export function usePostingCardEditor(
       return
     }
 
-    const compensationError = getCompensationValidationError(updateRequest.compensation_entries)
+    const compensationError = changedFields.includes('compensation_entries')
+      ? getCompensationValidationError(updateRequest.compensation_entries)
+      : null
     if (compensationError !== null) {
       setSaveError(compensationError)
       return
@@ -174,7 +178,7 @@ export function usePostingCardEditor(
       return
     }
 
-    await save.save(updateRequest, draft)
+    await save.save(updateRequest, changedFields, draft)
   }
 
   function updateDraftPostingInfo(field: keyof PostingInfoDraft, value: string) {

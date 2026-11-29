@@ -1,4 +1,5 @@
 import type { PostingCard, UpdatePostingCardFields } from '../../../../postings/types/postingCard'
+import { getSavedPostingCardFields, samePostingCardField } from '../../../../postings/postingCardFieldComparisons'
 import type { PostingCardUserDraft } from './PostingCardDraft'
 import { createCardUserDraft } from './PostingCardDraftCreator'
 import { createPostingCardUpdateRequest } from './PostingCardDraftRequest'
@@ -73,15 +74,16 @@ const fields = {
   tags: draftField('Tags', 'tags'),
 } satisfies Record<FieldKey, Field>
 
-function normalizeEdits(draft: Draft): UpdatePostingCardFields {
-  const edits = createPostingCardUpdateRequest(draft)
-  return {
-    ...edits,
-    role_families: [...edits.role_families].sort(),
-    work_modes: [...edits.work_modes].sort(),
-    application_channels: [...edits.application_channels].sort(),
-    requirement_groups: [...edits.requirement_groups].sort((left, right) => left.importance.localeCompare(right.importance)),
+const editKeys = Object.keys(fields) as FieldKey[]
+
+export function getPostingCardChangedFields(baseline: UpdatePostingCardFields, draft: UpdatePostingCardFields) {
+  const changed: Array<keyof UpdatePostingCardFields> = []
+  for (const key of editKeys) {
+    if (samePostingCardField(key, baseline, draft)) continue
+    changed.push(key)
+    if (key === 'weekly_hours_minimum') changed.push('weekly_hours_maximum')
   }
+  return changed
 }
 
 function fieldValue(edits: UpdatePostingCardFields, key: FieldKey): ConflictValue | (number | null)[] {
@@ -99,25 +101,22 @@ export type PostingCardConflict = {
 export type PostingCardConflictChoices = Partial<Record<FieldKey, 'mine' | 'saved'>>
 
 export function preparePostingCardRebase(baseline: PostingCard, latest: PostingCard, draft: Draft) {
-  const baseFields = normalizeEdits(createCardUserDraft(baseline))
-  const myFields = normalizeEdits(draft)
+  const baseFields = getSavedPostingCardFields(baseline)
+  const baseDraftFields = createPostingCardUpdateRequest(createCardUserDraft(baseline))
+  const myFields = createPostingCardUpdateRequest(draft)
+  const savedFields = getSavedPostingCardFields(latest)
   let merged = createCardUserDraft(latest)
-  const savedFields = normalizeEdits(merged)
   const conflicts: PostingCardConflict[] = []
   let hasPendingEdits = false
 
-  for (const key of Object.keys(fields) as FieldKey[]) {
-    const base = JSON.stringify(fieldValue(baseFields, key))
-    const mine = fieldValue(myFields, key)
-    if (base === JSON.stringify(mine)) continue
-    const saved = fieldValue(savedFields, key)
-    if (JSON.stringify(mine) === JSON.stringify(saved)) continue
+  for (const key of editKeys) {
+    if (samePostingCardField(key, baseDraftFields, myFields) || samePostingCardField(key, myFields, savedFields)) continue
     hasPendingEdits = true
 
-    if (base === JSON.stringify(saved)) {
+    if (samePostingCardField(key, baseFields, savedFields)) {
       merged = fields[key].copy(merged, draft)
     } else {
-      conflicts.push({ key, name: fields[key].name, mine, saved })
+      conflicts.push({ key, name: fields[key].name, mine: fieldValue(myFields, key), saved: fieldValue(savedFields, key) })
     }
   }
 
