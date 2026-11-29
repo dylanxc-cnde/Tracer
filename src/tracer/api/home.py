@@ -8,6 +8,7 @@ from pydantic import AwareDatetime, ValidationError
 
 from tracer.home.models import (
     AdjustEventRequest,
+    ApplicationInterviewReflection,
     ApplicationInterviews,
     ApplicationMaterials,
     ApplicationRecord,
@@ -176,6 +177,21 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
         request: SaveInterviewPreparationRequest,
     ) -> InterviewPreparation:
         return perform(lambda: store.save_interview_preparation(application_id, event_id, request))
+
+    @router.get(
+        "/applications/{application_id}/interviews/{event_id}/reflection",
+        response_model=ApplicationInterviewReflection,
+    )
+    def read_interview_reflection(
+        application_id: UUID, event_id: UUID, response: Response
+    ) -> ApplicationInterviewReflection:
+        try:
+            reflection = perform(lambda: store.read_interview_reflection(application_id, event_id))
+        except HTTPException as error:
+            error.headers = {**(error.headers or {}), "Cache-Control": "no-store"}
+            raise
+        response.headers["Cache-Control"] = "no-store"
+        return reflection
 
     @router.put(
         "/applications/{application_id}/interviews/{event_id}/reflection",

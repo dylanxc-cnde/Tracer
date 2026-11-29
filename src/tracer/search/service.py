@@ -4,9 +4,10 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from tracer.home.models import ApplicationRecord, ScheduleEvent, Task
+from tracer.home.models import ApplicationRecord, InterviewApplicationLink, ScheduleEvent, Task
+from tracer.home.store import HomeStore
 
 
 ResultType = Literal["job", "company", "note", "task", "event", "application"]
@@ -45,6 +46,9 @@ class SearchRecord(BaseModel):
     fields: tuple[SearchField, ...]
     card_key: UUID | None
     card_missing: bool
+    interview: InterviewApplicationLink | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 # All identifiers and JSON paths are code-owned. Neither a query nor a record ID
@@ -165,16 +169,23 @@ class SearchService:
             if row is None:
                 return None
             record = model.model_validate_json(row[0])
+            if getattr(record, key) != identity:
+                return None
             card_key = getattr(record, "card_key", None)
             card = connection.execute(
                 f"SELECT {_CARD_TITLE}, {_COMPANY} FROM posting_cards c WHERE c.card_key=?", (str(card_key),),
             ).fetchone() if card_key and "posting_cards" in tables else None
             card_missing = card_key is not None and card is None
+            interview = None
             if isinstance(record, Task):
                 title = record.title
                 fields = [("Due date", str(record.due_on) if record.due_on else "No due date"),
                           ("Status", "Completed" if record.completed_at else "Pending")]
             elif isinstance(record, ScheduleEvent):
+                if record.application_id is not None:
+                    interview = HomeStore.interview_application_link(
+                        connection, record.application_id, identity
+                    )
                 title = record.title
                 fields = [("Kind", record.kind), ("Starts at", record.starts_at.isoformat()),
                           ("Ends at", record.ends_at.isoformat() if record.ends_at else "Not set"),
@@ -191,4 +202,4 @@ class SearchService:
                     fields.append(("Company", card[1]))
             return SearchRecord(type=kind, id=identity, title=title, source="Home",
                                 fields=tuple(SearchField(label=label, value=value) for label, value in fields),
-                                card_key=card_key, card_missing=card_missing)
+                                card_key=card_key, card_missing=card_missing, interview=interview)

@@ -20,6 +20,7 @@ from .models import (
     ApplicationCreation,
     ApplicationEvent,
     ApplicationInterview,
+    ApplicationInterviewReflection,
     ApplicationInterviews,
     ApplicationMaterials,
     ApplicationRecord,
@@ -27,6 +28,7 @@ from .models import (
     CreateApplicationRequest,
     CreateEventRequest,
     CreateTaskRequest,
+    InterviewApplicationLink,
     InterviewNote,
     InterviewPreparation,
     SaveInterviewNoteRequest,
@@ -371,6 +373,89 @@ class HomeStore:
         ):
             raise sqlite3.DatabaseError("Invalid saved interview linkage")
         return event, creation
+
+    @classmethod
+    def _confirms_interview_application(
+        cls,
+        connection: sqlite3.Connection,
+        application_id: UUID,
+        event_id: UUID,
+    ) -> bool:
+        if not all(cls._exists(connection, table) for table in (
+            "home_application_interviews", "home_events", "home_applications",
+        )):
+            return False
+        row = connection.execute(
+            """
+            SELECT a.card_key, a.payload_json, a.request_json, e.payload_json, e.request_json
+            FROM home_application_interviews AS i
+            JOIN home_applications AS a ON a.application_id=i.application_id
+            JOIN home_events AS e ON e.event_id=i.event_id
+            WHERE i.application_id=? AND i.event_id=?
+            """,
+            (str(application_id), str(event_id)),
+        ).fetchone()
+        if row is None:
+            return False
+        card_key, application_payload, application_receipt, event_payload, event_receipt = row
+        try:
+            cls._verified_linked_interview(
+                application_id, card_key, str(event_id), event_payload, event_receipt
+            )
+            current = ApplicationRecord.model_validate_json(application_payload)
+            creation = ApplicationCreation.model_validate_json(application_receipt)
+        except (sqlite3.DatabaseError, ValidationError):
+            return False
+        return all(
+            application.application_id == application_id and str(application.card_key) == card_key
+            for application in (current, creation)
+        )
+
+    @classmethod
+    def _saved_interview_reflection(
+        cls, connection: sqlite3.Connection, event_id: UUID
+    ) -> InterviewNote | None:
+        if not cls._exists(connection, "home_interview_reflections"):
+            return None
+        row = connection.execute(
+            "SELECT text, revision FROM home_interview_reflections WHERE event_id=?",
+            (str(event_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            note = InterviewNote(text=row[0], revision=row[1])
+        except ValidationError:
+            return None
+        return note if note.text.strip() else None
+
+    @classmethod
+    def interview_application_link(
+        cls, connection: sqlite3.Connection, application_id: UUID, event_id: UUID
+    ) -> InterviewApplicationLink | None:
+        if not cls._confirms_interview_application(connection, application_id, event_id):
+            return None
+        return InterviewApplicationLink(
+            application_id=application_id,
+            has_saved_reflection=cls._saved_interview_reflection(connection, event_id) is not None,
+        )
+
+    def read_interview_reflection(
+        self, application_id: UUID, event_id: UUID
+    ) -> ApplicationInterviewReflection:
+        if not self.database_path.exists():
+            raise HomeError("home.not_found")
+        uri = self.database_path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as connection:
+            connection.execute("BEGIN")
+            if self._confirms_interview_application(connection, application_id, event_id):
+                note = self._saved_interview_reflection(connection, event_id)
+                if note is not None:
+                    return ApplicationInterviewReflection(
+                        application_id=application_id, event_id=event_id,
+                        text=note.text, revision=note.revision,
+                    )
+        raise HomeError("home.not_found")
 
     def application_interviews(self, application_id: UUID) -> ApplicationInterviews:
         with closing(sqlite3.connect(self.database_path)) as connection, connection:

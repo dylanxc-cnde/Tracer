@@ -110,6 +110,16 @@ class InterviewNote(HomeModel):
     revision: int = Field(strict=True, ge=1)
 
 
+class InterviewApplicationLink(HomeModel):
+    application_id: UUID
+    has_saved_reflection: bool
+
+
+class ApplicationInterviewReflection(InterviewNote):
+    application_id: UUID
+    event_id: UUID
+
+
 class InterviewPreparation(InterviewNote):
     pass
 
