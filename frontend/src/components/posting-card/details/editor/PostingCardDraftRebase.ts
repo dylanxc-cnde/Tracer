@@ -2,7 +2,7 @@ import type { PostingCard, UpdatePostingCardFields } from '../../../../postings/
 import { getSavedPostingCardFields, samePostingCardField } from '../../../../postings/postingCardFieldComparisons'
 import type { PostingCardUserDraft } from './PostingCardDraft'
 import { createCardUserDraft } from './PostingCardDraftCreator'
-import { createPostingCardUpdateRequest } from './PostingCardDraftRequest'
+import { createPostingCardUpdateRequest, projectResponsibilityEdits } from './PostingCardDraftRequest'
 
 type Draft = PostingCardUserDraft
 type FieldKey = Exclude<keyof UpdatePostingCardFields, 'weekly_hours_maximum'>
@@ -90,16 +90,25 @@ export function getPostingCardChangedFields(baseline: UpdatePostingCardFields, d
   return collectEditedFields(key => !samePostingCardField(key, baseline, draft))
 }
 
-export function getPostingCardIntentFields({ baseline, originalDraft, draft, submitted, retained }: {
+export function hasResponsibilityEdits(card: PostingCard, draft: Draft) {
+  const current = card.posting.role_content.responsibilities
+  const edits = projectResponsibilityEdits(draft.responsibilities)
+  return edits.length !== current.length || edits.some(({ value, index }, position) =>
+    value !== current[position].value || (index === null ? 'user_defined' : current[index]?.origin) !== current[position].origin)
+}
+
+export function getPostingCardIntentFields({ baseline, originalDraft, draft, submitted, retained, responsibilitiesChanged }: {
   baseline: UpdatePostingCardFields
   originalDraft: UpdatePostingCardFields
   draft: UpdatePostingCardFields
   submitted: UpdatePostingCardFields
   retained: ReadonlyArray<keyof UpdatePostingCardFields>
+  responsibilitiesChanged: boolean
 }) {
   // Normalization alone does not express intent. An explicit conflict choice can.
-  return collectEditedFields(key => (retained.includes(key) || !samePostingCardField(key, originalDraft, draft)) &&
-    !samePostingCardField(key, baseline, submitted))
+  return collectEditedFields(key => key === 'responsibilities' ? responsibilitiesChanged :
+    (retained.includes(key) || !samePostingCardField(key, originalDraft, draft)) &&
+      !samePostingCardField(key, baseline, submitted))
 }
 
 function fieldValue(edits: UpdatePostingCardFields, key: FieldKey): ConflictValue | (number | null)[] {
@@ -116,28 +125,65 @@ export type PostingCardConflict = {
 
 export type PostingCardConflictChoices = Partial<Record<FieldKey, 'mine' | 'saved'>>
 
+function sameSavedResponsibilities(baseline: PostingCard, latest: PostingCard) {
+  const original = baseline.posting.role_content.responsibilities
+  const current = latest.posting.role_content.responsibilities
+  return original.length === current.length &&
+    original.every((fact, index) => fact.value === current[index].value && fact.origin === current[index].origin)
+}
+
+function refreshResponsibilityIndices(draft: Draft, latest: PostingCard): Draft {
+  const current = latest.posting.role_content.responsibilities
+  const retained = new Set(projectResponsibilityEdits(draft.responsibilities).map(item => item.index))
+  const sources = draft.responsibilities.flatMap(({ saved }) =>
+    saved?.index != null ? [{ ...saved, index: saved.index }] : [])
+  sources.sort((left, right) => Number(retained.has(right.index)) - Number(retained.has(left.index)))
+  const claimed = new Set<number>()
+  const remapped = new Map<number, number>()
+  for (const saved of sources) {
+    const index = current.findIndex((fact, position) =>
+      !claimed.has(position) && fact.value === saved.value && fact.origin === saved.origin)
+    if (index >= 0) {
+      claimed.add(index)
+      remapped.set(saved.index, index)
+    }
+  }
+  // A disappeared fact keeps its draft text without borrowing someone else's source.
+  return { ...draft, responsibilities: draft.responsibilities.map(item =>
+    item.saved?.index != null ? { ...item, saved: { ...item.saved, index: remapped.get(item.saved.index) ?? null } } : item) }
+}
+
 export function preparePostingCardRebase(
   baseline: PostingCard, latest: PostingCard, draft: Draft, changedFields: ReadonlyArray<keyof UpdatePostingCardFields>,
 ) {
   const baseFields = getSavedPostingCardFields(baseline)
-  const myFields = createPostingCardUpdateRequest(draft)
+  const currentDraft = changedFields.includes('responsibilities') ? refreshResponsibilityIndices(draft, latest) : draft
+  const myFields = createPostingCardUpdateRequest(currentDraft)
   const savedFields = getSavedPostingCardFields(latest)
   let merged = createCardUserDraft(latest)
   const conflicts: PostingCardConflict[] = []
   let hasPendingEdits = false
 
   for (const key of editKeys) {
-    if (!changedFields.includes(key) || samePostingCardField(key, myFields, savedFields)) continue
+    if (!changedFields.includes(key)) continue
+    const isResponsibilities = key === 'responsibilities'
+    const matchesSaved = isResponsibilities
+      ? !hasResponsibilityEdits(latest, currentDraft)
+      : samePostingCardField(key, myFields, savedFields)
+    if (matchesSaved) continue
     hasPendingEdits = true
 
-    if (samePostingCardField(key, baseFields, savedFields)) {
-      merged = fields[key].copy(merged, draft)
+    const savedUnchanged = isResponsibilities
+      ? sameSavedResponsibilities(baseline, latest)
+      : samePostingCardField(key, baseFields, savedFields)
+    if (savedUnchanged) {
+      merged = fields[key].copy(merged, currentDraft)
     } else {
       conflicts.push({ key, name: fields[key].name, mine: fieldValue(myFields, key), saved: fieldValue(savedFields, key) })
     }
   }
 
-  return { merged, conflicts, hasPendingEdits }
+  return { draft: currentDraft, merged, conflicts, hasPendingEdits }
 }
 
 export function applyPostingCardConflictChoices(

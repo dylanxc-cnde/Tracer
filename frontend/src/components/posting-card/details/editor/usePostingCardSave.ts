@@ -6,9 +6,9 @@ import type { PostingCard, UpdatePostingCardFields, UpdatePostingCardRequest } f
 import { getSavedPostingCardFields } from '../../../../postings/postingCardFieldComparisons'
 import type { PostingCardUserDraft } from './PostingCardDraft'
 import { createCardUserDraft } from './PostingCardDraftCreator'
-import { createPostingCardUpdateRequest } from './PostingCardDraftRequest'
+import { createPostingCardUpdateRequest, projectResponsibilityEdits } from './PostingCardDraftRequest'
 import {
-  applyPostingCardConflictChoices, getPostingCardChangedFields, getPostingCardIntentFields, preparePostingCardRebase,
+  applyPostingCardConflictChoices, getPostingCardChangedFields, getPostingCardIntentFields, hasResponsibilityEdits, preparePostingCardRebase,
 } from './PostingCardDraftRebase'
 import type { PostingCardConflictChoices } from './PostingCardDraftRebase'
 
@@ -74,6 +74,9 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     try {
       const updatedCard = await updateCard(card.card_key, {
         ...submitted, expected_revision: card.revision, changed_fields: changedFields,
+        ...(changedFields.includes('responsibilities') && {
+          responsibility_indices: projectResponsibilityEdits(draft.responsibilities).map(item => item.index),
+        }),
       })
       if (active.current) onComplete(updatedCard)
     } catch (error) {
@@ -98,6 +101,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     const pending = getPostingCardIntentFields({
       baseline: getSavedPostingCardFields(saved), originalDraft, draft: rawDraft,
       submitted: createPostingCardUpdateRequest(draft), retained,
+      responsibilitiesChanged: hasResponsibilityEdits(saved, draft),
     })
     const edited = getPostingCardChangedFields(originalDraft, rawDraft)
     onRebase(saved, draft, pending.filter(key => !edited.includes(key)))
@@ -146,7 +150,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
       const matchesBaseline = saved.revision === baseline.revision &&
         getPostingCardChangedFields(getSavedPostingCardFields(baseline), getSavedPostingCardFields(saved)).length === 0
       if (!matchesSubmission && matchesBaseline) {
-        rebaseDraft(saved, draft, changedFields)
+        rebaseDraft(saved, rebase.draft, changedFields)
         setRecovery({ state: 'retry-available' })
       } else {
         setRecovery({ state: 'saved-version', card: saved, attempt: recovery.attempt, rebase, matchesSubmission })
@@ -174,7 +178,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
       const conflictKey = key === 'weekly_hours_maximum' ? 'weekly_hours_minimum' : key
       return choices[conflictKey] !== 'saved'
     })
-    const draft = applyPostingCardConflictChoices(rebase.merged, attempt.draft, rebase.conflicts, choices)
+    const draft = applyPostingCardConflictChoices(rebase.merged, rebase.draft, rebase.conflicts, choices)
     const hasChanges = rebaseDraft(card, draft, retained)
     setRecovery({ state: 'draft-ready', hasChanges })
   }

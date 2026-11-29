@@ -63,9 +63,10 @@ export function createCardUserDraft(card: PostingCard): PostingCardUserDraft {
     },
     roleSummary: card.posting.role_content.role_summary?.value ?? '',
     responsibilities: card.posting.role_content.responsibilities.map(
-      (responsibility) => ({
+      (responsibility, index) => ({
         id: crypto.randomUUID(),
         value: responsibility.value,
+        saved: { ...responsibility, index },
       }),
     ),
     roleDomains: card.posting.role_content.domains.map((domain) => ({

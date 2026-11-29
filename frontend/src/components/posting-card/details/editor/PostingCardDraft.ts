@@ -3,6 +3,7 @@ import type {
   CompensationPeriod,
   CompensationType,
   ContractType,
+  FactOrigin,
   InternshipRequirement,
   PayBasis,
   RequirementImportance,
@@ -17,6 +18,10 @@ import type {
 export type TextItemDraft = {
   id: string
   value: string
+}
+
+export type ResponsibilityDraft = TextItemDraft & {
+  saved?: { index: number | null; value: string; origin: FactOrigin }
 }
 
 export type PostingInfoDraft = {
@@ -94,7 +99,7 @@ export type ApplicationTextField = Exclude<keyof ApplicationFactsDraft, 'channel
 export type PostingCardUserDraft = {
   postingInfo: PostingInfoDraft
   roleSummary: string
-  responsibilities: TextItemDraft[]
+  responsibilities: ResponsibilityDraft[]
   roleDomains: TextItemDraft[]
   requirements: RequirementSectionDraft[]
   jobDetails: JobDetailsDraft

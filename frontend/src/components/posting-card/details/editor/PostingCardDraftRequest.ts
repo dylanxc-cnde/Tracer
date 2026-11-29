@@ -6,6 +6,7 @@ import type {
 import type {
   CompensationEntryFields,
   PostingCardUserDraft,
+  ResponsibilityDraft,
   RequirementSectionDraft,
   TextItemDraft,
 } from './PostingCardDraft'
@@ -33,6 +34,15 @@ function projectTextItems(items: TextItemDraft[], text: DraftText): string[] {
   return items.flatMap(item => {
     const value = text(item.value)
     return value === null ? [] : [value]
+  })
+}
+
+export function projectResponsibilityEdits(items: ResponsibilityDraft[], mode: 'submitted' | 'raw' = 'submitted') {
+  const text = mode === 'raw' ? preserveOptionalText : normalizeOptionalText
+  return items.flatMap(item => {
+    const value = item.saved?.value === item.value ? item.value : text(item.value)
+    if (value === null) return []
+    return [{ value, index: item.saved?.value === value ? item.saved.index : null }]
   })
 }
 
@@ -105,7 +115,7 @@ export function createPostingCardUpdateRequest(
     published_on: text(draft.postingInfo.publishedOn),
     posting_language: text(draft.postingInfo.postingLanguage),
     role_summary: text(draft.roleSummary),
-    responsibilities: projectTextItems(draft.responsibilities, text),
+    responsibilities: projectResponsibilityEdits(draft.responsibilities, mode).map(item => item.value),
     role_domains: projectTextItems(draft.roleDomains, text),
     requirement_groups: projectRequirementGroups(draft.requirements, text),
     position_title: text(draft.jobDetails.positionTitle),

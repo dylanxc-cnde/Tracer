@@ -26,7 +26,7 @@ import {
   isValidIsoDate,
 } from './PostingCardDraftValidators'
 import { createPostingCardUpdateRequest } from './PostingCardDraftRequest'
-import { getPostingCardIntentFields } from './PostingCardDraftRebase'
+import { getPostingCardIntentFields, hasResponsibilityEdits } from './PostingCardDraftRebase'
 import { createCardUserDraft } from './PostingCardDraftCreator'
 import { visiblePostingText } from '../PostingCardFormatters'
 import { getSafeHttpUrl } from '../PostingCardSanitizers'
@@ -56,6 +56,7 @@ export function usePostingCardEditor(
   const changedFields = getPostingCardIntentFields({
     baseline: savedFields, originalDraft, draft: createPostingCardUpdateRequest(draft, 'raw'),
     submitted: updateRequest, retained: editBaseline?.retained ?? [],
+    responsibilitiesChanged: hasResponsibilityEdits(baseline, draft),
   })
   // This is the saved position title, not the creation-time original snapshot.
   const positionTitle = visiblePostingText(card.posting.identity.position_title?.value)

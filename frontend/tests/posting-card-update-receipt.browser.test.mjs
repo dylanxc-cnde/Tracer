@@ -90,6 +90,7 @@ const ORIGINAL_CARD = `${CARD}/original`
 
 async function openTitleCorrection({ page, context, baseURL }, width, initialTitle) {
   await page.setViewportSize({ width, height: 1000 })
+  if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
   const { details } = postingFixture(IMPORT_KEY, PADDED_TITLE, { kind: 'text', text: PADDED_TITLE, source_url: null })
   const original = {
     card_key: CARD_KEY, import_key: IMPORT_KEY, schema_version: 1, revision: 0,
@@ -217,5 +218,146 @@ for (const { width, typedTitle } of [{ width: 900, typedTitle: TRIMMED_TITLE }, 
     expect(requests).toEqual([
       `GET ${LIST}`, `GET ${CARD}`, `PATCH ${CARD}`, `GET ${CARD}`, `PATCH ${CARD}`, `GET ${CARD}`, `GET ${ORIGINAL_CARD}`,
     ])
+  })
+}
+
+for (const width of [1440, 900]) {
+  test(`R043-03 shows distinct exact whitespace conflict options at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    const editor = await openTitleCorrection({ page, context, baseURL }, width, 'Coordinator')
+    const { dialog, title, save, payloads, restoreSourceTitle, savedTitle, unexpected } = editor
+    await title.fill(TRIMMED_TITLE)
+    restoreSourceTitle()
+    await save.press('Enter')
+    await dialog.getByRole('button', { name: 'Read latest Card', exact: true }).press('Enter')
+    const choices = dialog.getByRole('group', { name: 'Position title', exact: true })
+    const mine = choices.getByRole('radio', { name: /^Keep my draft/ })
+    const saved = choices.getByRole('radio', { name: /^Keep the saved value/ })
+    await choices.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('exact-whitespace-options.png'), animations: 'disabled' })
+    await expect(mine).toHaveAccessibleName(`Keep my draft ${TRIMMED_TITLE}`)
+    await expect(saved).toHaveAccessibleName(`Keep the saved value ␠␠${TRIMMED_TITLE}␠␠`)
+    await expect(choices.getByText('Spaces are shown as ␠. Tabs and line breaks are marked.', { exact: true })).toBeVisible()
+    await (width === 1440 ? mine : saved).press('Space')
+    await dialog.getByRole('button', { name: 'Apply choices to draft', exact: true }).press('Enter')
+    if (width === 1440) {
+      await expect(title).toHaveValue(TRIMMED_TITLE)
+      await expect(save).toBeFocused()
+      await save.press('Enter')
+      await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toBeVisible()
+      expect(savedTitle()).toEqual({ value: TRIMMED_TITLE, origin: 'user_defined' })
+      expect(payloads.at(-1)).toMatchObject({ expected_revision: 4, position_title: TRIMMED_TITLE })
+    } else {
+      await expect(title).toHaveValue(PADDED_TITLE)
+      await expect(save).toBeDisabled()
+      expect(savedTitle()).toEqual({ value: PADDED_TITLE, origin: 'source' })
+      expect(payloads).toHaveLength(1)
+    }
+    expect(unexpected).toEqual([])
+  })
+}
+
+const responsibilityFacts = [
+  { value: '  Fahrgastdaten  für den Regionalverkehr prüfen  ', origin: 'source' },
+  { value: 'Verkehrsberichte schreiben', origin: 'source' },
+  { value: 'Haltestellen erfassen', origin: 'user_defined' },
+  { value: 'Haltestellen erfassen', origin: 'source' },
+]
+const correctedResponsibility = 'Barrierefreie Verkehrsberichte erarbeiten'
+
+for (const width of [1440, 900]) {
+  test(`R043-01 Card edits and removes responsibilities without rewriting untouched facts at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const { details } = postingFixture(IMPORT_KEY, TITLE, { kind: 'text', text: TITLE, source_url: null })
+    details.role_content.responsibilities = responsibilityFacts
+    const original = { card_key: CARD_KEY, import_key: IMPORT_KEY, schema_version: 1, revision: 0,
+      created_at: '2026-11-29T10:00:00Z', posting: details, posting_alias: null, user_notes: null, tags: [] }
+    let current = { ...structuredClone(original), revision: 3 }
+    const requests = []
+    const unexpected = []
+    await context.route('**/*', async route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      const key = `${request.method()} ${url.pathname}`
+      if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) {
+        return route.continue()
+      }
+      if (url.origin === API) {
+        if (key === `GET ${LIST}`) return route.fulfill({ json: [current] })
+        if (key === `GET ${CARD}`) return route.fulfill({ json: current })
+        if (key === `GET ${ORIGINAL_CARD}`) return route.fulfill({ json: original })
+        if (key === `PATCH ${CARD}`) {
+          const body = request.postDataJSON()
+          requests.push(body)
+          if (body.expected_revision !== current.revision) {
+            return route.fulfill({ status: 409, json: { detail: 'posting.card_revision_conflict' } })
+          }
+          const prior = current.posting.role_content.responsibilities
+          const updated = body.responsibilities.map((value, pos) => {
+            const retained = body.responsibility_indices?.[pos]
+            if (Number.isInteger(retained)) {
+              expect(prior[retained].value).toBe(value)
+              return prior[retained]
+            }
+            return { value, origin: body.responsibility_indices
+              ? 'user_defined' : responsibilityFacts.find(fact => fact.value === value)?.origin ?? 'user_defined' }
+          })
+          current = { ...current, revision: current.revision + 1,
+            posting: { ...current.posting, role_content: { ...current.posting.role_content, responsibilities: updated } } }
+          return route.fulfill({ json: current })
+        }
+      }
+      unexpected.push(key)
+      return route.abort('blockedbyclient')
+    })
+    await answerAppSettings(context)
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+    await page.getByRole('button', { name: `View details: ${TITLE} at Unknown company`, exact: true }).press('Enter')
+    const dialog = page.getByRole('dialog')
+    const edit = dialog.getByRole('button', { name: 'Edit card', exact: true })
+    const save = dialog.getByRole('button', { name: 'Save', exact: true })
+    await edit.press('Enter')
+    const first = dialog.getByRole('textbox', { name: 'Responsibility 1', exact: true })
+    const second = dialog.getByRole('textbox', { name: 'Responsibility 2', exact: true })
+    await expect(first).toHaveValue(responsibilityFacts[0].value)
+    await second.fill(`  ${correctedResponsibility}  `)
+    await second.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('responsibility-edit.png'), animations: 'disabled' })
+    await save.press('Enter')
+    await expect(edit).toBeVisible()
+    expect(requests[0].responsibilities).toEqual([responsibilityFacts[0].value, correctedResponsibility,
+      responsibilityFacts[2].value, responsibilityFacts[3].value])
+    expect(requests[0]).toMatchObject({ changed_fields: ['responsibilities'], responsibility_indices: [0, null, 2, 3] })
+    const corrected = { value: correctedResponsibility, origin: 'user_defined' }
+    expect(current.posting.role_content.responsibilities).toEqual([responsibilityFacts[0], corrected, ...responsibilityFacts.slice(2)])
+
+    await edit.press('Enter')
+    const remove = width === 1440 ? 3 : 4
+    const retained = remove === 3 ? 3 : 2
+    await dialog.getByRole('button', { name: `Delete responsibility ${remove}`, exact: true }).press('Enter')
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).press('Enter')
+    if (width === 900) {
+      const prior = current.posting.role_content.responsibilities
+      current = { ...current, revision: 5,
+        posting: { ...current.posting, role_content: { ...current.posting.role_content,
+          responsibilities: [prior[3], ...prior.slice(0, 3)] } } }
+    }
+    await save.press('Enter')
+    if (width === 900) {
+      await dialog.getByRole('button', { name: 'Read latest Card', exact: true }).press('Enter')
+      await dialog.getByRole('group', { name: 'Responsibilities', exact: true })
+        .getByRole('radio', { name: /^Keep my draft/ }).press('Space')
+      await dialog.getByRole('button', { name: 'Apply choices to draft', exact: true }).press('Enter')
+      await expect(save).toBeFocused()
+      await save.press('Enter')
+      expect(requests[1].responsibility_indices).toEqual([0, 1, 2])
+    }
+    await expect(edit).toBeVisible()
+    expect(requests.at(-1)).toMatchObject({ expected_revision: width === 900 ? 5 : 4, changed_fields: ['responsibilities'],
+      responsibility_indices: width === 900 ? [1, 2, 3] : [0, 1, retained] })
+    expect(current.posting.role_content.responsibilities).toEqual([responsibilityFacts[0], corrected, responsibilityFacts[retained]])
+    expect(original.posting.role_content.responsibilities).toEqual(responsibilityFacts)
+    expect(unexpected).toEqual([])
   })
 }

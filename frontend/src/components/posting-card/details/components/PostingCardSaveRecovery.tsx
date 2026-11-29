@@ -77,6 +77,11 @@ function describeValue(value: PostingCardConflict['mine']): string {
   }).join('\n')
 }
 
+function markWhitespace(value: string) {
+  const marks: Record<string, string> = { ' ': '␠', '\t': '⇥', '\n': '↵', '\r': '␍' }
+  return value.replace(/\s/g, space => marks[space] ?? `[U+${space.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}]`)
+}
+
 function ConflictChoices({
   conflicts, onApplyChoices,
 }: { conflicts: PostingCardConflict[]; onApplyChoices: RecoveryProps['onApplyChoices'] }) {
@@ -86,18 +91,25 @@ function ConflictChoices({
 
   return <>
     <div className="posting-card-save-recovery__choices">
-      {conflicts.map(({ key, name, mine, saved }) => <fieldset key={key}>
-        <legend>{name}</legend>
-        {([
-          { choice: 'mine', label: 'Keep my draft', value: mine },
-          { choice: 'saved', label: 'Keep the saved value', value: saved },
-        ] as const).map(({ choice, label, value }) => <label key={choice}>
-          <input type="radio" name={`${groupId}-${key}`} value={choice}
-            checked={choices[key] === choice}
-            onChange={() => setChoices({ ...choices, [key]: choice })} />
-          <span><strong>{label}</strong><span>{describeValue(value)}</span></span>
-        </label>)}
-      </fieldset>)}
+      {conflicts.map(({ key, name, mine, saved }) => {
+        const mineText = describeValue(mine)
+        const savedText = describeValue(saved)
+        const formattingOnly = mineText !== savedText &&
+          mineText.trim().replace(/\s+/g, ' ') === savedText.trim().replace(/\s+/g, ' ')
+        return <fieldset key={key}>
+          <legend>{name}</legend>
+          {formattingOnly && <p className="posting-card-save-error__hint">Spaces are shown as ␠. Tabs and line breaks are marked.</p>}
+          {([
+            { choice: 'mine', label: 'Keep my draft', text: mineText },
+            { choice: 'saved', label: 'Keep the saved value', text: savedText },
+          ] as const).map(({ choice, label, text }) => <label key={choice}>
+            <input type="radio" name={`${groupId}-${key}`} value={choice}
+              checked={choices[key] === choice}
+              onChange={() => setChoices({ ...choices, [key]: choice })} />
+            <span><strong>{label}</strong><span>{formattingOnly ? markWhitespace(text) : text}</span></span>
+          </label>)}
+        </fieldset>
+      })}
     </div>
     <button type="button" className="button--primary" disabled={!complete} onClick={() => onApplyChoices(choices)}>
       Apply choices to draft
