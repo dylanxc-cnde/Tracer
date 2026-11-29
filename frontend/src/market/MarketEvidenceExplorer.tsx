@@ -4,7 +4,7 @@ import { MarketObservationTrends } from './MarketObservationTrends'
 import { MarketTrackingPanel } from './MarketTrackingPanel'
 import { formatDay, getMarketObservation, importMarketObservation, matchesObservationRegion, regions, workplacesFor } from './observations'
 import type { MarketObservation, ObservedJob, ObservedPeriod } from './observations'
-import type { MarketObservationReturn, ObservationPeriodSelection } from './observationNavigation'
+import type { MarketObservationReturn, ObservationPeriodSelection, ObservationReturnFocus } from './observationNavigation'
 import type { TrackingConditions } from './marketTracking'
 import type { MarketJobRead } from '../pages/marketJobs'
 import './MarketEvidenceExplorer.css'
@@ -17,7 +17,7 @@ const periodLabels = {
   after_observation: 'After observation date', all: 'All dates',
 } as const
 const pageSize = 15
-type FocusRequest = { target: 'map' | 'results' | 'selection' | 'summary' } | { target: 'posting'; id: string }
+type FocusRequest = { target: 'map' | 'results' | 'summary' } | ObservationReturnFocus
 
 function locationId(job: ObservedJob, index: number) {
   return JSON.stringify([job.source_posting_id, index])
@@ -61,8 +61,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
   const [view, setView] = useState<'list' | 'map'>(returnTo?.view ?? 'list')
   const [selectedId, setSelectedId] = useState<string | null>(returnTo?.selectedId ?? null)
   const [limit, setLimit] = useState(returnTo?.limit ?? pageSize)
-  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(() =>
-    returnTo ? { target: returnTo.view === 'map' ? 'selection' : 'results' } : null)
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(() => returnTo?.focus ?? null)
   const fileInput = useRef<HTMLInputElement>(null)
   const selectedFile = useRef<File | null>(null)
   const activeRequest = useRef<AbortController | null>(null)
@@ -75,7 +74,10 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
 
   useLayoutEffect(() => () => activeRequest.current?.abort(), [])
   useLayoutEffect(() => {
-    if (focusRequest?.target === 'map') mapRegion.current?.focus()
+    if (focusRequest?.target === 'map') {
+      mapRegion.current?.focus({ preventScroll: true })
+      mapRegion.current?.scrollIntoView({ block: 'start' })
+    }
     else if (focusRequest?.target === 'results') resultsTitle.current?.focus()
     else if (focusRequest?.target === 'selection') (selectedTitle.current ?? mapRegion.current)?.focus()
     else if (focusRequest?.target === 'summary') summary.current?.focus()
@@ -93,8 +95,11 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
       const batch = nextFile ? await importMarketObservation(nextFile, request.signal) : await getMarketObservation(request.signal)
       if (request.signal.aborted) return
       if (observation?.file_sha256 !== batch?.file_sha256) {
-        if (selectedTitle.current?.parentElement?.contains(document.activeElement)) {
+        const activeElement = document.activeElement
+        if (selectedTitle.current?.parentElement?.contains(activeElement)) {
           setFocusRequest({ target: batch ? 'map' : 'summary' })
+        } else if ([...postingRows.current.values()].some(row => row.contains(activeElement))) {
+          setFocusRequest({ target: batch ? 'results' : 'summary' })
         }
         setSelectedId(null)
       }
@@ -125,10 +130,14 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
     }
   }
 
-  function handleShowMap(job: ObservedJob, index: number) {
-    setSelectedId(locationId(job, index))
+  function handleShowMap() {
     setView('map')
     setFocusRequest({ target: 'map' })
+  }
+
+  function handleShowWorkplace(job: ObservedJob, index: number) {
+    setSelectedId(locationId(job, index))
+    handleShowMap()
   }
 
   function handleShowList() {
@@ -140,8 +149,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
     setFocusRequest({ target: 'posting', id })
   }
 
-  function handleReviewSource(url: string) {
-    if (observation) onReviewSource(url, { observation, conditions, period, industry, view, selectedId, limit, missingCardKeys })
+  function handleReviewSource(url: string, focus: ObservationReturnFocus) {
+    if (observation) onReviewSource(url, { observation, conditions, period, industry, view, selectedId, focus, limit, missingCardKeys })
   }
 
   function handleDrilldown(nextPeriod: ObservedPeriod, nextIndustry = industry) {
@@ -224,7 +233,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
           }}>{Object.entries(periodLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
           <div className="market-evidence__actions" role="group" aria-label="Results view">
             <button type="button" aria-pressed={view === 'list'} onClick={handleShowList}>List</button>
-            <button type="button" aria-pressed={view === 'map'} onClick={() => setView('map')}>Map</button>
+            <button type="button" aria-pressed={view === 'map'} onClick={handleShowMap}>Map</button>
           </div>
         </div>
         <p role="status">{visibleJobs.length} {visibleJobs.length === 1 ? 'posting' : 'postings'} · {mappedJobs} with a mappable workplace</p>
@@ -240,7 +249,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
                 }}><MarketObservedJob job={job} places={places}
                 opening={cardRead?.status === 'loading' && cardRead.cardKey === job.card_key}
                 linkedCardUnavailable={job.card_key !== null && missingCardKeys.has(job.card_key)}
-                onShowMap={index => handleShowMap(job, index)} onOpenCard={onOpenCard} onReviewSource={handleReviewSource} /></li>)}
+                onShowMap={index => handleShowWorkplace(job, index)} onOpenCard={onOpenCard}
+                onReviewSource={url => handleReviewSource(url, { target: 'posting', id: job.source_posting_id })} /></li>)}
             </ul> : <p>No observed postings match these filters.</p>}
             {visibleJobs.length > limit && <button type="button" onClick={() => setLimit(value => value + pageSize)}>Show more postings</button>}
           </div>
@@ -252,7 +262,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
               <h3 tabIndex={-1} ref={selectedTitle}>Selected workplace</h3>
               <MarketObservedJob job={selected.job} places={[selected.place]} opening={cardRead?.status === 'loading' && cardRead.cardKey === selected.job.card_key}
                 linkedCardUnavailable={selected.job.card_key !== null && missingCardKeys.has(selected.job.card_key)}
-                onOpenCard={onOpenCard} onReviewSource={handleReviewSource} onShowInList={handleShowList} />
+                onOpenCard={onOpenCard} onReviewSource={url => handleReviewSource(url, { target: 'selection' })} onShowInList={handleShowList} />
             </div>}
             <p>Commute estimates require your starting point, a verified workplace and an authorized route source. No route source is connected.</p>
           </div>}

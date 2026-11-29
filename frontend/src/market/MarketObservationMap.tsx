@@ -19,6 +19,8 @@ type MapPoint = {
 
 type MapGroup = { key: string; latitude: number; longitude: number; points: MapPoint[] }
 
+type OpenChoices = { keys: string[]; previousSelection: string | null }
+
 type MapProps = {
   points: MapPoint[]
   selectedId: string | null
@@ -52,6 +54,8 @@ const panKeys: Record<string, PointTuple> = {
   ArrowRight: [80, 0],
 }
 
+const markerRadius = 22
+
 function hasCoordinates(point: MapPoint) {
   return Number.isFinite(point.latitude) && Math.abs(point.latitude) <= 90 &&
     Number.isFinite(point.longitude) && Math.abs(point.longitude) <= 180
@@ -81,6 +85,33 @@ function motionAllowed() {
   return !window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
+function pointerMarkerKeys({ map, markers }: MapState, clicked: string, event: MouseEvent) {
+  const marker = markers.get(clicked)
+  if (!marker || !event.detail) return [clicked]
+
+  // Transparent touch targets can overlap even when the glyphs have distinct centers.
+  const pointer = map.mouseEventToContainerPoint(event)
+  let center = map.latLngToContainerPoint(marker.getLatLng())
+  let nearestDistance = center.distanceTo(pointer)
+  let keys = [clicked]
+  for (const [key, candidate] of markers) {
+    if (key === clicked) continue
+    const point = map.latLngToContainerPoint(candidate.getLatLng())
+    if (point.equals(center)) {
+      keys.push(key)
+      continue
+    }
+    const offset = point.subtract(pointer)
+    const distance = point.distanceTo(pointer)
+    if (Math.abs(offset.x) <= markerRadius && Math.abs(offset.y) <= markerRadius && distance < nearestDistance) {
+      center = point
+      nearestDistance = distance
+      keys = [key]
+    }
+  }
+  return keys
+}
+
 function updateMarker(marker: Marker, group: MapGroup, selected: boolean, expanded: boolean, choicesId: string) {
   const position = marker.getLatLng()
   if (position.lat !== group.latitude || position.lng !== group.longitude) {
@@ -96,13 +127,13 @@ function updateMarker(marker: Marker, group: MapGroup, selected: boolean, expand
   element.title = label
   element.setAttribute('aria-label', label)
   element.setAttribute('aria-pressed', String(selected))
-  if (count > 1) {
-    element.dataset.count = String(count)
+  if (count > 1) element.dataset.count = String(count)
+  else delete element.dataset.count
+  if (count > 1 || expanded) {
     element.setAttribute('aria-expanded', String(expanded))
     if (expanded) element.setAttribute('aria-controls', choicesId)
     else element.removeAttribute('aria-controls')
   } else {
-    delete element.dataset.count
     element.removeAttribute('aria-expanded')
     element.removeAttribute('aria-controls')
   }
@@ -113,34 +144,36 @@ function updateMarker(marker: Marker, group: MapGroup, selected: boolean, expand
 export function MarketObservationMap({ points, selectedId, onSelect }: MapProps) {
   const viewport = useRef<HTMLDivElement>(null)
   const state = useRef<MapState>(null)
-  const activate = useRef<(key: string) => void>(() => {})
-  const [openGroup, setOpenGroup] = useState<{ key: string; previousSelection: string | null } | null>(null)
+  const activate = useRef<(keys: string[]) => void>(() => {})
+  const [openChoices, setOpenChoices] = useState<OpenChoices | null>(null)
   const titleId = useId()
   const instructionsId = useId()
   const choicesId = useId()
   const choicesList = useRef<HTMLElement>(null)
   const groups = useMemo(() => groupByLocation(points), [points])
   const selectedGroup = [...groups.values()].find(group => group.points.some(point => point.id === selectedId))
-  const possibleChoices = openGroup ? groups.get(openGroup.key) : undefined
-  const choices = possibleChoices && possibleChoices.points.length > 1 &&
-    (selectedId === openGroup?.previousSelection || selectedGroup?.key === possibleChoices.key) ? possibleChoices : undefined
-  const visibleCount = [...groups.values()].reduce((total, group) => total + group.points.length, 0)
+  const choiceGroups = openChoices?.keys.flatMap(key => groups.get(key) ?? []) ?? []
+  const choices = openChoices && (selectedId === openChoices.previousSelection || (selectedGroup && choiceGroups.includes(selectedGroup)))
+    ? choiceGroups.flatMap(group => group.points) : []
+  const choiceMarker = choices.length > 1 ? choiceGroups[0]?.key : undefined
+  const choiceLabel = choiceGroups.length > 1 ? 'Workplaces at nearby locations' : 'Workplaces at this location'
+  const visibleCount = groups.size
 
   useLayoutEffect(() => {
-    activate.current = key => {
-      const group = groups.get(key)
-      if (!group) return
-      if (group.points.length > 1) setOpenGroup({ key, previousSelection: selectedId })
+    activate.current = keys => {
+      const next = keys.flatMap(key => groups.get(key)?.points ?? [])
+      if (next.length === 0) return
+      if (next.length > 1) setOpenChoices({ keys, previousSelection: selectedId })
       else {
-        setOpenGroup(null)
-        onSelect(group.points[0].id)
+        setOpenChoices(null)
+        onSelect(next[0].id)
       }
     }
   }, [groups, selectedId, onSelect])
 
   useLayoutEffect(() => {
-    if (openGroup) choicesList.current?.querySelector('button')?.focus()
-  }, [openGroup])
+    if (openChoices) choicesList.current?.querySelector('button')?.focus()
+  }, [openChoices])
 
   useLayoutEffect(() => {
     const element = viewport.current
@@ -198,17 +231,17 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
       let marker = markers.get(group.key)
       if (!marker) {
         const pin = createMarker([group.latitude, group.longitude], {
-          icon: divIcon({ className: 'market-observation-map__marker', iconAnchor: [22, 22], iconSize: [44, 44] }),
+          icon: divIcon({ className: 'market-observation-map__marker', iconAnchor: [markerRadius, markerRadius], iconSize: [markerRadius * 2, markerRadius * 2] }),
           autoPanOnFocus: false,
           bubblingMouseEvents: false,
         }).addTo(map)
         const element = pin.getElement()
-        pin.on('click', () => activate.current(group.key))
+        pin.on('click', event => activate.current(pointerMarkerKeys(instance, group.key, event.originalEvent)))
         element?.addEventListener('keydown', (event) => {
           if (event.key !== 'Enter' && event.key !== ' ') return
           event.preventDefault()
           event.stopPropagation()
-          activate.current(group.key)
+          activate.current([group.key])
         })
         element?.addEventListener('focus', () => {
           map.stop().panInside(pin.getLatLng(), { padding: [26, 26], animate: false })
@@ -216,7 +249,7 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
         markers.set(group.key, pin)
         marker = pin
       }
-      updateMarker(marker, group, group.key === selectedGroup?.key, group.key === choices?.key, choicesId)
+      updateMarker(marker, group, group.key === selectedGroup?.key, group.key === choiceMarker, choicesId)
     }
 
     if (!instance.fittedPoints && markers.size > 0) {
@@ -231,7 +264,7 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
         padding: [26, 26], animate: motionAllowed(), duration: 0.15,
       })
     }
-  }, [choices?.key, choicesId, groups, selectedGroup])
+  }, [choiceMarker, choicesId, groups, selectedGroup])
 
   function zoomBy(delta: number) {
     const map = state.current?.map
@@ -262,17 +295,17 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
     <p id={instructionsId} className="market-observation-map__instructions">Use the arrow keys to pan and + or − to zoom when the map has focus.</p>
     <div className="market-observation-map__viewport" ref={viewport} tabIndex={0} role="group" aria-label="Map viewport"
       aria-describedby={instructionsId} onKeyDown={handleMapKey} />
-    {choices && <section className="market-observation-map__choices" role="region" aria-label="Workplaces at this location"
+    {choiceMarker && <section className="market-observation-map__choices" role="region" aria-label={choiceLabel}
       id={choicesId} ref={choicesList} onKeyDown={event => {
         if (event.key !== 'Escape') return
         event.preventDefault()
         event.stopPropagation()
-        state.current?.markers.get(choices.key)?.getElement()?.focus()
-        setOpenGroup(null)
+        state.current?.markers.get(choiceMarker)?.getElement()?.focus()
+        setOpenChoices(null)
       }}>
-      <h4>Workplaces at this location</h4>
+      <h4>{choiceLabel}</h4>
       <ul>
-        {choices.points.map(point => <li key={point.id}>
+        {choices.map(point => <li key={point.id}>
           <button type="button" aria-pressed={selectedId === point.id} onClick={() => onSelect(point.id)}>
             <span>{point.title}</span><small>{point.locationLabel} · {precisionLabels[point.precision]}</small>
           </button>

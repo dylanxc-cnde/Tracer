@@ -576,3 +576,120 @@ test('Market hands focus back to the map when the return refresh replaces a focu
   expect(unexpected).toEqual([])
   expect(diagnostics).toEqual([])
 })
+
+for (const width of [1440, 900]) {
+  test(`R041 neighboring marker centers select their own geographic locations at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const first = 'Werkstudent Fahrgastinformation (DEMO)'
+    const second = 'Werkstudent Mobilitätsmodellierung (DEMO)'
+    const nearby = 'Werkstudent Barrierefreie Verkehrsplanung (DEMO)'
+    const jobs = [first, second, nearby].map((title, index) => observedJob(`near-${index}`, title, 'current', {
+      published_on: '2026-11-26', region: 'DE-BE', work_mode: 'onsite',
+      workplace: index === 2 ? { ...berlinSite, longitude: berlinSite.longitude + 0.25, label: 'Arbeitsstätte Berlin-Ost (DEMO)' } : berlinSite,
+    }))
+    const { explorer, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+      [READ]: route => route.fulfill({ json: { ...batch, jobs } }),
+    })
+    await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+    await expect(resultsIn(explorer).getByRole('article')).toHaveCount(3)
+    await explorer.getByRole('button', { name: 'Map', exact: true }).press('Enter')
+    const viewport = explorer.getByRole('group', { name: 'Map viewport', exact: true })
+    const shared = viewport.getByRole('button', { name: '2 workplaces at the same location', exact: true })
+    const adjacent = viewport.getByRole('button', { name: `${nearby} · Worksite`, exact: true })
+    await viewport.screenshot({ path: testInfo.outputPath('neighboring-marker-map.png'), animations: 'disabled' })
+    await shared.scrollIntoViewIfNeeded()
+    const center = async marker => {
+      const box = await marker.boundingBox()
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    }
+    const sharedCenter = await center(shared)
+    const adjacentCenter = await center(adjacent)
+    expect(Math.abs(sharedCenter.x - adjacentCenter.x)).toBeGreaterThan(1)
+    expect(Math.abs(sharedCenter.x - adjacentCenter.x)).toBeLessThan(22)
+    await page.mouse.click(sharedCenter.x, sharedCenter.y)
+    const choices = explorer.getByRole('region', { name: 'Workplaces at this location', exact: true })
+    await expect(choices.getByRole('button')).toHaveCount(2)
+    await expect(choices.getByRole('button', { name: new RegExp(first.replace(' (DEMO)', '')) })).toBeFocused()
+    await expect(explorer.getByText('2 locations shown. Dashed markers are approximate.', { exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('neighboring-marker-choices.png'), animations: 'disabled' })
+
+    await page.keyboard.press('Escape')
+    await expect(shared).toBeFocused()
+    const nextCenter = await center(adjacent)
+    await page.mouse.click(nextCenter.x, nextCenter.y)
+    const selected = explorer.getByRole('heading', { name: 'Selected workplace', exact: true })
+    await expect(postingIn(selected.locator('..'), nearby)).toBeVisible()
+    await expect(choices).toHaveCount(0)
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
+test('R041 overlapping projected centers keep their distinct observed locations selectable', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const jobs = ['Bahnhofsplanung (DEMO)', 'Mobilitätsdaten (DEMO)'].map((title, index) => observedJob(`projected-${index}`, title, 'current', {
+    published_on: '2026-11-26', region: 'DE-BE', work_mode: 'onsite',
+    workplace: { ...berlinSite, longitude: berlinSite.longitude + index * 0.000001, label: `Betriebsstätte ${index + 1} (DEMO)` },
+  }))
+  const { explorer, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+    [READ]: route => route.fulfill({ json: { ...batch, jobs } }),
+  })
+  await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+  await expect(resultsIn(explorer).getByRole('article')).toHaveCount(2)
+  await explorer.getByRole('button', { name: 'Map', exact: true }).press('Enter')
+  const viewport = explorer.getByRole('group', { name: 'Map viewport', exact: true })
+  const first = viewport.getByRole('button', { name: `${jobs[0].title} · Worksite`, exact: true })
+  const second = viewport.getByRole('button', { name: `${jobs[1].title} · Worksite`, exact: true })
+  await first.scrollIntoViewIfNeeded()
+  const box = await first.boundingBox()
+  expect(await second.boundingBox()).toEqual(box)
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  const choices = explorer.getByRole('region', { name: 'Workplaces at nearby locations', exact: true })
+  await expect(choices.getByRole('button')).toHaveCount(2)
+  await choices.getByRole('button', { name: /Bahnhofsplanung/ }).press('Enter')
+  const selected = explorer.getByRole('heading', { name: 'Selected workplace', exact: true })
+  await expect(postingIn(selected.locator('..'), jobs[0].title).getByRole('link', { name: 'Betriebsstätte 1 (DEMO)', exact: true })).toBeVisible()
+  await expect(explorer.getByText('2 locations shown. Dashed markers are approximate.', { exact: true })).toBeVisible()
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
+
+test('R041 opening the Market map reveals it from the 900-wide results overview', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const { explorer } = await openMarket({ page, context, baseURL }, { [READ]: route => route.fulfill({ json: batch }) })
+  await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+  await explorer.getByRole('combobox', { name: 'Publication period', exact: true }).selectOption('all')
+  await explorer.getByRole('button', { name: 'Map', exact: true }).press('Enter')
+  const viewport = explorer.getByRole('group', { name: 'Map viewport', exact: true })
+  await expect(viewport).toBeInViewport({ ratio: 0.75 })
+  await expect(explorer.getByRole('region', { name: 'Map results', exact: true })).toBeFocused()
+  await page.screenshot({ path: testInfo.outputPath('map-overview-revealed.png'), animations: 'disabled' })
+})
+
+test('R041 returning from a list posting restores that row with an older map selection present', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const jobs = Array.from({ length: 18 }, (_, index) => observedJob(`source-${index + 1}`, `Fahrgastinformation P${String(index + 1).padStart(2, '0')} (DEMO)`, 'current', {
+    published_on: '2026-11-26', region: 'DE-BE', work_mode: 'onsite', workplace: berlinSite,
+  }))
+  const { explorer, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+    [READ]: route => route.fulfill({ json: { ...batch, jobs } }),
+  })
+  await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+  await explorer.getByRole('button', { name: 'Map', exact: true }).press('Enter')
+  const markers = explorer.getByRole('group', { name: 'Map viewport', exact: true })
+  await markers.getByRole('button', { name: '18 workplaces at the same location', exact: true }).press('Enter')
+  await explorer.getByRole('region', { name: 'Workplaces at this location', exact: true }).getByRole('button', { name: /P18/ }).press('Enter')
+  const selected = explorer.getByRole('heading', { name: 'Selected workplace', exact: true })
+  await expect(postingIn(selected.locator('..'), jobs[17].title)).toBeVisible()
+  const first = postingIn(resultsIn(explorer), jobs[0].title)
+  await first.getByRole('button', { name: 'Review source for a Card', exact: true }).press('Enter')
+  await page.getByRole('button', { name: 'Back to Market', exact: true }).press('Enter')
+  await expect(first.locator('..')).toBeFocused()
+  await expect(first).toBeInViewport()
+  await expect(postingIn(selected.locator('..'), jobs[17].title)).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('return-to-import-origin.png'), animations: 'disabled' })
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
