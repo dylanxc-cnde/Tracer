@@ -10,7 +10,7 @@ export type HomeRecordsRefresh = {
 type Operation<Receipt> = {
   send: () => Promise<Receipt>
   saved: (receipt?: Receipt) => void
-  matches: (data: HomeOverview) => boolean
+  matches: (data: HomeOverview) => boolean | Promise<boolean>
   readReceipt?: () => Promise<Receipt | null>
   onRejected?: (error: HomeApiError) => void
 }
@@ -81,7 +81,13 @@ export function useRecordWrite<Receipt = unknown>(refresh: HomeRecordsRefresh) {
         setError(supersededCheck)
         return
       }
-      if (current.readReceipt ? receipt !== null && receipt !== undefined : current.matches(data)) {
+      const confirmed = current.readReceipt ? receipt !== null && receipt !== undefined : await current.matches(data)
+      if (!active.current) return
+      if (!refresh.isCurrent(generation)) {
+        setError(supersededCheck)
+        return
+      }
+      if (confirmed) {
         current.saved(receipt ?? undefined)
         attempt.current = null
         setUncertain(false)

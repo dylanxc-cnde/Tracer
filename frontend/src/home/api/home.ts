@@ -1,9 +1,10 @@
 import { listPostingCards } from '../../postings/api/postings'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { isApplicationStatus } from '../applicationStatuses'
+import { isSavedMaterialText, materialVersion } from '../applicationMaterials'
 import { isApplicationAssessment, isUuid } from './applicationAssessment'
 import type {
-  AdjustEventRequest, ApplicationRecord, ApplicationStatus, CreateApplicationRequest,
+  AdjustEventRequest, ApplicationMaterials, ApplicationRecord, ApplicationStatus, CreateApplicationRequest,
   CreateEventRequest, CreateTaskRequest, HomeActivityData, HomeOverview, OverviewWindow, ScheduleEvent, Task,
 } from '../types/home'
 
@@ -65,6 +66,10 @@ function application(v: unknown): boolean {
     && isApplicationStatus(v.status) && text(v.created_at) && text(v.updated_at)
     && (v.cv_version === undefined || nullableText(v.cv_version))
     && (v.cover_letter_version === undefined || nullableText(v.cover_letter_version))
+    && !('cv_text' in v) && !('cover_letter_text' in v)
+    && (v.has_cv_text === undefined || (v.has_cv_text === true && text(v.cv_version) && materialVersion(v.cv_version) !== null))
+    && (v.has_cover_letter_text === undefined || (v.has_cover_letter_text === true &&
+      text(v.cover_letter_version) && materialVersion(v.cover_letter_version) !== null))
     && (v.assessment === undefined || v.assessment === null || isApplicationAssessment(v.assessment))
 }
 function activity(v: unknown): boolean {
@@ -188,6 +193,13 @@ export async function adjustEvent(id: string, body: AdjustEventRequest): Promise
 }
 
 export const createApplication = (body: CreateApplicationRequest) => request<ApplicationRecord>('/applications', 'POST', application, body)
+export function getApplicationMaterials(id: string, signal?: AbortSignal) {
+  const material = (version: unknown, body: unknown) => nullableText(version) && isSavedMaterialText(body) &&
+    (body === null || (typeof version === 'string' && materialVersion(version) !== null))
+  return request<ApplicationMaterials>(`/applications/${encodeURIComponent(id)}/materials`, 'GET',
+    v => record(v) && v.application_id === id && material(v.cv_version, v.cv_text) &&
+      material(v.cover_letter_version, v.cover_letter_text), undefined, signal, 'no-store')
+}
 export const changeApplication = (id: string, status: ApplicationStatus) => request<ApplicationRecord>(`/applications/${encodeURIComponent(id)}`, 'PATCH', application, { status })
 export async function getApplicationJobs(): Promise<PostingCard[]> {
   try { return await listPostingCards() } catch { throw new HomeApiError('Saved jobs could not be loaded. Please retry.') }

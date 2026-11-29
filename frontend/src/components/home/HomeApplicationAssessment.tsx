@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import {
   assessmentFitsApplicationDate, assessmentSavedAt, assessmentTimeZone, getApplicationAssessment,
   isApplicationAssessment, sameApplicationAssessment,
@@ -10,8 +10,8 @@ import { visiblePostingText } from '../posting-card/details/PostingCardFormatter
 import { PostingCardMatchEvidence } from '../posting-card/details/components/PostingCardMatchEvidence'
 import '../posting-card/details/components/PostingCardMatch.css'
 import './HomeApplicationAssessment.css'
+import { useHomeRecordRead } from './useHomeRecordRead'
 
-type Read<T> = { kind: 'closed' | 'loading' } | { kind: 'ready'; value: T } | { kind: 'error'; message: string }
 export type ChosenAssessment = Pick<MatchRecord, 'match_id' | 'revision' | 'version' | 'created_at' | 'updated_at'>
 const savedDate = new Intl.DateTimeFormat(undefined, {
   timeZone: assessmentTimeZone, dateStyle: 'medium', timeStyle: 'short',
@@ -20,43 +20,6 @@ const savedAt = (match: ChosenAssessment) => new Date(assessmentSavedAt(match))
 const savedDateTime = (match: ChosenAssessment) => savedAt(match).toISOString()
 const versionLabel = (match: ChosenAssessment) => `Review ${match.version}, saved revision ${match.revision}`
 const optionValue = (match: ChosenAssessment) => `${match.match_id}:${match.revision}`
-
-function useAssessmentRead<T>(read: (signal: AbortSignal) => Promise<T>, fallback: string) {
-  const [state, setState] = useState<Read<T>>({ kind: 'closed' })
-  const request = useRef<AbortController | null>(null)
-  const opener = useRef<HTMLButtonElement>(null)
-  const heading = useRef<HTMLHeadingElement>(null)
-  const panelId = useId()
-  const open = state.kind !== 'closed'
-
-  useEffect(() => () => request.current?.abort(), [])
-  useLayoutEffect(() => { if (open) heading.current?.focus() }, [open])
-
-  async function load() {
-    if (request.current) return
-    const controller = new AbortController()
-    request.current = controller
-    heading.current?.focus()
-    setState({ kind: 'loading' })
-    try {
-      const value = await read(controller.signal)
-      if (!controller.signal.aborted) setState({ kind: 'ready', value })
-    } catch (error) {
-      if (!controller.signal.aborted) setState({ kind: 'error', message: error instanceof Error ? error.message : fallback })
-    } finally {
-      if (request.current === controller) request.current = null
-    }
-  }
-
-  function close() {
-    request.current?.abort()
-    request.current = null
-    setState({ kind: 'closed' })
-    opener.current?.focus({ preventScroll: true })
-  }
-
-  return { state, open, opener, heading, panelId, load, close }
-}
 
 function AssessmentFacts({ match }: { match: MatchRecord }) {
   const coverage = match.summary.evidence_coverage
@@ -75,7 +38,7 @@ export function ApplicationAssessmentChoice({ cardKey, appliedOn, chosen, reject
   disabled: boolean; onChoose: (match: ChosenAssessment | null) => void
 }) {
   const [selected, setSelected] = useState('')
-  const reader = useAssessmentRead(async signal => {
+  const reader = useHomeRecordRead(async signal => {
     const history = await getPostingMatchHistory(cardKey, signal, { includeRevisions: true })
     if (history.records.some(match => !isApplicationAssessment(match))) {
       throw new Error('Could not verify the saved assessments. Try again.')
@@ -151,7 +114,7 @@ export function RecordedApplicationAssessment({ applicationId, cardKey, assessme
   applicationId: string; cardKey: string; assessment: ApplicationAssessment; titleId: string
   onOpenApplication?: () => void
 }) {
-  const reader = useAssessmentRead(signal => getApplicationAssessment(applicationId, cardKey, assessment, signal),
+  const reader = useHomeRecordRead(signal => getApplicationAssessment(applicationId, cardKey, assessment, signal),
     'Could not read the recorded assessment. Try again.')
   const match = reader.state.kind === 'ready' ? reader.state.value : null
   const reviewTitle = match ? visiblePostingText(match.posting_snapshot.identity?.position_title?.value) : null

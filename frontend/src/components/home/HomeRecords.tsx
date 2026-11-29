@@ -3,11 +3,13 @@ import type { FormEvent, ReactNode, RefObject } from 'react'
 import { IconBuilding, IconCalendarEvent, IconFileText, IconMail, IconPlus } from '@tabler/icons-react'
 import { PostingCardDetails } from '../posting-card/details/PostingCardDetails'
 import { visiblePostingText } from '../posting-card/details/PostingCardFormatters'
+import { applicationMaterialsMatchRecord, materialVersion, prepareApplicationMaterials } from '../../home/applicationMaterials'
+import type { ApplicationMaterialDraft } from '../../home/applicationMaterials'
 import { applicationStatusLabels, isApplicationStatus } from '../../home/applicationStatuses'
 import { assessmentFitsApplicationDate, sameApplicationAssessment } from '../../home/api/applicationAssessment'
 import {
   changeApplication, completeTask, createApplication, createTask,
-  getApplicationJobs, HomeApiError, HomeAssessmentAfterApplicationError, localDate,
+  getApplicationJobs, getApplicationMaterials, HomeApiError, HomeAssessmentAfterApplicationError, localDate,
 } from '../../home/api/home'
 import type {
   ApplicationActivityIntent, ApplicationAssessment, ApplicationHistoryDateRange, ApplicationHistoryStatusFilter, ApplicationRecord, ApplicationStatus,
@@ -22,6 +24,8 @@ import { WriteFeedback } from './HomeRecordWriteFeedback'
 import { ApplicationInterviews } from './ApplicationInterviews'
 import { ApplicationAssessmentChoice, RecordedApplicationAssessment } from './HomeApplicationAssessment'
 import type { ChosenAssessment } from './HomeApplicationAssessment'
+import { ApplicationMaterialFields, RecordedApplicationMaterials } from './HomeApplicationMaterials'
+import type { ApplicationMaterialInputs } from './HomeApplicationMaterials'
 import { creationId, useRecordWrite } from './useRecordWrite'
 import type { HomeRecordsRefresh } from './useRecordWrite'
 import './HomeRecords.css'
@@ -79,11 +83,6 @@ function TaskRow({ task, refresh }: { task: Task; refresh: HomeRecordsRefresh })
 
 type ApplicationEditor = { kind: 'choose'; cardKey: string } | { kind: 'fixed'; card: PostingCard }
 
-function materialVersion(value: string) {
-  const trimmed = value.replace(/^[\s\p{White_Space}]+|[\s\p{White_Space}]+$/gu, '')
-  return /[^\p{White_Space}\p{Default_Ignorable_Code_Point}]/u.test(trimmed) ? trimmed : null
-}
-
 function foldMaterialVersion(value: string) {
   return value.normalize('NFC').toLowerCase().replaceAll('ß', 'ss')
 }
@@ -104,8 +103,18 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   const fixedJob = editor.kind === 'fixed' ? editor.card : null
   const [key, setKey] = useState(editor.kind === 'fixed' ? editor.card.card_key : editor.cardKey)
   const [date, setDate] = useState(fixedJob ? '' : today)
-  const [cvVersion, setCvVersion] = useState('')
-  const [coverLetterVersion, setCoverLetterVersion] = useState('')
+  const [materialDraft, setMaterialDraft] = useState<ApplicationMaterialDraft>({
+    cvVersion: '', coverLetterVersion: '', cvText: '', coverLetterText: '',
+  })
+  const [validateMaterials, setValidateMaterials] = useState(false)
+  const materialInputs: ApplicationMaterialInputs = {
+    disclosure: useRef<HTMLDetailsElement>(null),
+    cvVersion: useRef<HTMLInputElement>(null),
+    coverLetterVersion: useRef<HTMLInputElement>(null),
+    cvText: useRef<HTMLTextAreaElement>(null),
+    coverLetterText: useRef<HTMLTextAreaElement>(null),
+  }
+  const materials = prepareApplicationMaterials(materialDraft)
   const [assessment, setAssessment] = useState<ChosenAssessment | null>(null)
   const [rejection, setRejection] = useState<{ date: string; assessment: ApplicationAssessment } | null>(null)
   const dateInput = useRef<HTMLInputElement>(null)
@@ -136,13 +145,24 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   function submit() {
     if (!key || !date || attachedTooLate || attachedRejected) return
     if (confirmedRecord && confirmedRecord.application_id !== id.current?.id) return
-    const cv = materialVersion(cvVersion)
-    const coverLetter = materialVersion(coverLetterVersion)
+    const invalidField = (Object.keys(materials.errors) as Array<keyof ApplicationMaterialDraft>)[0]
+    if (invalidField !== undefined) {
+      setValidateMaterials(true)
+      if ((invalidField === 'cvText' || invalidField === 'coverLetterText') && materialInputs.disclosure.current) {
+        materialInputs.disclosure.current.open = true
+      }
+      materialInputs[invalidField].current?.focus()
+      return
+    }
+    const { cvVersion: cv, coverLetterVersion: coverLetter, cvText, coverLetterText } = materials
+    const hasTexts = cvText !== null || coverLetterText !== null
     const fields = {
       card_key: key,
       applied_on: date,
       ...(cv ? { cv_version: cv } : {}),
       ...(coverLetter ? { cover_letter_version: coverLetter } : {}),
+      ...(cvText !== null ? { cv_text: cvText } : {}),
+      ...(coverLetterText !== null ? { cover_letter_text: coverLetterText } : {}),
       ...(assessment ? { assessment: { match_id: assessment.match_id, revision: assessment.revision } } : {}),
     }
     const body: CreateApplicationRequest = { ...fields, application_id: creationId(id, fields) }
@@ -150,6 +170,8 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
       return record.application_id === body.application_id && record.card_key === body.card_key
         && record.applied_on === body.applied_on && (record.cv_version ?? null) === cv
         && (record.cover_letter_version ?? null) === coverLetter
+        && (record.has_cv_text === true) === (cvText !== null)
+        && (record.has_cover_letter_text === true) === (coverLetterText !== null)
         && sameApplicationAssessment(record.assessment, body.assessment)
     }
     void write.run({
@@ -166,7 +188,18 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
           setRejection({ date: body.applied_on, assessment: body.assessment })
         }
       },
-      matches: data => data.applications.some(({ record }) => matchesCreation(record)),
+      matches: async data => {
+        const recorded = data.applications.find(({ record }) => record.application_id === body.application_id)?.record
+        if (!recorded) return false
+        if (!hasTexts) return matchesCreation(recorded)
+        if (!matchesCreation(recorded)) throw new Error('The record could not be verified.')
+        const saved = await getApplicationMaterials(recorded.application_id)
+        if (!applicationMaterialsMatchRecord(saved, recorded) ||
+          saved.cv_text !== cvText || saved.cover_letter_text !== coverLetterText) {
+          throw new Error('The saved material text could not be verified.')
+        }
+        return true
+      },
     })
   }
   return <form className="home-page__record-form" aria-label="Record application" onSubmit={e => { e.preventDefault(); submit() }}>
@@ -178,12 +211,8 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
       }}><option value="">Choose a saved job</option>{jobs.map(card => <option key={card.card_key} value={card.card_key}>{jobTitle(card)}</option>)}</select></label>}
       <label>Application date<input ref={dateInput} type="date" value={date} required
         aria-describedby={fixedJob ? 'home-selected-job' : undefined} onChange={e => changeDate(e.target.value)} /></label>
-      <label className="home-page__application-material-field">CV version used (optional)
-        <input value={cvVersion} maxLength={200} onChange={e => setCvVersion(e.target.value)} />
-      </label>
-      <label className="home-page__application-material-field">Cover letter version used (optional)
-        <input value={coverLetterVersion} maxLength={200} onChange={e => setCoverLetterVersion(e.target.value)} />
-      </label>
+      <ApplicationMaterialFields draft={materialDraft} errors={validateMaterials ? materials.errors : {}} inputs={materialInputs}
+        onChange={(field, value) => setMaterialDraft(previous => ({ ...previous, [field]: value }))} />
     </fieldset>
     {selectedJob && <p className="home-page__selected-job" id="home-selected-job" aria-live="polite">Selected job: <strong>{jobTitle(selectedJob)}</strong> · {visiblePostingText(selectedJob.posting.identity.company_name?.value) ?? 'Company not specified'}</p>}
     {selectedJob && <ApplicationAssessmentChoice key={key} cardKey={key} appliedOn={date} chosen={assessment}
@@ -338,6 +367,7 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
       </div>
     </form>}
     <WriteFeedback write={write} onCheckStart={focusEditor} />
+    {(record.has_cv_text || record.has_cover_letter_text) && <RecordedApplicationMaterials record={record} titleId={titleId} />}
     {record.assessment && <RecordedApplicationAssessment key={`${record.assessment.match_id}:${record.assessment.revision}`}
       applicationId={record.application_id} cardKey={record.card_key} assessment={record.assessment} titleId={titleId} />}
     <ApplicationInterviews applicationId={record.application_id} refreshToken={interviewRefreshToken}

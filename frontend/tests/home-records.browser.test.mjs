@@ -3576,3 +3576,167 @@ test('R035-03 Home reads an exact legacy assessment with unavailable and empty e
   expect(count(state, 'GET /home/applications/:id/assessment')).toBe(1)
   expect(state.unexpected).toEqual([])
 })
+
+function recordMaterials(state, body) {
+  const created = state.createApplication(body)
+  if (body.cv_text) created.json.has_cv_text = true
+  if (body.cover_letter_text) created.json.has_cover_letter_text = true
+  return created
+}
+
+function materialCopy(body) {
+  return {
+    application_id: body.application_id, cv_version: body.cv_version ?? null,
+    cover_letter_version: body.cover_letter_version ?? null,
+    cv_text: body.cv_text ?? null, cover_letter_text: body.cover_letter_text ?? null,
+  }
+}
+
+test('NS14 Home records and reads exact optional material text from one application at 1440×1000', async ({ page, context, baseURL }, testInfo) => {
+  const card = cardOf(1, LONG_TITLE, LONG_COMPANY)
+  const legacyCard = cardOf(2, SMALL_TITLE, LONG_COMPANY)
+  const legacy = {
+    application_id: uuid(997), card_key: legacyCard.card_key, status: 'applied',
+    applied_on: dateOf(-5), created_at: iso(-5), updated_at: iso(-5), cv_version: 'Legacy labels only',
+  }
+  const state = makeState({ cards: [card, legacyCard], applications: [legacy] })
+  const readMaterials = 'GET /home/applications/:id/materials'
+  const writeApplication = 'POST /home/applications'
+  const cvBody = '  Lebenslauf – Nahverkehr 😀\n<script>keine Aktion</script>\n  '
+  const letterBody = '  Anschreiben für nachhaltige Mobilität\nZweite Zeile\n'
+  const cvVersion = 'Lebenslauf für barrierefreie Fahrgastinformation, Fassung 3'
+  const letterVersion = 'Anschreiben für kommunalen Schienenverkehr, Fassung B'
+  let exact
+  await installHome({ context, baseURL, state, routes: {
+    [writeApplication]: (route, request) => {
+      if (count(state, writeApplication) === 1) return respond(route, { status: 422, json: { detail: 'Synthetic rejection' } })
+      const body = request.postDataJSON()
+      exact = materialCopy(body)
+      return respond(route, recordMaterials(state, body))
+    },
+    [readMaterials]: (route, request) => {
+      expect(idOf(request)).toBe(exact.application_id)
+      return count(state, readMaterials) === 1
+        ? respond(route, { status: 503, json: { detail: 'Synthetic material read failure' } })
+        : route.fulfill({ json: exact })
+    },
+  } })
+
+  const { search, form, cv, letter, submit } = await openAssessmentDraft(page, VIEWPORTS[0], card)
+  const addText = form.getByText('Add material text (optional)', { exact: true })
+  const cvText = form.getByRole('textbox', { name: 'CV text (optional)', exact: true })
+  const letterText = form.getByRole('textbox', { name: 'Cover letter text (optional)', exact: true })
+  await expect(cvText).toBeHidden()
+  await addText.press('Enter')
+  for (const control of [addText, cvText, letterText]) {
+    const box = await control.boundingBox()
+    expect(box.height).toBeGreaterThanOrEqual(44)
+    expect(box.width).toBeGreaterThanOrEqual(44)
+  }
+  await cvText.fill(cvBody)
+  await submit.press('Enter')
+  await expect(cv).toBeFocused()
+  await expect(form.getByText('Enter the CV version for this text.', { exact: true })).toBeVisible()
+  expect(state.writes).toEqual([])
+  await cv.fill(cvVersion)
+  await letter.fill(letterVersion)
+  await letterText.fill(letterBody)
+  await addText.press('Enter')
+  await expect(cvText).toBeHidden()
+
+  await submit.press('Enter')
+  await expect(form.getByRole('alert')).toBeVisible()
+  await addText.press('Enter')
+  await expect(cvText).toHaveValue(cvBody)
+  await expect(letterText).toHaveValue(letterBody)
+  await page.screenshot({ path: testInfo.outputPath('draft-material-text.png') })
+  await submit.press('Enter')
+  await expect(form).toHaveCount(0)
+  expect(count(state, readMaterials)).toBe(0)
+  const requests = bodiesOf(state, writeApplication)
+  expect(requests).toEqual([0, 1].map(() => expect.objectContaining({
+    application_id: requests[0].application_id, card_key: card.card_key, applied_on: dateOf(0),
+    cv_version: cvVersion, cover_letter_version: letterVersion, cv_text: cvBody, cover_letter_text: letterBody,
+  })))
+  const recorded = state.applications.find(record => record.card_key === card.card_key)
+  expect(recorded).toMatchObject({ has_cv_text: true, has_cover_letter_text: true })
+  expect(recorded).not.toHaveProperty('cv_text')
+  expect(recorded).not.toHaveProperty('cover_letter_text')
+
+  await search.getByText('Recorded applications (2)', { exact: true }).press('Enter')
+  const open = search.getByRole('button', { name: 'View material versions', exact: true })
+  await expect(open).toHaveCount(1)
+  await open.press('Enter')
+  const panel = region(page, 'Saved material versions')
+  await expect(panel.getByRole('heading', { name: 'Saved material versions', exact: true })).toBeFocused()
+  await expect(panel.getByRole('alert')).toBeVisible()
+  await panel.getByRole('button', { name: 'Retry material versions', exact: true }).press('Enter')
+  await expect(panel.getByText(cvVersion, { exact: true })).toBeVisible()
+  await expect(panel.getByText(letterVersion, { exact: true })).toBeVisible()
+  expect(await panel.locator('pre').allTextContents()).toEqual([cvBody, letterBody])
+  await expect(panel.locator('script')).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('saved-material-versions.png') })
+  await page.keyboard.press('Escape')
+  await expect(open).toBeFocused()
+  expect(count(state, readMaterials)).toBe(2)
+  expect(state.writes).toHaveLength(2)
+  expect(state.unexpected).toEqual([])
+})
+
+test('NS14 Home confirms exact saved text before resolving a lost response at 900×1000', async ({ page, context, baseURL }, testInfo) => {
+  const card = cardOf(1, LONG_TITLE, LONG_COMPANY)
+  const state = makeState({ cards: [card] })
+  const writeApplication = 'POST /home/applications'
+  const readMaterials = 'GET /home/applications/:id/materials'
+  const version = 'Anschreiben zur Mobilitätsplanung mit langem Titel, Fassung B'
+  const body = '😀'.repeat(20_000)
+  let exact
+  await installHome({ context, baseURL, state, routes: {
+    [writeApplication]: async (route, request) => {
+      const submitted = request.postDataJSON()
+      exact = materialCopy(submitted)
+      recordMaterials(state, submitted)
+      await route.abort('failed')
+    },
+    [readMaterials]: (route, request) => {
+      expect(idOf(request)).toBe(exact.application_id)
+      return route.fulfill({ json: count(state, readMaterials) === 1 ? { ...exact, cover_letter_text: 'Wrong saved text' } : exact })
+    },
+  } })
+
+  const { form, letter, submit } = await openAssessmentDraft(page, VIEWPORTS[1], card)
+  await letter.fill(version)
+  await form.getByText('Add material text (optional)', { exact: true }).press('Enter')
+  const bodyField = form.getByRole('textbox', { name: 'Cover letter text (optional)', exact: true })
+  await form.getByRole('textbox', { name: 'CV text (optional)', exact: true }).fill(' \n\t\u0085')
+  await bodyField.fill(`${body}x`)
+  await submit.press('Enter')
+  await expect(bodyField).toBeFocused()
+  await expect(form.getByText('Cover letter text must be 20,000 characters or fewer.', { exact: true })).toBeVisible()
+  expect(state.writes).toEqual([])
+  await bodyField.fill(body)
+  await submit.press('Enter')
+  const check = form.getByRole('button', { name: 'Refresh to check', exact: true })
+  await expect(check).toBeVisible()
+  await expect(bodyField).toBeDisabled()
+  expect((await bodyField.inputValue()).length).toBe(40_000)
+  expect(count(state, readMaterials)).toBe(0)
+  expect(state.writes).toHaveLength(1)
+
+  await check.press('Enter')
+  await expect(form.getByText(/Refresh failed.*Keep this draft/)).toBeVisible()
+  await expect(form.getByRole('button', { name: 'Retry same request', exact: true })).toBeDisabled()
+  expect(await bodyField.inputValue()).toBe(body)
+  await page.screenshot({ path: testInfo.outputPath('unconfirmed-material-text.png') })
+  expect(count(state, readMaterials)).toBe(1)
+  await check.press('Enter')
+  await expect(form).toHaveCount(0)
+  expect(count(state, readMaterials)).toBe(2)
+  const [sent] = bodiesOf(state, writeApplication)
+  expect(sent).toEqual({
+    application_id: expect.stringMatching(UUID_PATTERN), applied_on: dateOf(0), card_key: card.card_key,
+    cover_letter_version: version, cover_letter_text: body,
+  })
+  expect(state.writes).toHaveLength(1)
+  expect(state.unexpected).toEqual([])
+})

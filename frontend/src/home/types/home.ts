@@ -33,10 +33,17 @@ export type ApplicationAssessment = { match_id: string; revision: number }
 export type CreateApplicationRequest = {
   application_id: string; card_key: string; applied_on: string; status?: ApplicationStatus
   cv_version?: string | null; cover_letter_version?: string | null
+  cv_text?: string | null; cover_letter_text?: string | null
   assessment?: ApplicationAssessment | null
 }
-export type ApplicationRecord = CreateApplicationRequest & {
+export type ApplicationRecord = Omit<CreateApplicationRequest, 'cv_text' | 'cover_letter_text'> & {
   status: ApplicationStatus; created_at: string; updated_at: string
+  has_cv_text?: true; has_cover_letter_text?: true
+}
+export type ApplicationMaterials = {
+  application_id: string
+  cv_version: string | null; cover_letter_version: string | null
+  cv_text: string | null; cover_letter_text: string | null
 }
 export type ActivityEvent = {
   event_id: string; kind: ActivityKind; occurred_at: string; subject_key: string; card_key: string | null
