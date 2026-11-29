@@ -77,7 +77,7 @@ export type WorkConditionTextField = Exclude<WorkConditionField, 'weeklyHours'>
 
 export type CompensationEntryFields = {
   id: string
-  saved?: CompensationEntry
+  saved?: CompensationEntry & { index: number | null }
   compensationType: CompensationType
   minimumAmount: string
   maximumAmount: string

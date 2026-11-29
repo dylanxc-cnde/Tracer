@@ -1,10 +1,12 @@
 import type {
+  PostingCard,
   PostingCardResponsibility,
   UpdateCompensationEntryRequest,
   UpdatePostingCardFields,
   UpdateRequirementGroupRequest,
 } from '../../../../postings/types/postingCard'
 import { parseCompensationAmount } from '../../../../postings/compensationAmounts'
+import { sameCompensationEntry } from '../../../../postings/postingCardFieldComparisons'
 import type {
   CompensationEntryFields,
   PostingCardUserDraft,
@@ -102,6 +104,19 @@ function projectCompensationEntries(
     }),
     payment_conditions: preserveCompensationText(entry.paymentConditions, entry.saved?.payment_conditions, text),
   }))
+}
+
+export function projectCompensationEdit(
+  card: PostingCard, draft: CompensationEntryFields[], entries: UpdateCompensationEntryRequest[],
+) {
+  const indices = draft.map(entry => entry.saved?.index ?? null)
+  const origins = indices.map((index, position) => {
+    if (index === null) return 'user_defined'
+    const saved = card.posting.compensation.entries[index]
+    // Changes to a known row can recover its origin from the archived original.
+    return saved && sameCompensationEntry(saved, entries[position]) ? saved.origin : null
+  })
+  return { indices, origins }
 }
 
 // Create Update Card Request using one draft.

@@ -126,6 +126,9 @@ class UpdatePostingCardRequest(BaseModel):
     start_on: date | None
     duration: str | None
     compensation_entries: tuple[UpdateCompensationEntryRequest, ...]
+    compensation_indices: tuple[Annotated[int, Field(ge=0, strict=True)] | None, ...] | None = Field(
+        default=None, description="One current revision row index or null for each submitted compensation entry."
+    )
     benefits: tuple[str, ...]
     vacation_days: int | None = Field(..., ge=0, strict=True)
     application_channels: tuple[ApplicationChannel, ...]
@@ -153,7 +156,7 @@ class UpdatePostingCardRequest(BaseModel):
         if fields is None:
             return None
         editable_fields = cls.model_fields.keys() - {
-            "changed_fields", "expected_revision", "responsibility_indices",
+            "changed_fields", "expected_revision", "responsibility_indices", "compensation_indices",
         }
         if fields - editable_fields:
             raise ValueError("changed_fields must name editable Card fields")
@@ -180,6 +183,24 @@ class UpdatePostingCardRequest(BaseModel):
         retained = [index for index in indices if index is not None]
         if len(retained) != len(set(retained)):
             raise ValueError("Each retained responsibility index may be used once")
+        return indices
+
+    @field_validator("compensation_indices")
+    @classmethod
+    def validate_compensation_indices(
+        cls, indices: tuple[int | None, ...] | None, info: ValidationInfo,
+    ) -> tuple[int | None, ...] | None:
+        if indices is None:
+            return None
+        entries = info.data.get("compensation_entries")
+        fields = info.data.get("changed_fields")
+        if entries is not None and len(indices) != len(entries):
+            raise ValueError("Supply one index or null for each compensation entry")
+        if fields is not None and "compensation_entries" not in fields:
+            raise ValueError("Indices require compensation edit intent")
+        retained = [index for index in indices if index is not None]
+        if len(retained) != len(set(retained)):
+            raise ValueError("Each retained compensation index may be used once")
         return indices
 
     @field_validator("requirement_groups")

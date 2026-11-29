@@ -30,10 +30,11 @@ function createRequirementSections(groups: Requirement[]): RequirementSectionDra
 export function createCompensationEntryFields(
   entry: CompensationEntry,
   id: string,
+  index: number | null = null,
 ): CompensationEntryFields {
   return {
     id,
-    saved: entry,
+    saved: { ...entry, index },
     compensationType: entry.compensation_type,
     minimumAmount: entry.minimum_amount?.toString() ?? '',
     maximumAmount: entry.maximum_amount?.toString() ?? '',
@@ -108,8 +109,8 @@ export function createCardUserDraft(card: PostingCard): PostingCardUserDraft {
       startOn: workConditions.start_on?.value ?? null,
       duration: workConditions.duration?.value ?? null,
     },
-    compensationEntries: card.posting.compensation.entries.map((entry) =>
-      createCompensationEntryFields(entry, crypto.randomUUID()),
+    compensationEntries: card.posting.compensation.entries.map((entry, index) =>
+      createCompensationEntryFields(entry, crypto.randomUUID(), index),
     ),
     benefits: card.posting.compensation.benefits.map((benefit) => ({
       id: crypto.randomUUID(),

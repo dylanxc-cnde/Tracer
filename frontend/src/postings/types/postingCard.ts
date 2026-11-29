@@ -3,6 +3,7 @@ import type {
   CompensationPeriod,
   CompensationType,
   ContractType,
+  FactOrigin,
   InternshipRequirement,
   PayBasis,
   PostingDetails,
@@ -105,14 +106,20 @@ export type UpdatePostingCardRequest = UpdatePostingCardFields & {
   expected_revision: number
   changed_fields: Array<keyof UpdatePostingCardFields>
   responsibility_indices?: (number | null)[]
+  compensation_indices?: (number | null)[]
 }
 
 export type PostingCardResponsibility = PostingDetails['role_content']['responsibilities'][number]
 
+export type PostingCardUpdateExpectations = {
+  responsibilities?: readonly PostingCardResponsibility[]
+  compensationOrigins?: readonly (FactOrigin | null)[]
+}
+
 export type PostingCardUpdate = (
   cardKey: string,
   request: UpdatePostingCardRequest,
-  expectedResponsibilities?: readonly PostingCardResponsibility[],
+  expected?: PostingCardUpdateExpectations,
 ) => Promise<PostingCard>
 
 export type PostingSourceCheckResult = 'listed' | 'not_listed' | 'unable_to_confirm'

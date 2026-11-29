@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import type { PostingCardResponsibility } from '../../../../postings/types/postingCard'
+import type { FactOrigin } from '../../../../postings/types/postingDetails'
 import type { PostingCardConflict, PostingCardConflictChoices } from '../editor/PostingCardDraftRebase'
 import type { PostingCardRecovery } from '../editor/usePostingCardSave'
 import './PostingCardSaveError.css'
@@ -56,13 +57,13 @@ function recoveryMessage(recovery: PostingCardRecovery) {
   }
 }
 
-function describeValue(value: PostingCardConflict['mine']): string {
+function describeValue(value: PostingCardConflict['mine'], origins?: readonly (FactOrigin | null)[]): string {
   if (value === null || (Array.isArray(value) && value.length === 0)) return 'Empty'
   if (!Array.isArray(value)) return String(value)
   if (value.every(item => item === null || typeof item === 'number')) {
     return `Minimum ${value[0] ?? 'empty'} · maximum ${value[1] ?? 'empty'}`
   }
-  return value.map(item => {
+  return value.map((item, index) => {
     if (typeof item !== 'object' || item === null) return String(item)
     if ('item_rule' in item) {
       const items = item.items.map(({ name, category, is_example }) => `${name} (${category}${is_example ? ', example' : ''})`).join(', ')
@@ -74,6 +75,7 @@ function describeValue(value: PostingCardConflict['mine']): string {
       item.maximum_amount === null ? null : `maximum ${item.maximum_amount}`,
       item.currency, item.period, item.pay_basis.replaceAll('_', ' '),
       ...item.applicable_groups, item.payment_conditions,
+      origins?.[index] === 'source' ? 'From source' : origins?.[index] === 'user_defined' ? 'User-entered' : null,
     ].filter(part => part !== null).join(' · ')
   }).join('\n')
 }
@@ -98,12 +100,12 @@ function ConflictChoices({
 
   return <>
     <div className="posting-card-save-recovery__choices">
-      {conflicts.map(({ key, name, mine, saved, responsibilityFacts }) => {
-        const mineText = describeValue(mine)
-        const savedText = describeValue(saved)
+      {conflicts.map(({ key, name, mine, saved, responsibilityFacts, compensationOrigins }) => {
+        const mineText = describeValue(mine, compensationOrigins?.mine)
+        const savedText = describeValue(saved, compensationOrigins?.saved)
         const formattingOnly = mineText !== savedText &&
           mineText.trim().replace(/\s+/g, ' ') === savedText.trim().replace(/\s+/g, ' ')
-        const sourceUnavailable = responsibilityFacts?.sourceUnavailable
+        const sourceUnavailable = responsibilityFacts?.sourceUnavailable || compensationOrigins?.sourceUnavailable
         const mineLabel = sourceUnavailable ? 'Keep my draft with missing sources as user-entered' : 'Keep my draft'
         return <fieldset key={key}>
           <legend>{name}</legend>

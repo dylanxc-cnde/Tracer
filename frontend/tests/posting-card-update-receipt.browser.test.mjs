@@ -334,6 +334,118 @@ test('R045-04 editing a bonus preserves the other compensation entry exactly', a
   expect(submissions[0]).toMatchObject({ changed_fields: ['compensation_entries'], compensation_entries: [salary, corrected] })
 })
 
+for (const { width, outcome } of [
+  { width: 1440, outcome: 'a wrong-origin receipt' },
+  { width: 900, outcome: 'a stale revision' },
+  { width: 900, outcome: 'a lost receipt and an opposite saved origin' },
+]) {
+  test(`R045-04 recovers the intended duplicate salary deletion after ${outcome}`, async ({ page, context, baseURL }) => {
+    const stale = outcome === 'a stale revision'
+    const lost = outcome === 'a lost receipt and an opposite saved origin'
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const { details } = postingFixture(IMPORT_KEY, TITLE, { kind: 'text', text: TITLE, source_url: null })
+    const salary = {
+      compensation_type: 'base_salary', minimum_amount: 18, maximum_amount: 24, currency: '  EUR  ',
+      period: 'hour', pay_basis: 'gross', applicable_groups: ['  Tarif A  ', ''], payment_conditions: '  Bei Teilzeit\n  ',
+    }
+    const sourced = { ...salary, origin: 'source' }
+    const entered = { ...salary, origin: 'user_defined' }
+    details.compensation = {
+      ...details.compensation, source: { excerpts: ['Tarif plus Bonus'], source_urls: [] }, entries: [sourced, entered],
+    }
+    const initial = {
+      card_key: CARD_KEY, import_key: IMPORT_KEY, schema_version: 1, revision: 3,
+      created_at: '2026-11-29T10:00:00Z', posting: details, posting_alias: null, user_notes: null, tags: [],
+    }
+    const withEntries = (card, revision, entries) => ({
+      ...card, revision, posting: { ...card.posting, compensation: { ...card.posting.compensation, entries } },
+    })
+    const added = { ...sourced, compensation_type: 'allowance', minimum_amount: null, maximum_amount: 100 }
+    const revised = withEntries({ ...initial, user_notes: NOTE }, 4, [added, sourced, entered])
+    let current = initial
+    const calls = []
+    const submissions = []
+    const unexpected = []
+    await context.route('**/*', async route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      const key = `${request.method()} ${url.pathname}`
+      if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) return route.continue()
+      if (url.origin === API) {
+        if (key === `GET ${LIST}` || key === `GET ${CARD}`) {
+          calls.push(key)
+          return route.fulfill({ json: key === `GET ${LIST}` ? [current] : current })
+        }
+        if (key === `PATCH ${CARD}`) {
+          calls.push(key)
+          submissions.push(request.postDataJSON())
+          if (submissions.length === 1) {
+            if (stale) {
+              current = revised
+              return route.fulfill({ status: 409, json: { detail: 'posting.card_revision_conflict' } })
+            }
+            const contradictory = withEntries(initial, 4, [sourced])
+            if (lost) {
+              current = contradictory
+              return route.abort('connectionreset')
+            }
+            return route.fulfill({ json: contradictory })
+          }
+          current = withEntries(current, current.revision + 1, [entered])
+          return route.fulfill({ json: current })
+        }
+      }
+      unexpected.push(key)
+      return route.abort('blockedbyclient')
+    })
+    await answerAppSettings(context)
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+    await page.getByRole('button', { name: `View details: ${TITLE} at Unknown company`, exact: true }).press('Enter')
+    const dialog = page.getByRole('dialog')
+    const edit = dialog.getByRole('button', { name: 'Edit card', exact: true })
+    await edit.press('Enter')
+    await dialog.getByRole('button', { name: 'Delete salary entry 1', exact: true }).press('Enter')
+    await dialog.getByRole('group', { name: 'Delete Base Salary entry 1?', exact: true })
+      .getByRole('button', { name: 'Delete', exact: true }).press('Enter')
+    const save = dialog.getByRole('button', { name: 'Save', exact: true })
+    await save.press('Enter')
+    const read = dialog.getByRole('button', { name: stale ? 'Read latest Card' : 'Read saved Card', exact: true })
+    await expect(read).toBeFocused()
+    await expect(save).toBeDisabled()
+    expect(submissions[0]).toMatchObject({
+      expected_revision: 3, changed_fields: ['compensation_entries'], compensation_entries: [salary], compensation_indices: [1],
+    })
+    await read.press('Enter')
+    if (lost) {
+      await expect(dialog.getByText('The saved Card has different changes.', { exact: true })).toBeVisible()
+      await dialog.getByRole('button', { name: 'Review changes', exact: true }).press('Enter')
+    }
+    if (stale || lost) {
+      const conflict = dialog.getByRole('group', { name: 'Compensation', exact: true })
+      const keepMine = conflict.getByRole('radio', { name: /^Keep my draft/ })
+      await expect(keepMine).toHaveAccessibleName(/User-entered$/)
+      await expect(conflict.getByRole('radio', { name: /^Keep the saved value/ })).toHaveAccessibleName(/From source/)
+      await keepMine.press('Space')
+      await dialog.getByRole('button', { name: 'Apply choices to draft', exact: true }).press('Enter')
+      if (stale) await expect(dialog.getByRole('textbox', { name: 'Notes', exact: true })).toHaveValue(NOTE)
+    }
+    await expect(save).toBeFocused()
+    await expect(dialog.getByRole('textbox', { name: 'Salary entry 2 maximum amount', exact: true })).toHaveCount(0)
+    expect(calls).toEqual([`GET ${LIST}`, `GET ${CARD}`, `PATCH ${CARD}`, `GET ${CARD}`])
+    await save.press('Enter')
+    await expect(edit).toBeVisible()
+    expect(submissions[1]).toMatchObject({
+      expected_revision: stale || lost ? 4 : 3, changed_fields: ['compensation_entries'],
+      compensation_entries: [salary], compensation_indices: [stale ? 2 : lost ? null : 1],
+    })
+    expect(current.posting.compensation.entries).toEqual([entered])
+    expect(calls).toEqual([`GET ${LIST}`, `GET ${CARD}`, `PATCH ${CARD}`, `GET ${CARD}`, `PATCH ${CARD}`])
+    expect(unexpected).toEqual([])
+  })
+}
+
 for (const width of [1440, 900]) {
   for (const outcome of ['wrong receipt', 'lost receipt']) {
     test(`R043 provenance detects ${outcome} for an opposite duplicate deletion at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {

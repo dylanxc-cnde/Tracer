@@ -311,7 +311,8 @@ class UpdatePostingCardService:
         requested_entries = [
             entry.model_dump() for entry in request.compensation_entries
         ]
-        compensation_changed = requested_entries != saved_entries
+        indices = request.compensation_indices
+        compensation_changed = indices is not None or requested_entries != saved_entries
         if request.changes("compensation_entries") and (
             request.changed_fields is not None or compensation_changed
         ):
@@ -322,25 +323,36 @@ class UpdatePostingCardService:
             updated_entries = []
             original_entries = original_card.posting.compensation.entries
             current_entries = card.posting.compensation.entries
-            # Reserve unchanged rows for in-place edits before matching moved values.
-            retained_positions = set()
-            if len(saved_entries) == len(requested_entries):
+            retained_positions = {}
+            unmatched_entries = []
+            if indices is not None:
+                if any(index is not None and index >= len(current_entries) for index in indices):
+                    raise InvalidPostingCardContent("posting.compensation_baseline_invalid")
                 retained_positions = {
-                    index for index, (saved, requested) in enumerate(zip(saved_entries, requested_entries, strict=True))
-                    if saved == requested
+                    position: index for position, index in enumerate(indices)
+                    if index is not None and saved_entries[index] == requested_entries[position]
                 }
-            unmatched_entries = [
-                (value, current_entries[index]) for index, value in enumerate(saved_entries)
-                if index not in retained_positions
-            ]
+            else:
+                # Values-only requests reserve unchanged positions before matching moved rows.
+                if len(saved_entries) == len(requested_entries):
+                    retained_positions = {
+                        index: index for index, (saved, requested) in enumerate(zip(saved_entries, requested_entries, strict=True))
+                        if saved == requested
+                    }
+                unmatched_entries = [
+                    (value, current_entries[index]) for index, value in enumerate(saved_entries)
+                    if index not in retained_positions
+                ]
 
-            for index, entry in enumerate(requested_entries):
-                if index in retained_positions:
-                    updated_entries.append(current_entries[index].model_dump())
+            for position, entry in enumerate(requested_entries):
+                if position in retained_positions:
+                    updated_entries.append(current_entries[retained_positions[position]].model_dump())
                     continue
-
+                if indices is not None and indices[position] is None:
+                    updated_entries.append({**entry, "origin": FactOrigin.USER_DEFINED})
+                    continue
                 current_index = next(
-                    (position for position, (value, _) in enumerate(unmatched_entries) if entry == value),
+                    (index for index, (value, _) in enumerate(unmatched_entries) if entry == value),
                     None,
                 )
                 if current_index is not None:

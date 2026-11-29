@@ -1,11 +1,13 @@
 import type {
   PostingCard,
   PostingCardResponsibility,
+  PostingCardUpdateExpectations,
   UpdateCompensationEntryRequest,
   UpdatePostingCardFields,
   UpdatePostingCardRequest,
   UpdateRequirementGroupRequest,
 } from './types/postingCard'
+import type { FactOrigin } from './types/postingDetails'
 
 type Fields = UpdatePostingCardFields
 type Field = keyof Fields
@@ -93,7 +95,7 @@ function sameRequirementGroup(left: UpdateRequirementGroupRequest, right: Update
     sameList(left.items, right.items, (a, b) => a.name === b.name && a.category === b.category && a.is_example === b.is_example)
 }
 
-function sameCompensationEntry(left: UpdateCompensationEntryRequest, right: UpdateCompensationEntryRequest) {
+export function sameCompensationEntry(left: UpdateCompensationEntryRequest, right: UpdateCompensationEntryRequest) {
   return left.compensation_type === right.compensation_type &&
     left.minimum_amount === right.minimum_amount && left.maximum_amount === right.maximum_amount &&
     left.currency === right.currency && left.period === right.period && left.pay_basis === right.pay_basis &&
@@ -135,10 +137,17 @@ export function savedResponsibilitiesMatch(card: PostingCard, expected: readonly
     fact.value === actual[index].value && fact.origin === actual[index].origin)
 }
 
+export function savedCompensationOriginsMatch(card: PostingCard, expected: readonly (FactOrigin | null)[]): boolean {
+  const actual = card.posting.compensation.entries
+  return actual.length === expected.length &&
+    expected.every((origin, index) => origin === null || origin === actual[index].origin)
+}
+
 export function postingCardUpdateReceiptMatches(
-  card: PostingCard, request: UpdatePostingCardRequest, expectedResponsibilities?: readonly PostingCardResponsibility[],
+  card: PostingCard, request: UpdatePostingCardRequest, expected?: PostingCardUpdateExpectations,
 ): boolean {
-  if (expectedResponsibilities && !savedResponsibilitiesMatch(card, expectedResponsibilities)) return false
+  if (expected?.responsibilities && !savedResponsibilitiesMatch(card, expected.responsibilities)) return false
+  if (expected?.compensationOrigins && !savedCompensationOriginsMatch(card, expected.compensationOrigins)) return false
   const saved = getSavedPostingCardFields(card)
   return request.changed_fields.every(key => Object.hasOwn(saved, key) && samePostingCardField(key, request, saved))
 }
