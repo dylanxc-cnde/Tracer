@@ -219,29 +219,129 @@ class HomeStore:
             self._activity(connection, "event_recorded", f"event_recorded:{event.event_id}", now, event.card_key)
             return event
 
-    def adjust_event(self, event_id: UUID, request: AdjustEventRequest) -> ScheduleEvent:
+    @classmethod
+    def _schedule_event(
+        cls, connection: sqlite3.Connection, event_id: UUID
+    ) -> ScheduleEvent:
+        if not cls._exists(connection, "home_events"):
+            raise HomeError("home.not_found")
+        event = cls._get(connection, "home_events", "event_id", event_id, ScheduleEvent)
+        if event.event_id != event_id:
+            raise sqlite3.DatabaseError("Invalid saved event identity")
+        return event
+
+    @classmethod
+    def _saved_adjustment(
+        cls,
+        connection: sqlite3.Connection,
+        event_id: UUID,
+        adjustment_id: UUID,
+    ) -> tuple[str, ScheduleEvent] | None:
+        if not cls._exists(connection, "home_event_adjustments"):
+            return None
+        row = connection.execute(
+            "SELECT request_json, payload_json FROM home_event_adjustments WHERE event_id=? AND adjustment_id=?",
+            (str(event_id), str(adjustment_id)),
+        ).fetchone()
+        if row is None:
+            return None
+        saved = ScheduleEvent.model_validate_json(row[1])
+        if saved.event_id != event_id:
+            raise sqlite3.DatabaseError("Invalid saved adjustment linkage")
+        return row[0], saved
+
+    @staticmethod
+    def _record_adjustment(
+        connection: sqlite3.Connection,
+        adjustment_id: UUID,
+        request_json: str,
+        event: ScheduleEvent,
+    ) -> None:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS home_event_adjustments (
+                event_id TEXT NOT NULL REFERENCES home_events(event_id),
+                adjustment_id TEXT NOT NULL,
+                request_json TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY (event_id, adjustment_id)
+            )
+        """)
+        connection.execute(
+            "INSERT INTO home_event_adjustments VALUES (?,?,?,?)",
+            (
+                str(event.event_id),
+                str(adjustment_id),
+                request_json,
+                event.model_dump_json(),
+            ),
+        )
+
+    def read_event(self, event_id: UUID) -> ScheduleEvent:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
+            connection.execute("BEGIN")
+            return self._schedule_event(connection, event_id)
+
+    def read_event_adjustment(
+        self, event_id: UUID, adjustment_id: UUID
+    ) -> ScheduleEvent:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
+            connection.execute("BEGIN")
+            self._schedule_event(connection, event_id)
+            saved = self._saved_adjustment(connection, event_id, adjustment_id)
+            if saved is None:
+                raise HomeError("home.adjustment_not_found")
+            return saved[1]
+
+    def adjust_event(
+        self, event_id: UUID, request: AdjustEventRequest
+    ) -> ScheduleEvent:
         with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             self.create_tables(connection)
-            current = self._get(connection, "home_events", "event_id", event_id, ScheduleEvent)
+            current = self._schedule_event(connection, event_id)
+            adjustment_id = request.adjustment_id
+            if adjustment_id is not None:
+                request_json = request.model_dump_json(exclude_unset=True)
+                saved = self._saved_adjustment(connection, event_id, adjustment_id)
+                if saved is not None:
+                    if request_json != saved[0]:
+                        raise HomeError("home.id_conflict")
+                    return saved[1]
+            if (
+                request.expected_revision is not None
+                and request.expected_revision != current.revision
+            ):
+                raise HomeError("home.event_revision_conflict")
+            changes = request.model_dump(
+                exclude_unset=True,
+                exclude={"expected_revision", "adjustment_id"},
+            )
             try:
-                event = ScheduleEvent.model_validate({
-                    **current.model_dump(), **request.model_dump(exclude_unset=True),
-                })
+                event = ScheduleEvent.model_validate(
+                    {**current.model_dump(), **changes}
+                )
             except ValidationError:
                 raise HomeError("home.invalid_request") from None
-            if event == current:
-                return current
             # A deleted historical reference may remain; new references must exist.
             if event.card_key != current.card_key:
                 if current.application_id is not None:
                     raise HomeError("home.invalid_request")
                 self._require_card(connection, event.card_key)
-            now = datetime.now(timezone.utc)
-            connection.execute("UPDATE home_events SET payload_json=? WHERE event_id=?", (
-                event.model_dump_json(), str(event_id),
-            ))
-            self._activity(connection, "event_adjusted", f"event_adjusted:{uuid4()}", now, event.card_key)
+            if event != current:
+                event = event.model_copy(update={"revision": current.revision + 1})
+                connection.execute(
+                    "UPDATE home_events SET payload_json=? WHERE event_id=?",
+                    (event.model_dump_json(), str(event_id)),
+                )
+                self._activity(
+                    connection,
+                    "event_adjusted",
+                    f"event_adjusted:{uuid4()}",
+                    datetime.now(timezone.utc),
+                    event.card_key,
+                )
+            if adjustment_id is not None:
+                self._record_adjustment(connection, adjustment_id, request_json, event)
             return event
 
     def application_interviews(self, application_id: UUID) -> ApplicationInterviews:

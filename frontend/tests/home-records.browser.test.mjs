@@ -49,7 +49,7 @@ function cardOf(n, title, company) {
 }
 const task = (n, title, extra = {}) => ({ task_id: uuid(n), title, due_on: null, created_at: iso(-3, 9), completed_at: null, ...extra })
 const event = (n, title, kind, startsAt, extra = {}) => ({
-  event_id: uuid(300 + n), title, kind, starts_at: startsAt, ends_at: null, card_key: null, cancelled: false, created_at: iso(-3, 9), ...extra,
+  event_id: uuid(300 + n), title, kind, starts_at: startsAt, ends_at: null, card_key: null, cancelled: false, revision: 0, created_at: iso(-3, 9), ...extra,
 })
 const activity = (n, kind, at, subject, cardKey = null) => ({ event_id: uuid(400 + n), kind, occurred_at: at, subject_key: subject, card_key: cardKey })
 
@@ -59,7 +59,7 @@ const activity = (n, kind, at, subject, cardKey = null) => ({ event_id: uuid(400
 // open tasks, completed = completed inside the supplied day window, events are half-open
 // windows, creation of a task is not an activity, completion/adjustment each count once.
 function makeState(seed = {}) {
-  const state = { calls: [], writes: [], unexpected: [], adjustments: 0 }
+  const state = { calls: [], writes: [], unexpected: [], adjustments: 0, eventReceipts: new Map() }
   const now = () => homeNow.toISOString()
   state.load = ({ tasks = [], events = [], applications = [], activities = [], cards = [], providers = [] } = {}) => {
     Object.assign(state, {
@@ -89,15 +89,17 @@ function makeState(seed = {}) {
   }
   state.createEvent = (body) => {
     const created = { event_id: body.event_id, title: body.title, kind: body.kind, starts_at: body.starts_at, ends_at: body.ends_at ?? null,
-      card_key: body.card_key ?? null, cancelled: body.cancelled ?? false, created_at: now() }
+      card_key: body.card_key ?? null, cancelled: body.cancelled ?? false, revision: 0, created_at: now() }
     state.events.push(created)
     record('event_recorded', `event:${body.event_id}`, created.card_key)
     return { status: 201, json: created }
   }
-  state.patchEvent = (id, body) => {
+  state.patchEvent = (id, { adjustment_id, expected_revision, ...changes }) => {
     const found = state.events.find((e) => e.event_id === id)
     if (!found) return { status: 404, json: { detail: 'home.not_found' } }
-    Object.assign(found, body)
+    if (expected_revision !== found.revision) return { status: 409, json: { detail: 'home.event_revision_conflict' } }
+    Object.assign(found, changes, { revision: found.revision + 1 })
+    state.eventReceipts.set(`${id}/${adjustment_id}`, { ...found })
     record('event_adjusted', `event:${id}:adjustment:${++state.adjustments}`, found.card_key)
     return { status: 200, json: found }
   }
@@ -179,6 +181,15 @@ async function installHome({ context, baseURL, state, routes = {} }) {
     'POST /home/tasks': (route, request) => respond(route, state.createTask(request.postDataJSON())),
     'POST /home/tasks/:id/complete': (route, request) => respond(route, state.completeTask(idOf(request))),
     'POST /home/events': (route, request) => respond(route, state.createEvent(request.postDataJSON())),
+    'GET /home/events/:id': (route, request) => {
+      const event = state.events.find(item => item.event_id === idOf(request))
+      return respond(route, event ? { status: 200, json: event } : { status: 404, json: { detail: 'home.not_found' } })
+    },
+    'GET /home/events/:id/adjustments/:adjustment_id': (route, request) => {
+      const adjustmentId = new URL(request.url()).pathname.split('/').at(-1)
+      const receipt = state.eventReceipts.get(`${idOf(request)}/${adjustmentId}`)
+      return respond(route, receipt ? { status: 200, json: receipt } : { status: 404, json: { detail: 'home.adjustment_not_found' } })
+    },
     'PATCH /home/events/:id': (route, request) => respond(route, state.patchEvent(idOf(request), request.postDataJSON())),
     'POST /home/applications': (route, request) => respond(route, state.createApplication(request.postDataJSON())),
     'PATCH /home/applications/:id': (route, request) => respond(route, state.patchApplication(idOf(request), request.postDataJSON())),
@@ -187,7 +198,9 @@ async function installHome({ context, baseURL, state, routes = {} }) {
     const request = route.request()
     const url = new URL(request.url())
     if (url.origin === API) {
-      const key = `${request.method()} ${url.pathname.replace(/^(\/home\/(?:tasks|events|applications))\/[^/]+/, '$1/:id')}`
+      const endpoint = url.pathname.replace(/^(\/home\/(?:tasks|events|applications))\/[^/]+/, '$1/:id')
+        .replace(/^(\/home\/events\/:id\/adjustments)\/[^/]+$/, '$1/:adjustment_id')
+      const key = `${request.method()} ${endpoint}`
       state.calls.push(key)
       if (request.method() !== 'GET') state.writes.push({ key, path: url.pathname, body: request.postDataJSON() })
       const handler = routes[key] ?? defaults[key]
@@ -2650,7 +2663,7 @@ for (const viewport of VIEWPORTS) {
       await expect(upcomingRows.filter({ hasText: LONG_EVENT })).toBeVisible()
       expect(state.writes).toHaveLength(2)
       expect(state.writes[1]).toEqual({ key: 'PATCH /home/events/:id', path: eventPath, body: {
-        title: LONG_EVENT, kind: 'interview', starts_at: iso(2, 11, 30), ends_at: null, cancelled: false, card_key: null,
+        card_key: null, expected_revision: 0, adjustment_id: expect.stringMatching(UUID_PATTERN),
       } })
       expect(postingReads()).toEqual([listRead, detailRead, listRead])
     }
@@ -2693,8 +2706,10 @@ test('Home confirms an event title save when another client changed its untouche
   const state = makeState({ cards: [original, replacement], events: [saved] })
   await installHome({ context, baseURL, state, routes: {
     'PATCH /home/events/:id': async (route, request) => {
+      const receipt = state.patchEvent(saved.event_id, request.postDataJSON())
+      expect(receipt.status).toBe(200)
       state.events[0].card_key = replacement.card_key
-      state.patchEvent(saved.event_id, request.postDataJSON())
+      state.events[0].revision += 1
       await route.abort('failed')
     },
   } })
@@ -2704,11 +2719,15 @@ test('Home confirms an event title save when another client changed its untouche
   const form = page.getByRole('form', { name: 'Adjust event', exact: true })
   await form.getByLabel('Event title').fill(title)
   await form.getByRole('button', { name: 'Save event', exact: true }).press('Enter')
-  await form.getByRole('button', { name: 'Refresh to check', exact: true }).press('Enter')
+  await form.getByRole('button', { name: 'Read saved event', exact: true }).press('Enter')
+  await expect(form.getByText('Your change was saved. The event has a later saved version.', { exact: true })).toBeVisible()
+  await form.getByRole('button', { name: 'Close editor', exact: true }).press('Enter')
   await expect(form).toHaveCount(0)
   await expect(upcoming.getByRole('button', { name: `View linked job: ${title}`, exact: true })).toHaveAttribute('value', replacement.card_key)
   expect(state.writes).toHaveLength(1)
-  expect(state.writes[0].body).not.toHaveProperty('card_key')
+  expect(state.writes[0].body).toEqual({ title, expected_revision: 0, adjustment_id: expect.stringMatching(UUID_PATTERN) })
+  expect(count(state, 'GET /home/events/:id')).toBe(1)
+  expect(count(state, 'GET /home/events/:id/adjustments/:adjustment_id')).toBe(1)
   expect(state.unexpected).toEqual([])
 })
 
@@ -2781,7 +2800,7 @@ test('HF-EVENT-ADJ adjusting an event validates first, then moves Today, Upcomin
   await form.getByLabel('Ends (optional)').fill('')
   await form.getByRole('button', { name: 'Save event', exact: true }).click()
   await expect(form).toHaveCount(0)
-  expect(patches()).toEqual([{ title: LONG_EVENT, kind: 'interview', starts_at: iso(9, 10), ends_at: null, cancelled: false }])
+  expect(patches()).toEqual([{ starts_at: iso(9, 10), expected_revision: 0, adjustment_id: expect.stringMatching(UUID_PATTERN) }])
 
   // Interview count drops (outside 7 days), nothing is left to show as "Next up", Upcoming re-orders.
   await expect(metric(page, 'Interviews in next 7 days')).toHaveText('1')

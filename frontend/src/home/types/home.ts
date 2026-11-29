@@ -24,9 +24,11 @@ export type CreateEventRequest = {
   application_id?: string | null
 }
 export type ScheduleEvent = CreateEventRequest & {
-  ends_at: string | null; card_key: string | null; cancelled: boolean; created_at: string
+  ends_at: string | null; card_key: string | null; cancelled: boolean; created_at: string; revision?: number
 }
-export type AdjustEventRequest = Partial<Omit<CreateEventRequest, 'event_id' | 'application_id'>>
+export type AdjustEventRequest = Partial<Omit<CreateEventRequest, 'event_id' | 'application_id'>> & {
+  expected_revision?: number; adjustment_id?: string
+}
 export type CreateApplicationRequest = {
   application_id: string; card_key: string; applied_on: string; status?: ApplicationStatus
   cv_version?: string | null; cover_letter_version?: string | null

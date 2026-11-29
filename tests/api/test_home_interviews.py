@@ -158,6 +158,7 @@ def test_interviews_are_linked_to_an_exact_application_and_replay_old_events(
             "title": "Neu angesetztes Gespräch",
             "starts_at": "2030-06-18T08:00:00Z",
             "cancelled": True,
+            "revision": 1,
         }
         assert adjusted.json() == current_event
         expected_history = {

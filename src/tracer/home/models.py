@@ -82,6 +82,7 @@ class CreateEventRequest(HomeModel):
 
 class ScheduleEvent(CreateEventRequest):
     created_at: datetime
+    revision: int = Field(default=0, strict=True, ge=0)
 
 
 PreparationText = Annotated[
@@ -122,12 +123,16 @@ class AdjustEventRequest(HomeModel):
     ends_at: datetime | None = None
     card_key: UUID | None = None
     cancelled: bool | None = Field(default=None, strict=True)
+    expected_revision: int | None = Field(default=None, strict=True, ge=0)
+    adjustment_id: UUID | None = None
 
     @model_validator(mode="after")
     def required_values(self) -> Self:
         for name in ("kind", "title", "starts_at", "cancelled"):
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError("Required fields cannot be cleared")
+        if self.adjustment_id is not None and self.expected_revision is None:
+            raise ValueError("An adjustment ID requires an expected revision")
         return self
 
 

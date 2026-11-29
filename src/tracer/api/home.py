@@ -36,7 +36,9 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
                 "home.id_conflict": 409,
                 "home.not_found": 404,
                 "home.card_not_found": 404,
+                "home.adjustment_not_found": 404,
                 "home.application_exists": 409,
+                "home.event_revision_conflict": 409,
                 "home.preparation_conflict": 409,
             }[error.code]
             raise HTTPException(status, detail=error.code) from None
@@ -113,9 +115,19 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
     def create_event(request: CreateEventRequest) -> ScheduleEvent:
         return perform(lambda: store.create_event(request))
 
+    @router.get("/events/{event_id}", response_model=ScheduleEvent)
+    def read_event(event_id: UUID) -> ScheduleEvent:
+        return perform(lambda: store.read_event(event_id))
+
     @router.patch("/events/{event_id}", response_model=ScheduleEvent)
     def adjust_event(event_id: UUID, request: AdjustEventRequest) -> ScheduleEvent:
         return perform(lambda: store.adjust_event(event_id, request))
+
+    @router.get(
+        "/events/{event_id}/adjustments/{adjustment_id}", response_model=ScheduleEvent
+    )
+    def read_event_adjustment(event_id: UUID, adjustment_id: UUID) -> ScheduleEvent:
+        return perform(lambda: store.read_event_adjustment(event_id, adjustment_id))
 
     @router.post("/applications", status_code=201, response_model=ApplicationRecord)
     def create_application(request: CreateApplicationRequest) -> ApplicationRecord:

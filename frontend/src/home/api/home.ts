@@ -12,6 +12,10 @@ export class HomeApiError extends Error {
   constructor(message: string, uncertain = false) { super(message); this.uncertain = uncertain }
 }
 
+export class HomeEventRevisionConflictError extends HomeApiError {
+  constructor() { super('The saved event changed. Read it before saving your draft again.') }
+}
+
 export function localDate(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
@@ -40,6 +44,11 @@ function event(v: unknown): boolean {
     && text(v.starts_at) && nullableText(v.ends_at) && nullableText(v.card_key)
     && typeof v.cancelled === 'boolean' && text(v.created_at)
     && (v.application_id === undefined || nullableText(v.application_id))
+    && (v.revision === undefined || (Number.isSafeInteger(v.revision) && Number(v.revision) >= 0))
+}
+function exactEvent(v: unknown, id: string): v is ScheduleEvent {
+  return event(v) && record(v) && v.event_id === id && Number.isFinite(Date.parse(String(v.starts_at))) &&
+    (v.ends_at === null || Number.isFinite(Date.parse(String(v.ends_at))))
 }
 function application(v: unknown): boolean {
   return record(v) && text(v.application_id) && text(v.card_key) && text(v.applied_on)
@@ -71,11 +80,11 @@ function overview(v: unknown): boolean {
       && (p.monthly_budget_usd === null || (typeof p.monthly_budget_usd === 'number' && Number.isFinite(p.monthly_budget_usd) && p.monthly_budget_usd >= 0))
       && ['not_set', 'zero', 'set'].includes(String(p.budget_status)))
 }
-async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', validate: (v: unknown) => boolean, body?: object, signal?: AbortSignal): Promise<T> {
+async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', validate: (v: unknown) => boolean, body?: object, signal?: AbortSignal, cache?: RequestCache): Promise<T> {
   const writing = method !== 'GET'
   let response: Response
   try {
-    response = await fetch(`${API_BASE_URL}/home${path}`, { method, signal, ...(body ? {
+    response = await fetch(`${API_BASE_URL}/home${path}`, { method, signal, cache, ...(body ? {
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     } : {}) })
   } catch {
@@ -117,7 +126,44 @@ export const reopenTask = (id: string) => request<Task>(`/tasks/${encodeURICompo
 export const createEvent = (body: CreateEventRequest) => request<ScheduleEvent>('/events', 'POST', response =>
   event(response) && (!body.application_id || (record(response) && response.application_id === body.application_id &&
     response.event_id === body.event_id && response.card_key === body.card_key && response.kind === 'interview')), body)
-export const adjustEvent = (id: string, body: AdjustEventRequest) => request<ScheduleEvent>(`/events/${encodeURIComponent(id)}`, 'PATCH', event, body)
+
+const eventPath = (id: string) => `/events/${encodeURIComponent(id)}`
+export const getScheduleEvent = (id: string, signal?: AbortSignal) => request<ScheduleEvent>(
+  eventPath(id), 'GET', value => exactEvent(value, id), undefined, signal, 'no-store',
+)
+
+export async function getEventAdjustmentReceipt(id: string, adjustmentId: string, signal?: AbortSignal): Promise<ScheduleEvent | null> {
+  const response = await fetch(`${API_BASE_URL}/home${eventPath(id)}/adjustments/${encodeURIComponent(adjustmentId)}`, {
+    signal, cache: 'no-store',
+  })
+  const value: unknown = await response.json().catch(() => null)
+  if (response.status === 404 && record(value) && value.detail === 'home.adjustment_not_found') return null
+  if (!response.ok || !exactEvent(value, id)) throw new HomeApiError('Could not read this event adjustment. Please retry.')
+  return value
+}
+
+export async function adjustEvent(id: string, body: AdjustEventRequest): Promise<ScheduleEvent> {
+  const unconfirmed = 'Save outcome unknown. Read the saved event before trying again.'
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE_URL}/home${eventPath(id)}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+  } catch {
+    throw new HomeApiError(unconfirmed, true)
+  }
+  if (response.status === 409) {
+    const value: unknown = await response.json().catch(() => null)
+    if (record(value) && value.detail === 'home.event_revision_conflict') throw new HomeEventRevisionConflictError()
+  }
+  if (response.status === 422) throw new HomeApiError('Check the title, dates and selected job. Your draft is still here.')
+  if (response.status === 404) throw new HomeApiError('This event or job is no longer available. Your draft is still here.')
+  if (!response.ok) throw new HomeApiError(unconfirmed, true)
+  const value: unknown = await response.json().catch(() => null)
+  if (!exactEvent(value, id)) throw new HomeApiError(unconfirmed, true)
+  return value
+}
+
 export const createApplication = (body: CreateApplicationRequest) => request<ApplicationRecord>('/applications', 'POST', application, body)
 export const changeApplication = (id: string, status: ApplicationStatus) => request<ApplicationRecord>(`/applications/${encodeURIComponent(id)}`, 'PATCH', application, { status })
 export async function getApplicationJobs(): Promise<PostingCard[]> {

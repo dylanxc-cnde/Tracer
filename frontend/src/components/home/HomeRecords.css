@@ -62,11 +62,12 @@
 
 .home-page__record-action svg { width: 18px; height: 18px; flex: none; }
 .home-page__record-primary { color: var(--color-text-inverse); background: var(--color-action-primary); border-color: var(--color-action-primary); }
-.home-page__record-primary:hover:not(:disabled) { background: var(--color-action-hover); }
+.home-page__record-primary:hover:not(:disabled, [aria-disabled='true']) { background: var(--color-action-hover); }
 .home-page__record-action:hover:not(:disabled),
 .home-page__job-title:hover { background: var(--color-action-soft); border-color: var(--color-action-primary); }
 .home-page__record-action:disabled,
 .home-page__record-action[aria-disabled='true'],
+.home-page__record-primary[aria-disabled='true'],
 .home-page__record-primary:disabled { opacity: 0.65; cursor: wait; }
 .home-page__record-action:focus-visible,
 .home-page__record-primary:focus-visible,

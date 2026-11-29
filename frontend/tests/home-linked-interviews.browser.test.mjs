@@ -9,11 +9,14 @@ const APPLICATION_ID = 'a0000000-0000-4000-8000-000000000052'
 const OTHER_APPLICATION = 'a0000000-0000-4000-8000-000000000053'
 const INTERVIEWS = `/home/applications/${APPLICATION_ID}/interviews`
 const EVENTS = '/home/events'
+const ADJUSTED_ID = 'a0000000-0000-4000-8000-000000000058'
+const ADJUSTED_EVENT = `${EVENTS}/${ADJUSTED_ID}`
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 const JOB = 'Werkstudent für barrierefreie Fahrgastinformation und kommunale Schienenverkehrsentwicklung (DEMO)'
 const FIRST = 'Erstes Vorstellungsgespräch zur regionalen Verkehrsplanung und Fahrgastinformation (DEMO)'
 const SECOND = 'Zweites Gespräch mit der Fachbereichsleitung für kommunale Infrastruktur und Regulierungsmanagement (DEMO)'
 const SECOND_RESCHEDULED = `${SECOND} – Termin verlegt`
+const FIRST_RESCHEDULED = `${FIRST} – aktualisierte Einladung`
 const FIRST_NOTES = 'Beispiele zur Auswertung barrierefreier Fahrgastdaten und zur regionalen Mobilitätsplanung vorbereiten (DEMO)'
 const SECOND_NOTES = 'Rückfragen zur Zusammenarbeit mit Kommunen und zur Datenqualität für Verkehrsentwicklungspläne sammeln (DEMO)'
 const prepPath = eventId => `${INTERVIEWS}/${eventId}/preparation`
@@ -29,11 +32,12 @@ const otherApplication = { ...application, application_id: OTHER_APPLICATION, ca
 function interview(title, id, date, preparation = null) {
   const creation = { event_id: id, application_id: APPLICATION_ID, card_key: CARD_KEY, title, kind: 'interview', starts_at: date,
     ends_at: null, cancelled: false }
-  return { creation, event: { ...creation, created_at: NOW }, preparation }
+  return { creation, event: { ...creation, created_at: NOW, revision: 0 }, preparation }
 }
 
-async function openWorkspace({ page, context, baseURL }, { initialSessions = [], maySchedule = false, lostCreateTitle, writePreparation } = {}) {
-  const sessions = structuredClone(initialSessions)
+async function openWorkspace({ page, context, baseURL }, { initialSessions = [], sharedSessions, maySchedule = false,
+  lostCreateTitle, writePreparation, adjustments } = {}) {
+  const sessions = sharedSessions ?? structuredClone(initialSessions)
   const writes = []
   const calls = []
   const unexpected = []
@@ -50,7 +54,7 @@ async function openWorkspace({ page, context, baseURL }, { initialSessions = [],
       const key = `${request.method()} ${url.pathname}`
       calls.push(key)
       if (key === 'GET /home/overview') {
-        const events = sessions.map(session => session.event)
+        const events = sessions.map(session => session.event).filter(event => !event.cancelled)
         const before = field => events.filter(event => event.starts_at < url.searchParams.get(field))
           .map(event => ({ event, card_missing: false }))
         return route.fulfill({ json: {
@@ -68,10 +72,10 @@ async function openWorkspace({ page, context, baseURL }, { initialSessions = [],
       if (maySchedule && key === `POST ${EVENTS}`) {
         const body = request.postDataJSON()
         writes.push({ key, body })
-        const event = { ...body, created_at: NOW }
+        const event = { ...body, created_at: NOW, revision: 0 }
         if (event.title === lostCreateTitle) {
           // The original request committed. Another client then changed the current session.
-          sessions.push({ creation: body, event: { ...event, title: SECOND_RESCHEDULED, starts_at: '2026-12-23T13:00:00.000Z' }, preparation: null })
+          sessions.push({ creation: body, event: { ...event, title: SECOND_RESCHEDULED, starts_at: '2026-12-23T13:00:00.000Z', revision: 1 }, preparation: null })
           return route.fulfill({ status: 502, json: { detail: 'synthetic lost receipt' } })
         }
         sessions.push({ creation: body, event, preparation: null })
@@ -85,6 +89,8 @@ async function openWorkspace({ page, context, baseURL }, { initialSessions = [],
         session.preparation = { text: body.text, revision: body.expected_revision + 1 }
         return route.fulfill({ json: session.preparation })
       }
+      const adjustment = adjustments?.(route, request, url.pathname)
+      if (adjustment) return adjustment
     }
     if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) return route.continue()
     unexpected.push(`${request.method()} ${request.url()}`)
@@ -269,5 +275,161 @@ test('Home keeps a preparation draft through a stale save and explicit readback 
   expect(diagnostics.length).toBeLessThanOrEqual(1)
   for (const diagnostic of diagnostics) {
     expect(diagnostic).toEqual({ type: 'error', url: `${API}${prepPath(firstId)}`, text: expect.stringContaining('409') })
+  }
+})
+
+async function openAdjustmentPair({ browser, page, context, baseURL }, width, loseFirst) {
+  const reducedMotion = width === 900 ? 'reduce' : 'no-preference'
+  await page.setViewportSize({ width, height: 1000 })
+  await page.emulateMedia({ reducedMotion })
+  const otherContext = await browser.newContext({ baseURL, viewport: { width, height: 1000 }, locale: 'en-GB',
+    timezoneId: 'Europe/Berlin', reducedMotion, serviceWorkers: 'block' })
+  const otherPage = await otherContext.newPage()
+  const session = interview(FIRST, ADJUSTED_ID, '2026-11-29T13:20:00.000Z')
+  const adjustmentCalls = []
+  const receipts = new Map()
+  const receiptPrefix = `${ADJUSTED_EVENT}/adjustments/`
+  const adjustments = client => (route, request, pathname) => {
+    const key = `${request.method()} ${pathname}`
+    if (key === `GET ${ADJUSTED_EVENT}`) {
+      adjustmentCalls.push({ client, key })
+      return route.fulfill({ json: session.event })
+    }
+    if (request.method() === 'GET' && pathname.startsWith(receiptPrefix)) {
+      adjustmentCalls.push({ client, key })
+      const receipt = receipts.get(pathname.slice(receiptPrefix.length))
+      return receipt ? route.fulfill({ json: receipt }) : route.fulfill({ status: 404, json: { detail: 'home.adjustment_not_found' } })
+    }
+    if (key !== `PATCH ${ADJUSTED_EVENT}`) return undefined
+    const body = request.postDataJSON()
+    const { adjustment_id, expected_revision, ...fields } = body
+    if (!UUID.test(adjustment_id) || !Number.isInteger(expected_revision)) {
+      adjustmentCalls.push({ client, key, body, status: 422 })
+      return route.fulfill({ status: 422, json: { detail: 'home.invalid_request' } })
+    }
+    if (!receipts.has(adjustment_id) && expected_revision !== session.event.revision) {
+      adjustmentCalls.push({ client, key, body, status: 409 })
+      return route.fulfill({ status: 409, json: { detail: 'home.event_revision_conflict' } })
+    }
+    if (!receipts.has(adjustment_id)) {
+      session.event = { ...session.event, ...fields, revision: expected_revision + 1 }
+      receipts.set(adjustment_id, session.event)
+    }
+    const status = loseFirst && adjustmentCalls.length === 0 ? 502 : 200
+    adjustmentCalls.push({ client, key, body, status })
+    return status === 502 ? route.fulfill({ status, json: { detail: 'synthetic lost receipt' } }) : route.fulfill({ json: receipts.get(adjustment_id) })
+  }
+  async function open(client, currentPage, currentContext) {
+    const state = await openWorkspace({ page: currentPage, context: currentContext, baseURL }, { sharedSessions: [session], adjustments: adjustments(client) })
+    const today = currentPage.getByRole('region', { name: 'Today', exact: true })
+    const form = currentPage.getByRole('form', { name: 'Adjust event', exact: true })
+    await expect(today.getByText(FIRST, { exact: true })).toBeVisible()
+    return { ...state, today, form, edit: today.getByRole('button', { name: 'Adjust event', exact: true }),
+      title: form.getByLabel('Event title', { exact: true }), start: form.getByLabel('Starts (local time)', { exact: true }),
+      save: form.getByRole('button', { name: 'Save event', exact: true }) }
+  }
+  try {
+    const [first, second] = await Promise.all([open('A', page, context), open('B', otherPage, otherContext)])
+    return { first, second, otherPage, otherContext, session, adjustmentCalls }
+  } catch (error) {
+    await otherContext.close()
+    throw error
+  }
+}
+
+const expectedPatch = (client, fields, revision, status) => ({ client, key: `PATCH ${ADJUSTED_EVENT}`, status,
+  body: { ...fields, expected_revision: revision, adjustment_id: expect.stringMatching(UUID) } })
+
+test('Home recognizes a lost interview adjustment without undoing a later cancellation at 1440×1000', async ({ browser, page, context, baseURL }, testInfo) => {
+  const { first, second, otherPage, otherContext, session, adjustmentCalls } = await openAdjustmentPair({ browser, page, context, baseURL }, 1440, true)
+  const expectedWrites = [expectedPatch('A', { title: FIRST_RESCHEDULED }, 0, 502), expectedPatch('B', { cancelled: true }, 1, 200)]
+  try {
+    await first.edit.press('Enter')
+    await first.title.fill(FIRST_RESCHEDULED)
+    await first.save.press('Enter')
+    const read = first.form.getByRole('button', { name: 'Read saved event', exact: true })
+    await expect(read).toBeEnabled()
+    await expect(first.title).toHaveValue(FIRST_RESCHEDULED)
+    await expect(first.title).toBeDisabled()
+    expect(adjustmentCalls).toEqual(expectedWrites.slice(0, 1))
+
+    await otherPage.getByRole('button', { name: 'Refresh UI', exact: true }).press('Enter')
+    await expect(second.today.getByText(FIRST_RESCHEDULED, { exact: true })).toBeVisible()
+    await second.edit.press('Enter')
+    await second.form.getByRole('checkbox', { name: 'Cancel this event', exact: true }).check()
+    await second.save.press('Enter')
+    await expect(second.form).toHaveCount(0)
+    expect(session.event).toMatchObject({ title: FIRST_RESCHEDULED, cancelled: true, revision: 2 })
+    expect(adjustmentCalls).toEqual(expectedWrites)
+
+    await read.press('Enter')
+    const notice = first.form.getByText('Your change was saved. The event has a later saved version.', { exact: true })
+    await expect(notice).toBeVisible()
+    await expect(first.form.getByRole('button', { name: 'Retry same request', exact: true })).toHaveCount(0)
+    expect(adjustmentCalls.slice(2).map(call => call.key).sort()).toEqual([
+      `GET ${ADJUSTED_EVENT}`, `GET ${ADJUSTED_EVENT}/adjustments/${adjustmentCalls[0].body.adjustment_id}`,
+    ])
+    expect(adjustmentCalls.slice(2).every(call => call.client === 'A')).toBe(true)
+    await notice.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('adjustment-lost-ack-cancelled.png'), animations: 'disabled' })
+    await first.form.getByRole('button', { name: 'Close editor', exact: true }).press('Enter')
+    await expect(first.form).toHaveCount(0)
+    await expect(first.today.getByText(FIRST_RESCHEDULED, { exact: true })).toHaveCount(0)
+    await openInterviewSessions(first.history, first.row)
+    await expect(sessionToggle(first.row, FIRST_RESCHEDULED)).toContainText('Cancelled')
+    expect(session.event).toMatchObject({ title: FIRST_RESCHEDULED, cancelled: true, revision: 2 })
+    expect(adjustmentCalls.filter(call => call.key.startsWith('PATCH'))).toEqual(expectedWrites)
+    expect([...first.unexpected, ...second.unexpected]).toEqual([])
+    expect([...first.diagnostics, ...second.diagnostics]).toEqual([{ type: 'error', url: `${API}${ADJUSTED_EVENT}`, text: expect.stringContaining('502') }])
+  } finally {
+    await otherContext.close()
+  }
+})
+
+test('Home rebases a stale interview date draft onto the saved title at 900×1000', async ({ browser, page, context, baseURL }, testInfo) => {
+  const { first, second, otherPage, otherContext, session, adjustmentCalls } = await openAdjustmentPair({ browser, page, context, baseURL }, 900, false)
+  const proposedLocal = '2026-11-30T16:05'
+  const starts_at = '2026-11-30T15:05:00.000Z'
+  const expectedWrites = [expectedPatch('A', { title: FIRST_RESCHEDULED }, 0, 200), expectedPatch('B', { starts_at }, 0, 409)]
+  try {
+    await first.edit.press('Enter')
+    await second.edit.press('Enter')
+    await expect(second.title).toHaveValue(FIRST)
+    await first.title.fill(FIRST_RESCHEDULED)
+    await first.save.press('Enter')
+    await expect(first.form).toHaveCount(0)
+    await second.start.fill(proposedLocal)
+    await second.save.press('Enter')
+    const read = second.form.getByRole('button', { name: 'Read saved event', exact: true })
+    await expect(read).toBeEnabled()
+    await expect(second.start).toHaveValue(proposedLocal)
+    await expect(second.title).toHaveValue(FIRST)
+    expect(adjustmentCalls).toEqual(expectedWrites)
+    expect(session.event).toMatchObject({ title: FIRST_RESCHEDULED, starts_at: '2026-11-29T13:20:00.000Z', revision: 1 })
+
+    await read.press('Enter')
+    const rebase = second.form.getByRole('button', { name: 'Use saved event as base', exact: true })
+    await expect(rebase).toBeEnabled()
+    const currentRead = { client: 'B', key: `GET ${ADJUSTED_EVENT}` }
+    expect(adjustmentCalls).toEqual([...expectedWrites, currentRead])
+    await rebase.press('Enter')
+    await expect(second.title).toHaveValue(FIRST_RESCHEDULED)
+    await expect(second.start).toHaveValue(proposedLocal)
+    await expect(second.save).toBeEnabled()
+    expect(adjustmentCalls).toEqual([...expectedWrites, currentRead])
+    await second.form.scrollIntoViewIfNeeded()
+    await otherPage.screenshot({ path: testInfo.outputPath('adjustment-date-rebase.png'), animations: 'disabled' })
+    await second.save.press('Enter')
+    await expect(second.form).toHaveCount(0)
+    const upcoming = otherPage.getByRole('region', { name: 'Upcoming', exact: true })
+    await expect(upcoming.getByText(FIRST_RESCHEDULED, { exact: true })).toBeVisible()
+    await expect(upcoming.locator(`time[datetime="${starts_at}"]`)).toBeVisible()
+    expect(adjustmentCalls).toEqual([...expectedWrites, currentRead, expectedPatch('B', { starts_at }, 1, 200)])
+    expect(adjustmentCalls[3].body.adjustment_id).not.toBe(adjustmentCalls[1].body.adjustment_id)
+    expect(session.event).toMatchObject({ title: FIRST_RESCHEDULED, starts_at, cancelled: false, revision: 2 })
+    expect([...first.unexpected, ...second.unexpected]).toEqual([])
+    expect([...first.diagnostics, ...second.diagnostics]).toEqual([{ type: 'error', url: `${API}${ADJUSTED_EVENT}`, text: expect.stringContaining('409') }])
+  } finally {
+    await otherContext.close()
   }
 })
