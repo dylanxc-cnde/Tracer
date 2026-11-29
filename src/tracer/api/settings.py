@@ -6,6 +6,7 @@ from threading import Lock
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from tracer.errors.settings_errors import (
@@ -38,6 +39,19 @@ from .models.settings_models import (
     UpdateAITaskRequest,
     UpdateUserSettingsRequest,
 )
+
+
+def _profile_response(
+    settings: AppSettings, include_identity: bool
+) -> AppSettings | JSONResponse:
+    if not include_identity:
+        return settings
+    payload = settings.model_dump(mode="json")
+    payload["user"].update(
+        surname=settings.user.surname,
+        avatar_character=settings.user.avatar_character,
+    )
+    return JSONResponse(payload)
 
 
 def create_settings_router(
@@ -97,17 +111,20 @@ def create_settings_router(
                 "context": {},
             }) from None
 
-    @router.get("")
-    def read_settings() -> AppSettings:
-        return read_settings_service.read()
+    @router.get("", response_model=AppSettings)
+    def read_settings(include_identity: bool = False) -> AppSettings | JSONResponse:
+        return _profile_response(read_settings_service.read(), include_identity)
 
-    @router.patch("/user")
-    def update_user_settings(request: UpdateUserSettingsRequest) -> AppSettings:
+    @router.patch("/user", response_model=AppSettings)
+    def update_user_settings(
+        request: UpdateUserSettingsRequest, include_identity: bool = False
+    ) -> AppSettings | JSONResponse:
         try:
             with settings_write_lock:
-                return update_user_settings_service.update(request)
+                settings = update_user_settings_service.update(request)
         except (UserSettingsBaselineRequired, UserSettingsRevisionConflict) as error:
             raise HTTPException(status_code=409, detail=error.as_dict()) from None
+        return _profile_response(settings, include_identity)
 
     @router.post("/ai/providers", status_code=201)
     def create_ai_provider(request: CreateAIProviderRequest) -> AIProviderSettings:

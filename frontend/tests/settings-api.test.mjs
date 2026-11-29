@@ -6,6 +6,7 @@ import {
   createAIProvider,
   deleteAIProvider,
   getInitialSettings,
+  getSavedUserSettings,
   getSettings,
   readUserAvatar,
   replaceAIProviderKey,
@@ -14,6 +15,7 @@ import {
   updatePostingParseSettings,
   updateUserSettings,
   UserSettingsConflictError,
+  UserSettingsFieldsMissingError,
   UserSettingsReceiptUncertainError,
 } from '../src/settings/api/settings.ts'
 
@@ -30,7 +32,7 @@ test('settings share a startup read and an earlier response cannot replace a con
   let nextUser = null
   const fetchMock = mock.method(globalThis, 'fetch', async (url, options) => {
     if (options.method === 'PATCH') {
-      assert.equal(url, 'http://127.0.0.1:8000/settings/user')
+      assert.equal(url, 'http://127.0.0.1:8000/settings/user?include_identity=true')
       assert.deepEqual(JSON.parse(options.body), update)
       return Response.json(settings(confirmedUser))
     }
@@ -148,6 +150,33 @@ test('profile writes distinguish a missing receipt from known rejections without
   await assert.rejects(updateUserSettings(request), { message: 'Your profile details are invalid. Please check your entries.' })
   assert.equal(fetchMock.mock.callCount(), 6)
 })
+
+for (const [field, before] of [['surname', 'Neumann'], ['avatar_character', 'É']]) {
+  test(`profile confirmation requires a returned ${field} to confirm a clear`, async () => {
+    const legacy = { user: { display_name: null }, ai: { providers: [], tasks: [] } }
+    const cleared = { ...legacy, user: { ...legacy.user, [field]: null } }
+    const requests = []
+    let reply = legacy
+    mock.method(globalThis, 'fetch', async (url, options) => {
+      requests.push([options.method, url])
+      return Response.json(reply)
+    })
+    assert.deepEqual(await getSettings(), legacy)
+    const update = { [field]: null, expected: { [field]: before } }
+    await assert.rejects(updateUserSettings(update), UserSettingsReceiptUncertainError)
+    await assert.rejects(getSavedUserSettings([field]), UserSettingsFieldsMissingError)
+    reply = cleared
+    assert.deepEqual(await getSavedUserSettings([field]), cleared)
+    assert.deepEqual(await updateUserSettings(update), cleared)
+    assert.deepEqual(requests, [
+      ['GET', 'http://127.0.0.1:8000/settings'],
+      ['PATCH', 'http://127.0.0.1:8000/settings/user?include_identity=true'],
+      ['GET', 'http://127.0.0.1:8000/settings?include_identity=true'],
+      ['GET', 'http://127.0.0.1:8000/settings?include_identity=true'],
+      ['PATCH', 'http://127.0.0.1:8000/settings/user?include_identity=true'],
+    ])
+  })
+}
 
 function makeRequest(changes = {}) {
   return {

@@ -1,5 +1,8 @@
 import { useRef, useState } from 'react'
-import { getSettings, updateUserSettings, UserSettingsConflictError, UserSettingsReceiptUncertainError } from './api/settings'
+import {
+  getSavedUserSettings, getSettings, updateUserSettings, UserSettingsConflictError,
+  UserSettingsFieldsMissingError, UserSettingsReceiptUncertainError,
+} from './api/settings'
 import type { UserSettings } from './types/appSettings'
 import { isAvatarCharacter, normalizeVisibleText } from './userAvatar'
 
@@ -119,11 +122,11 @@ export function useProfileSettings() {
     setWork('read')
     setError(null)
     try {
-      const { user: saved } = await getSettings()
+      const attemptedFields = fields.filter(field => Object.hasOwn(attempt.edits, field))
+      const { user: saved } = await getSavedUserSettings(attemptedFields)
       const nextDraft = userDraft(saved)
-      const remaining = fields.filter(field => Object.hasOwn(attempt.edits, field) &&
-        (saved[field] ?? null) !== attempt.edits[field])
-      const overlaps = remaining.filter(field => (saved[field] ?? null) !== attempt.expected[field])
+      const remaining = attemptedFields.filter(field => saved[field] !== attempt.edits[field])
+      const overlaps = remaining.filter(field => saved[field] !== attempt.expected[field])
       for (const field of remaining) nextDraft[field] = draft[field]
 
       setUser(saved)
@@ -132,8 +135,10 @@ export function useProfileSettings() {
       setFeedback(!remaining.length ? 'matches' : attempt.reason === 'uncertain' && !overlaps.length ? 'retry' : 'review')
       setAttempt(null)
       return true
-    } catch {
-      setError('Could not read the saved profile. Your draft is still here.')
+    } catch (failure) {
+      setError(failure instanceof UserSettingsFieldsMissingError
+        ? failure.message
+        : 'Could not read the saved profile. Your draft is still here.')
       return false
     } finally {
       active.current = false

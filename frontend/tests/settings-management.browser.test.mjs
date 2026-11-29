@@ -1071,16 +1071,19 @@ test('edits in two Settings tabs preserve independently saved names', async ({ p
   const settings = { user, ai: { providers: [], tasks: [] } }
   const patches = []
   const unexpectedRequests = []
+  async function patchUser(route, request) {
+    const body = request.postDataJSON()
+    patches.push(body)
+    const { expected: _expected, ...changes } = body
+    Object.assign(user, changes)
+    await route.fulfill({ json: settings })
+  }
+
   await installMocks({
     context, baseURL, settings, unexpectedRequests,
     handlers: {
-      'PATCH http://127.0.0.1:8000/settings/user': async (route, request) => {
-        const body = request.postDataJSON()
-        patches.push(body)
-        const { expected: _expected, ...changes } = body
-        Object.assign(user, changes)
-        await route.fulfill({ json: settings })
-      },
+      'PATCH http://127.0.0.1:8000/settings/user': patchUser,
+      'PATCH http://127.0.0.1:8000/settings/user?include_identity=true': patchUser,
     },
   })
   const secondTab = await context.newPage()
@@ -1177,6 +1180,58 @@ test('a profile conflict keeps the draft until the saved values are read explici
   expect(unexpectedRequests).toEqual([])
 })
 
+for (const width of [1440, 900]) {
+  test(`a profile clear stays unconfirmed until an explicit read returns the field at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const user = { display_name: 'Demo Student', surname: 'Neumann' }
+    const settings = { user, ai: { providers: [], tasks: [] } }
+    const patches = []
+    const unexpectedRequests = []
+    let confirmationReads = 0
+    await installMocks({ context, baseURL, settings, unexpectedRequests, handlers: {
+      'PATCH http://127.0.0.1:8000/settings/user?include_identity=true': async (route, request) => {
+        patches.push(request.postDataJSON())
+        delete user.surname
+        await route.fulfill({ json: settings })
+      },
+      'GET http://127.0.0.1:8000/settings?include_identity=true': async route => {
+        confirmationReads += 1
+        const reply = confirmationReads === 1 ? settings : { ...settings, user: { ...user, surname: null } }
+        await route.fulfill({ json: reply })
+      },
+    } })
+    await page.goto('/')
+    await page.getByRole('navigation', { name: 'Main navigation' })
+      .getByRole('button', { name: 'Settings', exact: true }).press('Enter')
+    const profile = page.getByRole('region', { name: 'User information' })
+    const surname = profile.getByLabel('Surname', { exact: true })
+    const save = profile.getByRole('button', { name: 'Save changes', exact: true })
+    const read = profile.getByRole('button', { name: 'Read saved profile', exact: true })
+    await expect(surname).toHaveValue('Neumann')
+    await surname.fill('')
+    await save.press('Enter')
+    await expect(profile.getByRole('alert')).toContainText('Could not confirm your saved profile')
+    await expect(read).toBeFocused()
+    await expect(save).toBeDisabled()
+    expect(confirmationReads).toBe(0)
+
+    await read.press('Enter')
+    await expect(profile.getByRole('alert')).toContainText('did not include every edited field')
+    await expect(surname).toHaveValue('')
+    await expect(read).toBeFocused()
+    await expect(save).toBeDisabled()
+    expect(patches).toEqual([{ surname: null, expected: { surname: 'Neumann' } }])
+
+    await read.press('Enter')
+    await expect(profile.getByRole('status')).toHaveText('Saved profile matches your changes.')
+    await expect(profile.getByRole('status')).toBeFocused()
+    await expect(save).toBeDisabled()
+    expect(confirmationReads).toBe(2)
+    expect(patches).toHaveLength(1)
+    expect(unexpectedRequests).toEqual([])
+  })
+}
+
 for (const { width, surname, first } of [
   { width: 1440, surname: '王小明', first: '王' },
   { width: 900, surname: 'E\u0301berhardt', first: 'E\u0301' },
@@ -1190,6 +1245,9 @@ for (const { width, surname, first } of [
     let reads = 0
     let failRead = false
     let failSave = false
+    const completeSettings = () => ({
+      ...settings, user: { surname: null, avatar_character: null, ...user },
+    })
 
     await installMocks({
       context, baseURL, unexpectedRequests,
@@ -1198,7 +1256,11 @@ for (const { width, surname, first } of [
         return failRead ? route.fulfill({ status: 503, json: { detail: 'Synthetic read failed' } }) : route.fulfill({ json: settings })
       },
       handlers: {
-        'PATCH http://127.0.0.1:8000/settings/user': async (route, request) => {
+        'GET http://127.0.0.1:8000/settings?include_identity=true': async route => {
+          reads += 1
+          return route.fulfill({ json: completeSettings() })
+        },
+        'PATCH http://127.0.0.1:8000/settings/user?include_identity=true': async (route, request) => {
           const body = request.postDataJSON()
           patches.push(body)
           if (failSave) return route.fulfill({ status: 503, json: { detail: 'Synthetic save failed' } })
@@ -1207,7 +1269,7 @@ for (const { width, surname, first } of [
             if (value === null && key !== 'display_name') delete user[key]
             else user[key] = value
           }
-          return route.fulfill({ json: settings })
+          return route.fulfill({ json: completeSettings() })
         },
       },
     })

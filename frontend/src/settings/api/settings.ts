@@ -7,10 +7,12 @@ import type {
   UpdateAIProviderRequest,
   UpdatePostingParseSettingsRequest,
   UpdateUserSettingsRequest,
+  UserSettings,
 } from '../types/appSettings'
 import { firstVisibleGrapheme, isAvatarCharacter, normalizeVisibleText } from '../userAvatar.ts'
 
 const API_BASE_URL = 'http://127.0.0.1:8000'
+const profileFields = ['display_name', 'surname', 'avatar_character'] as const
 
 let initialSettings: { result: Promise<AppSettings>; claimed: boolean } | null = null
 let nextAvatarObservation = 0
@@ -49,9 +51,15 @@ function isAppSettings(settings: unknown): settings is AppSettings {
     && Array.isArray(settings.ai.tasks) && settings.ai.tasks.every(isTask)
 }
 
-async function loadSettings(): Promise<AppSettings> {
+function identityQuery(fields: readonly (keyof UserSettings)[]) {
+  return fields.some(field => field === 'surname' || field === 'avatar_character')
+    ? '?include_identity=true'
+    : ''
+}
+
+async function loadSettings(query: string): Promise<AppSettings> {
   try {
-    const response = await fetch(`${API_BASE_URL}/settings`, { method: 'GET', cache: 'no-store' })
+    const response = await fetch(`${API_BASE_URL}/settings${query}`, { method: 'GET', cache: 'no-store' })
     if (!response.ok) throw new Error('Settings unavailable')
     const settings: unknown = await response.json()
     if (!isAppSettings(settings)) throw new Error('Invalid settings response')
@@ -61,9 +69,12 @@ async function loadSettings(): Promise<AppSettings> {
   }
 }
 
-function readSettings(): Promise<AppSettings> {
+function readSettings(requiredFields: readonly (keyof UserSettings)[] = []): Promise<AppSettings> {
   const observation = ++nextAvatarObservation
-  return loadSettings().then((settings) => {
+  return loadSettings(identityQuery(requiredFields)).then((settings) => {
+    if (requiredFields.some(field => !Object.hasOwn(settings.user, field))) {
+      throw new UserSettingsFieldsMissingError()
+    }
     publishUserAvatar(settings, observation)
     return settings
   })
@@ -87,6 +98,15 @@ export function getSettings(): Promise<AppSettings> {
   return readSettings()
 }
 
+export function getSavedUserSettings(fields: readonly (keyof UserSettings)[]): Promise<AppSettings> {
+  // Confirmation needs its own read and the server must return the fields being checked.
+  return readSettings(fields)
+}
+
+export class UserSettingsFieldsMissingError extends Error {
+  constructor() { super('The saved profile did not include every edited field. Your draft is still here.') }
+}
+
 export class UserSettingsConflictError extends Error {
   constructor() { super('The saved profile changed. Read the saved profile before saving your draft.') }
 }
@@ -99,9 +119,10 @@ export async function updateUserSettings(
   request: UpdateUserSettingsRequest,
 ): Promise<AppSettings> {
   const save = ++nextUserSettingsSave
+  const editedFields = profileFields.filter(field => request[field] !== undefined)
   let response: Response
   try {
-    response = await fetch(`${API_BASE_URL}/settings/user`, {
+    response = await fetch(`${API_BASE_URL}/settings/user${identityQuery(editedFields)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
@@ -128,8 +149,8 @@ export async function updateUserSettings(
   }
 
   const settings: unknown = await response.json().catch(() => null)
-  if (!isAppSettings(settings) || (['display_name', 'surname', 'avatar_character'] as const).some(field =>
-    request[field] !== undefined && (settings.user[field] ?? null) !== request[field])) {
+  if (!isAppSettings(settings) || editedFields.some(field =>
+    !Object.hasOwn(settings.user, field) || settings.user[field] !== request[field])) {
     throw new UserSettingsReceiptUncertainError()
   }
   if (save > acceptedUserSettingsSave) {

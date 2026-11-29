@@ -66,6 +66,35 @@ def test_get_settings_returns_the_complete_saved_snapshot(tmp_path, saved_settin
     )
 
 
+def test_profile_confirmation_opts_in_to_explicit_unknown_identity(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    with TestClient(create_app(database_path=database)) as client:
+        query = {"include_identity": "true"}
+        complete = {"display_name": None, "surname": None, "avatar_character": None}
+        assert client.get("/settings", params=query).json()["user"] == complete
+        assert client.get("/settings").json()["user"] == {"display_name": None}
+        assert SettingsStore(database).get() is None
+
+        identity = {"surname": "Neumann", "avatar_character": "É"}
+        assert client.patch("/settings/user", json={
+            **identity, "expected": dict.fromkeys(identity),
+        }).status_code == 200
+        cleared = client.patch(
+            "/settings/user", params=query, json={
+                **dict.fromkeys(identity), "expected": identity,
+            },
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["user"] == complete
+        assert client.get("/settings", params=query).json() == cleared.json()
+        assert client.get("/settings").json()["user"] == {"display_name": None}
+
+    with TestClient(create_app(database_path=database)) as reopened:
+        assert reopened.get("/settings", params=query).json()["user"] == complete
+        assert reopened.get("/settings").json()["user"] == {"display_name": None}
+    assert SettingsStore(database).get().user.model_dump() == {"display_name": None}
+
+
 def test_first_user_update_persists_across_app_instances(tmp_path):
     database_path = tmp_path / "tracer.sqlite3"
 
