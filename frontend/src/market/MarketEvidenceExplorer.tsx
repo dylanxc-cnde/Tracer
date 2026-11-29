@@ -1,8 +1,9 @@
 import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react'
 import { MarketObservedJob } from './MarketObservedJob'
 import { MarketObservationTrends } from './MarketObservationTrends'
-import { formatDay, getMarketObservation, importMarketObservation, mappedWorkplace, regions } from './observations'
+import { formatDay, getMarketObservation, importMarketObservation, matchesObservationRegion, regions, workplacesFor } from './observations'
 import type { MarketObservation, ObservedJob, ObservedPeriod } from './observations'
+import type { MarketObservationReturn, ObservationPeriodSelection } from './observationNavigation'
 import type { MarketJobRead } from '../pages/marketJobs'
 import './MarketEvidenceExplorer.css'
 
@@ -13,7 +14,12 @@ const periodLabels = {
   current: 'Current period', previous: 'Previous period', unknown: 'Publication date unknown', outside: 'Outside these periods',
   after_observation: 'After observation date', all: 'All dates',
 } as const
-type Period = keyof typeof periodLabels
+const pageSize = 15
+type FocusRequest = { target: 'map' | 'results' | 'selection' } | { target: 'posting'; id: string }
+
+function locationId(job: ObservedJob, index: number) {
+  return JSON.stringify([job.source_posting_id, index])
+}
 
 function readConditions() {
   try {
@@ -33,25 +39,28 @@ function roleChoices(jobs: ObservedJob[], active: string) {
   return [...choices].sort((a, b) => a.localeCompare(b, 'de'))
 }
 
-export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, cardRead, missingCardKeys }: {
+export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, cardRead, missingCardKeys }: {
   onOpenCard: (key: string, trigger: HTMLButtonElement) => void
-  onReviewSource: (url: string) => void
+  onReviewSource: (url: string, returnTo: MarketObservationReturn) => void
+  returnTo?: MarketObservationReturn
   cardRead: MarketJobRead | null
   missingCardKeys: ReadonlySet<string>
 }) {
-  const [observation, setObservation] = useState<MarketObservation | null>(null)
-  const [hasRead, setHasRead] = useState(false)
+  const [observation, setObservation] = useState<MarketObservation | null>(returnTo?.observation ?? null)
+  const [hasRead, setHasRead] = useState(Boolean(returnTo))
+  const [expanded, setExpanded] = useState(Boolean(returnTo))
   const [action, setAction] = useState<'read' | 'import' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState('')
   const [file, setFile] = useState<File | null>(null)
-  const [conditions, setConditions] = useState(readConditions)
-  const [period, setPeriod] = useState<Period>('current')
-  const [industry, setIndustry] = useState('')
-  const [view, setView] = useState<'list' | 'map'>('list')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [limit, setLimit] = useState(15)
-  const [focusRequest, setFocusRequest] = useState<{ target: 'map' | 'results' | 'selection' } | null>(null)
+  const [conditions, setConditions] = useState(() => returnTo?.conditions ?? readConditions())
+  const [period, setPeriod] = useState<ObservationPeriodSelection>(returnTo?.period ?? 'current')
+  const [industry, setIndustry] = useState(returnTo?.industry ?? '')
+  const [view, setView] = useState<'list' | 'map'>(returnTo?.view ?? 'list')
+  const [selectedId, setSelectedId] = useState<string | null>(returnTo?.selectedId ?? null)
+  const [limit, setLimit] = useState(returnTo?.limit ?? pageSize)
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(() =>
+    returnTo ? { target: returnTo.view === 'map' ? 'selection' : 'results' } : null)
   const fileInput = useRef<HTMLInputElement>(null)
   const selectedFile = useRef<File | null>(null)
   const activeRequest = useRef<AbortController | null>(null)
@@ -59,12 +68,14 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, cardRead, m
   const mapRegion = useRef<HTMLDivElement>(null)
   const resultsTitle = useRef<HTMLHeadingElement>(null)
   const selectedTitle = useRef<HTMLHeadingElement>(null)
+  const postingRows = useRef(new Map<string, HTMLLIElement>())
 
   useLayoutEffect(() => () => activeRequest.current?.abort(), [])
   useLayoutEffect(() => {
     if (focusRequest?.target === 'map') mapRegion.current?.focus()
     else if (focusRequest?.target === 'results') resultsTitle.current?.focus()
-    else if (focusRequest?.target === 'selection') selectedTitle.current?.focus()
+    else if (focusRequest?.target === 'selection') (selectedTitle.current ?? mapRegion.current)?.focus()
+    else if (focusRequest?.target === 'posting') (postingRows.current.get(focusRequest.id) ?? resultsTitle.current)?.focus()
   }, [focusRequest])
 
   async function handleObservation(nextFile?: File) {
@@ -105,34 +116,51 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, cardRead, m
     }
   }
 
-  function handleShowMap(id: string) {
-    setSelectedId(id)
+  function handleShowMap(job: ObservedJob, index: number) {
+    setSelectedId(locationId(job, index))
     setView('map')
     setFocusRequest({ target: 'map' })
+  }
+
+  function handleShowList() {
+    setView('list')
+    if (view !== 'map' || !selected) return
+    const id = selected.job.source_posting_id
+    const index = visibleJobs.findIndex(job => job.source_posting_id === id)
+    if (index >= limit) setLimit(Math.ceil((index + 1) / pageSize) * pageSize)
+    setFocusRequest({ target: 'posting', id })
+  }
+
+  function handleReviewSource(url: string) {
+    if (observation) onReviewSource(url, { observation, conditions, period, industry, view, selectedId, limit })
   }
 
   function handleDrilldown(nextPeriod: ObservedPeriod, nextIndustry = industry) {
     setPeriod(nextPeriod)
     setIndustry(nextIndustry)
-    setLimit(15)
+    setLimit(pageSize)
     setView('list')
     setFocusRequest({ target: 'results' })
   }
 
   const jobs = observation?.jobs ?? []
-  const scopedJobs = jobs.filter(job => (!conditions.region || (job.region ?? 'unknown') === conditions.region) &&
+  const scopedJobs = jobs.filter(job => matchesObservationRegion(job, conditions.region) &&
     (!conditions.role || conditions.role === job.role) && (!industry || industry === job.industry))
   const visibleJobs = scopedJobs.filter(job => period === 'all' || job.period === period)
-  const mapped = visibleJobs.flatMap(job => {
-    const place = mappedWorkplace(job)
-    return place ? [{ id: job.source_posting_id, title: job.title, latitude: place.latitude,
-      longitude: place.longitude, precision: place.precision }] : []
-  })
-  const selected = visibleJobs.find(job => job.source_posting_id === selectedId && mappedWorkplace(job))
+  const visiblePlaces = visibleJobs.map(job => ({ job, places: workplacesFor(job, conditions.region) }))
+  const mapped = visiblePlaces.flatMap(({ job, places }) => places.map(place => ({
+    id: locationId(job, place.index), job, place, title: job.title, locationLabel: place.workplace.label,
+    hasAlternatives: (job.workplaces?.length ?? 0) > 1,
+    latitude: place.workplace.latitude, longitude: place.workplace.longitude, precision: place.workplace.precision,
+  })))
+  const selected = mapped.find(point => point.id === selectedId)
+  const mappedJobs = visiblePlaces.filter(({ places }) => places.length > 0).length
   const initialReadPending = !hasRead && !error
 
-  return <details className="market-evidence" onToggle={event => {
-    if (event.target !== event.currentTarget || !event.currentTarget.open || firstRead.current) return
+  return <details className="market-evidence" open={expanded} onToggle={event => {
+    if (event.target !== event.currentTarget) return
+    setExpanded(event.currentTarget.open)
+    if (!event.currentTarget.open || firstRead.current) return
     firstRead.current = true
     void handleObservation()
   }}>
@@ -159,15 +187,15 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, cardRead, m
           {' '}{observation.source.reuse_basis === 'licensed' ? 'Licensed source declared' : 'User-provided observations'}</p>
         <div className="market-evidence__filters" role="group" aria-label="Observation filters">
           <label>Region<select value={conditions.region} onChange={event => {
-            setConditions(current => ({ ...current, region: event.target.value })); setLimit(15)
+            setConditions(current => ({ ...current, region: event.target.value })); setLimit(pageSize)
           }}><option value="">All regions</option>{Object.entries(regions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             <option value="unknown">Unknown region</option>
           </select></label>
           <label>Role<select value={conditions.role} onChange={event => {
-            setConditions(current => ({ ...current, role: event.target.value })); setLimit(15)
+            setConditions(current => ({ ...current, role: event.target.value })); setLimit(pageSize)
           }}><option value="">All roles</option>{roleChoices(jobs, conditions.role).map(role => <option key={role}>{role}</option>)}</select></label>
           <button type="button" onClick={handleSaveConditions}>Save observation conditions</button>
-          {industry && <button type="button" onClick={() => { setIndustry(''); setLimit(15) }}>Clear industry filter {industry}</button>}
+          {industry && <button type="button" onClick={() => { setIndustry(''); setLimit(pageSize) }}>Clear industry filter {industry}</button>}
         </div>
         <MarketObservationTrends observation={observation} jobs={scopedJobs} onPeriod={handleDrilldown}
           onIndustry={next => handleDrilldown('current', next)} />
@@ -175,34 +203,41 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, cardRead, m
         <div className="market-evidence__view">
           <label>Publication period<select value={period} onChange={event => {
             const value = event.target.value
-            if (Object.hasOwn(periodLabels, value)) setPeriod(value as Period)
-            setLimit(15)
+            if (Object.hasOwn(periodLabels, value)) setPeriod(value as ObservationPeriodSelection)
+            setLimit(pageSize)
           }}>{Object.entries(periodLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
           <div className="market-evidence__actions" role="group" aria-label="Results view">
-            <button type="button" aria-pressed={view === 'list'} onClick={() => setView('list')}>List</button>
+            <button type="button" aria-pressed={view === 'list'} onClick={handleShowList}>List</button>
             <button type="button" aria-pressed={view === 'map'} onClick={() => setView('map')}>Map</button>
           </div>
         </div>
-        <p role="status">{visibleJobs.length} {visibleJobs.length === 1 ? 'posting' : 'postings'} · {mapped.length} with a mappable workplace</p>
+        <p role="status">{visibleJobs.length} {visibleJobs.length === 1 ? 'posting' : 'postings'} · {mappedJobs} with a mappable workplace</p>
         {cardRead?.status === 'failed' && <p role="alert" className="market-evidence__error">{cardRead.message}</p>}
         <div className="market-evidence__results" data-view={view}>
           <div>
             {visibleJobs.length > 0 ? <ul className="market-evidence__jobs" aria-label="Observed job results">
-              {visibleJobs.slice(0, limit).map(job => <li key={`${observation.file_sha256}:${job.source_posting_id}`}><MarketObservedJob job={job}
+              {visiblePlaces.slice(0, limit).map(({ job, places }) => <li key={`${observation.file_sha256}:${job.source_posting_id}`} tabIndex={-1}
+                ref={row => {
+                  if (!row) return
+                  const id = job.source_posting_id
+                  postingRows.current.set(id, row)
+                  return () => { postingRows.current.delete(id) }
+                }}><MarketObservedJob job={job} places={places}
                 opening={cardRead?.status === 'loading' && cardRead.cardKey === job.card_key}
                 linkedCardUnavailable={job.card_key !== null && missingCardKeys.has(job.card_key)}
-                onShowMap={() => handleShowMap(job.source_posting_id)} onOpenCard={onOpenCard} onReviewSource={onReviewSource} /></li>)}
+                onShowMap={index => handleShowMap(job, index)} onOpenCard={onOpenCard} onReviewSource={handleReviewSource} /></li>)}
             </ul> : <p>No observed postings match these filters.</p>}
-            {visibleJobs.length > limit && <button type="button" onClick={() => setLimit(value => value + 15)}>Show more postings</button>}
+            {visibleJobs.length > limit && <button type="button" onClick={() => setLimit(value => value + pageSize)}>Show more postings</button>}
           </div>
           {view === 'map' && <div ref={mapRegion} tabIndex={-1} className="market-evidence__map" role="region" aria-label="Map results">
-            <Suspense fallback={<p role="status">Loading workplace map…</p>}><ObservationMap points={mapped} selectedId={selected?.source_posting_id ?? null}
+            <Suspense fallback={<p role="status">Loading workplace map…</p>}><ObservationMap key={observation.file_sha256}
+              points={mapped} selectedId={selected?.id ?? null}
               onSelect={id => { setSelectedId(id); setFocusRequest({ target: 'selection' }) }} /></Suspense>
             {selected && <div className="market-evidence__map-selection">
               <h3 tabIndex={-1} ref={selectedTitle}>Selected workplace</h3>
-              <MarketObservedJob job={selected} opening={cardRead?.status === 'loading' && cardRead.cardKey === selected.card_key}
-                linkedCardUnavailable={selected.card_key !== null && missingCardKeys.has(selected.card_key)}
-                onOpenCard={onOpenCard} onReviewSource={onReviewSource} />
+              <MarketObservedJob job={selected.job} places={[selected.place]} opening={cardRead?.status === 'loading' && cardRead.cardKey === selected.job.card_key}
+                linkedCardUnavailable={selected.job.card_key !== null && missingCardKeys.has(selected.job.card_key)}
+                onOpenCard={onOpenCard} onReviewSource={handleReviewSource} onShowInList={handleShowList} />
             </div>}
             <p>Commute estimates require your starting point, a verified workplace and an authorized route source. No route source is connected.</p>
           </div>}

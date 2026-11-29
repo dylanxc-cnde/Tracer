@@ -13,7 +13,10 @@ export const precisionLabels = { worksite: 'Workplace', city: 'Approximate city'
 
 export type ObservedPeriod = 'previous' | 'current' | 'outside' | 'unknown' | 'after_observation'
 export type ObservationWindow = { start_on: string; end_before: string; complete: boolean }
-export type Workplace = { latitude: number; longitude: number; label: string; precision: keyof typeof precisionLabels; source_url: string }
+export type Workplace = {
+  latitude: number; longitude: number; label: string; precision: keyof typeof precisionLabels; source_url: string
+  region?: keyof typeof regions
+}
 export type ObservedJob = {
   source_posting_id: string
   title: string
@@ -25,6 +28,7 @@ export type ObservedJob = {
   region: keyof typeof regions | null
   work_mode: keyof typeof workModes | null
   workplace: Workplace | null
+  workplaces?: Workplace[]
   card_key: string | null
   period: ObservedPeriod
 }
@@ -73,16 +77,20 @@ function observationWindow(value: unknown) {
 }
 
 function workplace(value: unknown) {
-  return value === null || (record(value) && text(value.label) && member(value.precision, precisionLabels) && webUrl(value.source_url) &&
+  return record(value) && text(value.label) && member(value.precision, precisionLabels) && webUrl(value.source_url) &&
+    (value.region === undefined || member(value.region, regions)) &&
     typeof value.latitude === 'number' && Math.abs(value.latitude) <= 90 &&
-    typeof value.longitude === 'number' && Math.abs(value.longitude) <= 180)
+    typeof value.longitude === 'number' && Math.abs(value.longitude) <= 180
 }
 
 function observedJob(value: unknown) {
   return record(value) && text(value.source_posting_id) && text(value.title) && text(value.role) && webUrl(value.source_url) &&
     (value.employer === null || text(value.employer)) && (value.industry === null || text(value.industry)) &&
     (value.published_on === null || day(value.published_on)) && (value.region === null || member(value.region, regions)) &&
-    (value.work_mode === null || member(value.work_mode, workModes)) && workplace(value.workplace) &&
+    (value.work_mode === null || member(value.work_mode, workModes)) &&
+    (value.workplace === null || workplace(value.workplace)) &&
+    (value.workplaces === undefined || (value.workplace === null && Array.isArray(value.workplaces) &&
+      value.workplaces.length > 0 && value.workplaces.every(workplace))) &&
     (value.card_key === null || (text(value.card_key) && /^[\da-f-]{36}$/i.test(value.card_key))) &&
     ['previous', 'current', 'outside', 'unknown', 'after_observation'].some(period => period === value.period)
 }
@@ -141,6 +149,17 @@ export function formatWindow(window: ObservationWindow) {
   return `${formatDay(window.start_on)} – ${displayDay.format(end)}`
 }
 
-export function mappedWorkplace(job: ObservedJob) {
-  return job.work_mode === 'remote' ? null : job.workplace
+export type WorkplaceChoice = { index: number; workplace: Workplace }
+
+export function workplacesFor(job: ObservedJob, region = ''): WorkplaceChoice[] {
+  if (job.work_mode === 'remote') return []
+  const places = job.workplaces ?? (job.workplace ? [job.workplace] : [])
+  return places.map((workplace, index) => ({ workplace, index })).filter(({ workplace }) =>
+    !region || (workplace.region ?? job.region ?? 'unknown') === region)
+}
+
+export function matchesObservationRegion(job: ObservedJob, region: string) {
+  if (!region) return true
+  if (workplacesFor(job).length > 0) return workplacesFor(job, region).length > 0
+  return (job.region ?? 'unknown') === region
 }

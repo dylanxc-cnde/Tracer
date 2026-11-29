@@ -1497,10 +1497,15 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+.market-source-handoff__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .market-source-handoff button {
   min-height: 44px;
   min-width: 44px;
-  margin-right: 8px;
   padding: 6px 12px;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-control);

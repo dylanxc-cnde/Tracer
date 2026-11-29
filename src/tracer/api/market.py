@@ -30,6 +30,8 @@ def _validation_issues(error: ValidationError) -> list[dict]:
             path.pop()
         elif code == "market.duplicate_posting_id":
             path.extend((item["ctx"]["index"], "source_posting_id"))
+        elif code == "market.duplicate_workplace":
+            path.append(item["ctx"]["index"])
         elif code == "market.license_url_required":
             path.append("license_url")
         elif code == "market.attribution_required":

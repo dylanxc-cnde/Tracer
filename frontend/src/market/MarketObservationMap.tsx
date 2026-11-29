@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useMemo, useRef } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import type { Feature, MultiPolygon } from 'geojson'
 import { divIcon, geoJSON, latLngBounds, map as createMap, marker as createMarker } from 'leaflet'
@@ -10,10 +10,14 @@ import './MarketObservationMap.css'
 type MapPoint = {
   id: string
   title: string
+  locationLabel: string
+  hasAlternatives: boolean
   latitude: number
   longitude: number
   precision: 'worksite' | 'city' | 'region'
 }
+
+type MapGroup = { key: string; latitude: number; longitude: number; points: MapPoint[] }
 
 type MapProps = {
   points: MapPoint[]
@@ -25,7 +29,7 @@ type MapState = {
   map: LeafletMap
   boundary: LatLngBounds
   markers: Map<string, Marker>
-  selected: MapPoint | undefined
+  selected: MapGroup | undefined
   fittedPoints: boolean
 }
 
@@ -53,6 +57,19 @@ function hasCoordinates(point: MapPoint) {
     Number.isFinite(point.longitude) && Math.abs(point.longitude) <= 180
 }
 
+function groupByLocation(points: MapPoint[]) {
+  const groups = new Map<string, MapGroup>()
+  for (const point of points) {
+    if (!hasCoordinates(point)) continue
+    const { latitude, longitude } = point
+    const key = `${latitude},${longitude}`
+    const existing = groups.get(key)
+    if (existing) existing.points.push(point)
+    else groups.set(key, { key, latitude, longitude, points: [point] })
+  }
+  return groups
+}
+
 function fitOverview({ map, boundary, markers }: MapState) {
   const bounds = latLngBounds(boundary.getSouthWest(), boundary.getNorthEast())
   for (const marker of markers.values()) bounds.extend(marker.getLatLng())
@@ -64,31 +81,66 @@ function motionAllowed() {
   return !window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-function updateMarker(marker: Marker, point: MapPoint, selected: boolean) {
+function updateMarker(marker: Marker, group: MapGroup, selected: boolean, expanded: boolean, choicesId: string) {
   const position = marker.getLatLng()
-  if (position.lat !== point.latitude || position.lng !== point.longitude) {
-    marker.setLatLng([point.latitude, point.longitude])
+  if (position.lat !== group.latitude || position.lng !== group.longitude) {
+    marker.setLatLng([group.latitude, group.longitude])
   }
   const element = marker.getElement()
   if (!element) return
 
-  const label = `${point.title} · ${precisionLabels[point.precision]}`
+  const point = group.points[0]
+  const count = group.points.length
+  const singleLabel = [point.title, point.hasAlternatives ? point.locationLabel : null, precisionLabels[point.precision]].filter(Boolean).join(' · ')
+  const label = count > 1 ? `${count} workplaces at the same location` : singleLabel
   element.title = label
   element.setAttribute('aria-label', label)
   element.setAttribute('aria-pressed', String(selected))
-  element.dataset.precision = point.precision
+  if (count > 1) {
+    element.dataset.count = String(count)
+    element.setAttribute('aria-expanded', String(expanded))
+    if (expanded) element.setAttribute('aria-controls', choicesId)
+    else element.removeAttribute('aria-controls')
+  } else {
+    delete element.dataset.count
+    element.removeAttribute('aria-expanded')
+    element.removeAttribute('aria-controls')
+  }
+  element.dataset.precision = group.points.some(choice => choice.precision === 'worksite') ? 'worksite' : point.precision
   marker.setZIndexOffset(selected ? 10_000 : 0)
 }
 
 export function MarketObservationMap({ points, selectedId, onSelect }: MapProps) {
   const viewport = useRef<HTMLDivElement>(null)
   const state = useRef<MapState>(null)
-  const select = useRef(onSelect)
+  const activate = useRef<(key: string) => void>(() => {})
+  const [openGroup, setOpenGroup] = useState<{ key: string; previousSelection: string | null } | null>(null)
   const titleId = useId()
   const instructionsId = useId()
-  const visiblePoints = useMemo(() => points.filter(hasCoordinates), [points])
+  const choicesId = useId()
+  const choicesList = useRef<HTMLElement>(null)
+  const groups = useMemo(() => groupByLocation(points), [points])
+  const selectedGroup = [...groups.values()].find(group => group.points.some(point => point.id === selectedId))
+  const possibleChoices = openGroup ? groups.get(openGroup.key) : undefined
+  const choices = possibleChoices && possibleChoices.points.length > 1 &&
+    (selectedId === openGroup?.previousSelection || selectedGroup?.key === possibleChoices.key) ? possibleChoices : undefined
+  const visibleCount = [...groups.values()].reduce((total, group) => total + group.points.length, 0)
 
-  useLayoutEffect(() => { select.current = onSelect }, [onSelect])
+  useLayoutEffect(() => {
+    activate.current = key => {
+      const group = groups.get(key)
+      if (!group) return
+      if (group.points.length > 1) setOpenGroup({ key, previousSelection: selectedId })
+      else {
+        setOpenGroup(null)
+        onSelect(group.points[0].id)
+      }
+    }
+  }, [groups, selectedId, onSelect])
+
+  useLayoutEffect(() => {
+    if (openGroup) choicesList.current?.querySelector('button')?.focus()
+  }, [openGroup])
 
   useLayoutEffect(() => {
     const element = viewport.current
@@ -135,38 +187,36 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
     const instance = state.current
     if (!instance) return
     const { map, markers } = instance
-    const byId = new Map(visiblePoints.map(point => [point.id, point]))
-
     for (const [id, marker] of markers) {
-      if (byId.has(id)) continue
+      if (groups.has(id)) continue
       if (document.activeElement === marker.getElement()) viewport.current?.focus({ preventScroll: true })
       marker.remove()
       markers.delete(id)
     }
 
-    for (const point of byId.values()) {
-      let marker = markers.get(point.id)
+    for (const group of groups.values()) {
+      let marker = markers.get(group.key)
       if (!marker) {
-        const pin = createMarker([point.latitude, point.longitude], {
+        const pin = createMarker([group.latitude, group.longitude], {
           icon: divIcon({ className: 'market-observation-map__marker', iconAnchor: [22, 22], iconSize: [44, 44] }),
           autoPanOnFocus: false,
           bubblingMouseEvents: false,
         }).addTo(map)
         const element = pin.getElement()
-        pin.on('click', () => select.current(point.id))
+        pin.on('click', () => activate.current(group.key))
         element?.addEventListener('keydown', (event) => {
           if (event.key !== 'Enter' && event.key !== ' ') return
           event.preventDefault()
           event.stopPropagation()
-          select.current(point.id)
+          activate.current(group.key)
         })
         element?.addEventListener('focus', () => {
           map.stop().panInside(pin.getLatLng(), { padding: [26, 26], animate: false })
         })
-        markers.set(point.id, pin)
+        markers.set(group.key, pin)
         marker = pin
       }
-      updateMarker(marker, point, point.id === selectedId)
+      updateMarker(marker, group, group.key === selectedGroup?.key, group.key === choices?.key, choicesId)
     }
 
     if (!instance.fittedPoints && markers.size > 0) {
@@ -174,15 +224,14 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
       instance.fittedPoints = true
     }
 
-    const selected = selectedId === null ? undefined : byId.get(selectedId)
     const previous = instance.selected
-    instance.selected = selected
-    if (selected && (selected.id !== previous?.id || selected.latitude !== previous.latitude || selected.longitude !== previous.longitude)) {
-      map.stop().panInside([selected.latitude, selected.longitude], {
+    instance.selected = selectedGroup
+    if (selectedGroup && selectedGroup.key !== previous?.key) {
+      map.stop().panInside([selectedGroup.latitude, selectedGroup.longitude], {
         padding: [26, 26], animate: motionAllowed(), duration: 0.15,
       })
     }
-  }, [selectedId, visiblePoints])
+  }, [choices?.key, choicesId, groups, selectedGroup])
 
   function zoomBy(delta: number) {
     const map = state.current?.map
@@ -213,9 +262,26 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
     <p id={instructionsId} className="market-observation-map__instructions">Use the arrow keys to pan and + or − to zoom when the map has focus.</p>
     <div className="market-observation-map__viewport" ref={viewport} tabIndex={0} role="group" aria-label="Map viewport"
       aria-describedby={instructionsId} onKeyDown={handleMapKey} />
+    {choices && <section className="market-observation-map__choices" role="region" aria-label="Workplaces at this location"
+      id={choicesId} ref={choicesList} onKeyDown={event => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        state.current?.markers.get(choices.key)?.getElement()?.focus()
+        setOpenGroup(null)
+      }}>
+      <h4>Workplaces at this location</h4>
+      <ul>
+        {choices.points.map(point => <li key={point.id}>
+          <button type="button" aria-pressed={selectedId === point.id} onClick={() => onSelect(point.id)}>
+            <span>{point.title}</span><small>{point.locationLabel} · {precisionLabels[point.precision]}</small>
+          </button>
+        </li>)}
+      </ul>
+    </section>}
     <div className="market-observation-map__footer">
-      <p>{visiblePoints.length === 0 ? 'No workplaces can be shown on the map.' :
-        `${visiblePoints.length} ${visiblePoints.length === 1 ? 'location shown' : 'locations shown'}. Dashed markers are approximate.`}</p>
+      <p>{visibleCount === 0 ? 'No workplaces can be shown on the map.' :
+        `${visibleCount} ${visibleCount === 1 ? 'location shown' : 'locations shown'}. Dashed markers are approximate.`}</p>
       <a href="https://www.naturalearthdata.com/about/terms-of-use/" target="_blank" rel="noreferrer">Made with Natural Earth</a>
     </div>
   </section>

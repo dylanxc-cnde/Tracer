@@ -136,6 +136,7 @@ def test_market_import_persists_provenance_and_replays_exact_file(
         "unknown",
     ]
     assert accepted["jobs"][1]["workplace"] == observation["jobs"][1]["workplace"]
+    assert all("workplaces" not in row for row in accepted["jobs"])
     assert UUID(accepted["jobs"][1]["card_key"]) == UUID(
         observation["jobs"][1]["card_key"]
     )
@@ -150,6 +151,58 @@ def test_market_import_persists_provenance_and_replays_exact_file(
         assert replacement.json()["jobs"] == []
         assert replacement.json()["file_sha256"] != accepted["file_sha256"]
         assert reopened.get(PATH).json() == replacement.json()
+
+
+def test_market_preserves_multiple_workplaces_without_repeating_a_posting(
+    client, database_path, observation
+):
+    grouped = observation["jobs"][1]
+    legacy = grouped["workplace"]
+    berlin = {**legacy, "region": "DE-BE"}
+    hamburg = {
+        "latitude": 53.55,
+        "longitude": 9.99,
+        "label": "Hamburg-Mitte",
+        "precision": "worksite",
+        "source_url": "https://example.test/locations/hamburg",
+        "region": "DE-HH",
+    }
+    second_source_at_same_coordinates = {
+        **legacy,
+        "label": "Campus Berlin",
+        "source_url": "https://example.test/locations/campus-berlin",
+    }
+    grouped.update(
+        workplace=None, workplaces=[berlin, hamburg, second_source_at_same_coordinates]
+    )
+    observation["jobs"][0]["workplace"] = legacy
+    observation["jobs"][2]["workplaces"] = [berlin]
+    raw = json.dumps(observation, ensure_ascii=False, indent=2).encode()
+
+    result = client.put(PATH, content=raw, headers=JSON_HEADERS)
+    assert result.status_code == 200, result.text
+    accepted = result.json()
+    assert accepted["file_sha256"] == sha256(raw).hexdigest()
+    assert accepted["comparable"] is True
+    assert [row["source_posting_id"] for row in accepted["jobs"]] == [
+        row["source_posting_id"] for row in observation["jobs"]
+    ]
+    assert [row["period"] for row in accepted["jobs"]] == [
+        "previous",
+        "current",
+        "outside",
+        "outside",
+        "unknown",
+    ]
+    assert accepted["jobs"][0]["workplace"] == legacy
+    assert "workplaces" not in accepted["jobs"][0]
+    assert accepted["jobs"][1]["workplace"] is None
+    assert accepted["jobs"][1]["workplaces"] == grouped["workplaces"]
+    assert accepted["jobs"][2]["workplaces"] == [berlin]
+
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        assert reopened.get(PATH).json() == accepted
+        assert reopened.put(PATH, content=raw, headers=JSON_HEADERS).json() == accepted
 
 
 @pytest.mark.parametrize(
@@ -250,6 +303,17 @@ def invalid_batch(observation, case):
         observation["jobs"].append(observation["jobs"][0])
     elif case == "latitude":
         observation["jobs"][1]["workplace"]["latitude"] = 91
+    elif case == "two-location-shapes":
+        observation["jobs"][1]["workplaces"] = [observation["jobs"][1]["workplace"]]
+    elif case == "empty-workplaces":
+        observation["jobs"][1]["workplace"] = None
+        observation["jobs"][1]["workplaces"] = []
+    elif case == "duplicate-workplace":
+        workplace = observation["jobs"][1].pop("workplace")
+        observation["jobs"][1]["workplaces"] = [workplace, workplace.copy()]
+    elif case == "workplace-region":
+        workplace = observation["jobs"][1].pop("workplace")
+        observation["jobs"][1]["workplaces"] = [{**workplace, "region": "DE-SECRET"}]
     elif case == "region":
         observation["jobs"][1]["region"] = "DE-SECRET"
     elif case == "url-credentials":
@@ -279,6 +343,18 @@ def invalid_batch(observation, case):
         ("overlap", ["current"], "market.period_overlap"),
         ("duplicate", ["jobs", 5, "source_posting_id"], "market.duplicate_posting_id"),
         ("latitude", ["jobs", 1, "workplace", "latitude"], "less_than_equal"),
+        (
+            "two-location-shapes",
+            ["jobs", 1, "workplaces"],
+            "market.workplace_shapes_conflict",
+        ),
+        ("empty-workplaces", ["jobs", 1, "workplaces"], "market.workplaces_empty"),
+        (
+            "duplicate-workplace",
+            ["jobs", 1, "workplaces", 1],
+            "market.duplicate_workplace",
+        ),
+        ("workplace-region", ["jobs", 1, "workplaces", 0, "region"], "literal_error"),
         ("region", ["jobs", 1, "region"], "literal_error"),
         ("url-credentials", ["jobs", 1, "source_url"], "market.url_credentials"),
         ("extra", ["jobs", 1], "extra_forbidden"),

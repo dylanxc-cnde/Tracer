@@ -87,6 +87,47 @@
   box-shadow: 0 0 0 4px var(--color-highlight-warm), 0 0 0 6px var(--color-action-primary);
 }
 
+.market-observation-map__marker[data-count]::before {
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  width: auto;
+  height: 24px;
+  padding: 0 3px;
+  color: var(--color-text-inverse);
+  background: var(--color-action-primary);
+  border-style: solid;
+  border-radius: 12px;
+  font-size: var(--font-size-caption);
+  font-weight: 700;
+  content: attr(data-count);
+}
+
+.market-observation-map__choices {
+  margin-top: 4px;
+}
+
+.market-observation-map__choices ul {
+  display: grid;
+  gap: 4px;
+  max-height: 272px;
+  overflow: auto;
+  padding: 4px;
+  list-style: none;
+}
+
+.market-observation-map__choices button {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  text-align: start;
+}
+
+.market-observation-map__choices small {
+  color: var(--color-text-secondary);
+  font-weight: 400;
+}
+
 .market-observation-map__viewport:focus-visible,
 .market-observation-map__marker:focus-visible,
 .market-observation-map__footer a:focus-visible {

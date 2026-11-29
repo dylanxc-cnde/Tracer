@@ -23,9 +23,10 @@ function getParseFeedback(result: PostingParseResult) {
     || 'Add more detail to the source and analyze again.'
 }
 
-export function PostingImportPage({ marketSourceUrl, onDismissMarketSource }: {
+export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBackToMarket }: {
   marketSourceUrl?: string
   onDismissMarketSource: () => void
+  onBackToMarket?: () => void
 }) {
   const [openedCard, setOpenedCard] = useState<PostingCard | null>(null)
   const useLink = useRef<HTMLButtonElement>(null)
@@ -104,15 +105,24 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource }: {
     <>
       <h1 className="page-title">Import posting</h1>
 
-      {marketSourceUrl && <section className="market-source-handoff" aria-label="Market posting link">
-        <p>Review this Market source before replacing the current link draft.</p>
-        <p>{marketSourceUrl}</p>
-        <button ref={useLink} type="button" onClick={() => {
-          loadPostingLink(marketSourceUrl)
-          handleDismissMarketSource()
-        }}>Use Market link</button>
-        <button type="button" onClick={handleDismissMarketSource}>Keep current draft</button>
-      </section>}
+      {(marketSourceUrl || onBackToMarket) && (
+        <section className="market-source-handoff" aria-label={marketSourceUrl ? 'Market posting link' : 'Return to Market'}>
+          {marketSourceUrl && <>
+            <p>Review this Market source before replacing the current link draft.</p>
+            <p>{marketSourceUrl}</p>
+          </>}
+          <div className="market-source-handoff__actions">
+            {marketSourceUrl && <>
+              <button ref={useLink} type="button" onClick={() => {
+                loadPostingLink(marketSourceUrl)
+                handleDismissMarketSource()
+              }}>Use Market link</button>
+              <button type="button" onClick={handleDismissMarketSource}>Keep current draft</button>
+            </>}
+            {onBackToMarket && <button type="button" onClick={onBackToMarket}>Back to Market</button>}
+          </div>
+        </section>
+      )}
 
       {importSessionError && <p role="alert">{importSessionError}</p>}
 

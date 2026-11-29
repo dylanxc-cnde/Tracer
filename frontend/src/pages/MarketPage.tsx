@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
 import { MarketEvidenceExplorer } from '../market/MarketEvidenceExplorer'
+import type { MarketObservationReturn } from '../market/observationNavigation'
 import { getPostingCard, listPostingCards, MissingPostingCardError } from '../postings/api/postings'
 import type { PostingCard } from '../postings/types/postingCard'
 import { savedCardsWithRoleDomains, savedJobCompany, savedJobDistinctions, savedJobTitle } from './marketJobs'
@@ -36,11 +37,12 @@ function restoreJobFocus(targets: FocusTargets) {
 
 const emptyCards: PostingCard[] = []
 
-export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary, onReviewObservedSource }: {
+export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary, returnTo, onReviewObservedSource }: {
   onPlanFollowUp: (card: PostingCard) => void
   onRecordApplication: (card: PostingCard) => void
   onOpenMatchInLibrary: (cardKey: string) => void
-  onReviewObservedSource: (url: string) => void
+  returnTo?: MarketObservationReturn
+  onReviewObservedSource: (url: string, returnTo: MarketObservationReturn) => void
 }) {
   const [savedJobs, setSavedJobs] = useState<SavedJobs>({ status: 'loading' })
   const [listAttempt, setListAttempt] = useState(0)
@@ -235,10 +237,10 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   return (
     <div className="market-page">
       <h1 className="page-title">Market</h1>
-      <MarketEvidenceExplorer onReviewSource={url => {
+      <MarketEvidenceExplorer returnTo={returnTo} onReviewSource={(url, snapshot) => {
         comparisonActions.current?.cancelPlan()
         discardPendingDetail()
-        onReviewObservedSource(url)
+        onReviewObservedSource(url, snapshot)
       }}
         onOpenCard={(cardKey, opener) => void handleOpenJob(cardKey, opener, 'observation')}
         missingCardKeys={missingCardKeys}

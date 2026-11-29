@@ -8,6 +8,7 @@ import { MarketPage } from './pages/MarketPage'
 import { PostingImportPage } from './pages/PostingImportPage'
 import { GlobalSearch } from './components/search/GlobalSearch'
 import type { ActivityIntent, HomeApplicationHistoryReturn, HomeCardIntent } from './home/types/home'
+import type { MarketObservationReturn } from './market/observationNavigation'
 import type { PostingCard } from './postings/types/postingCard'
 import { getInitialSettings, readUserAvatar, subscribeUserAvatar } from './settings/api/settings'
 
@@ -27,6 +28,7 @@ type AppLocation = {
   page: AppPage; homeIntent?: HomeCardIntent; activityIntent?: ActivityIntent; applicationHistoryReturn?: HomeApplicationHistoryReturn
   matchReviewCardKey?: string
   marketSourceUrl?: string
+  marketReturn?: MarketObservationReturn
 }
 
 function App() {
@@ -39,7 +41,23 @@ function App() {
   }, [])
 
   function navigate(page: AppPage) {
-    setLocation((current) => current.page === page ? current : { page })
+    setLocation((current) => {
+      if (current.page === page) return current
+      if (current.page === 'posting-import' && page === 'market' && current.marketReturn) {
+        return { page, marketReturn: current.marketReturn }
+      }
+      return { page }
+    })
+  }
+
+  function handleReviewObservedSource(url: string, returnTo: MarketObservationReturn) {
+    setLocation({ page: 'posting-import', marketSourceUrl: url, marketReturn: returnTo })
+  }
+
+  function handleDismissMarketSource() {
+    setLocation(current => current.page === 'posting-import'
+      ? { ...current, marketSourceUrl: undefined }
+      : current)
   }
 
   function handlePlanFollowUp(card: PostingCard) {
@@ -155,9 +173,9 @@ function App() {
             applicationHistoryReturn={location.applicationHistoryReturn} />
         </Suspense>}
         {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
-          onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={url => setLocation({ page: 'posting-import', marketSourceUrl: url })} />}
+          returnTo={location.marketReturn} onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={handleReviewObservedSource} />}
         {currentPage === 'posting-import' && <PostingImportPage marketSourceUrl={location.marketSourceUrl}
-          onDismissMarketSource={() => setLocation({ page: 'posting-import' })} />}
+          onDismissMarketSource={handleDismissMarketSource} onBackToMarket={location.marketReturn ? () => navigate('market') : undefined} />}
         {currentPage === 'card-library' && (
           <CardLibraryPage
             matchReviewCardKey={location.matchReviewCardKey}

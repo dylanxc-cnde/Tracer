@@ -109,6 +109,9 @@ class MarketWorkplace(_MarketModel):
     label: Text
     precision: Literal["worksite", "city", "region"]
     source_url: WebUrl
+    region: GermanRegion | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class MarketObservationJob(_MarketModel):
@@ -124,7 +127,36 @@ class MarketObservationJob(_MarketModel):
         None
     )
     workplace: MarketWorkplace | None = None
+    workplaces: tuple[MarketWorkplace, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     card_key: UUID | None = None
+
+    @field_validator("workplaces")
+    @classmethod
+    def unambiguous_workplaces(
+        cls, value: tuple[MarketWorkplace, ...] | None, info: ValidationInfo
+    ) -> tuple[MarketWorkplace, ...] | None:
+        if value is None:
+            return None
+        if not value:
+            raise PydanticCustomError(
+                "market.workplaces_empty", "Provide at least one workplace"
+            )
+        if info.data.get("workplace") is not None:
+            raise PydanticCustomError(
+                "market.workplace_shapes_conflict", "Use workplace or workplaces"
+            )
+        seen: set[MarketWorkplace] = set()
+        for index, workplace in enumerate(value):
+            if workplace in seen:
+                raise PydanticCustomError(
+                    "market.duplicate_workplace",
+                    "Workplace evidence is repeated for this posting",
+                    {"index": index},
+                )
+            seen.add(workplace)
+        return value
 
 
 class MarketObservation(_MarketModel):
