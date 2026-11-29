@@ -7,8 +7,17 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import AwareDatetime, ValidationError
 
 from tracer.home.models import (
-    AdjustEventRequest, ApplicationRecord, ChangeApplicationRequest,
-    CreateApplicationRequest, CreateEventRequest, CreateTaskRequest, ScheduleEvent, Task,
+    AdjustEventRequest,
+    ApplicationInterviews,
+    ApplicationRecord,
+    ChangeApplicationRequest,
+    CreateApplicationRequest,
+    CreateEventRequest,
+    CreateTaskRequest,
+    InterviewPreparation,
+    SaveInterviewPreparationRequest,
+    ScheduleEvent,
+    Task,
 )
 from tracer.home.store import HomeError, HomeStore
 from tracer.settings.settings_store import SettingsStore
@@ -28,6 +37,7 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
                 "home.not_found": 404,
                 "home.card_not_found": 404,
                 "home.application_exists": 409,
+                "home.preparation_conflict": 409,
             }[error.code]
             raise HTTPException(status, detail=error.code) from None
         except (sqlite3.Error, ValidationError):
@@ -114,5 +124,22 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
     @router.patch("/applications/{application_id}", response_model=ApplicationRecord)
     def change_application(application_id: UUID, request: ChangeApplicationRequest) -> ApplicationRecord:
         return perform(lambda: store.change_application(application_id, request))
+
+    @router.get(
+        "/applications/{application_id}/interviews", response_model=ApplicationInterviews
+    )
+    def read_application_interviews(application_id: UUID) -> ApplicationInterviews:
+        return perform(lambda: store.application_interviews(application_id))
+
+    @router.put(
+        "/applications/{application_id}/interviews/{event_id}/preparation",
+        response_model=InterviewPreparation,
+    )
+    def save_interview_preparation(
+        application_id: UUID,
+        event_id: UUID,
+        request: SaveInterviewPreparationRequest,
+    ) -> InterviewPreparation:
+        return perform(lambda: store.save_interview_preparation(application_id, event_id, request))
 
     return router

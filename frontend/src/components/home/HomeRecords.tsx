@@ -5,37 +5,23 @@ import { PostingCardDetails } from '../posting-card/details/PostingCardDetails'
 import { visiblePostingText } from '../posting-card/details/PostingCardFormatters'
 import { applicationStatusLabels, isApplicationStatus } from '../../home/applicationStatuses'
 import {
-  adjustEvent, changeApplication, completeTask, createApplication, createEvent, createTask,
-  getApplicationJobs, HomeApiError, localDate, localDateTime,
+  changeApplication, completeTask, createApplication, createTask,
+  getApplicationJobs, HomeApiError, localDate,
 } from '../../home/api/home'
 import type {
   ApplicationActivityIntent, ApplicationHistoryDateRange, ApplicationHistoryStatusFilter, ApplicationRecord, ApplicationStatus,
-  CreateApplicationRequest, CreateEventRequest, CreateTaskRequest, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview, ScheduleEvent, Task,
+  CreateApplicationRequest, CreateTaskRequest, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview, Task,
 } from '../../home/types/home'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { getPostingCard, MissingPostingCardError } from '../../postings/api/postings'
-import { HomeEventJobField } from './HomeEventJobField'
-import { useRecordWrite } from './useRecordWrite'
+import { EventForm } from './HomeEventForm'
+import type { EventEditor } from './HomeEventForm'
+import { WriteFeedback } from './HomeRecordWriteFeedback'
+import { ApplicationInterviews } from './ApplicationInterviews'
+import { creationId, useRecordWrite } from './useRecordWrite'
 import type { HomeRecordsRefresh } from './useRecordWrite'
 import './HomeRecords.css'
 
-type WriteFeedbackState = Pick<ReturnType<typeof useRecordWrite>, 'check' | 'pending' | 'uncertain' | 'error' | 'message'>
-
-function WriteFeedback({ write, onCheckStart }: { write: WriteFeedbackState; onCheckStart?: () => void }) {
-  return <div className="home-page__write-feedback">
-    {write.error && <p role="alert">{write.error}</p>}
-    {write.message && <p role="status">{write.message}</p>}
-    {write.uncertain && <button type="button" className="home-page__record-action" disabled={write.pending} onClick={() => { onCheckStart?.(); void write.check() }}>Refresh to check</button>}
-  </div>
-}
-
-// Identical retries keep their UUID. A corrected, definitely rejected draft is
-// a new creation request; an uncertain draft is locked and cannot take this path.
-function creationId(ref: { current: { key: string; id: string } | null }, body: object): string {
-  const key = JSON.stringify(body)
-  if (!ref.current || ref.current.key !== key) ref.current = { key, id: crypto.randomUUID() }
-  return ref.current.id
-}
 function jobTitle(card: PostingCard): string {
   return visiblePostingText(card.posting_alias) ?? visiblePostingText(card.posting.identity.position_title?.value) ?? 'Untitled job'
 }
@@ -85,67 +71,6 @@ function TaskRow({ task, refresh }: { task: Task; refresh: HomeRecordsRefresh })
       matches: data => data.today.completed_tasks.some(t => t.task_id === task.task_id),
     })} aria-label={`Complete ${task.title}`}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Complete'}</button>
   </li>
-}
-
-type EventEditor =
-  | { kind: 'create'; initialJob: PostingCard | null; focusTitle?: boolean }
-  | { kind: 'adjust'; event: ScheduleEvent }
-
-function EventForm({ editor, refresh, close, unavailableJobKey }: {
-  editor: EventEditor; refresh: HomeRecordsRefresh; close: () => void; unavailableJobKey?: string
-}) {
-  const event = editor.kind === 'adjust' ? editor.event : null
-  const initialJob = editor.kind === 'create' ? editor.initialJob : null
-  const focusTitle = editor.kind === 'create' && editor.focusTitle === true
-  const [title, setTitle] = useState(event?.title ?? (initialJob ? 'Follow up' : ''))
-  const [kind, setKind] = useState<ScheduleEvent['kind']>(event?.kind ?? (initialJob ? 'other' : 'interview'))
-  const [start, setStart] = useState(event ? localDateTime(event.starts_at) : '')
-  const [end, setEnd] = useState(event?.ends_at ? localDateTime(event.ends_at) : '')
-  const [cancelled, setCancelled] = useState(event?.cancelled ?? false)
-  const [cardKey, setCardKey] = useState(event?.card_key ?? initialJob?.card_key ?? null)
-  const [validation, setValidation] = useState<string | null>(null)
-  const titleInput = useRef<HTMLInputElement>(null)
-  const id = useRef<{ key: string; id: string } | null>(null)
-  const write = useRecordWrite(refresh)
-  // Keep the original payload available while verifying an uncertain save.
-  const mustChangeLink = cardKey !== null && cardKey === unavailableJobKey && !write.uncertain
-  useLayoutEffect(() => {
-    if (initialJob && (focusTitle || document.activeElement === document.body)) titleInput.current?.focus()
-  }, [initialJob, focusTitle])
-  function submit() {
-    if (mustChangeLink) return
-    if (end && new Date(end) < new Date(start)) { setValidation('End time must not precede start time.'); return }
-    setValidation(null)
-    const fields = {
-      title: title.trim(), kind, starts_at: new Date(start).toISOString(),
-      ends_at: end ? new Date(end).toISOString() : null, cancelled,
-      ...(cardKey !== (event?.card_key ?? null) ? { card_key: cardKey } : {}),
-    }
-    const verifyLinkedJob = event === null || 'card_key' in fields
-    const body: CreateEventRequest = { ...fields, event_id: event?.event_id ?? creationId(id, fields) }
-    void write.run({ send: () => event ? adjustEvent(event.event_id, fields) : createEvent(body), saved: close,
-      matches: data => [...data.today.events, ...data.upcoming.events].some(v => v.event.event_id === body.event_id
-        && (!verifyLinkedJob || v.event.card_key === cardKey)
-        && v.event.title === body.title && v.event.kind === body.kind && new Date(v.event.starts_at).getTime() === new Date(body.starts_at).getTime()
-        && (v.event.ends_at === null) === (body.ends_at === null)
-        && (v.event.ends_at === null || new Date(v.event.ends_at).getTime() === new Date(body.ends_at!).getTime()) && v.event.cancelled === cancelled),
-    })
-  }
-  return <form className="home-page__record-form" aria-label={event ? 'Adjust event' : 'Add event'} onSubmit={e => { e.preventDefault(); submit() }}>
-    <fieldset disabled={write.locked}>
-      <label>Event title<input ref={titleInput} value={title} maxLength={200} required
-        onChange={e => setTitle(e.target.value)} autoFocus={!initialJob} /></label>
-      <label>Event type<select value={kind} onChange={e => setKind(e.target.value as ScheduleEvent['kind'])}><option value="interview">Interview</option><option value="deadline">Deadline</option><option value="other">Other</option></select></label>
-      <label className="home-page__event-time-field">Starts (local time)<input type="datetime-local" value={start} required onChange={e => setStart(e.target.value)} /></label>
-      <label className="home-page__event-time-field">Ends (optional)<input type="datetime-local" value={end} onChange={e => setEnd(e.target.value)} /></label>
-      {event && <label className="home-page__check-label"><input type="checkbox" checked={cancelled} onChange={e => setCancelled(e.target.checked)} />Cancel this event</label>}
-    </fieldset>
-    <HomeEventJobField cardKey={cardKey} initialJob={initialJob} unavailableJobKey={unavailableJobKey}
-      onChange={setCardKey} disabled={write.locked} />
-    {validation && <p role="alert">{validation}</p>}
-    <div className="home-page__record-actions"><button className="home-page__record-primary" disabled={mustChangeLink || write.pending || (write.uncertain && !write.checked)}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : event ? 'Save event' : 'Add event'}</button><button type="button" className="home-page__record-action" onClick={close} disabled={write.locked}>Cancel editing</button></div>
-    <WriteFeedback write={write} />
-  </form>
 }
 
 type ApplicationEditor = { kind: 'choose'; cardKey: string } | { kind: 'fixed'; card: PostingCard }
@@ -259,8 +184,9 @@ function isLaterStatusRevision(next: string, previous: string) {
   return fractionalSecond(next) > fractionalSecond(previous)
 }
 
-function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, hidden, onViewActivity, activityActionRef, hiddenFocusTarget, onStatusConfirmed }: {
+function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, interviewSessions, hidden, onViewActivity, activityActionRef, hiddenFocusTarget, onStatusConfirmed }: {
   record: ApplicationRecord; title: string; refresh: HomeRecordsRefresh; linkedJobAction: ReactNode; hidden: boolean
+  interviewSessions: ReactNode
   savedStatus: ApplicationStatus
   onViewActivity: () => void
   activityActionRef?: RefObject<HTMLButtonElement | null>
@@ -373,6 +299,7 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
       </div>
     </form>}
     <WriteFeedback write={write} onCheckStart={focusEditor} />
+    {interviewSessions}
   </li>
 }
 
@@ -383,7 +310,8 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
 }) {
   const [eventEditor, setEventEditor] = useState<EventEditor | null>(() =>
     homeIntent?.kind === 'follow-up' ? { kind: 'create', initialJob: homeIntent.card } : null)
-  const initialEventJobKey = eventEditor?.kind === 'create' ? eventEditor.initialJob?.card_key : undefined
+  const [interviewRefresh, setInterviewRefresh] = useState<Record<string, number>>({})
+  const initialEventJobKey = eventEditor?.kind === 'create' ? eventEditor.interview?.cardKey ?? eventEditor.initialJob?.card_key : undefined
   const unavailableEventJobKey = data.applications.find(({ record, card_missing }) =>
     card_missing && record.card_key === initialEventJobKey)?.record.card_key
   const applicationJob = homeIntent?.kind === 'application' ? homeIntent.card : null
@@ -500,12 +428,26 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
     setAlreadyRecorded(card)
     setApplicationEditor(null)
   }
-  function closeEvent() {
+  function closeEvent(saved = false) {
+    const interview = eventEditor?.kind === 'create' ? eventEditor.interview : undefined
+    const applicationId = interview?.applicationId ?? (eventEditor?.kind === 'adjust' ? eventEditor.event.application_id : undefined)
+    if (saved && applicationId) setInterviewRefresh(current => ({ ...current, [applicationId]: (current[applicationId] ?? 0) + 1 }))
     setEventEditor(null)
-    requestAnimationFrame(() => eventHeading.current?.focus({ preventScroll: true }))
+    requestAnimationFrame(() => {
+      const trigger = interview?.trigger
+      if (trigger?.isConnected && !trigger.closest('[hidden]')) {
+        trigger.focus({ preventScroll: true })
+        if (document.activeElement === trigger) return
+      }
+      eventHeading.current?.focus({ preventScroll: true })
+    })
   }
   function handlePlanApplicationFollowUp(card: PostingCard) {
     setEventEditor(current => current ?? { kind: 'create', initialJob: card, focusTitle: true })
+  }
+  function handleScheduleInterview(record: ApplicationRecord, title: string, trigger: HTMLButtonElement) {
+    setEventEditor(current => current ?? { kind: 'create', initialJob: null,
+      interview: { applicationId: record.application_id, cardKey: record.card_key, title, trigger } })
   }
   function cancelApplicationJobRead() {
     const request = pendingLinkedJob.current
@@ -675,6 +617,9 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
           onStatusConfirmed={handleApplicationStatusConfirmed}
           activityActionRef={record.application_id === applicationHistoryReturn?.applicationId ? returnedApplicationAction : undefined}
           linkedJobAction={renderLinkedJobAction(`application:${record.application_id}`, record.card_key, rowTitle, card_missing)}
+          interviewSessions={<ApplicationInterviews applicationId={record.application_id}
+            refreshToken={interviewRefresh[record.application_id] ?? 0}
+            onSchedule={!card_missing && eventEditor === null ? trigger => handleScheduleInterview(record, rowTitle, trigger) : undefined} />}
           onViewActivity={() => onViewApplicationActivity({
             kind: 'application', cardKey: record.card_key, title, missing: card_missing,
             returnTo: {

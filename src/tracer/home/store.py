@@ -11,9 +11,22 @@ from pydantic import ValidationError
 from tracer.postings.models.posting_card import PostingCard
 
 from .models import (
-    ActivityEvent, ActivityKind, AdjustEventRequest, ApplicationEvent,
-    ApplicationRecord, ChangeApplicationRequest, CreateApplicationRequest,
-    CreateEventRequest, CreateTaskRequest, ScheduleEvent, Task, visible_home_text,
+    ActivityEvent,
+    ActivityKind,
+    AdjustEventRequest,
+    ApplicationEvent,
+    ApplicationInterview,
+    ApplicationInterviews,
+    ApplicationRecord,
+    ChangeApplicationRequest,
+    CreateApplicationRequest,
+    CreateEventRequest,
+    CreateTaskRequest,
+    InterviewPreparation,
+    SaveInterviewPreparationRequest,
+    ScheduleEvent,
+    Task,
+    visible_home_text,
 )
 
 
@@ -96,6 +109,40 @@ class HomeStore:
         if card_key is not None and not cls._card_exists(connection, card_key):
             raise HomeError("home.card_not_found")
 
+    @classmethod
+    def _application_card_key(cls, connection, application_id: UUID) -> str:
+        if cls._exists(connection, "home_applications"):
+            row = connection.execute(
+                "SELECT card_key FROM home_applications WHERE application_id=?",
+                (str(application_id),),
+            ).fetchone()
+            if row is not None:
+                return row[0]
+        raise HomeError("home.not_found")
+
+    @staticmethod
+    def _link_interview(connection, event_id: UUID, application_id: UUID) -> None:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS home_application_interviews (
+                event_id TEXT PRIMARY KEY NOT NULL REFERENCES home_events(event_id),
+                application_id TEXT NOT NULL REFERENCES home_applications(application_id),
+                preparation_text TEXT,
+                preparation_revision INTEGER NOT NULL DEFAULT 0,
+                CHECK (
+                    (preparation_text IS NULL AND preparation_revision=0)
+                    OR (preparation_text IS NOT NULL AND preparation_revision>0)
+                )
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS home_application_interviews_by_application
+            ON home_application_interviews(application_id)
+        """)
+        connection.execute(
+            "INSERT INTO home_application_interviews (event_id, application_id) VALUES (?,?)",
+            (str(event_id), str(application_id)),
+        )
+
     @staticmethod
     def _activity(connection, kind, subject_key, now, card_key=None):
         event = ActivityEvent(
@@ -157,12 +204,18 @@ class HomeStore:
             saved = self._replay(connection, "home_events", "event_id", request.event_id, request, ScheduleEvent)
             if saved is not None:
                 return saved
+            if request.application_id is not None:
+                card_key = self._application_card_key(connection, request.application_id)
+                if card_key != str(request.card_key):
+                    raise HomeError("home.invalid_request")
             self._require_card(connection, request.card_key)
             now = datetime.now(timezone.utc)
             event = ScheduleEvent(**request.model_dump(), created_at=now)
             connection.execute("INSERT INTO home_events VALUES(?,?,?)", (
                 str(event.event_id), request.model_dump_json(), event.model_dump_json(),
             ))
+            if event.application_id is not None:
+                self._link_interview(connection, event.event_id, event.application_id)
             self._activity(connection, "event_recorded", f"event_recorded:{event.event_id}", now, event.card_key)
             return event
 
@@ -181,6 +234,8 @@ class HomeStore:
                 return current
             # A deleted historical reference may remain; new references must exist.
             if event.card_key != current.card_key:
+                if current.application_id is not None:
+                    raise HomeError("home.invalid_request")
                 self._require_card(connection, event.card_key)
             now = datetime.now(timezone.utc)
             connection.execute("UPDATE home_events SET payload_json=? WHERE event_id=?", (
@@ -188,6 +243,70 @@ class HomeStore:
             ))
             self._activity(connection, "event_adjusted", f"event_adjusted:{uuid4()}", now, event.card_key)
             return event
+
+    def application_interviews(self, application_id: UUID) -> ApplicationInterviews:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
+            connection.execute("BEGIN")
+            self._application_card_key(connection, application_id)
+            interviews = []
+            if self._exists(connection, "home_application_interviews"):
+                rows = connection.execute(
+                    """
+                    SELECT e.payload_json, i.preparation_text, i.preparation_revision
+                    FROM home_application_interviews AS i
+                    JOIN home_events AS e ON e.event_id=i.event_id
+                    WHERE i.application_id=?
+                    """,
+                    (str(application_id),),
+                )
+                for payload, text, revision in rows:
+                    event = ScheduleEvent.model_validate_json(payload)
+                    preparation = (
+                        InterviewPreparation(text=text, revision=revision) if text is not None else None
+                    )
+                    interviews.append(
+                        ApplicationInterview(event=event, preparation=preparation)
+                    )
+                interviews.sort(
+                    key=lambda interview: (interview.event.starts_at, interview.event.event_id)
+                )
+            return ApplicationInterviews(application_id=application_id, interviews=interviews)
+
+    def save_interview_preparation(
+        self,
+        application_id: UUID,
+        event_id: UUID,
+        request: SaveInterviewPreparationRequest,
+    ) -> InterviewPreparation:
+        with closing(sqlite3.connect(self.database_path)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._application_card_key(connection, application_id)
+            if not self._exists(connection, "home_application_interviews"):
+                raise HomeError("home.not_found")
+            row = connection.execute(
+                """
+                SELECT i.preparation_text, i.preparation_revision
+                FROM home_application_interviews AS i
+                JOIN home_events AS e ON e.event_id=i.event_id
+                WHERE i.application_id=? AND i.event_id=?
+                """,
+                (str(application_id), str(event_id)),
+            ).fetchone()
+            if row is None:
+                raise HomeError("home.not_found")
+            text, revision = row
+            # The preceding revision can be retried after a lost response.
+            if text == request.text and request.expected_revision in (revision, revision - 1):
+                return InterviewPreparation(text=text, revision=revision)
+            if request.expected_revision != revision:
+                raise HomeError("home.preparation_conflict")
+            preparation = InterviewPreparation(text=request.text, revision=revision + 1)
+            connection.execute(
+                "UPDATE home_application_interviews SET preparation_text=?, preparation_revision=? "
+                "WHERE application_id=? AND event_id=?",
+                (preparation.text, preparation.revision, str(application_id), str(event_id)),
+            )
+            return preparation
 
     @staticmethod
     def _application_event(connection, record, now):

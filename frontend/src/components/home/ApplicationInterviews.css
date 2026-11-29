@@ -1,0 +1,92 @@
+.application-interviews {
+  margin-block-start: 8px;
+  min-width: 0;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-caption);
+}
+
+.application-interviews summary {
+  min-height: 44px;
+  padding: 11px 8px;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.application-interviews summary:hover { background: var(--color-action-soft); }
+
+.application-interviews :is(summary, button, textarea):focus-visible {
+  outline: 2px solid var(--color-action-primary);
+  outline-offset: 2px;
+}
+
+.application-interviews__body,
+.application-interviews__notes {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px;
+}
+
+.application-interviews p { margin: 0; overflow-wrap: anywhere; }
+.application-interviews [role='alert'] { color: var(--color-danger); }
+
+.application-interviews__body > ul {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.application-interviews__session {
+  min-width: 0;
+  padding: 0 4px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+}
+
+.application-interviews__session-facts {
+  display: block;
+  color: var(--color-text-secondary);
+  font-weight: 400;
+}
+
+.application-interviews__saved-note {
+  padding: 8px 10px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-muted);
+}
+
+.application-interviews__saved-note p { white-space: pre-wrap; }
+
+.application-interviews__notes textarea {
+  width: 100%;
+  min-height: 96px;
+  padding: 8px 10px;
+  resize: vertical;
+}
+
+.application-interviews__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.application-interviews__actions button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.application-interviews__actions button[aria-disabled='true'] {
+  opacity: 0.65;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .application-interviews button { transition: none; }
+}

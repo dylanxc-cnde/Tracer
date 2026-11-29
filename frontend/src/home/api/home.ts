@@ -39,6 +39,7 @@ function event(v: unknown): boolean {
   return record(v) && text(v.event_id) && text(v.title) && ['interview', 'deadline', 'other'].includes(String(v.kind))
     && text(v.starts_at) && nullableText(v.ends_at) && nullableText(v.card_key)
     && typeof v.cancelled === 'boolean' && text(v.created_at)
+    && (v.application_id === undefined || nullableText(v.application_id))
 }
 function application(v: unknown): boolean {
   return record(v) && text(v.application_id) && text(v.card_key) && text(v.applied_on)
@@ -113,7 +114,9 @@ export const getHomeActivity = (year: number) => getHomeActivityInWindow(new Dat
 export const createTask = (body: CreateTaskRequest) => request<Task>('/tasks', 'POST', task, body)
 export const completeTask = (id: string) => request<Task>(`/tasks/${encodeURIComponent(id)}/complete`, 'POST', task)
 export const reopenTask = (id: string) => request<Task>(`/tasks/${encodeURIComponent(id)}/reopen`, 'POST', task)
-export const createEvent = (body: CreateEventRequest) => request<ScheduleEvent>('/events', 'POST', event, body)
+export const createEvent = (body: CreateEventRequest) => request<ScheduleEvent>('/events', 'POST', response =>
+  event(response) && (!body.application_id || (record(response) && response.application_id === body.application_id &&
+    response.event_id === body.event_id && response.card_key === body.card_key && response.kind === 'interview')), body)
 export const adjustEvent = (id: string, body: AdjustEventRequest) => request<ScheduleEvent>(`/events/${encodeURIComponent(id)}`, 'PATCH', event, body)
 export const createApplication = (body: CreateApplicationRequest) => request<ApplicationRecord>('/applications', 'POST', application, body)
 export const changeApplication = (id: string, status: ApplicationStatus) => request<ApplicationRecord>(`/applications/${encodeURIComponent(id)}`, 'PATCH', application, { status })

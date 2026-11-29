@@ -68,16 +68,50 @@ class CreateEventRequest(HomeModel):
     ends_at: datetime | None = None
     card_key: UUID | None = None
     cancelled: bool = Field(default=False, strict=True)
+    # Preserve the serialized request used to replay unlinked events.
+    application_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
-    def ordered_times(self) -> Self:
+    def valid_event(self) -> Self:
         if self.ends_at is not None and self.ends_at < self.starts_at:
             raise ValueError("End must not precede start")
+        if self.application_id is not None and (self.kind != "interview" or self.card_key is None):
+            raise ValueError("A linked interview requires a saved Card")
         return self
 
 
 class ScheduleEvent(CreateEventRequest):
     created_at: datetime
+
+
+PreparationText = Annotated[
+    str, StringConstraints(strict=True, max_length=8000, strip_whitespace=False)
+]
+
+
+class SaveInterviewPreparationRequest(HomeModel):
+    text: PreparationText
+    expected_revision: int = Field(strict=True, ge=0)
+
+    @field_validator("text")
+    @classmethod
+    def normalize_blank(cls, value: str) -> str:
+        return value if value.strip() else ""
+
+
+class InterviewPreparation(HomeModel):
+    text: PreparationText
+    revision: int = Field(strict=True, ge=1)
+
+
+class ApplicationInterview(HomeModel):
+    event: ScheduleEvent
+    preparation: InterviewPreparation | None
+
+
+class ApplicationInterviews(HomeModel):
+    application_id: UUID
+    interviews: list[ApplicationInterview]
 
 
 class AdjustEventRequest(HomeModel):

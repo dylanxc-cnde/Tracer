@@ -99,6 +99,7 @@
 .home-page__record-form label { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: var(--font-size-caption); }
 .home-page__application-material-field,
 .home-page__event-time-field { grid-column: 1 / -1; }
+.home-page__interview-origin { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .home-page__record-form :is(input, select) {
   width: 100%;
   min-width: 0;

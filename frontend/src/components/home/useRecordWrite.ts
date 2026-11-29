@@ -11,6 +11,7 @@ type Operation<Receipt> = {
   send: () => Promise<Receipt>
   saved: (receipt?: Receipt) => void
   matches: (data: HomeOverview) => boolean
+  verify?: () => Promise<boolean>
 }
 const supersededCheck = 'A newer overview replaced this check. Refresh to check saved records before retrying.'
 
@@ -72,13 +73,13 @@ export function useRecordWrite<Receipt = unknown>(refresh: HomeRecordsRefresh) {
     clearFeedback()
     const { generation, result } = refresh.start()
     try {
-      const data = await result
+      const [data, verified] = await Promise.all([result, current.verify?.()])
       if (!active.current) return
       if (!refresh.isCurrent(generation)) {
         setError(supersededCheck)
         return
       }
-      if (current.matches(data)) {
+      if (verified ?? current.matches(data)) {
         current.saved()
         attempt.current = null
         setUncertain(false)
@@ -99,4 +100,12 @@ export function useRecordWrite<Receipt = unknown>(refresh: HomeRecordsRefresh) {
     ? 'Refresh completed. This view does not confirm the change. You can explicitly retry the same request; its record ID will not change.'
     : error ?? (checkedGeneration !== null ? supersededCheck : null)
   return { run, check, clearFeedback, pending, uncertain, checked, error: feedback, message, locked: pending || uncertain }
+}
+
+// Identical retries keep their UUID. A corrected, definitely rejected draft is
+// a new creation request; an uncertain draft is locked and cannot take this path.
+export function creationId(ref: { current: { key: string; id: string } | null }, body: object): string {
+  const key = JSON.stringify(body)
+  if (!ref.current || ref.current.key !== key) ref.current = { key, id: crypto.randomUUID() }
+  return ref.current.id
 }

@@ -3,7 +3,6 @@ import { IconClock, IconCompass, IconCopy, IconDownload, IconHistory, IconHome, 
 import './App.css'
 import { ActivityPage } from './pages/ActivityPage'
 import { CardLibraryPage } from './pages/CardLibraryPage'
-import { HomePage } from './pages/HomePage'
 import { ImportHistoryPage } from './pages/ImportHistoryPage'
 import { MarketPage } from './pages/MarketPage'
 import { PostingImportPage } from './pages/PostingImportPage'
@@ -13,6 +12,7 @@ import type { PostingCard } from './postings/types/postingCard'
 import { getInitialSettings, readUserAvatar, subscribeUserAvatar } from './settings/api/settings'
 
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(module => ({ default: module.SettingsPage })))
+const HomePage = lazy(() => import('./pages/HomePage').then(module => ({ default: module.HomePage })))
 
 type AppPage =
   | 'home'
@@ -150,8 +150,10 @@ function App() {
 
       {/* Recreate only the page container so its scroll position starts at the top. */}
       <main key={currentPage} className={`app-shell__content app-shell__content--${currentPage}`}>
-        {currentPage === 'home' && <HomePage homeIntent={location.homeIntent} onViewApplicationActivity={handleOpenActivity}
-          applicationHistoryReturn={location.applicationHistoryReturn} />}
+        {currentPage === 'home' && <Suspense fallback={<p role="status">Loading Home…</p>}>
+          <HomePage homeIntent={location.homeIntent} onViewApplicationActivity={handleOpenActivity}
+            applicationHistoryReturn={location.applicationHistoryReturn} />
+        </Suspense>}
         {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
           onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={url => setLocation({ page: 'posting-import', marketSourceUrl: url })} />}
         {currentPage === 'posting-import' && <PostingImportPage marketSourceUrl={location.marketSourceUrl}
