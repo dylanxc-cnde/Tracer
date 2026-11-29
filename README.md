@@ -108,7 +108,8 @@ uv run --locked python -m tracer.workspace serve --workspace .local/restore-chec
 The archive contains a consistent SQLite snapshot of saved records, including
 committed changes still in the write-ahead log. Tracer verifies the checksum and
 database before installing the copy. Archive files and restore directories must
-use new paths. The archive supports databases up to 2 GiB. Treat it as private,
+use new paths on a filesystem that supports hard links. You can move a completed
+archive to another filesystem. The archive supports databases up to 2 GiB. Treat it as private,
 since it contains your saved workspace data. Browser drafts and credentials are
 stored separately.
 
