@@ -76,6 +76,7 @@
 .home-page__record-action:focus-visible,
 .home-page__record-primary:focus-visible,
 .home-page__job-title:focus-visible,
+.home-page__application-row-title:focus-visible,
 .home-page__record-form :is(input, select):focus-visible,
 .home-page__completed summary:focus-visible,
 .home-page__application-history summary:focus-visible { outline: 2px solid var(--color-action-primary); outline-offset: 3px; }

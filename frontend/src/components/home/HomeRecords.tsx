@@ -218,9 +218,12 @@ function isLaterStatusRevision(next: string, previous: string) {
   return fractionalSecond(next) > fractionalSecond(previous)
 }
 
-function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, interviewSessions, hidden, onViewActivity, activityActionRef, hiddenFocusTarget, onStatusConfirmed }: {
+function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, interviewRefreshToken, interviewNotice,
+  onScheduleInterview, hidden, onViewActivity, activityActionRef, hiddenFocusTarget, onStatusConfirmed }: {
   record: ApplicationRecord; title: string; refresh: HomeRecordsRefresh; linkedJobAction: ReactNode; hidden: boolean
-  interviewSessions: ReactNode
+  interviewRefreshToken: number
+  interviewNotice?: string
+  onScheduleInterview?: (trigger: HTMLButtonElement) => void
   savedStatus: ApplicationStatus
   onViewActivity: () => void
   activityActionRef?: RefObject<HTMLButtonElement | null>
@@ -231,6 +234,7 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
   const latestRecord = useRef(record)
   const action = useRef<HTMLButtonElement>(null)
   const row = useRef<HTMLLIElement>(null)
+  const titleTarget = useRef<HTMLElement>(null)
   const editor = useRef<HTMLFormElement>(null)
   const returnFocus = useRef(false)
   const titleId = useId()
@@ -309,7 +313,8 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
   return <li ref={row} data-home-record={`application:${record.application_id}`}>
     <div className="home-page__application-row-summary">
       <span className="home-page__application-row-copy">
-        <strong id={titleId}>{title}</strong> · {savedStatus} · <time dateTime={record.applied_on}>{dateFact(record.applied_on)}</time>
+        <strong ref={titleTarget} className="home-page__application-row-title" id={titleId} tabIndex={-1}>{title}</strong>
+        {' · '}{savedStatus} · <time dateTime={record.applied_on}>{dateFact(record.applied_on)}</time>
         {cvVersion && <small className="home-page__application-material">CV version: {cvVersion}</small>}
         {coverLetterVersion && <small className="home-page__application-material">Cover letter version: {coverLetterVersion}</small>}
       </span>
@@ -335,7 +340,8 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
     <WriteFeedback write={write} onCheckStart={focusEditor} />
     {record.assessment && <RecordedApplicationAssessment key={`${record.assessment.match_id}:${record.assessment.revision}`}
       applicationId={record.application_id} cardKey={record.card_key} assessment={record.assessment} titleId={titleId} />}
-    {interviewSessions}
+    <ApplicationInterviews applicationId={record.application_id} refreshToken={interviewRefreshToken}
+      notice={interviewNotice} onSchedule={onScheduleInterview} onReturnToApplication={() => titleTarget.current?.focus()} />
   </li>
 }
 
@@ -674,10 +680,9 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
           onStatusConfirmed={handleApplicationStatusConfirmed}
           activityActionRef={record.application_id === applicationHistoryReturn?.applicationId ? returnedApplicationAction : undefined}
           linkedJobAction={renderLinkedJobAction(`application:${record.application_id}`, record.card_key, rowTitle, card_missing)}
-          interviewSessions={<ApplicationInterviews applicationId={record.application_id}
-            refreshToken={interviewRefresh[record.application_id] ?? 0}
-            notice={changedInterviewApplication === record.application_id ? 'Interview saved. The session was changed later.' : undefined}
-            onSchedule={!card_missing && eventEditor === null ? trigger => handleScheduleInterview(record, rowTitle, trigger) : undefined} />}
+          interviewRefreshToken={interviewRefresh[record.application_id] ?? 0}
+          interviewNotice={changedInterviewApplication === record.application_id ? 'Interview saved. The session was changed later.' : undefined}
+          onScheduleInterview={!card_missing && eventEditor === null ? trigger => handleScheduleInterview(record, rowTitle, trigger) : undefined}
           onViewActivity={() => onViewApplicationActivity({
             kind: 'application', cardKey: record.card_key, title, missing: card_missing,
             returnTo: {

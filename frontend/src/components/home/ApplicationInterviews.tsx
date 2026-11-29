@@ -21,12 +21,13 @@ function latest(local: InterviewNote | null, received: InterviewNote | null) {
 
 const dateTime = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
 
-function InterviewNotes({ interview, kind, titleId, visible = true, onClose }: {
+function InterviewNotes({ interview, kind, titleId, visible = true, onClose, onReturnToApplication }: {
   interview: ApplicationInterview
   kind: InterviewNoteKind
   titleId: string
   visible?: boolean
   onClose?: () => void
+  onReturnToApplication?: () => void
 }) {
   const { event } = interview
   const kindLabel = kind === 'reflection' ? 'Reflection' : 'Preparation'
@@ -172,6 +173,7 @@ function InterviewNotes({ interview, kind, titleId, visible = true, onClose }: {
           Read saved {kind}
         </button>}
         {onClose && <button type="button" onClick={onClose}>Close reflection</button>}
+        {onReturnToApplication && <button type="button" onClick={onReturnToApplication}>Return to application</button>}
       </div>
       {busy && <p role="status">{busy === 'save' ? `Saving ${kind}…` : `Reading saved ${kind}…`}</p>}
       {feedback ? <p role={feedback.kind === 'error' ? 'alert' : 'status'}>{feedback.message}</p> :
@@ -179,7 +181,10 @@ function InterviewNotes({ interview, kind, titleId, visible = true, onClose }: {
   </form>
 }
 
-function InterviewSession({ interview }: { interview: ApplicationInterview }) {
+function InterviewSession({ interview, onReturnToApplication }: {
+  interview: ApplicationInterview
+  onReturnToApplication: () => void
+}) {
   const { event } = interview
   const [reflectionOpen, setReflectionOpen] = useState(false)
   const reflectionTrigger = useRef<HTMLButtonElement>(null)
@@ -189,6 +194,11 @@ function InterviewSession({ interview }: { interview: ApplicationInterview }) {
   function handleCloseReflection() {
     setReflectionOpen(false)
     reflectionTrigger.current?.focus()
+  }
+
+  function handleReturnToApplication() {
+    setReflectionOpen(false)
+    onReturnToApplication()
   }
 
   return <details className="application-interviews__session">
@@ -208,7 +218,7 @@ function InterviewSession({ interview }: { interview: ApplicationInterview }) {
       </div>
       <div id={reflectionId} className="information-reveal" hidden={!reflectionOpen}>
         <InterviewNotes interview={interview} kind="reflection" titleId={titleId} visible={reflectionOpen}
-          onClose={handleCloseReflection} />
+          onClose={handleCloseReflection} onReturnToApplication={handleReturnToApplication} />
       </div>
     </div>
   </details>
@@ -219,9 +229,10 @@ type ApplicationInterviewsProps = {
   refreshToken: number
   notice?: string
   onSchedule?: (trigger: HTMLButtonElement) => void
+  onReturnToApplication: () => void
 }
 
-export function ApplicationInterviews({ applicationId, refreshToken, notice, onSchedule }: ApplicationInterviewsProps) {
+export function ApplicationInterviews({ applicationId, refreshToken, notice, onSchedule, onReturnToApplication }: ApplicationInterviewsProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [read, setRead] = useState<'loading' | 'failed' | 'ready'>('loading')
@@ -277,7 +288,7 @@ export function ApplicationInterviews({ applicationId, refreshToken, notice, onS
       {read === 'ready' && interviews?.length === 0 && <p>No interview sessions recorded.</p>}
       {interviews && interviews.length > 0 && <ul aria-label="Recorded interview sessions">
         {interviews.map(interview => <li key={`${applicationId}:${interview.event.event_id}`}>
-          <InterviewSession interview={interview} />
+          <InterviewSession interview={interview} onReturnToApplication={onReturnToApplication} />
         </li>)}
       </ul>}
     </div>
