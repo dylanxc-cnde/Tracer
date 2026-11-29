@@ -91,6 +91,8 @@ def test_watchlist_retains_first_membership_time_and_survives_app_reopen(databas
                 "posting_alias": None,
                 "position_title": "Working Student Data Analytics",
                 "company_name": "Velora Grid Systems SE",
+                "primary_address": None,
+                "external_job_id": None,
             },
         }
         assert repeated.json() == first.json()
@@ -125,6 +127,8 @@ def test_watchlist_projects_current_card_identity_after_correction(
         "posting_alias": "Meine Auswahl",
         "position_title": "Werkstudentin für Datenanalyse",
         "company_name": "Verkehrsverbund Dresden (DEMO)",
+        "primary_address": "Dresden (DEMO)",
+        "external_job_id": "DEMO-001",
     }
     cleared = dict.fromkeys(corrected)
     for identity in (corrected, cleared):
@@ -135,8 +139,107 @@ def test_watchlist_projects_current_card_identity_after_correction(
         assert client.put(watch_path).json() == expected
 
 
+def test_watchlist_relabels_same_named_memberships_after_other_client_swaps_locations(
+    client, database_path
+):
+    cards = PostingCardStore(database_path)
+    alias = "Werkstudent Mobilität"
+    sites = (
+        ("Alexanderplatz 1, Berlin", "DEMO-BER"),
+        ("Prager Straße 1, Dresden", "DEMO-DRS"),
+    )
+    memberships = []
+    for address, job_id in sites:
+        posting = make_posting_details().model_dump()
+        posting["work_conditions"]["primary_address"] = {
+            "value": address,
+            "origin": "source",
+        }
+        posting["work_conditions"]["address_candidates"] = (
+            "Nur vorgeschlagener Standort",
+        )
+        posting["identity"]["external_job_id"] = {"value": job_id, "origin": "source"}
+        card = PostingCard(import_key=uuid4(), posting=posting, posting_alias=alias)
+        cards.add(card)
+        watched = client.put(f"{WATCHLIST_PATH}/{card.card_key}")
+        assert watched.status_code == 200, watched.text
+        memberships.append(watched.json())
+
+    fields = ["primary_address", "external_job_id"]
+    with TestClient(create_app(database_path=database_path)) as other:
+        for watched, (address, job_id) in zip(
+            memberships, reversed(sites), strict=True
+        ):
+            card_path = f"/posting/card/{watched['card_key']}"
+            updated = patch_current_card(
+                other,
+                card_path,
+                json=make_card_update_request(
+                    primary_address=address,
+                    external_job_id=job_id,
+                    changed_fields=fields,
+                ),
+            )
+            assert updated.status_code == 200, updated.text
+
+        swapped = [
+            {
+                **watched,
+                "card_identity": {
+                    **watched["card_identity"],
+                    "primary_address": address,
+                    "external_job_id": job_id,
+                },
+            }
+            for watched, (address, job_id) in zip(
+                memberships, reversed(sites), strict=True
+            )
+        ]
+        assert client.get(WATCHLIST_PATH).json() == list(reversed(swapped))
+        for row in swapped:
+            assert client.put(f"{WATCHLIST_PATH}/{row['card_key']}").json() == row
+        for row, (address, job_id) in zip(memberships, sites, strict=True):
+            assert row["card_identity"] == {
+                "posting_alias": alias,
+                "position_title": "Working Student Data Analytics",
+                "company_name": "Velora Grid Systems SE",
+                "primary_address": address,
+                "external_job_id": job_id,
+            }
+
+        first_card = f"/posting/card/{memberships[0]['card_key']}"
+        cleared = patch_current_card(
+            other, first_card, json=make_card_update_request(changed_fields=fields)
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["posting"]["work_conditions"]["address_candidates"] == [
+            "Nur vorgeschlagener Standort"
+        ]
+        original = other.get(f"{first_card}/original").json()["posting"]
+        assert original["work_conditions"]["primary_address"]["value"] == sites[0][0]
+        assert original["identity"]["external_job_id"]["value"] == sites[0][1]
+
+    cleared_identity = dict.fromkeys(fields)
+    cleared_watch = {
+        **swapped[0],
+        "card_identity": {**swapped[0]["card_identity"], **cleared_identity},
+    }
+    assert client.get(WATCHLIST_PATH).json() == [swapped[1], cleared_watch]
+    assert (
+        client.put(f"{WATCHLIST_PATH}/{cleared_watch['card_key']}").json()
+        == cleared_watch
+    )
+
+
 @pytest.mark.parametrize(
-    "damaged_payload", ['{"posting_alias":', '{"posting_alias":7}']
+    "damaged_payload",
+    [
+        '{"posting_alias":',
+        '{"posting_alias":7}',
+        '{"posting_alias":7,"posting":{"work_conditions":{"primary_address":'
+        '{"origin":"source","value":42}},"identity":{"external_job_id":'
+        '{"origin":"guessed","value":"UNVERIFIED"}}}}',
+    ],
 )
 def test_damaged_card_alias_does_not_break_watchlist(
     client, database_path, damaged_payload
@@ -161,6 +264,8 @@ def test_damaged_card_alias_does_not_break_watchlist(
             "posting_alias": None,
             "position_title": "Working Student Data Analytics",
             "company_name": "Velora Grid Systems SE",
+            "primary_address": None,
+            "external_job_id": None,
         },
     }
     response = client.get(WATCHLIST_PATH)
@@ -263,6 +368,11 @@ def test_watch_ids_are_backfilled_once_for_concurrent_app_startup(
         for key, watched_at in legacy_memberships
     ]
     assert len({UUID(row["watch_id"]) for row in rows}) == len(legacy_memberships)
+    assert all(
+        row["card_identity"]["primary_address"] is None
+        and row["card_identity"]["external_job_id"] is None
+        for row in rows
+    )
     with TestClient(create_app(database_path=database_path)) as client:
         key = rows[0]["card_key"]
         assert client.get(WATCHLIST_PATH).json() == rows

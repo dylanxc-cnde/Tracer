@@ -27,7 +27,25 @@ _SELECT_WATCHED_CARDS = """
                CASE WHEN json_type(card.payload_json, '$.posting_alias') = 'text' THEN
                    json_extract(card.payload_json, '$.posting_alias')
                END
-           END AS posting_alias
+           END AS posting_alias,
+           CASE WHEN json_valid(card.payload_json) THEN
+               CASE WHEN json_type(
+                   card.payload_json, '$.posting.work_conditions.primary_address.value'
+               ) = 'text' AND json_extract(
+                   card.payload_json, '$.posting.work_conditions.primary_address.origin'
+               ) IN ('source', 'user_defined') THEN
+                   json_extract(card.payload_json, '$.posting.work_conditions.primary_address.value')
+               END
+           END AS primary_address,
+           CASE WHEN json_valid(card.payload_json) THEN
+               CASE WHEN json_type(
+                   card.payload_json, '$.posting.identity.external_job_id.value'
+               ) = 'text' AND json_extract(
+                   card.payload_json, '$.posting.identity.external_job_id.origin'
+               ) IN ('source', 'user_defined') THEN
+                   json_extract(card.payload_json, '$.posting.identity.external_job_id.value')
+               END
+           END AS external_job_id
     FROM posting_watchlist AS watch
     LEFT JOIN posting_cards AS card ON card.card_key = watch.card_key
     LEFT JOIN posting_source_checks AS latest ON latest.check_id = (
@@ -117,6 +135,8 @@ class PostingWatchlistStore:
                 posting_alias=row["posting_alias"],
                 position_title=row["position_title"],
                 company_name=row["company_name"],
+                primary_address=row["primary_address"],
+                external_job_id=row["external_job_id"],
             )
         return WatchedPostingCard(
             card_key=UUID(row["card_key"]),

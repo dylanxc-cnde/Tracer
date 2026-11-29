@@ -22,6 +22,8 @@ class WatchedCardIdentity(BaseModel):
     posting_alias: str | None
     position_title: str | None
     company_name: str | None
+    primary_address: str | None
+    external_job_id: str | None
 
 
 class WatchedPostingCard(BaseModel):
