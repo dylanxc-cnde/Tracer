@@ -115,13 +115,13 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
 
   function handleReferenceChange(cardKey: string) {
     dismissDetails('related')
-    comparisonActions.current?.cancelPlan()
+    comparisonActions.current?.cancelAction()
     setComparison(null)
     setReferenceKey(cardKey)
   }
 
   function handleCloseComparison() {
-    comparisonActions.current?.cancelPlan()
+    comparisonActions.current?.cancelAction()
     setComparison(null)
     restoreJobFocus([comparisonTrigger.current, referenceSelect.current, heading.current])
   }
@@ -163,7 +163,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     groupTrigger: HTMLButtonElement | null = null,
   ) {
     if (detailRequest.current?.cardKey === cardKey && detailRequest.current.scope === scope) return
-    comparisonActions.current?.cancelPlan()
+    comparisonActions.current?.cancelAction()
     discardPendingDetail()
     const request = { cardKey, scope, controller: new AbortController() }
     detailRequest.current = request
@@ -250,7 +250,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     <div className="market-page">
       <h1 className="page-title">Market</h1>
       <MarketEvidenceExplorer returnTo={returnTo} onReviewSource={(url, snapshot) => {
-        comparisonActions.current?.cancelPlan()
+        comparisonActions.current?.cancelAction()
         discardPendingDetail()
         onReviewObservedSource(url, snapshot)
       }}
@@ -319,7 +319,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
                 onClick={() => {
                   if (!reference) return
                   discardPendingDetail()
-                  comparisonActions.current?.cancelPlan()
+                  comparisonActions.current?.cancelAction()
                   if (comparedKey === card.card_key) comparisonActions.current?.focus()
                   else setComparison({ reference: reference.card, related: card,
                     referenceDistinction: optionDistinctions.get(referenceKey), relatedDistinction: optionDistinctions.get(card.card_key) })
@@ -330,8 +330,8 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         </ul>}
         {comparison && <MarketMatchComparison key={`${comparison.reference.card_key}:${comparison.related.card_key}`}
           ref={comparisonActions} {...comparison} missingCardKeys={missingCardKeys} onClose={handleCloseComparison}
-          onPlanStart={discardPendingDetail} onCardMissing={handleMissingCard}
-          onPlanFollowUp={onPlanFollowUp} onOpenMatchInLibrary={onOpenMatchInLibrary} />}
+          onActionStart={discardPendingDetail} onCardMissing={handleMissingCard}
+          onPlanFollowUp={onPlanFollowUp} onRecordApplication={onRecordApplication} onOpenMatchInLibrary={onOpenMatchInLibrary} />}
       </section>
       {savedJobs.status === 'ready' && <MarketRoleDomains
         cards={domainCards}

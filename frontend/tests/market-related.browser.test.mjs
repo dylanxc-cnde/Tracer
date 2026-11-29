@@ -41,9 +41,10 @@ async function openMarket({ page, context, baseURL }, handlers = {}) {
   await context.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
-    if (url.origin === API && request.method() === 'GET' && Object.hasOwn(routes, url.pathname)) {
-      calls.push(url.pathname)
-      await routes[url.pathname](route)
+    const requestKey = request.method() === 'GET' ? url.pathname : `${request.method()} ${url.pathname}`
+    if (url.origin === API && Object.hasOwn(routes, requestKey)) {
+      calls.push(requestKey)
+      await routes[requestKey](route)
       return
     }
     if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) {
@@ -415,6 +416,97 @@ for (const width of [1440, 900]) {
       expect(diagnostic).toEqual({ type: 'error', url: expect.any(String), text: expect.stringContaining('503') })
       expect([`${API}${matchPath(cards.near)}`, `${API}${nearPath}`]).toContain(diagnostic.url)
     }
+  })
+}
+
+for (const width of [1440, 900]) {
+  test(`Market records a sent application from the saved comparison at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    await page.clock.setFixedTime(new Date('2026-11-29T12:00:00Z'))
+    const tablet = width === 900
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const subject = tablet ? cards.reference : cards.near
+    const detailPath = `${LIST}/${subject.card_key}`
+    const matchOptions = { reason: 'Bestätigte Erfahrung mit kommunalen Verkehrsdaten (DEMO)' }
+    const match = savedMatch(subject, matchOptions)
+    const freshTitle = `${tablet ? REFERENCE : NEAR} – aktualisierte Ausschreibung für Regionalverkehr und Forschung`
+    const fresh = { ...subject, posting_alias: freshTitle }
+    const writePath = 'POST /home/applications'
+    const historyPath = `${matchPath(subject)}/history`
+    const cv = 'Lebenslauf für kommunale Verkehrsplanung, Version 3'
+    let attempt = 0
+    let recorded
+    let submitted
+    const { main, reference, calls, unexpected } = await openMarket({ page, context, baseURL }, {
+      [matchPath(cards.reference)]: route => route.fulfill({ json: savedMatch(cards.reference, matchOptions) }),
+      [matchPath(cards.near)]: route => route.fulfill({ json: savedMatch(cards.near, matchOptions) }),
+      [detailPath]: route => ++attempt === 1 && tablet
+        ? route.fulfill({ status: 503, json: { detail: 'Synthetic Card read failure' } })
+        : route.fulfill({ json: fresh }),
+      [historyPath]: route => route.fulfill({ json: [match] }),
+      '/home/overview': route => route.fulfill({ json: {
+        today: { tasks: [], completed_tasks: [], completed_count: 0, events: [] }, upcoming: { tasks: [], events: [] },
+        your_search: { active: recorded ? 1 : 0, awaiting_reply: 0, interviews: 0 },
+        applications: recorded ? [{ record: recorded, card_title: freshTitle, card_missing: false }] : [],
+        recent_jobs: [], recent_activity: [],
+        ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+      } }),
+      '/home/activity': route => route.fulfill({ json: { events: [], recording_started_at: null } }),
+      [writePath]: route => {
+        submitted = route.request().postDataJSON()
+        recorded = { ...submitted, status: 'applied', created_at: '2026-11-29T10:00:00Z', updated_at: '2026-11-29T10:00:00Z' }
+        return route.fulfill({ status: 201, json: recorded })
+      },
+    })
+    await reference.selectOption(cards.reference.card_key)
+    await compareRow(main, NEAR).press('Enter')
+    const comparison = comparisonIn(main)
+    const choice = matchColumn(page, comparison, tablet ? REFERENCE : NEAR)
+    const other = matchColumn(page, comparison, tablet ? NEAR : REFERENCE)
+    const enter = choice.getByRole('button', { name: 'Record application', exact: true })
+    const size = await enter.boundingBox()
+    expect(size?.width).toBeGreaterThanOrEqual(44)
+    expect(size?.height).toBeGreaterThanOrEqual(44)
+    expect(await comparison.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await expect(other.getByText('Review saved evidence', { exact: true })).toBeVisible()
+    if (tablet) {
+      await enter.press('Enter')
+      await expect(choice.getByRole('alert')).toHaveText('Could not read the current Card. Try recording again.')
+      await expect(enter).toBeFocused()
+      await expect(other.getByText('Review saved evidence', { exact: true })).toBeVisible()
+      expect(calls).not.toContain(writePath)
+      await enter.press('Enter')
+    } else {
+      await enter.click()
+    }
+    const form = main.getByRole('form', { name: 'Record application', exact: true })
+    const date = form.getByLabel('Application date', { exact: true })
+    await expect(date).toBeFocused()
+    await expect(form.getByText(/^Selected job:/)).toContainText(freshTitle)
+    expect(calls).not.toContain(historyPath)
+    expect(calls).not.toContain(writePath)
+    if (!tablet) {
+      await form.getByRole('button', { name: 'Choose saved assessment (optional)', exact: true }).press('Enter')
+      await form.getByRole('combobox', { name: 'Saved assessment version', exact: true })
+        .selectOption(`${match.match.match_id}:${match.match.revision}`)
+      await form.getByRole('button', { name: 'Attach selected assessment', exact: true }).press('Enter')
+    }
+    await date.fill('2026-11-28')
+    await form.getByLabel('CV version used (optional)', { exact: true }).fill(cv)
+    await page.screenshot({ path: testInfo.outputPath('record-application-from-market-comparison.png') })
+    expect(calls).not.toContain(writePath)
+    await form.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+    await expect(form).toHaveCount(0)
+    await main.getByText('Recorded applications (1)', { exact: true }).click()
+    await expect(main.getByText(`CV version: ${cv}`, { exact: true })).toBeVisible()
+    expect(calls.filter(call => call === detailPath)).toHaveLength(tablet ? 2 : 1)
+    expect(calls.filter(call => call === writePath)).toHaveLength(1)
+    expect(submitted.card_key).toBe(subject.card_key)
+    expect(submitted.applied_on).toBe('2026-11-28')
+    expect(submitted.assessment).toEqual(tablet ? undefined : {
+      match_id: match.match.match_id, revision: match.match.revision,
+    })
+    expect(unexpected).toEqual([])
   })
 }
 
