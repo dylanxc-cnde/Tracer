@@ -45,7 +45,7 @@ const OPERATIONS = [
 
 async function openWorkspace({ page, context, baseURL }, {
   failFirstActivity = false, events = OPERATIONS, now = NOW, readLinkedJobs, applicationStatuses, readActivity,
-  cards = [], readCard = route => route.fulfill({ json: CARD }), readOriginalCard,
+  cards = [], readCard = route => route.fulfill({ json: CARD }), readOriginalCard, readOverview, writeEvent,
 } = {}) {
   const activityReads = []
   const cardListReads = []
@@ -56,6 +56,14 @@ async function openWorkspace({ page, context, baseURL }, {
     const request = route.request()
     const url = new URL(request.url())
     if (url.origin === API && request.method() === 'GET') {
+      if (readOverview && url.pathname === '/settings') {
+        await route.fulfill({ json: { user: { display_name: 'Demo Student' }, ai: { providers: [], tasks: [] } } })
+        return
+      }
+      if (readOverview && url.pathname === '/home/overview') {
+        await readOverview(route, Object.fromEntries(url.searchParams))
+        return
+      }
       if (url.pathname === ACTIVITY_PATH) {
         const query = Object.fromEntries(url.searchParams)
         activityReads.push(query)
@@ -95,6 +103,10 @@ async function openWorkspace({ page, context, baseURL }, {
         return
       }
     }
+    if (writeEvent && url.origin === API && url.pathname === '/home/events' && request.method() === 'POST') {
+      await writeEvent(route, request.postDataJSON())
+      return
+    }
     if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) {
       await route.continue()
       return
@@ -117,6 +129,161 @@ async function openWorkspace({ page, context, baseURL }, {
 }
 
 const test = base.extend({ timezoneId: 'Europe/Berlin', locale: 'en-GB' })
+
+for (const width of [1440, 900]) {
+  test(`Activity plans a follow-up from an application Card at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const tablet = width === 900
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const title = `${JOB_TITLE} – Schwerpunkt kommunale Schienenverkehrsentwicklung und barrierefreie Mobilitätskonzepte`
+    const company = 'Norddeutsche Nahverkehrsplanungs- und Infrastrukturentwicklungsgesellschaft (DEMO)'
+    const current = structuredClone(CARD)
+    current.posting.identity.position_title.value = title
+    current.posting.identity.company_name = { origin: 'source', value: company }
+    const application = operation(51, tablet ? 'application_recorded' : 'application_status_changed', '2026-12-31T23:13:00.000Z', CARD_KEY)
+    const saved = operation(52, 'card_saved', '2026-12-31T23:11:00.000Z', CARD_KEY)
+    const scheduled = operation(53, 'event_adjusted', '2026-12-31T23:09:00.000Z', CARD_KEY)
+    const deleted = operation(54, 'application_recorded', '2026-12-31T23:07:00.000Z', MISSING_CARD_KEY)
+    const overviewReads = []
+    const writes = []
+    const upcomingEvents = []
+    const diagnostics = []
+    let returnWrongCard = false
+    let linkedJobDeleted = false
+    page.on('pageerror', error => diagnostics.push(error.message))
+    page.on('console', message => { if (['error', 'warning'].includes(message.type())) diagnostics.push(message.text()) })
+    const { navigation, activityReads, cardListReads, cardReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+      events: [application, saved, scheduled, deleted],
+      applicationStatuses: tablet ? [{ event_id: application.event_id, status: 'applied' }] : undefined,
+      readLinkedJobs: () => [
+        { card_key: CARD_KEY, card_title: JOB_TITLE, card_missing: false },
+        { card_key: MISSING_CARD_KEY, card_title: null, card_missing: true },
+      ],
+      readCard: route => route.fulfill({ json: returnWrongCard ? { ...current, card_key: MISSING_CARD_KEY } : current }),
+      readOverview: (route, query) => {
+        overviewReads.push(query)
+        return route.fulfill({ json: {
+          today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] },
+          upcoming: { tasks: [], events: upcomingEvents },
+          your_search: { active: 0, awaiting_reply: 0, interviews: 0 }, recent_jobs: [], recent_activity: [],
+          applications: linkedJobDeleted ? [{
+            record: { application_id: 'a0000000-0000-4000-8000-000000000071', card_key: CARD_KEY,
+              applied_on: '2026-12-29', status: 'interviewing', created_at: application.occurred_at, updated_at: application.occurred_at },
+            card_missing: true, card_title: null,
+          }] : [],
+          ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+        } })
+      },
+      writeEvent: (route, body) => {
+        writes.push(body)
+        const event = { ...body, created_at: NOW.toISOString() }
+        upcomingEvents.push({ event, card_missing: false })
+        return route.fulfill({ status: 201, json: event })
+      },
+    })
+    await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+    const main = page.getByRole('main')
+    const rows = main.getByRole('listitem')
+    const dialog = page.getByRole('dialog')
+    const plan = dialog.getByRole('button', { name: 'Plan follow-up', exact: true })
+    const openJob = { name: 'Open job', exact: true }
+    const applicationRow = rows.filter({ has: page.getByText(tablet ? 'Application recorded · Applied' : 'Application status changed', { exact: true }) })
+    const openApplicationCard = applicationRow.getByRole('button', openJob)
+    await expect(rows).toHaveCount(4)
+    const deletedRow = rows.filter({ hasText: 'Job deleted' })
+    await expect(deletedRow.getByText('Application recorded', { exact: true })).toBeVisible()
+    await expect(deletedRow.getByRole('button', openJob)).toHaveCount(0)
+    expect(cardReads).toEqual([])
+    expect(activityReads).toEqual([RANGE])
+    for (const label of ['Job saved', 'Event adjusted']) {
+      const openOtherCard = rows.filter({ hasText: label }).getByRole('button', openJob)
+      await openOtherCard.press('Enter')
+      await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+      await expect(plan).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await expect(openOtherCard).toBeFocused()
+    }
+    if (!tablet) {
+      returnWrongCard = true
+      await openApplicationCard.press('Enter')
+      await expect(applicationRow.getByRole('alert')).toHaveText('Could not open the saved job. Try again.')
+      await expect(dialog).toHaveCount(0)
+      await expect(openApplicationCard).toBeFocused()
+      returnWrongCard = false
+    }
+    await openApplicationCard.press('Enter')
+    await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toHaveCount(0)
+    await expect(plan).toBeEnabled()
+    await page.screenshot({ path: testInfo.outputPath('activity-application-card.png'), animations: 'disabled' })
+    const detailReads = Array(tablet ? 3 : 4).fill(CARD_PATH)
+    expect(cardReads).toEqual(detailReads)
+    expect(overviewReads).toEqual([])
+    linkedJobDeleted = !tablet
+    await plan.press('Enter')
+    await expect(dialog).toHaveCount(0)
+    const upcoming = main.getByRole('region', { name: 'Upcoming', exact: true })
+    const draft = upcoming.getByRole('form', { name: 'Add event', exact: true })
+    const titleInput = draft.getByLabel('Event title', { exact: true })
+    const start = draft.getByLabel('Starts (local time)', { exact: true })
+    await expect(titleInput).toBeFocused()
+    await expect(titleInput).toHaveValue('Follow up')
+    await expect(draft.getByRole('combobox', { name: 'Event type', exact: true })).toHaveValue('other')
+    await expect(start).toHaveValue('')
+    await expect(draft.getByLabel('Ends (optional)', { exact: true })).toHaveValue('')
+    await expect(draft.getByRole('button', { name: 'Change linked job', exact: true })).toBeVisible()
+    const selectedJob = draft.getByText(`${title} · ${company}`, { exact: true })
+    const add = draft.getByRole('button', { name: 'Add event', exact: true })
+    expect(cardReads).toEqual(detailReads)
+    expect(writes).toEqual([])
+    await draft.scrollIntoViewIfNeeded()
+    if (tablet) {
+      await expect(selectedJob).toBeVisible()
+      await page.screenshot({ path: testInfo.outputPath('activity-follow-up-draft.png'), animations: 'disabled' })
+      await start.fill('2027-01-03T11:30')
+      expect(writes).toEqual([])
+      await add.press('Enter')
+      await expect(upcoming.getByRole('button', { name: 'View linked job: Follow up', exact: true })).toBeVisible()
+      expect(writes).toEqual([{
+        event_id: expect.stringMatching(/^[0-9a-f-]{36}$/), title: 'Follow up', kind: 'other', starts_at: '2027-01-03T10:30:00.000Z',
+        ends_at: null, cancelled: false, card_key: CARD_KEY,
+      }])
+    } else {
+      const missingLink = draft.getByRole('alert')
+      await expect(missingLink).toHaveText('This linked job is no longer available. Remove or change the link before saving.')
+      await expect(selectedJob).toHaveCount(0)
+      await titleInput.fill('Nachfassen zur regionalen Nahverkehrsplanung')
+      await start.fill('2027-01-03T11:30')
+      await expect(add).toBeDisabled()
+      await titleInput.press('Enter')
+      expect(writes).toEqual([])
+      await page.screenshot({ path: testInfo.outputPath('activity-follow-up-deleted-job.png'), animations: 'disabled' })
+      await draft.getByRole('button', { name: 'Remove link', exact: true }).press('Enter')
+      await expect(draft.getByRole('button', { name: 'Link saved job', exact: true })).toBeFocused()
+      await expect(missingLink).toHaveCount(0)
+      await expect(add).toBeEnabled()
+      await expect(titleInput).toHaveValue('Nachfassen zur regionalen Nahverkehrsplanung')
+      await expect(start).toHaveValue('2027-01-03T11:30')
+      expect(cardListReads).toEqual([])
+      await draft.getByRole('button', { name: 'Cancel editing', exact: true }).press('Enter')
+      await expect(upcoming.getByRole('heading', { name: 'Upcoming', exact: true })).toBeFocused()
+      expect(writes).toEqual([])
+    }
+    await expect(draft).toHaveCount(0)
+    const annual = { from: '2026-12-31T23:00:00.000Z', to: '2027-12-31T23:00:00.000Z' }
+    await expect.poll(() => activityReads.slice(1).length).toBeGreaterThan(0)
+    for (const query of activityReads.slice(1)) expect(query).toEqual(annual)
+    expect(overviewReads.length).toBeGreaterThan(0)
+    for (const query of overviewReads) {
+      expect(query).toEqual({ today: '2027-01-01', day_start: annual.from, day_end: '2027-01-01T23:00:00.000Z',
+        upcoming_end: '2027-01-14T23:00:00.000Z', interviews_end: '2027-01-07T23:00:00.000Z' })
+    }
+    expect(cardReads).toEqual(detailReads)
+    expect(cardListReads).toEqual([])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
 
 test('Activity locally filters applications and cancels only omitted Card reads at 1440×1000', async ({ page, context, baseURL }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 })

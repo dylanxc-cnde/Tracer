@@ -7,6 +7,7 @@ import { visiblePostingText } from '../posting-card/details/PostingCardFormatter
 type HomeEventJobFieldProps = {
   cardKey: string | null
   initialJob?: PostingCard | null
+  unavailableJobKey?: string
   onChange: (cardKey: string | null) => void
   disabled: boolean
 }
@@ -20,12 +21,13 @@ function savedJobLabel(card: PostingCard) {
   return company ? `${title} · ${company}` : title
 }
 
-export function HomeEventJobField({ cardKey, initialJob, onChange, disabled }: HomeEventJobFieldProps) {
+export function HomeEventJobField({ cardKey, initialJob, unavailableJobKey, onChange, disabled }: HomeEventJobFieldProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [read, setRead] = useState<JobRead | null>(null)
   const [jobs, setJobs] = useState<PostingCard[] | null>(() => initialJob ? [initialJob] : null)
   const pendingRead = useRef<object | null>(null)
   const focusFrom = useRef<HTMLButtonElement | null>(null)
+  const toggle = useRef<HTMLButtonElement>(null)
   const select = useRef<HTMLSelectElement>(null)
   const retry = useRef<HTMLButtonElement>(null)
   const pickerId = useId()
@@ -78,12 +80,14 @@ export function HomeEventJobField({ cardKey, initialJob, onChange, disabled }: H
     }
   }
 
-  const selectedJob = jobs?.find((card) => card.card_key === cardKey)
-  const unknownJob = cardKey !== null && jobs !== null && !selectedJob
+  const availableJobs = jobs?.filter(card => card.card_key !== unavailableJobKey)
+  const selectedJob = availableJobs?.find(card => card.card_key === cardKey)
+  const isUnavailable = cardKey !== null && cardKey === unavailableJobKey
+  const unknownJob = cardKey !== null && (isUnavailable || jobs !== null && !selectedJob)
   const isLoading = read?.status === 'loading'
 
   return <div>
-    <button type="button" className="home-page__record-action" aria-expanded={isOpen} aria-controls={pickerId}
+    <button ref={toggle} type="button" className="home-page__record-action" aria-expanded={isOpen} aria-controls={pickerId}
       disabled={disabled} onClick={(event) => handleToggle(event.currentTarget)}>
       {isOpen ? 'Hide saved jobs' : cardKey ? 'Change linked job' : 'Link saved job'}
     </button>
@@ -103,13 +107,19 @@ export function HomeEventJobField({ cardKey, initialJob, onChange, disabled }: H
             onChange={(event) => onChange(event.target.value || null)}>
             <option value="">No linked job</option>
             {unknownJob && <option value={cardKey} disabled>Previously linked job unavailable</option>}
-            {jobs?.map((card) => <option key={card.card_key} value={card.card_key}>{savedJobLabel(card)}</option>)}
+            {availableJobs?.map((card) => <option key={card.card_key} value={card.card_key}>{savedJobLabel(card)}</option>)}
           </select>
         </label>
-        {jobs?.length === 0 && <p>No saved jobs yet.</p>}
+        {availableJobs?.length === 0 && <p>No saved jobs yet.</p>}
       </>}
     </div>
-    {selectedJob ? <p className="home-page__selected-job" id={descriptionId}>Selected job: <strong>{savedJobLabel(selectedJob)}</strong></p>
+    {isUnavailable ? <div>
+      <p role="alert">This linked job is no longer available.{!disabled && ' Remove or change the link before saving.'}</p>
+      <button type="button" className="home-page__record-action" disabled={disabled} onClick={() => {
+        onChange(null)
+        toggle.current?.focus({ preventScroll: true })
+      }}>Remove link</button>
+    </div> : selectedJob ? <p className="home-page__selected-job" id={descriptionId}>Selected job: <strong>{savedJobLabel(selectedJob)}</strong></p>
       : cardKey && !isOpen && <p>{unknownJob ? 'Previously linked job unavailable' : 'Linked to a saved job'}</p>}
   </div>
 }

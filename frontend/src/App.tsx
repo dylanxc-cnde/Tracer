@@ -149,7 +149,7 @@ function App() {
             onViewActivity={card => handleOpenActivity({ kind: 'job', card })}
           />
         )}
-        {currentPage === 'activity' && <ActivityPage initialIntent={location.activityIntent}
+        {currentPage === 'activity' && <ActivityPage initialIntent={location.activityIntent} onPlanFollowUp={handlePlanFollowUp}
           onReturnToApplications={location.activityIntent?.kind === 'application' ? handleReturnToApplications : undefined} />}
         {currentPage === 'import-history' && <ImportHistoryPage />}
         {currentPage === 'settings' && <SettingsPage />}

@@ -88,7 +88,9 @@ type EventEditor =
   | { kind: 'create'; initialJob: PostingCard | null; focusTitle?: boolean }
   | { kind: 'adjust'; event: ScheduleEvent }
 
-function EventForm({ editor, refresh, close }: { editor: EventEditor; refresh: HomeRecordsRefresh; close: () => void }) {
+function EventForm({ editor, refresh, close, unavailableJobKey }: {
+  editor: EventEditor; refresh: HomeRecordsRefresh; close: () => void; unavailableJobKey?: string
+}) {
   const event = editor.kind === 'adjust' ? editor.event : null
   const initialJob = editor.kind === 'create' ? editor.initialJob : null
   const focusTitle = editor.kind === 'create' && editor.focusTitle === true
@@ -102,10 +104,13 @@ function EventForm({ editor, refresh, close }: { editor: EventEditor; refresh: H
   const titleInput = useRef<HTMLInputElement>(null)
   const id = useRef<{ key: string; id: string } | null>(null)
   const write = useRecordWrite(refresh)
+  // Keep the original payload available while verifying an uncertain save.
+  const mustChangeLink = cardKey !== null && cardKey === unavailableJobKey && !write.uncertain
   useLayoutEffect(() => {
     if (initialJob && (focusTitle || document.activeElement === document.body)) titleInput.current?.focus()
   }, [initialJob, focusTitle])
   function submit() {
+    if (mustChangeLink) return
     if (end && new Date(end) < new Date(start)) { setValidation('End time must not precede start time.'); return }
     setValidation(null)
     const fields = {
@@ -128,13 +133,14 @@ function EventForm({ editor, refresh, close }: { editor: EventEditor; refresh: H
       <label>Event title<input ref={titleInput} value={title} maxLength={200} required
         onChange={e => setTitle(e.target.value)} autoFocus={!initialJob} /></label>
       <label>Event type<select value={kind} onChange={e => setKind(e.target.value as ScheduleEvent['kind'])}><option value="interview">Interview</option><option value="deadline">Deadline</option><option value="other">Other</option></select></label>
-      <label>Starts (local time)<input type="datetime-local" value={start} required onChange={e => setStart(e.target.value)} /></label>
-      <label>Ends (optional)<input type="datetime-local" value={end} onChange={e => setEnd(e.target.value)} /></label>
+      <label className="home-page__event-time-field">Starts (local time)<input type="datetime-local" value={start} required onChange={e => setStart(e.target.value)} /></label>
+      <label className="home-page__event-time-field">Ends (optional)<input type="datetime-local" value={end} onChange={e => setEnd(e.target.value)} /></label>
       {event && <label className="home-page__check-label"><input type="checkbox" checked={cancelled} onChange={e => setCancelled(e.target.checked)} />Cancel this event</label>}
     </fieldset>
-    <HomeEventJobField cardKey={cardKey} initialJob={initialJob} onChange={setCardKey} disabled={write.locked} />
+    <HomeEventJobField cardKey={cardKey} initialJob={initialJob} unavailableJobKey={unavailableJobKey}
+      onChange={setCardKey} disabled={write.locked} />
     {validation && <p role="alert">{validation}</p>}
-    <div className="home-page__record-actions"><button className="home-page__record-primary" disabled={write.pending || (write.uncertain && !write.checked)}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : event ? 'Save event' : 'Add event'}</button><button type="button" className="home-page__record-action" onClick={close} disabled={write.locked}>Cancel editing</button></div>
+    <div className="home-page__record-actions"><button className="home-page__record-primary" disabled={mustChangeLink || write.pending || (write.uncertain && !write.checked)}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : event ? 'Save event' : 'Add event'}</button><button type="button" className="home-page__record-action" onClick={close} disabled={write.locked}>Cancel editing</button></div>
     <WriteFeedback write={write} />
   </form>
 }
@@ -339,6 +345,9 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
 }) {
   const [eventEditor, setEventEditor] = useState<EventEditor | null>(() =>
     homeIntent?.kind === 'follow-up' ? { kind: 'create', initialJob: homeIntent.card } : null)
+  const initialEventJobKey = eventEditor?.kind === 'create' ? eventEditor.initialJob?.card_key : undefined
+  const unavailableEventJobKey = data.applications.find(({ record, card_missing }) =>
+    card_missing && record.card_key === initialEventJobKey)?.record.card_key
   const applicationJob = homeIntent?.kind === 'application' ? homeIntent.card : null
   const [alreadyRecorded, setAlreadyRecorded] = useState(() => applicationJob && data.applications.some(({ record }) => record.card_key === applicationJob.card_key)
     ? applicationJob : null)
@@ -507,7 +516,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
       <section className="home-page__upcoming" aria-labelledby="home-upcoming-title">
         <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-upcoming-title" ref={eventHeading} tabIndex={-1}>Upcoming</h2><span className="home-page__count">Next 14 days</span><button className="home-page__record-action" type="button" disabled={eventEditor !== null} onClick={() => setEventEditor({ kind: 'create', initialJob: null })}><IconPlus aria-hidden="true" />Add event</button></div>
         {eventEditor && <EventForm key={eventEditor.kind === 'create' ? 'new' : eventEditor.event.event_id}
-          editor={eventEditor} refresh={refresh} close={closeEvent} />}
+          editor={eventEditor} refresh={refresh} close={closeEvent} unavailableJobKey={unavailableEventJobKey} />}
         {upcoming.length === 0 ? <p className="home-page__empty">No recorded deadlines or events in the next 14 days.</p> : <ul className="home-page__upcoming-list" aria-label="Upcoming records">{upcoming.map(item => <li className="home-page__upcoming-row home-page__record-upcoming" key={item.key}>
           <div className="home-page__row-copy"><time dateTime={item.date}>{dateTime(item.date)}</time><strong>{item.title}</strong><span>{item.detail}</span></div>
           {item.event && <div className="home-page__record-actions">

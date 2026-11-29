@@ -62,7 +62,9 @@ function updateScope(scope: ActivityScope | undefined, jobs?: ActivityLinkedJob[
   }
 }
 
-export function ActivityPage({ initialIntent, onReturnToApplications }: { initialIntent?: ActivityIntent; onReturnToApplications?: () => void }) {
+export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFollowUp }: {
+  initialIntent?: ActivityIntent; onReturnToApplications?: () => void; onPlanFollowUp: (card: PostingCard) => void
+}) {
   const [handedOffJob, setHandedOffJob] = useState<ActivityScope | undefined>(() => {
     if (!initialIntent) return undefined
     if (initialIntent.kind === 'application') {
@@ -85,7 +87,7 @@ export function ActivityPage({ initialIntent, onReturnToApplications }: { initia
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [cardRead, setCardRead] = useState<{ row: ActivityRow; error: string | null } | null>(null)
-  const [openedCard, setOpenedCard] = useState<PostingCard | null>(null)
+  const [openedCard, setOpenedCard] = useState<{ card: PostingCard; canPlanFollowUp: boolean } | null>(null)
   const activityRequest = useRef<AbortController | null>(null)
   const cardRequest = useRef<AbortController | null>(null)
   const opener = useRef<HTMLButtonElement | null>(null)
@@ -208,7 +210,7 @@ export function ActivityPage({ initialIntent, onReturnToApplications }: { initia
       setCardRead(null)
       updateLinkedJob({ card_key: cardKey, card_missing: false,
         card_title: visiblePostingText(card.posting_alias) ?? visiblePostingText(card.posting.identity.position_title?.value) })
-      if (button.isConnected) setOpenedCard(card)
+      if (button.isConnected) setOpenedCard({ card, canPlanFollowUp: isApplicationEvent(row.event) })
     } catch (caught) {
       if (request.signal.aborted || !button.isConnected) return
       const missing = caught instanceof MissingPostingCardError
@@ -303,7 +305,8 @@ export function ActivityPage({ initialIntent, onReturnToApplications }: { initia
           </ul>
         </section>
       })}
-      {openedCard && <PostingCardDetails card={openedCard} isReadOnly onClose={handleCloseJob}
+      {openedCard && <PostingCardDetails card={openedCard.card} isReadOnly onClose={handleCloseJob}
+        onPlanFollowUp={openedCard.canPlanFollowUp ? onPlanFollowUp : undefined}
         onUpdate={async () => { throw new Error('Edit this job in Card library.') }} />}
     </section>
   )
