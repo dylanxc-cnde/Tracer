@@ -172,6 +172,11 @@ for (const width of [1440, 900]) {
       await expect(section.locator('.market-page__reference-title')).toContainText(targetDetails)
       await expect(picker).toBeFocused()
       const watch = section.getByRole('button', { name: 'Watch job', exact: true })
+      for (const control of [picker, watch]) {
+        await expect(control).toBeVisible()
+        const bounds = await control.boundingBox()
+        expect(Math.min(bounds?.width ?? 0, bounds?.height ?? 0)).toBeGreaterThanOrEqual(44)
+      }
       await page.keyboard.press('Tab')
       await expect(watch).toBeFocused()
       await page.keyboard.press('Enter')
@@ -191,6 +196,11 @@ for (const width of [1440, 900]) {
       const earlierName = `${TITLE} at ${company} · ${otherDetails}`
       const opener = rows.getByRole('button', { name: `View saved job: ${targetName}`, exact: true })
       const stop = rows.getByRole('button', { name: `Stop watching: ${targetName}`, exact: true })
+      for (const control of [opener, stop]) {
+        await expect(control).toBeVisible()
+        const bounds = await control.boundingBox()
+        expect(Math.min(bounds?.width ?? 0, bounds?.height ?? 0)).toBeGreaterThanOrEqual(44)
+      }
       await expect(rows.getByRole('button', { name: `View saved job: ${earlierName}`, exact: true })).toBeVisible()
       await expect(rows.getByText(targetDetails, { exact: true })).toBeVisible()
       await expect(rows.getByText(otherDetails, { exact: true })).toBeVisible()
