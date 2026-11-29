@@ -611,9 +611,11 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   const { frameRef: todayCard, contentRef: todayCardContent, animateHeight: resizeTodayCard } = useInformationHeight(false)
   const { frameRef: todayTasks, contentRef: todayTaskContent, animateHeight: resizeTodayTasks } = useInformationHeight(false)
   const { frameRef: upcomingList, contentRef: upcomingContent, animateHeight: resizeUpcomingList } = useInformationHeight(false)
+  const { frameRef: recentJobs, contentRef: recentJobsContent, animateHeight: resizeRecentJobs } = useInformationHeight(false)
   useLayoutEffect(resizeTodayCard, [nextEvent, resizeTodayCard])
   useLayoutEffect(resizeTodayTasks, [data.today.tasks, data.today.completed_count, data.today.completed_tasks, resizeTodayTasks])
   useLayoutEffect(resizeUpcomingList, [data.upcoming.events, data.upcoming.tasks, resizeUpcomingList])
+  useLayoutEffect(resizeRecentJobs, [data.recent_jobs, resizeRecentJobs])
   return <>
     <div className="home-page__schedule-columns">
       <section className="home-page__today" aria-labelledby="home-today-title">
@@ -728,12 +730,14 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
       })}</ul></details>}
     </section>
     <section className="home-page__recent-jobs" aria-labelledby="home-recent-jobs-title"><div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-recent-jobs-title">Recent jobs</h2><span className="home-page__count">Latest saved jobs</span></div>
+      <div className="information-height" ref={recentJobs}><div ref={recentJobsContent}>
       {data.recent_jobs.length === 0 ? <p className="home-page__empty">No saved jobs yet. Use Import posting to review and save your first job.</p> : <ul className="home-page__recent-list" aria-label="Recent saved jobs">{data.recent_jobs.map(({ card, application }) => <li className="home-page__recent-row home-page__record-job" key={card.card_key} data-home-record={`card:${card.card_key}`}><span className="home-page__company-mark" aria-hidden="true"><IconBuilding /></span><div className="home-page__row-copy"><button type="button" className="home-page__job-title" onClick={(event) => {
         pendingLinkedJob.current?.controller.abort()
         pendingLinkedJob.current = null
         setLinkedJobRead(null)
         setOpenedJob({ card, opener: { trigger: event.currentTarget } })
       }}>{jobTitle(card)}</button><span>{card.posting.identity.company_name?.value || 'Company not specified'}</span><span>{application ? `Application: ${application.status}` : 'Saved · No application recorded'}</span></div>{!application && <button className="home-page__record-action" type="button" disabled={applicationEditor !== null} onClick={() => void openApplication(card.card_key)}>Record application</button>}</li>)}</ul>}
+      </div></div>
     </section>
     {openedJob && <PostingCardDetails card={openedJob.card} isReadOnly
       onUpdate={async () => { throw new Error('Edit this job in Card library.') }} onClose={handleCloseOpenedCard}

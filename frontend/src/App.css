@@ -84,6 +84,17 @@
   white-space: nowrap;
 }
 
+.app-shell__topbar-actions {
+  display: flex;
+  align-items: center;
+  justify-self: end;
+  gap: 12px;
+}
+
+.app-shell__home-actions:empty {
+  display: none;
+}
+
 .app-shell__avatar {
   display: grid;
   justify-self: end;

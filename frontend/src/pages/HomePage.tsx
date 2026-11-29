@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { HomeGreeting } from '../components/home/HomeGreeting'
 import { HomeRecordPresentation } from '../components/home/HomeRecordPresentation'
 import { HomeRecords } from '../components/home/HomeRecords'
@@ -37,8 +38,8 @@ function homeSummary(data: HomeOverview): string {
   return `${tasks} pending ${tasks === 1 ? 'task' : 'tasks'} for today, ${events} scheduled ${events === 1 ? 'event' : 'events'} and ${data.your_search.active} active ${data.your_search.active === 1 ? 'application' : 'applications'}.`
 }
 
-export function HomePage({ homeIntent, onViewApplicationActivity, applicationHistoryReturn }: {
-  homeIntent?: HomeCardIntent; onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
+export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity, applicationHistoryReturn }: {
+  homeIntent?: HomeCardIntent; refreshAnchor: HTMLDivElement | null; onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
   applicationHistoryReturn?: HomeApplicationHistoryReturn
 }) {
   const [hasScrolledDiscover, setHasScrolledDiscover] = useState(false)
@@ -173,17 +174,17 @@ export function HomePage({ homeIntent, onViewApplicationActivity, applicationHis
 
   return (
     <>
+      {refreshAnchor && createPortal(<>
+        <span className="home-page__visually-hidden" role="status">{overview && overviewLoading ? 'Refreshing records…' : ''}</span>
+        <button ref={overviewRefreshButton} className="home-page__refresh" type="button" aria-label="Refresh UI" title="Refresh UI"
+          aria-disabled={overviewLoading} onClick={handleRefreshHome}><IconRefresh aria-hidden="true" focusable="false" /></button>
+      </>, refreshAnchor)}
       <section className="home-page__personal" aria-labelledby="home-greeting-title">
         <div className="home-page__overview home-page__scroll-region" role="region" aria-label="Personal overview" tabIndex={0}>
           <div className="home-page__first-screen">
             <header className="home-page__intro">
               <div className="home-page__intro-topline">
                 <time className="home-page__eyebrow" dateTime={date}>{displayDate}</time>
-                <div className="home-page__refresh-controls">
-                  <span className="home-page__refresh-status" role="status">{overview && overviewLoading ? 'Refreshing records…' : ''}</span>
-                  <button ref={overviewRefreshButton} className="home-page__refresh" type="button" aria-label="Refresh UI" title="Refresh UI"
-                    aria-disabled={overviewLoading} onClick={handleRefreshHome}><IconRefresh aria-hidden="true" focusable="false" /></button>
-                </div>
               </div>
               <HomeGreeting hour={currentTime.getHours()} displayName={displayName} />
               {settingsError && <div className="home-page__settings-feedback"><p role="alert">{settingsError}</p><button className="home-page__settings-retry" type="button" onClick={handleRetrySettings} aria-label="Retry loading your display name">Retry</button></div>}

@@ -3032,7 +3032,7 @@ for (const viewport of VIEWPORTS) for (const reducedMotion of ['no-preference', 
           return transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m42
         }
         const frames = []
-        const started = performance.now()
+        let finishAt = Infinity
         const finished = new Promise(resolve => {
           function frame() {
             const currentSurface = document.querySelector('.home-page__today .home-page__featured-event')
@@ -3043,16 +3043,16 @@ for (const viewport of VIEWPORTS) for (const reducedMotion of ['no-preference', 
               upcomingHeight: upcoming.getBoundingClientRect().height, searchTop: search.getBoundingClientRect().top,
               originalTaskOffset: originalTask.getBoundingClientRect().top - taskList.getBoundingClientRect().top,
               originalTaskShift: taskShift(originalTask), addedTaskShift: addedTask ? taskShift(addedTask) : null })
-            if (performance.now() - started < 480) requestAnimationFrame(frame)
+            if (performance.now() < finishAt) requestAnimationFrame(frame)
             else resolve()
           }
           frame()
         })
-        return { frames, finished }
+        return { frames, finished, finish: () => { finishAt = performance.now() + 300 } }
       }, { selector: scroller, newTaskId: newTask.task_id })
     }
     async function endFrames(capture) {
-      const frames = await capture.evaluate(async run => { await run.finished; return run.frames })
+      const frames = await capture.evaluate(async run => { run.finish(); await run.finished; return run.frames })
       await capture.dispose()
       return frames
     }
@@ -3746,3 +3746,110 @@ test('NS14 Home confirms exact saved text before resolving a lost response at 90
   expect(state.writes).toHaveLength(1)
   expect(state.unexpected).toEqual([])
 })
+
+for (const viewport of VIEWPORTS) {
+  test(`R043 Home refresh stays in the top bar while the records pane scrolls at ${viewport.width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    const state = makeState({ tasks: Array.from({ length: 12 }, (_, index) => task(index + 1, `${LONG_TASK} ${index + 1}`)) })
+    await installHome({ context, baseURL, state })
+    await openHome(page, viewport)
+    const refresh = page.getByRole('button', { name: 'Refresh UI', exact: true })
+    const title = region(page, 'Today').getByLabel('Task title')
+    await expect(refresh).toBeEnabled()
+    await title.fill('Mein ungespeicherter nächster Schritt')
+    const scroller = page.locator(viewport.width === 900 ? '.app-shell__content--home' : '.home-page__overview')
+    await scroller.evaluate(node => { node.scrollTop = 360 })
+    expect(await scroller.evaluate(node => node.scrollTop)).toBe(360)
+    await expect(page.locator('.app-shell__topbar').getByRole('button', { name: 'Refresh UI', exact: true })).toBeVisible()
+    const bounds = await refresh.boundingBox()
+    expect(bounds).toMatchObject({ width: 44, height: 44 })
+    expect(bounds?.y).toBeGreaterThanOrEqual(0)
+    expect((bounds?.y ?? 1000) + 44).toBeLessThanOrEqual(56)
+    const readsBeforeRefresh = state.calls.filter(call => call === 'GET /home/overview').length
+    await refresh.press('Enter')
+    await expect(refresh).toHaveAttribute('aria-disabled', 'false')
+    await expect(refresh).toBeFocused()
+    expect(await scroller.evaluate(node => node.scrollTop)).toBe(360)
+    await expect(title).toHaveValue('Mein ungespeicherter nächster Schritt')
+    await page.screenshot({ path: testInfo.outputPath('home-refresh-with-scrolled-records.png'), animations: 'disabled' })
+    expect(state.calls.filter(call => call === 'GET /home/overview')).toHaveLength(readsBeforeRefresh + 1)
+    expect(state.writes).toEqual([])
+    expect(state.unexpected).toEqual([])
+  })
+
+  for (const motion of ['no-preference', 'reduce']) test(`R043 Home moves sections when a job and event arrive together at ${viewport.width}×1000 (${motion})`, async ({ page, context, baseURL }, testInfo) => {
+    await page.emulateMedia({ reducedMotion: motion })
+    const state = makeState({ tasks: Array.from({ length: 12 }, (_, index) => task(index + 1, `${LONG_TASK} ${index + 1}`)) })
+    await installHome({ context, baseURL, state })
+    await openHome(page, viewport)
+    await expect(page.locator('.home-page__records-entry')).not.toHaveAttribute('data-arriving', 'true')
+    const refresh = page.getByRole('button', { name: 'Refresh UI', exact: true })
+    await expect(refresh).toHaveAttribute('aria-disabled', 'false')
+    const probe = await page.evaluateHandle(() => {
+      const upcoming = document.querySelector('.home-page__upcoming')
+      const recent = document.querySelector('.home-page__recent-jobs')
+      const activity = document.querySelector('.home-page__activity-scroll')
+      const measure = () => ({
+        upcoming: upcoming.getBoundingClientRect().height,
+        recentTop: recent.getBoundingClientRect().top,
+        activityTop: activity.getBoundingClientRect().top,
+      })
+      const play = Element.prototype.animate
+      const heights = []
+      Element.prototype.animate = function (keyframes, options) {
+        const animation = play.call(this, keyframes, options)
+        if (this.matches('.home-page__featured-event, .home-page__upcoming .information-height, .home-page__recent-jobs .information-height')
+          && Array.isArray(keyframes) && keyframes.some(keyframe => keyframe.height)) {
+          animation.pause()
+          animation.currentTime = 0
+          heights.push(animation)
+        }
+        return animation
+      }
+      return {
+        before: measure(), heights,
+        sample: progress => {
+          for (const animation of heights) animation.currentTime = Number(animation.effect.getTiming().duration) * progress
+          return measure()
+        },
+        release: () => {
+          Element.prototype.animate = play
+          for (const animation of heights) animation.finish()
+        },
+      }
+    })
+    const before = await probe.evaluate(motionProbe => motionProbe.before)
+    try {
+      state.cards.push(cardOf(2, LONG_TITLE, LONG_COMPANY))
+      state.events.push(event(71, LONG_EVENT, 'interview', iso(0, 23, 55), { card_key: state.cards[0].card_key }))
+      await refresh.press('Enter')
+      await expect(region(page, 'Upcoming').getByText(LONG_EVENT, { exact: true })).toBeVisible()
+      await expect(region(page, 'Recent jobs').getByRole('button', { name: LONG_TITLE, exact: true })).toBeVisible()
+      const count = await probe.evaluate(motionProbe => motionProbe.heights.length)
+      const beginning = await probe.evaluate(motionProbe => motionProbe.sample(0))
+      const middle = await probe.evaluate(motionProbe => motionProbe.sample(0.5))
+      const end = await probe.evaluate(motionProbe => motionProbe.sample(1))
+      const gap = frame => frame.activityTop - frame.recentTop
+      expect(end.activityTop - before.activityTop).toBeGreaterThan(10)
+      if (motion === 'reduce') {
+        expect(count).toBe(0)
+        expect(beginning).toEqual(end)
+      } else {
+        expect(count).toBe(3)
+        expect(middle.upcoming).toBeGreaterThan(beginning.upcoming)
+        expect(middle.upcoming).toBeLessThan(end.upcoming)
+        expect(gap(middle)).toBeGreaterThan(gap(beginning))
+        expect(gap(middle)).toBeLessThan(gap(end))
+        await probe.evaluate(motionProbe => motionProbe.sample(0.5))
+        await page.screenshot({ path: testInfo.outputPath('home-combined-arrival-midframe.png') })
+      }
+      const frameFile = testInfo.outputPath('combined-arrival-frames.json')
+      await writeFile(frameFile, JSON.stringify({ before, beginning, middle, end }))
+      await testInfo.attach('combined-arrival-frames.json', { path: frameFile, contentType: 'application/json' })
+    } finally {
+      await probe.evaluate(motionProbe => motionProbe.release())
+      await probe.dispose()
+    }
+    expect(state.writes).toEqual([])
+    expect(state.unexpected).toEqual([])
+  })
+}

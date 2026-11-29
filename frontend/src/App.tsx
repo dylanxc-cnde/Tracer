@@ -34,6 +34,7 @@ type AppLocation = {
 
 function App() {
   const [location, setLocation] = useState<AppLocation>({ page: 'posting-import' })
+  const [homeActionAnchor, setHomeActionAnchor] = useState<HTMLDivElement | null>(null)
   const profile = useProfileSettings()
   const avatar = useSyncExternalStore(subscribeUserAvatar, readUserAvatar)
   const currentPage = location.page
@@ -98,9 +99,12 @@ function App() {
 
         <GlobalSearch onGoHome={() => navigate('home')} />
 
-        <span className="app-shell__avatar" role="img" aria-label="Profile avatar">
-          {avatar ? <bdi>{avatar}</bdi> : <IconUser aria-hidden="true" focusable="false" />}
-        </span>
+        <div className="app-shell__topbar-actions">
+          <div ref={setHomeActionAnchor} className="app-shell__home-actions" />
+          <span className="app-shell__avatar" role="img" aria-label="Profile avatar">
+            {avatar ? <bdi>{avatar}</bdi> : <IconUser aria-hidden="true" focusable="false" />}
+          </span>
+        </div>
       </header>
 
       <nav className="app-shell__navigation" aria-label="Main navigation">
@@ -178,7 +182,7 @@ function App() {
       {/* Recreate only the page container so its scroll position starts at the top. */}
       <main key={currentPage} className={`app-shell__content app-shell__content--${currentPage}`}>
         {currentPage === 'home' && <Suspense fallback={<p role="status">Loading Home…</p>}>
-          <HomePage homeIntent={location.homeIntent} onViewApplicationActivity={handleOpenActivity}
+          <HomePage homeIntent={location.homeIntent} refreshAnchor={homeActionAnchor} onViewApplicationActivity={handleOpenActivity}
             applicationHistoryReturn={location.applicationHistoryReturn} />
         </Suspense>}
         {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}

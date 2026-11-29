@@ -56,8 +56,8 @@ export function HomeRecordPresentation({ data, skipIntro, children }: { data: Ho
       animation.id = arrivalAnimation
     }
 
-    // The schedule sections measure their own height before this parent can move it again.
-    if (arrivals.some(record => !record.closest('.home-page__schedule-columns'))) animateHeight()
+    // Schedule and recent jobs already animate their own height.
+    if (arrivals.some(record => !record.closest('.home-page__schedule-columns, .home-page__recent-jobs'))) animateHeight()
   }, [data, hasEntered, contentRef, motionPreference, animateHeight])
 
   return <div className="home-page__records-entry" data-arriving={!hasEntered || undefined}
