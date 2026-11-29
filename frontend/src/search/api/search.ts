@@ -21,9 +21,11 @@ function isHomeRecord(value: unknown): boolean {
     && isText(value.title) && isText(value.source) && typeof value.card_missing === 'boolean'
     && (value.card_key === null || isId(value.card_key)) && Array.isArray(value.fields)
     && value.fields.every(field => isRecord(field) && isText(field.label) && isText(field.value))
+    && (value.interview === undefined || (value.type === 'event' && isId(value.card_key)
+      && isRecord(value.interview) && isId(value.interview.application_id) && typeof value.interview.has_saved_reflection === 'boolean'))
 }
-async function read<T>(path: string, signal: AbortSignal, validate: (value: unknown) => boolean): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, { signal })
+async function read<T>(path: string, signal: AbortSignal, validate: (value: unknown) => boolean, cache?: RequestCache): Promise<T> {
+  const response = await fetch(`${API_BASE_URL}${path}`, { signal, cache })
   if (!response.ok) {
     if (response.status === 404) throw new Error('This record is no longer available. Search again to refresh the results.')
     throw new Error('Local search is unavailable. Please try again.')
@@ -35,9 +37,11 @@ async function read<T>(path: string, signal: AbortSignal, validate: (value: unkn
 export const getSearchResults = (query: string, signal: AbortSignal) => read<SearchResults>(
   `/search?${new URLSearchParams({ q: query, limit: '20' })}`, signal, isResults,
 )
-export const getSearchRecord = (target: SearchTarget, signal: AbortSignal) => read<SearchRecord>(
+export const getSearchRecord = (target: SearchTarget, signal: AbortSignal, expectedCard?: string) => read<SearchRecord>(
   `/search/records/${encodeURIComponent(target.kind)}/${encodeURIComponent(target.id)}`, signal,
-  value => isHomeRecord(value) && isRecord(value) && value.id === target.id && value.type === target.kind,
+  value => isHomeRecord(value) && isRecord(value) && value.id === target.id && value.type === target.kind
+    && (expectedCard === undefined || value.card_key === expectedCard),
+  'no-store',
 )
 export async function getSearchCard(id: string, signal: AbortSignal) {
   try {

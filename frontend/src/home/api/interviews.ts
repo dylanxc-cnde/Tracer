@@ -84,6 +84,20 @@ export async function getApplicationInterviews(applicationId: string, signal?: A
   return value
 }
 
+export async function getSavedInterviewReflection(applicationId: string, eventId: string, signal: AbortSignal): Promise<InterviewNote> {
+  const unavailable = 'Could not read the saved reflection. Try again.'
+  const response = await fetch(`${interviewsUrl(applicationId)}/${encodeURIComponent(eventId)}/reflection`, { signal, cache: 'no-store' })
+    .catch(() => { throw new Error(unavailable) })
+  if (response.status === 404) throw new Error('The saved reflection is no longer available.')
+  if (!response.ok) throw new Error(unavailable)
+  const value: unknown = await response.json().catch(() => null)
+  if (!record(value) || value.application_id !== applicationId || value.event_id !== eventId
+    || !isInterviewNote(value) || !normalizeInterviewNote(value.text) || [...value.text].length > maxInterviewNoteLength) {
+    throw new Error('Could not verify the saved reflection. Try again.')
+  }
+  return { text: value.text, revision: value.revision }
+}
+
 export async function saveInterviewNote(
   applicationId: string, eventId: string, kind: InterviewNoteKind, draft: string, expectedRevision: number,
 ): Promise<InterviewNote> {

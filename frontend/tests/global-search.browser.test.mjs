@@ -25,6 +25,7 @@ const CARD = {
 async function openSearch({ page, context, baseURL }, {
   failFirstSearch = false, results = RESULTS, linkedCard = null, card = linkedCard, readMatch,
   eventFields = [{ label: 'Kind', value: 'Interview' }],
+  eventDetail, applicationPath, reflectionPath, readApplication, readReflection,
 } = {}) {
   const searches = []
   const recordReads = []
@@ -49,8 +50,18 @@ async function openSearch({ page, context, baseURL }, {
         recordReads.push(url.pathname)
         await route.fulfill({ json: {
           id: EVENT_ID, type: 'event', title: EVENT_TITLE, source: 'Home', card_missing: false,
-          card_key: linkedCard?.card_key ?? null, fields: eventFields,
+          card_key: linkedCard?.card_key ?? null, fields: eventFields, ...eventDetail,
         } })
+        return
+      }
+      if (url.pathname === applicationPath && readApplication) {
+        recordReads.push(url.pathname)
+        await readApplication(route)
+        return
+      }
+      if (url.pathname === reflectionPath && readReflection) {
+        recordReads.push(url.pathname)
+        await readReflection(route)
         return
       }
       if (card && url.pathname === `/posting/card/${card.card_key}`) {
@@ -556,5 +567,97 @@ for (const width of [1440, 900]) {
     for (const diagnostic of diagnostics) {
       expect(diagnostic).toEqual({ type: 'error', url: `${API}${MATCH_PATH}`, text: expect.stringMatching(/404|503/) })
     }
+  })
+}
+
+for (const width of [1440, 900]) {
+  test(`Search opens the exact original application from an interview and its saved reflection at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const applicationId = 'a0000000-0000-4000-8000-000000000041'
+    const unrelatedCard = 'c0000000-0000-4000-8000-0000000000c2'
+    const applicationPath = `/search/records/application/${applicationId}`
+    const reflectionPath = `/home/applications/${applicationId}/interviews/${EVENT_ID}/reflection`
+    const reflectionText = '  Rückfragen für die nächste Runde vorbereiten (DEMO).\nPrüfung von Arbeitsort und Vertragsumfang.  '
+    let applicationReady = false
+    let reflectionAttempts = 0
+    const { input, searches, recordReads, unexpected } = await openSearch({ page, context, baseURL }, {
+      results: [RESULTS[1]], linkedCard: CARD, eventDetail: {
+        card_missing: width === 900, interview: { application_id: applicationId, has_saved_reflection: true },
+      },
+      applicationPath, reflectionPath,
+      readApplication: route => {
+        if (!applicationReady && width === 900) {
+          return route.fulfill({ status: 404, json: { detail: 'search.not_found' } })
+        }
+        return route.fulfill({ json: {
+          type: 'application', id: applicationId, title: width === 900 ? 'Deleted job' : JOB_TITLE,
+          source: 'Home', card_key: applicationReady ? CARD_KEY : unrelatedCard, card_missing: width === 900,
+          fields: [{ label: 'Applied on', value: '2026-11-18' }, { label: 'Status', value: 'interviewing' }],
+        } })
+      },
+      readReflection: route => {
+        reflectionAttempts++
+        if (reflectionAttempts === 1) {
+          return route.fulfill({ json: { application_id: applicationId, event_id: unrelatedCard, text: 'Wrong scope', revision: 3 } })
+        }
+        return route.fulfill({ json: { application_id: applicationId, event_id: EVENT_ID, text: reflectionText, revision: 3 } })
+      },
+    })
+
+    await input.fill('gespräch')
+    await expect(page.getByRole('option')).toHaveCount(1)
+    await expect(page.getByRole('option')).not.toContainText('Rückfragen für die nächste Runde')
+    await input.press('Enter')
+    const record = page.getByRole('dialog', { name: 'Search record', exact: true })
+    await expect(record.getByRole('heading', { name: EVENT_TITLE, exact: true })).toBeVisible()
+    expect([...new Set(recordReads)]).toEqual([EVENT_PATH])
+    const original = record.getByRole('button', { name: 'Open original application', exact: true })
+    await original.press('Enter')
+    const back = record.getByRole('button', { name: 'Back to interview', exact: true })
+    await expect(record.getByRole('alert')).toContainText(width === 900
+      ? 'The original application is no longer available'
+      : 'The original application could not be verified')
+    await expect(record.getByText('2026-11-18', { exact: true })).toHaveCount(0)
+    applicationReady = true
+    await record.getByRole('button', { name: 'Retry opening record', exact: true }).press('Enter')
+    await expect(record.getByText('2026-11-18', { exact: true })).toBeVisible()
+    await expect(record.getByText('interviewing', { exact: true })).toBeVisible()
+    await back.press('Enter')
+    await expect(original).toBeFocused()
+
+    const viewReflection = record.getByRole('button', { name: 'View saved reflection', exact: true })
+    await viewReflection.press('Enter')
+    const reflection = record.getByRole('region', { name: 'Saved interview reflection', exact: true })
+    await expect(reflection.getByRole('heading')).toBeFocused()
+    await expect(reflection.getByRole('alert')).toHaveText('Could not verify the saved reflection. Try again.')
+    await expect(reflection.getByText('Wrong scope', { exact: true })).toHaveCount(0)
+    await reflection.getByRole('button', { name: 'Retry reflection', exact: true }).press('Enter')
+    await expect(reflection.getByText(/Prüfung von Arbeitsort/)).toBeVisible()
+    expect(await reflection.locator('.search-record__reflection-text').textContent()).toBe(reflectionText)
+
+    const reflectionOriginal = reflection.getByRole('button', { name: 'Open original application', exact: true })
+    await reflectionOriginal.press('Enter')
+    await expect(record.getByText('2026-11-18', { exact: true })).toBeVisible()
+    await expect(back).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(reflectionOriginal).toBeFocused()
+    await expect(reflection.getByText(/Prüfung von Arbeitsort/)).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(reflection).toHaveCount(0)
+    await expect(viewReflection).toBeFocused()
+    await expect(record.getByRole('heading', { name: EVENT_TITLE, exact: true })).toBeVisible()
+    if (width === 900) {
+      await expect(record.getByText(/Linked job deleted/)).toBeVisible()
+      await expect(record.getByRole('button', { name: 'Open linked job', exact: true })).toHaveCount(0)
+    }
+    await page.keyboard.press('Escape')
+    await expect(record).toHaveCount(0)
+    await expect(input).toBeFocused()
+    await expect(input).toHaveValue('gespräch')
+    expect(searches).toEqual(['gespräch'])
+    expect(recordReads.filter((path, index) => path !== recordReads[index - 1])).toEqual([EVENT_PATH, applicationPath, reflectionPath, applicationPath])
+    expect(reflectionAttempts).toBe(2)
+    expect(unexpected).toEqual([])
   })
 }
