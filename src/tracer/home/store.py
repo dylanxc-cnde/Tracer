@@ -846,6 +846,7 @@ class HomeStore:
                     )
                     if request.assessment is not None:
                         submitted["application_id"] = request.application_id
+                        submitted["applied_on"] = request.applied_on
                     return {"event_id": activity.event_id, **submitted}
             else:
                 transition = ApplicationEvent.model_validate_json(payload)

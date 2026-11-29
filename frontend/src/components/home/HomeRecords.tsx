@@ -394,7 +394,8 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
     <WriteFeedback write={write} onCheckStart={focusEditor} />
     {(record.has_cv_text || record.has_cover_letter_text) && <RecordedApplicationMaterials record={record} titleId={titleId} />}
     {record.assessment && <RecordedApplicationAssessment key={`${record.assessment.match_id}:${record.assessment.revision}`}
-      applicationId={record.application_id} cardKey={record.card_key} assessment={record.assessment} titleId={titleId} />}
+      applicationId={record.application_id} cardKey={record.card_key} appliedOn={record.applied_on}
+      assessment={record.assessment} titleId={titleId} />}
     <ApplicationInterviews applicationId={record.application_id} refreshToken={interviewRefreshToken}
       notice={interviewNotice} onSchedule={onScheduleInterview} onReturnToApplication={() => titleTarget.current?.focus()} />
   </li>

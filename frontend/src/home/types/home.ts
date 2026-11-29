@@ -52,7 +52,7 @@ export type ActivityLinkedJob = { card_key: string; card_title: string | null; c
 export type ActivityApplicationStatus = {
   event_id: string; status: ApplicationStatus
   cv_version?: string | null; cover_letter_version?: string | null
-  application_id?: string; assessment?: ApplicationAssessment | null
+  application_id?: string; applied_on?: string; assessment?: ApplicationAssessment | null
 }
 export type HomeActivityData = {
   events: ActivityEvent[]; recording_started_at: string | null; linked_jobs?: ActivityLinkedJob[]

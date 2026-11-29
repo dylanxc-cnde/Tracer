@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import {
   assessmentFitsApplicationDate, assessmentSavedAt, assessmentTimeZone, getApplicationAssessment,
-  isApplicationAssessment, sameApplicationAssessment,
+  isApplicationAssessment, isApplicationDate, sameApplicationAssessment,
 } from '../../home/api/applicationAssessment'
 import type { ApplicationAssessment } from '../../home/types/home'
 import { getPostingMatchHistory } from '../../profile/api/profileMatch'
@@ -16,6 +16,10 @@ export type ChosenAssessment = Pick<MatchRecord, 'match_id' | 'revision' | 'vers
 const savedDate = new Intl.DateTimeFormat(undefined, {
   timeZone: assessmentTimeZone, dateStyle: 'medium', timeStyle: 'short',
 })
+const revisionDate = new Intl.DateTimeFormat(undefined, {
+  timeZone: assessmentTimeZone, dateStyle: 'medium', timeStyle: 'medium',
+})
+const applicationDate = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', dateStyle: 'medium' })
 const savedAt = (match: ChosenAssessment) => new Date(assessmentSavedAt(match))
 const savedDateTime = (match: ChosenAssessment) => savedAt(match).toISOString()
 const versionLabel = (match: ChosenAssessment) => `Review ${match.version}, saved revision ${match.revision}`
@@ -26,7 +30,7 @@ function AssessmentFacts({ match }: { match: MatchRecord }) {
   const timeKnown = Number.isFinite(assessmentSavedAt(match))
   return <>
     <p className="posting-match__versions">{versionLabel(match)} · {timeKnown
-      ? <time dateTime={savedDateTime(match)}>{savedDate.format(savedAt(match))}</time>
+      ? <>Assessment saved: <time dateTime={savedDateTime(match)}>{revisionDate.format(savedAt(match))}</time> (Berlin time)</>
       : 'Saved time unavailable'}</p>
     <p>Profile {match.inputs.profile_revision} · Goal {match.inputs.goal_revision} · Rules {match.inputs.rule_revision}</p>
     <p>{coverage.unknown} unknown {coverage.unknown === 1 ? 'judgment' : 'judgments'} · {coverage.linked} of {coverage.total} items linked to confirmed evidence</p>
@@ -110,23 +114,26 @@ export function ApplicationAssessmentChoice({ cardKey, appliedOn, chosen, reject
   </div>
 }
 
-export function RecordedApplicationAssessment({ applicationId, cardKey, assessment, titleId, onOpenApplication }: {
-  applicationId: string; cardKey: string; assessment: ApplicationAssessment; titleId: string
+export function RecordedApplicationAssessment({ applicationId, cardKey, appliedOn, assessment, titleId, onOpenApplication }: {
+  applicationId: string; cardKey: string; appliedOn?: string; assessment: ApplicationAssessment; titleId: string
   onOpenApplication?: () => void
 }) {
   const reader = useHomeRecordRead(signal => getApplicationAssessment(applicationId, cardKey, assessment, signal),
     'Could not read the recorded assessment. Try again.')
   const match = reader.state.kind === 'ready' ? reader.state.value : null
   const reviewTitle = match ? visiblePostingText(match.posting_snapshot.identity?.position_title?.value) : null
+  const day = isApplicationDate(appliedOn) ? appliedOn : null
+  const savedAfterApplication = match && day && Number.isFinite(assessmentSavedAt(match))
+    && !assessmentFitsApplicationDate(match, day)
   return <div className="home-application-assessment">
     <button ref={reader.opener} type="button" className="home-page__record-action" aria-describedby={titleId} aria-expanded={reader.open}
-      aria-controls={reader.open ? reader.panelId : undefined} onClick={() => reader.open ? reader.close() : void reader.load()}>View assessment used</button>
+      aria-controls={reader.open ? reader.panelId : undefined} onClick={() => reader.open ? reader.close() : void reader.load()}>View attached assessment</button>
     {reader.open && <section id={reader.panelId} className="posting-match posting-match__panel home-application-assessment__panel"
       aria-labelledby={`${reader.panelId}-title`} onKeyDown={event => {
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.stopPropagation(); reader.close() }
       }}>
       <div className="posting-match__heading">
-        <h3 id={`${reader.panelId}-title`} ref={reader.heading} tabIndex={-1}>Assessment used for this application</h3>
+        <h3 id={`${reader.panelId}-title`} ref={reader.heading} tabIndex={-1}>Assessment attached to this application</h3>
         <button type="button" onClick={reader.close}>Close recorded assessment</button>
       </div>
       {reader.state.kind === 'loading' && <p role="status">Reading the recorded assessment…</p>}
@@ -136,8 +143,11 @@ export function RecordedApplicationAssessment({ applicationId, cardKey, assessme
       </>}
       {match && <>
         {reviewTitle && <p>Saved posting · {reviewTitle}</p>}
-        <p>This snapshot preserves the review attached to the application.</p>
+        <p>Application date: {day ? <time dateTime={day}>{applicationDate.format(new Date(day))}</time> : 'Unavailable'}</p>
         <AssessmentFacts match={match} />
+        {savedAfterApplication
+          ? <p className="posting-match__notice">This revision was saved after the application date. It is kept as the assessment attached to this historical application.</p>
+          : <p>This snapshot preserves the review attached to the application.</p>}
         <details><summary>Review saved evidence</summary><PostingCardMatchEvidence match={match} /></details>
         {onOpenApplication && <button type="button" onClick={onOpenApplication}>Open original application</button>}
       </>}

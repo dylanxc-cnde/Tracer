@@ -194,15 +194,16 @@ for (const width of [1440, 900]) {
       cover_letter_version: 'Anschreiben, Version 2',
     }
     const matchingPath = `/home/applications/${applicationId}/assessment`
+    const appliedOn = width === 1440 ? '2026-12-30' : '2027-01-01'
     const record = {
-      application_id: applicationId, card_key: CARD_KEY, status: 'interviewing', applied_on: '2026-12-30',
+      application_id: applicationId, card_key: CARD_KEY, status: 'interviewing', applied_on: appliedOn,
       created_at: event.occurred_at, updated_at: transition.occurred_at, assessment, ...materials,
     }
     const assessmentReads = []
     const { navigation, activityReads, cardListReads, cardReads, matchReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
       events: [event, prior, transition, legacy],
       applicationStatuses: [
-        { event_id: event.event_id, application_id: applicationId, status: 'applied', assessment, ...materials },
+        { event_id: event.event_id, application_id: applicationId, status: 'applied', applied_on: appliedOn, assessment, ...materials },
         { event_id: prior.event_id, status: 'applied' },
         { event_id: transition.event_id, status: 'interviewing' },
         { event_id: legacy.event_id, status: 'applied', assessment },
@@ -230,9 +231,9 @@ for (const width of [1440, 900]) {
     await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
     const main = page.getByRole('main')
     const row = main.getByRole('listitem').filter({ hasText: materials.cv_version })
-    const opener = row.getByRole('button', { name: 'View assessment used', exact: true })
+    const opener = row.getByRole('button', { name: 'View attached assessment', exact: true })
     await expect(opener).toBeVisible()
-    await expect(main.getByRole('button', { name: 'View assessment used', exact: true })).toHaveCount(1)
+    await expect(main.getByRole('button', { name: 'View attached assessment', exact: true })).toHaveCount(1)
     await expect(row.getByText('Job deleted', { exact: true })).toBeVisible()
     await expect(row.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
     expect(assessmentReads).toEqual([])
@@ -240,7 +241,7 @@ for (const width of [1440, 900]) {
     expect(openerBox?.width).toBeGreaterThanOrEqual(44)
     expect(openerBox?.height).toBeGreaterThanOrEqual(44)
     await opener.press('Enter')
-    const panel = row.getByRole('region', { name: 'Assessment used for this application', exact: true })
+    const panel = row.getByRole('region', { name: 'Assessment attached to this application', exact: true })
     await expect(panel.getByRole('alert')).toHaveText('Could not read the recorded assessment. Try again.')
     const retry = panel.getByRole('button', { name: 'Retry recorded assessment', exact: true })
     await retry.press('Enter')
@@ -250,6 +251,9 @@ for (const width of [1440, 900]) {
     const openApplication = panel.getByRole('button', { name: 'Open original application', exact: true })
     await expect(openApplication).toBeVisible()
     await expect(panel.getByText(/Review 1, saved revision 2/)).toBeVisible()
+    await expect(panel.locator(`time[datetime="${appliedOn}"]`)).toBeVisible()
+    await expect(panel.locator(`time[datetime="${current.match.updated_at}"]`)).toBeVisible()
+    await expect(panel.getByText(/This revision was saved after the application date/)).toHaveCount(width === 1440 ? 1 : 0)
     await expect(panel.getByRole('heading', { level: 3 })).toBeFocused()
     const returnBox = await openApplication.boundingBox()
     expect(returnBox?.width).toBeGreaterThanOrEqual(44)
@@ -314,7 +318,10 @@ test('Activity reveals the original application after it leaves the prior status
   const original = main.locator(`[data-home-record="application:${applicationId}"]`)
   const viewActivity = original.getByRole('button', { name: 'View application activity', exact: true })
   await viewActivity.press('Enter')
-  await main.getByRole('button', { name: 'View assessment used', exact: true }).press('Enter')
+  await main.getByRole('button', { name: 'View attached assessment', exact: true }).press('Enter')
+  const recorded = main.getByRole('region', { name: 'Assessment attached to this application', exact: true })
+  await expect(recorded.getByText('Application date: Unavailable', { exact: true })).toBeVisible()
+  await expect(recorded.getByText(/This revision was saved after the application date/)).toHaveCount(0)
   record.status = 'interviewing'
   await main.getByRole('button', { name: 'Open original application', exact: true }).press('Enter')
 

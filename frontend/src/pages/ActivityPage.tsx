@@ -322,7 +322,7 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
                 </button>}
                 {originalApplicationId && assessment && event.card_key && <div className="activity-page__assessment">
                   <RecordedApplicationAssessment key={`${originalApplicationId}:${assessment.match_id}:${assessment.revision}`}
-                    applicationId={originalApplicationId} cardKey={event.card_key} assessment={assessment}
+                    applicationId={originalApplicationId} cardKey={event.card_key} appliedOn={materials?.applied_on} assessment={assessment}
                     titleId={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
                     onOpenApplication={() => onOpenOriginalApplication(originalApplicationId)} />
                 </div>}

@@ -3197,9 +3197,9 @@ test('Home attaches an explicitly chosen saved assessment and reads only that re
   }])
   expect(count(state, 'GET /home/applications/:id/assessment')).toBe(0)
   await search.getByText('Recorded applications (1)', { exact: true }).press('Enter')
-  const open = search.getByRole('button', { name: 'View assessment used', exact: true })
+  const open = search.getByRole('button', { name: 'View attached assessment', exact: true })
   await open.press('Enter')
-  const recorded = search.getByRole('region', { name: 'Assessment used for this application', exact: true })
+  const recorded = search.getByRole('region', { name: 'Assessment attached to this application', exact: true })
   await expect(recorded).toContainText('Review 1, saved revision 2')
   await expect(recorded).toContainText('Profile 1 · Goal 1 · Rules local-review-v1')
   await expect(recorded.getByRole('heading')).toBeFocused()
@@ -3237,7 +3237,7 @@ test('Home can record without an assessment after a failed and empty history rea
     application_id: expect.stringMatching(UUID_PATTERN), card_key: card.card_key, applied_on: dateOf(0),
     cover_letter_version: 'Anschreiben für kommunale Infrastruktur, Fassung B',
   }])
-  await expect(search.getByRole('button', { name: 'View assessment used', exact: true })).not.toBeVisible()
+  await expect(search.getByRole('button', { name: 'View attached assessment', exact: true })).not.toBeVisible()
   expect(state.unexpected).toEqual([])
 })
 
@@ -3486,8 +3486,8 @@ test('R042-02 Home keeps an attached later assessment visible while changing the
     cv_version: cvName, cover_letter_version: letterName, assessment: reference,
   }])
   await search.getByText('Recorded applications (1)', { exact: true }).press('Enter')
-  await search.getByRole('button', { name: 'View assessment used', exact: true }).press('Enter')
-  await expect(region(page, 'Assessment used for this application')).toContainText('Review 1, saved revision 2')
+  await search.getByRole('button', { name: 'View attached assessment', exact: true }).press('Enter')
+  await expect(region(page, 'Assessment attached to this application')).toContainText('Review 1, saved revision 2')
   expect(state.unexpected).toEqual([])
 })
 
@@ -3569,9 +3569,9 @@ test('R035-03 Home reads an exact legacy assessment with unavailable and empty e
   expect(bodiesOf(state, 'POST /home/applications')[0].assessment).toEqual({ match_id: legacy.match_id, revision: legacy.revision })
   expect(count(state, 'GET /home/applications/:id/assessment')).toBe(0)
   await search.getByText('Recorded applications (1)', { exact: true }).press('Enter')
-  const open = search.getByRole('button', { name: 'View assessment used', exact: true })
+  const open = search.getByRole('button', { name: 'View attached assessment', exact: true })
   await open.press('Enter')
-  const recorded = region(page, 'Assessment used for this application')
+  const recorded = region(page, 'Assessment attached to this application')
   await expect(recorded).toContainText('Review 1, saved revision 1')
   await recorded.getByText('Review saved evidence', { exact: true }).press('Enter')
   await recorded.getByText(/Applicant eligibility/).press('Enter')

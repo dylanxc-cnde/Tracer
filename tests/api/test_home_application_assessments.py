@@ -340,6 +340,7 @@ def test_application_reads_the_chosen_revision_after_new_evaluation_and_card_del
     assert recorded_status == {
         "event_id": recorded["event_id"],
         "application_id": request["application_id"],
+        "applied_on": request["applied_on"],
         "status": "applied",
         "cv_version": request["cv_version"],
         "cover_letter_version": request["cover_letter_version"],
