@@ -17,6 +17,11 @@ ARCHIVE_FORMAT = "tracer-workspace"
 ARCHIVE_VERSION = 1
 MAX_DATABASE_BYTES = 2 * 1024**3
 MAX_MANIFEST_BYTES = 1024
+MAX_MATERIAL_CODE_POINTS = 20_000
+MAX_MATERIAL_BYTES = MAX_MATERIAL_CODE_POINTS * 4
+INVALID_APPLICATION_MATERIALS = (
+    "The database contains incompatible application materials."
+)
 
 
 class WorkspaceArchiveError(ValueError):
@@ -27,6 +32,66 @@ def _read_database(path: Path, *, timeout: float = 5) -> sqlite3.Connection:
     return sqlite3.connect(
         path.resolve(strict=True).as_uri() + "?mode=ro", uri=True, timeout=timeout
     )
+
+
+def _matches_material_body(flag: object, present: bool, body: object) -> bool:
+    if flag is None:
+        return not present
+    # Validate the original storage contract, including historical invisible text.
+    return (
+        flag is True
+        and isinstance(body, str)
+        and len(body) <= MAX_MATERIAL_CODE_POINTS
+        and bool(body.strip())
+        and "\r" not in body
+    )
+
+
+def _verify_application_material_receipts(
+    database: sqlite3.Connection, *, has_materials: bool
+) -> None:
+    if has_materials:
+        # Bound the text transferred from SQLite even if the database is corrupted.
+        rows = database.execute(
+            """
+            SELECT application.application_id, application.payload_json,
+                   materials.cv_text IS NOT NULL,
+                   CASE WHEN length(CAST(materials.cv_text AS BLOB)) <= :max_bytes
+                        THEN materials.cv_text END,
+                   materials.cover_letter_text IS NOT NULL,
+                   CASE WHEN length(CAST(materials.cover_letter_text AS BLOB)) <= :max_bytes
+                        THEN materials.cover_letter_text END
+            FROM home_applications AS application
+            LEFT JOIN home_application_materials AS materials USING (application_id)
+            """,
+            {"max_bytes": MAX_MATERIAL_BYTES},
+        )
+    else:
+        rows = database.execute(
+            "SELECT application_id, payload_json, 0, NULL, 0, NULL FROM home_applications"
+        )
+
+    for application_id, payload, cv_present, cv_text, cover_present, cover_text in rows:
+        try:
+            receipt = json.loads(payload)
+        except (TypeError, ValueError):
+            raise WorkspaceArchiveError(INVALID_APPLICATION_MATERIALS) from None
+        if not isinstance(receipt, dict):
+            raise WorkspaceArchiveError(INVALID_APPLICATION_MATERIALS)
+
+        has_cv_text = receipt.get("has_cv_text")
+        has_cover_letter_text = receipt.get("has_cover_letter_text")
+        # A legacy receipt can predate both presence flags.
+        if has_cv_text is None and has_cover_letter_text is None:
+            continue
+        if (
+            receipt.get("application_id") != application_id
+            or not _matches_material_body(has_cv_text, cv_present, cv_text)
+            or not _matches_material_body(
+                has_cover_letter_text, cover_present, cover_text
+            )
+        ):
+            raise WorkspaceArchiveError(INVALID_APPLICATION_MATERIALS)
 
 
 def verify_workspace(path: Path) -> None:
@@ -67,10 +132,13 @@ def verify_workspace(path: Path) -> None:
                 "payload_json",
             },
         }
+        table_names = {row[1] for row in table_types}
         materials = "home_application_materials"
-        has_materials = any(row[1] == materials for row in table_types)
+        has_materials = materials in table_names
+        has_applications = "home_applications" in table_names
         if has_materials:
             required[materials] = {"application_id", "cv_text", "cover_letter_text"}
+        if has_applications or has_materials:
             required["home_applications"] = {
                 "application_id",
                 "card_key",
@@ -100,9 +168,9 @@ def verify_workspace(path: Path) -> None:
                 ).fetchone()
                 is not None
             ):
-                raise WorkspaceArchiveError(
-                    "The database contains incompatible application materials."
-                )
+                raise WorkspaceArchiveError(INVALID_APPLICATION_MATERIALS)
+        if has_applications:
+            _verify_application_material_receipts(database, has_materials=has_materials)
 
         settings = database.execute(
             "SELECT payload_json FROM app_settings WHERE settings_key='app'"
