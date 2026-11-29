@@ -1,14 +1,28 @@
+from typing import Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
 from tracer.settings.models import AIProvider, UserIdentityPreferences
 
 
 class UpdateUserSettingsRequest(UserIdentityPreferences):
-    """Update the display name and any explicitly supplied optional identity fields."""
+    """Update explicitly supplied identity fields, including clears."""
 
-    display_name: str | None = Field(..., strict=True)
+    display_name: str | None = Field(default=None, strict=True)
+
+    @model_validator(mode="after")
+    def require_changes(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("At least one identity field must be supplied")
+        return self
 
 
 class CreateAIProviderRequest(BaseModel):

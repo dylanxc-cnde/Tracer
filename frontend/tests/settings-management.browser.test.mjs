@@ -1050,6 +1050,60 @@ test('a failed initial profile load offers retry, then a real save reaches Home 
   expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
 
+test('edits in two Settings tabs preserve independently saved names', async ({ page, context, baseURL }) => {
+  const user = { display_name: 'Vorname Alt', surname: 'Nachname Alt' }
+  const settings = { user, ai: { providers: [], tasks: [] } }
+  const patches = []
+  const unexpectedRequests = []
+  await installMocks({
+    context, baseURL, settings, unexpectedRequests,
+    handlers: {
+      'PATCH http://127.0.0.1:8000/settings/user': async (route, request) => {
+        const body = request.postDataJSON()
+        patches.push(body)
+        Object.assign(user, body)
+        await route.fulfill({ json: settings })
+      },
+    },
+  })
+  const secondTab = await context.newPage()
+
+  async function openProfile(tab) {
+    await tab.goto('/')
+    await tab.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Settings', exact: true }).press('Enter')
+    const profile = tab.getByRole('region', { name: 'User information' })
+    await expect(profile.getByLabel('Display name', { exact: true })).toHaveValue('Vorname Alt')
+    return profile
+  }
+
+  async function saveChanges(profile) {
+    await profile.getByRole('button', { name: 'Save changes', exact: true }).press('Enter')
+    await expect(profile.getByRole('status')).toHaveText('Changes saved.')
+  }
+
+  const [firstProfile, secondProfile] = await Promise.all([openProfile(page), openProfile(secondTab)])
+  await firstProfile.getByLabel('Display name', { exact: true }).fill('  Neuer Vorname  ')
+  await saveChanges(firstProfile)
+  const secondName = secondProfile.getByLabel('Display name', { exact: true })
+  const secondSurname = secondProfile.getByLabel('Surname', { exact: true })
+  await expect(secondName).toHaveValue('Vorname Alt')
+  await secondSurname.fill('  Neuer Nachname  ')
+  await saveChanges(secondProfile)
+  await expect(secondName).toHaveValue('Neuer Vorname')
+  await expect(secondSurname).toHaveValue('Neuer Nachname')
+
+  await secondSurname.fill('')
+  await saveChanges(secondProfile)
+  await expect(secondName).toHaveValue('Neuer Vorname')
+  await expect(secondSurname).toHaveValue('')
+  expect(patches).toEqual([
+    { display_name: 'Neuer Vorname' },
+    { surname: 'Neuer Nachname' },
+    { surname: null },
+  ])
+  expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
+})
+
 for (const { width, surname, first } of [
   { width: 1440, surname: '王小明', first: '王' },
   { width: 900, surname: 'E\u0301berhardt', first: 'E\u0301' },
@@ -1110,7 +1164,7 @@ for (const { width, surname, first } of [
     await save.press('Enter')
     await expect(section.getByRole('status')).toHaveText('Changes saved.')
     await expect(glyph).toHaveText('👩‍💻')
-    expect(patches).toEqual([{ display_name: 'Demo Student', avatar_character: '👩‍💻' }])
+    expect(patches).toEqual([{ avatar_character: '👩‍💻' }])
     await page.screenshot({ path: testInfo.outputPath('profile-avatar.png'), animations: 'disabled' })
 
     failSave = true
@@ -1126,7 +1180,7 @@ for (const { width, surname, first } of [
     await avatarField.fill('')
     await save.press('Enter')
     await expect(glyph).toHaveText(first)
-    expect(patches.at(-1)).toEqual({ display_name: 'Demo Student', avatar_character: null })
+    expect(patches.at(-1)).toEqual({ avatar_character: null })
 
     failRead = true
     await navigation.getByRole('button', { name: 'Import posting', exact: true }).press('Enter')
@@ -1140,7 +1194,7 @@ for (const { width, surname, first } of [
     await save.press('Enter')
     await expect(avatar.locator('svg')).toBeVisible()
     await expect(glyph).toHaveCount(0)
-    expect(patches.at(-1)).toEqual({ display_name: 'Demo Student', surname: null })
+    expect(patches.at(-1)).toEqual({ surname: null })
     expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
   })
 }

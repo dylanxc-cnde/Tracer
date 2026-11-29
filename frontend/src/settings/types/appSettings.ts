@@ -30,7 +30,7 @@ export type AppSettings = {
   ai: AISettings
 }
 
-export type UpdateUserSettingsRequest = UserSettings
+export type UpdateUserSettingsRequest = Partial<UserSettings>
 
 // Write-only input: the backend assigns the UUID and stores the secret separately.
 export type CreateAIProviderRequest = {

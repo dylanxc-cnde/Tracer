@@ -114,9 +114,14 @@ def test_optional_user_identity_persists_merges_legacy_updates_and_clears(
         old_update = client.patch("/settings/user", json={"display_name": "小明"})
         assert old_update.status_code == 200
         assert old_update.json()["user"] == {**identity, "display_name": "小明"}
-        clear_surname = client.patch(
-            "/settings/user", json={"display_name": "小明", "surname": None}
-        )
+        set_surname = client.patch("/settings/user", json={"surname": "  王  "})
+        assert set_surname.status_code == 200
+        assert set_surname.json()["user"] == {
+            **identity,
+            "display_name": "小明",
+            "surname": "王",
+        }
+        clear_surname = client.patch("/settings/user", json={"surname": None})
         assert clear_surname.status_code == 200
         assert clear_surname.json()["user"] == {
             "display_name": "小明",
@@ -124,7 +129,7 @@ def test_optional_user_identity_persists_merges_legacy_updates_and_clears(
         }
         clear_avatar = client.patch(
             "/settings/user",
-            json={"display_name": "小明", "avatar_character": " \u200b\ufe0f "},
+            json={"avatar_character": " \u200b\ufe0f "},
         )
         assert clear_avatar.status_code == 200
         assert clear_avatar.json()["user"] == {"display_name": "小明"}

@@ -28,10 +28,11 @@ export function ProfileSettings() {
   const displayName = draft.display_name.trim() || null
   const surname = normalizeVisibleText(draft.surname)
   const avatar = normalizeVisibleText(draft.avatar_character)
+  const hasDisplayNameChange = displayName !== (userSettings?.display_name ?? null)
   const hasSurnameChange = surname !== (userSettings?.surname ?? null)
   const hasAvatarChange = avatar !== (userSettings?.avatar_character ?? null)
   const hasChanges = userSettings !== null &&
-    (displayName !== userSettings.display_name || hasSurnameChange || hasAvatarChange)
+    (hasDisplayNameChange || hasSurnameChange || hasAvatarChange)
 
   useEffect(() => {
     let isActive = true
@@ -76,11 +77,11 @@ export function ProfileSettings() {
     if (!hasChanges || isSaving) {
       return
     }
-    if (surname && [...surname].length > 100) {
+    if (hasSurnameChange && surname && [...surname].length > 100) {
       setError('Enter a surname with at most 100 characters.')
       return
     }
-    if (avatar && !isAvatarCharacter(avatar)) {
+    if (hasAvatarChange && avatar && !isAvatarCharacter(avatar)) {
       setError('Enter one visible avatar character or leave the field blank.')
       return
     }
@@ -90,7 +91,7 @@ export function ProfileSettings() {
     setHasSaved(false)
     try {
       const settings = await updateUserSettings({
-        display_name: displayName,
+        ...(hasDisplayNameChange ? { display_name: displayName } : {}),
         ...(hasSurnameChange ? { surname } : {}),
         ...(hasAvatarChange ? { avatar_character: avatar } : {}),
       })

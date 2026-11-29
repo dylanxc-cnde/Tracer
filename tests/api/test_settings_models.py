@@ -12,12 +12,19 @@ def test_user_settings_request_accepts_an_explicit_name_or_clear(display_name):
     assert request.model_dump() == {"display_name": display_name}
 
 
-def test_user_settings_request_requires_display_name():
-    with pytest.raises(ValidationError) as error:
+def test_user_settings_request_requires_at_least_one_identity_field():
+    with pytest.raises(
+        ValidationError, match="At least one identity field must be supplied"
+    ):
         UpdateUserSettingsRequest.model_validate({})
 
-    assert error.value.errors()[0]["type"] == "missing"
-    assert error.value.errors()[0]["loc"] == ("display_name",)
+
+@pytest.mark.parametrize("field", ["surname", "avatar_character"])
+def test_user_settings_request_distinguishes_a_clear_from_an_omitted_field(field):
+    request = UpdateUserSettingsRequest.model_validate({field: None})
+
+    assert request.model_fields_set == {field}
+    assert getattr(request, field) is None
 
 
 @pytest.mark.parametrize("value", [123, True, [], {}, b"test_first_name"])
