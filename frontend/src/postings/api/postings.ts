@@ -29,6 +29,10 @@ export class MissingPostingCardError extends Error {
   constructor() { super('This card is no longer available.') }
 }
 
+export class PostingCardRevisionConflictError extends Error {
+  constructor() { super('The saved Card changed while you were editing.') }
+}
+
 export class PostingCardUpdateUncertainError extends Error {
   constructor() { super('Save outcome unknown. Read the saved Card before saving again.') }
 }
@@ -370,6 +374,15 @@ export async function updatePostingCard(
   if (response.status >= 500) throw new PostingCardUpdateUncertainError()
   if (response.status === 404) throw new MissingPostingCardError()
 
+  if (response.status === 409) {
+    const error: unknown = await response.json().catch(() => null)
+    if (typeof error === 'object' && error !== null && 'detail' in error &&
+      (error.detail === 'posting.card_revision_conflict' || error.detail === 'posting.card_revision_required')) {
+      throw new PostingCardRevisionConflictError()
+    }
+    throw new Error('The Card could not be saved because of a conflicting update.')
+  }
+
   if (response.status === 422) {
     throw new Error('Some card fields are invalid. Please check or reset your entries.')
   }
@@ -383,6 +396,9 @@ export async function updatePostingCard(
   }
 
   const card: unknown = await response.json().catch(() => null)
-  if (!isPostingCardResponse(card, cardKey)) throw new PostingCardUpdateUncertainError()
+  if (!isPostingCardResponse(card, cardKey) || card.revision === undefined ||
+    card.revision < request.expected_revision || card.revision > request.expected_revision + 1) {
+    throw new PostingCardUpdateUncertainError()
+  }
   return card
 }

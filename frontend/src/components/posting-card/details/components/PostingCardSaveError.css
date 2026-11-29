@@ -48,8 +48,20 @@
 }
 
 .posting-card-save-recovery {
+  position: relative;
+  z-index: auto;
+  inset: auto;
   display: grid;
+  width: auto;
+  max-height: none;
+  margin: 16px 24px;
+  overflow: visible;
   border-color: var(--color-border-strong);
+  box-shadow: none;
+}
+
+.posting-card-save-recovery :is(p, button, input) {
+  scroll-margin-block-start: 110px;
 }
 
 .posting-card-save-recovery .posting-card-save-error__title { color: var(--color-text-primary); }
@@ -71,4 +83,44 @@
   .posting-card-save-error__dismiss {
     align-self: flex-end;
   }
+}
+
+.posting-card-save-recovery button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.posting-card-save-recovery__choices {
+  display: grid;
+  gap: 8px;
+}
+
+.posting-card-save-recovery__choices fieldset {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+}
+
+.posting-card-save-recovery__choices legend {
+  font-weight: 700;
+}
+
+.posting-card-save-recovery__choices label {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  min-height: 44px;
+  padding: 5px;
+  cursor: pointer;
+}
+
+.posting-card-save-recovery__choices label span {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.posting-card-save-recovery__choices label strong {
+  display: block;
 }

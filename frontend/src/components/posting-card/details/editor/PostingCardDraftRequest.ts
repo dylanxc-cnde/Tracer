@@ -1,6 +1,6 @@
 import type {
   UpdateCompensationEntryRequest,
-  UpdatePostingCardRequest,
+  UpdatePostingCardFields,
   UpdateRequirementGroupRequest,
 } from '../../../../postings/types/postingCard'
 import type {
@@ -89,7 +89,7 @@ function normalizeCompensationEntries(
 // Create Update Card Request using one draft.
 export function createPostingCardUpdateRequest(
   draft: PostingCardUserDraft,
-): UpdatePostingCardRequest {
+): UpdatePostingCardFields {
   return {
     canonical_posting_url: normalizeOptionalText(draft.postingInfo.canonicalPostingUrl),
     source_platform: normalizeOptionalText(draft.postingInfo.sourcePlatform),

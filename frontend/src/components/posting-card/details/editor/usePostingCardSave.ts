@@ -1,15 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
-import { getPostingCard, PostingCardUpdateUncertainError } from '../../../../postings/api/postings'
-import type { PostingCard, UpdatePostingCardRequest } from '../../../../postings/types/postingCard'
+import {
+  getPostingCard, PostingCardRevisionConflictError, PostingCardUpdateUncertainError,
+} from '../../../../postings/api/postings'
+import type { PostingCard, UpdatePostingCardFields, UpdatePostingCardRequest } from '../../../../postings/types/postingCard'
+import type { PostingCardUserDraft } from './PostingCardDraft'
 import { hasPostingCardDraftChanges } from './PostingCardDraftChanges'
 import { createCardUserDraft } from './PostingCardDraftCreator'
 import { createPostingCardUpdateRequest } from './PostingCardDraftRequest'
+import { applyPostingCardConflictChoices, preparePostingCardRebase } from './PostingCardDraftRebase'
+import type { PostingCardConflictChoices } from './PostingCardDraftRebase'
 
-type SaveAttempt = { baseline: PostingCard; submitted: UpdatePostingCardRequest }
+type SaveAttempt = { baseline: PostingCard; draft: PostingCardUserDraft }
+type Reason = 'uncertain' | 'changed' | 'unversioned'
+type Rebase = ReturnType<typeof preparePostingCardRebase>
 
 export type PostingCardRecovery =
-  | { state: 'needs-read'; attempt: SaveAttempt; readFailed: boolean }
-  | { state: 'saved-version'; card: PostingCard; matchesSubmission: boolean }
+  | { state: 'needs-read'; reason: Reason; attempt: SaveAttempt; readIssue: 'request' | 'unversioned' | null }
+  | { state: 'saved-version'; card: PostingCard; attempt: SaveAttempt; rebase: Rebase; matchesSubmission: boolean }
+  | { state: 'choose'; card: PostingCard; attempt: SaveAttempt; rebase: Rebase }
+  | { state: 'draft-ready'; hasChanges: boolean }
   | { state: 'retry-available' }
 
 type SaveOptions = {
@@ -17,9 +26,10 @@ type SaveOptions = {
   updateCard: (cardKey: string, request: UpdatePostingCardRequest) => Promise<PostingCard>
   onSavedVersion?: (card: PostingCard) => void
   onComplete: (card: PostingCard) => void
+  onRebase: (card: PostingCard, draft: PostingCardUserDraft) => void
 }
 
-export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplete }: SaveOptions) {
+export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplete, onRebase }: SaveOptions) {
   const [saveError, setSaveError] = useState<string | null>(null)
   const [recovery, setRecovery] = useState<PostingCardRecovery | null>(null)
   const [isSaving, setIsSaving] = useState(false)
@@ -27,7 +37,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
   const active = useRef(false)
   const inFlight = useRef(false)
   const readController = useRef<AbortController | null>(null)
-  const isRecoveryLocked = recovery !== null && recovery.state !== 'retry-available'
+  const isRecoveryLocked = recovery?.state === 'needs-read' || recovery?.state === 'choose' || recovery?.state === 'saved-version'
 
   useEffect(() => {
     active.current = true
@@ -42,26 +52,55 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     setRecovery(null)
   }
 
-  async function save(submitted: UpdatePostingCardRequest) {
+  function askForRead(reason: Reason, attempt: SaveAttempt) {
+    setRecovery({ state: 'needs-read', reason, attempt, readIssue: null })
+  }
+
+  async function save(submitted: UpdatePostingCardFields, draft: PostingCardUserDraft) {
     if (inFlight.current || isRecoveryLocked) return
+
+    const attempt = { baseline: card, draft }
+    resetFeedback()
+    if (card.revision === undefined) {
+      askForRead('unversioned', attempt)
+      return
+    }
 
     inFlight.current = true
     setIsSaving(true)
-    resetFeedback()
     try {
-      const updatedCard = await updateCard(card.card_key, submitted)
+      const updatedCard = await updateCard(card.card_key, { ...submitted, expected_revision: card.revision })
       if (active.current) onComplete(updatedCard)
     } catch (error) {
       if (!active.current) return
 
       if (error instanceof PostingCardUpdateUncertainError) {
-        setRecovery({ state: 'needs-read', attempt: { baseline: card, submitted }, readFailed: false })
+        askForRead('uncertain', attempt)
+      } else if (error instanceof PostingCardRevisionConflictError) {
+        askForRead('changed', attempt)
       } else {
         setSaveError(error instanceof Error ? error.message : 'Something went wrong while saving the card.')
       }
     } finally {
       inFlight.current = false
       if (active.current) setIsSaving(false)
+    }
+  }
+
+  function applyRebase(saved: PostingCard, draft: PostingCardUserDraft) {
+    onRebase(saved, draft)
+    onSavedVersion?.(saved)
+    setRecovery({
+      state: 'draft-ready',
+      hasChanges: hasPostingCardDraftChanges(createPostingCardUpdateRequest(draft), saved),
+    })
+  }
+
+  function reviewChanges(saved: PostingCard, attempt: SaveAttempt, rebase: Rebase) {
+    if (rebase.conflicts.length > 0) {
+      setRecovery({ state: 'choose', card: saved, attempt, rebase })
+    } else {
+      applyRebase(saved, rebase.merged)
     }
   }
 
@@ -72,23 +111,39 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     readController.current = controller
     inFlight.current = true
     setIsReading(true)
-    setRecovery({ ...recovery, readFailed: false })
+    setRecovery({ ...recovery, readIssue: null })
     try {
-      const { baseline, submitted } = recovery.attempt
+      const { baseline, draft } = recovery.attempt
       const saved = await getPostingCard(baseline.card_key, controller.signal)
       if (controller.signal.aborted) return
+      if (saved.revision === undefined) {
+        setRecovery({ ...recovery, readIssue: 'unversioned' })
+        return
+      }
 
-      const matchesSubmission = !hasPostingCardDraftChanges(submitted, saved)
-      const matchesBaseline = JSON.stringify(baseline) === JSON.stringify(saved) || !hasPostingCardDraftChanges(
-        createPostingCardUpdateRequest(createCardUserDraft(baseline)), saved,
-      )
+      if (baseline.revision !== undefined && saved.revision < baseline.revision) {
+        setRecovery({ ...recovery, readIssue: 'request' })
+        return
+      }
+
+      const rebase = preparePostingCardRebase(baseline, saved, draft)
+      if (recovery.reason !== 'uncertain') {
+        reviewChanges(saved, recovery.attempt, rebase)
+        return
+      }
+
+      const matchesSubmission = !rebase.hasPendingEdits
+      const matchesBaseline = saved.revision === baseline.revision &&
+        !hasPostingCardDraftChanges(createPostingCardUpdateRequest(createCardUserDraft(baseline)), saved)
       if (!matchesSubmission && matchesBaseline) {
+        onRebase(saved, draft)
+        onSavedVersion?.(saved)
         setRecovery({ state: 'retry-available' })
       } else {
-        setRecovery({ state: 'saved-version', card: saved, matchesSubmission })
+        setRecovery({ state: 'saved-version', card: saved, attempt: recovery.attempt, rebase, matchesSubmission })
       }
     } catch {
-      if (!controller.signal.aborted) setRecovery({ ...recovery, readFailed: true })
+      if (!controller.signal.aborted) setRecovery({ ...recovery, readIssue: 'request' })
     } finally {
       readController.current = null
       inFlight.current = false
@@ -96,16 +151,29 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     }
   }
 
-  function useSavedVersion() {
-    if (inFlight.current || recovery?.state !== 'saved-version' || !onSavedVersion) return
+  function reviewSavedVersion() {
+    if (inFlight.current || recovery?.state !== 'saved-version') return
+    reviewChanges(recovery.card, recovery.attempt, recovery.rebase)
+  }
 
-    onSavedVersion(recovery.card)
+  function applyConflictChoices(choices: PostingCardConflictChoices) {
+    if (inFlight.current || recovery?.state !== 'choose' ||
+      !recovery.rebase.conflicts.every(({ key }) => choices[key] !== undefined)) return
+
+    const { card, attempt, rebase } = recovery
+    applyRebase(card, applyPostingCardConflictChoices(rebase.merged, attempt.draft, rebase.conflicts, choices))
+  }
+
+  function useSavedVersion() {
+    if (inFlight.current || (recovery?.state !== 'saved-version' && recovery?.state !== 'choose')) return
+
+    onSavedVersion?.(recovery.card)
     onComplete(recovery.card)
     resetFeedback()
   }
 
   return {
     saveError, setSaveError, recovery, isSaving, isReading, isRecoveryLocked,
-    resetFeedback, save, readSavedCard, useSavedVersion,
+    resetFeedback, save, readSavedCard, useSavedVersion, reviewSavedVersion, applyConflictChoices,
   }
 }

@@ -12,6 +12,7 @@ const isOptionalFact = (value: unknown, validate: (value: unknown) => boolean) =
 const isFactList = (value: unknown) => Array.isArray(value) && value.every(item => isFact(item, isText))
 export function isPostingCardResponse(value: unknown, cardKey: string): value is PostingCard {
   if (!isRecord(value) || !isId(value.card_key) || value.card_key !== cardKey || !isId(value.import_key)
+    || (value.revision !== undefined && (typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision) || value.revision < 0))
     || typeof value.schema_version !== 'number' || !Number.isInteger(value.schema_version) || !isText(value.created_at)
     || !isNullableText(value.posting_alias) || !isNullableText(value.user_notes)
     || !isTextList(value.tags) || !isRecord(value.posting)) return false

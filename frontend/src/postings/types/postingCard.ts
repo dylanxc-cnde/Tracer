@@ -27,6 +27,7 @@ export type PostingCard = {
   card_key: string
   import_key: string
   schema_version: number
+  revision?: number
   created_at: string
   posting: PostingDetails
   posting_alias: string | null
@@ -51,7 +52,7 @@ export type UpdateCompensationEntryRequest = {
   payment_conditions: string | null
 }
 
-export type UpdatePostingCardRequest = {
+export type UpdatePostingCardFields = {
   canonical_posting_url: string | null
   source_platform: string | null
   published_on: string | null
@@ -99,6 +100,8 @@ export type UpdatePostingCardRequest = {
   user_notes: string | null
   tags: string[]
 }
+
+export type UpdatePostingCardRequest = UpdatePostingCardFields & { expected_revision: number }
 
 export type PostingSourceCheckResult = 'listed' | 'not_listed' | 'unable_to_confirm'
 

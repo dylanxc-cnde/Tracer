@@ -39,7 +39,11 @@ export function usePostingCardEditor(
 ) {
   const [isEditing, setIsEditing] = useState(false)
   const [draft, setDraft] = useState<PostingCardUserDraft>(() => createCardUserDraft(card))
-  const save = usePostingCardSave({ card, updateCard, onSavedVersion, onComplete: finishEditing })
+  const [editBaseline, setEditBaseline] = useState<PostingCard | null>(null)
+  const baseline = editBaseline ?? card
+  const save = usePostingCardSave({
+    card: baseline, updateCard, onSavedVersion, onComplete: finishEditing, onRebase: updateEditBaseline,
+  })
   const isSavingCardChanges = save.isSaving || save.isRecoveryLocked
   const { setSaveError } = save
   const updateRequest = createPostingCardUpdateRequest(draft)
@@ -50,18 +54,25 @@ export function usePostingCardEditor(
     : card.posting_alias)
   const displayedTitle =
     displayedAlias ?? positionTitle ?? 'Unknown Position'
-  const hasChanges = hasPostingCardDraftChanges(updateRequest, card) ||
+  const hasChanges = hasPostingCardDraftChanges(updateRequest, baseline) ||
     hasEmptyRequirementDrafts(draft.requirements)
 
   function finishEditing(savedCard: PostingCard) {
     setDraft(createCardUserDraft(savedCard))
+    setEditBaseline(null)
     setIsEditing(false)
+  }
+
+  function updateEditBaseline(savedCard: PostingCard, currentDraft: PostingCardUserDraft) {
+    setEditBaseline(savedCard)
+    setDraft(currentDraft)
   }
 
   function startEditing() {
     if (isReadOnly) {
       return
     }
+    setEditBaseline(card)
     setDraft(createCardUserDraft(card))
     save.resetFeedback()
     setIsEditing(true)
@@ -72,7 +83,7 @@ export function usePostingCardEditor(
       return
     }
 
-    finishEditing(card)
+    finishEditing(baseline)
     save.resetFeedback()
   }
 
@@ -102,7 +113,7 @@ export function usePostingCardEditor(
 
     // Incomplete groups are fine while typing; stop here before sending an invalid save.
     const requirementError = getRequirementValidationError(
-      updateRequest.requirement_groups, card.posting.requirements.groups,
+      updateRequest.requirement_groups, baseline.posting.requirements.groups,
     )
     if (requirementError !== null) {
       // Show the existing save-error UI and keep the draft available for corrections.
@@ -163,7 +174,7 @@ export function usePostingCardEditor(
       return
     }
 
-    await save.save(updateRequest)
+    await save.save(updateRequest, draft)
   }
 
   function updateDraftPostingInfo(field: keyof PostingInfoDraft, value: string) {
@@ -737,6 +748,8 @@ export function usePostingCardEditor(
     isSaving: save.isSaving,
     readSavedCard: save.readSavedCard,
     useSavedVersion: save.useSavedVersion,
+    reviewSavedVersion: save.reviewSavedVersion,
+    applyConflictChoices: save.applyConflictChoices,
     displayedTitle,
     hasChanges,
     isEditing,

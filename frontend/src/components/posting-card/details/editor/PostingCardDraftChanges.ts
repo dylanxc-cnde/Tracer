@@ -1,7 +1,7 @@
 import type {
   PostingCard,
   UpdateCompensationEntryRequest,
-  UpdatePostingCardRequest,
+  UpdatePostingCardFields,
   UpdateRequirementGroupRequest,
 } from '../../../../postings/types/postingCard'
 import type { CompensationEntry, Requirement, RequirementImportance } from '../../../../postings/types/postingDetails'
@@ -72,7 +72,7 @@ function hasCompensationChanges(
 }
 
 export function hasPostingCardDraftChanges(
-  updateRequest: UpdatePostingCardRequest,
+  updateRequest: UpdatePostingCardFields,
   card: PostingCard,
 ): boolean {
   const identity = card.posting.identity

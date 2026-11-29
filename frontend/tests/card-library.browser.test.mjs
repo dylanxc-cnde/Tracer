@@ -18,7 +18,7 @@ const ORIGINAL_PATH = `${A_PATH}/original`
 function savedCard(cardKey, importKey, title) {
   const { details } = postingFixture(importKey, title, { kind: 'text', text: title, source_url: null })
   return {
-    card_key: cardKey, import_key: importKey, schema_version: 1, created_at: '2026-11-27T10:00:00Z',
+    card_key: cardKey, import_key: importKey, schema_version: 1, revision: 0, created_at: '2026-11-27T10:00:00Z',
     posting: details, posting_alias: null, user_notes: null, tags: [],
   }
 }
@@ -664,3 +664,194 @@ for (const width of [1440, 900]) {
     expect(browserErrors).toEqual([])
   })
 }
+
+for (const width of [1440, 900]) {
+  test(`Card library protects drafts across two editing tabs at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const second = await context.newPage()
+    await second.setViewportSize({ width, height: 1000 })
+    const updates = []
+    let current = savedCard(A_KEY, A_IMPORT, A_CURRENT)
+    const { calls, unexpected } = await openCardLibrary({ page, context, baseURL }, {
+      [`GET ${LIST_PATH}`]: route => route.fulfill({ json: [current] }),
+      [`GET ${A_PATH}`]: route => route.fulfill({ json: current }),
+      [`PATCH ${A_PATH}`]: async (route, request) => {
+        const submitted = request.postDataJSON()
+        updates.push(submitted)
+        if (submitted.expected_revision !== current.revision) {
+          await route.fulfill({ status: 409, json: { detail: 'posting.card_revision_conflict' } })
+          return
+        }
+        current = {
+          ...savedCard(A_KEY, A_IMPORT, submitted.position_title),
+          revision: current.revision + 1,
+          user_notes: submitted.user_notes,
+        }
+        if (submitted.contact_email !== null) {
+          current.posting.contact = {
+            email: submitted.contact_email, name: null, role: null, phone: null,
+            origin: 'user_defined', source: { excerpts: [], source_urls: [] },
+          }
+        }
+        await route.fulfill({ json: current })
+      },
+    })
+    await second.goto('/')
+    await second.getByRole('button', { name: 'Card library', exact: true }).click()
+    await Promise.all([page, second].map(async tab => {
+      await tab.getByRole('button', { name: `View details: ${A_CURRENT} at Unknown company`, exact: true }).click()
+      await tab.getByRole('button', { name: 'Edit card', exact: true }).click()
+    }))
+
+    const firstDialog = page.getByRole('dialog')
+    const secondDialog = second.getByRole('dialog')
+    const firstTitle = firstDialog.getByRole('textbox', { name: 'Position title', exact: true })
+    const title = secondDialog.getByRole('textbox', { name: 'Position title', exact: true })
+    const note = secondDialog.getByRole('textbox', { name: 'Notes', exact: true })
+    const save = secondDialog.getByRole('button', { name: 'Save', exact: true })
+    const read = secondDialog.getByRole('button', { name: 'Read latest Card', exact: true })
+    const firstTitleValue = 'Fachpraktikum für barrierefreie Fahrgastinformation und ÖPNV-Planung (DEMO)'
+    const secondTitleValue = 'Werkstudium für Verkehrsplanung mit Schwerpunkt Schienenverkehr (DEMO)'
+    await firstTitle.fill(firstTitleValue)
+    await firstDialog.getByRole('textbox', { name: 'Contact email', exact: true }).fill('student@example.test')
+    await firstDialog.getByRole('button', { name: 'Save', exact: true }).press('Enter')
+    await expect(firstDialog.getByRole('heading', { name: firstTitleValue, exact: true })).toBeVisible()
+    await note.fill('Mit dem Prüfungsamt abstimmen (DEMO)')
+    await save.press('Enter')
+    await expect(read).toBeFocused()
+    await expect(note).toHaveValue('Mit dem Prüfungsamt abstimmen (DEMO)')
+    await expect(save).toBeDisabled()
+    expect(updates.map(request => request.expected_revision)).toEqual([0, 0])
+    expect(calls.filter(call => call === `GET ${A_PATH}`)).toHaveLength(2)
+    await read.press('Enter')
+    await expect(title).toHaveValue(firstTitleValue)
+    await expect(note).toHaveValue('Mit dem Prüfungsamt abstimmen (DEMO)')
+    await expect(save).toBeFocused()
+    expect(updates).toHaveLength(2)
+
+    await title.fill(secondTitleValue)
+    await firstDialog.getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
+    await firstTitle.fill(DRAFT_TITLE)
+    await firstDialog.getByRole('button', { name: 'Save', exact: true }).press('Enter')
+    await expect(firstDialog.getByRole('heading', { name: DRAFT_TITLE, exact: true })).toBeVisible()
+    await save.press('Enter')
+    await read.press('Enter')
+    const choices = secondDialog.getByRole('group', { name: 'Position title', exact: true })
+    const apply = secondDialog.getByRole('button', { name: 'Apply choices to draft', exact: true })
+    await expect(choices).toContainText(secondTitleValue)
+    await expect(choices).toContainText(DRAFT_TITLE)
+    await expect(apply).toBeDisabled()
+    await expect(save).toBeDisabled()
+    await expect(title).toHaveValue(secondTitleValue)
+    await expect(note).toHaveValue('Mit dem Prüfungsamt abstimmen (DEMO)')
+    await second.screenshot({ path: testInfo.outputPath('posting-card-conflict.png') })
+    expect(updates.map(request => request.expected_revision)).toEqual([0, 0, 1, 1])
+
+    const local = width === 1440
+    await choices.getByRole('radio', { name: local ? /^Keep my draft/ : /^Keep the saved value/ }).press('Space')
+    await apply.press('Enter')
+    await expect(save).toBeFocused()
+    const selectedTitle = local ? secondTitleValue : DRAFT_TITLE
+    await expect(title).toHaveValue(selectedTitle)
+    await expect(note).toHaveValue('Mit dem Prüfungsamt abstimmen (DEMO)')
+    expect(updates).toHaveLength(4)
+    await save.press('Enter')
+    await expect(secondDialog.getByRole('heading', { name: selectedTitle, exact: true })).toBeVisible()
+    expect(updates).toHaveLength(5)
+    expect(updates.at(-1)).toMatchObject({
+      expected_revision: 2, position_title: selectedTitle, contact_email: 'student@example.test',
+      user_notes: 'Mit dem Prüfungsamt abstimmen (DEMO)',
+    })
+    expect(calls.filter(call => call === `GET ${A_PATH}`)).toHaveLength(4)
+    expect(unexpected).toEqual([])
+  })
+}
+
+test('Card library keeps a draft until a server provides a verifiable Card revision', async ({ page, context, baseURL }) => {
+  const current = savedCard(A_KEY, A_IMPORT, A_CURRENT)
+  const { revision, ...olderCard } = current
+  let saved = olderCard
+  const updates = []
+  const { calls, unexpected } = await openCardLibrary({ page, context, baseURL }, {
+    [`GET ${LIST_PATH}`]: route => route.fulfill({ json: [olderCard] }),
+    [`GET ${A_PATH}`]: route => route.fulfill({ json: saved }),
+    [`PATCH ${A_PATH}`]: async (route, request) => {
+      const submitted = request.postDataJSON()
+      updates.push(submitted)
+      await route.fulfill({ json: { ...current, revision: revision + 1, user_notes: submitted.user_notes } })
+    },
+  })
+  await page.getByRole('button', { name: `View details: ${A_CURRENT} at Unknown company`, exact: true }).press('Enter')
+  const dialog = page.getByRole('dialog')
+  const save = dialog.getByRole('button', { name: 'Save', exact: true })
+  const read = dialog.getByRole('button', { name: 'Read latest Card', exact: true })
+  const note = dialog.getByRole('textbox', { name: 'Notes', exact: true })
+  await dialog.getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
+  await note.fill('Vor dem Absenden prüfen (DEMO)')
+  await save.press('Enter')
+  await expect(read).toBeFocused()
+  expect(calls).toEqual([`GET ${LIST_PATH}`, `GET ${A_PATH}`])
+  await read.press('Enter')
+  await expect(dialog.getByText(/The server did not provide a revision/)).toBeVisible()
+  await expect(note).toHaveValue('Vor dem Absenden prüfen (DEMO)')
+  await expect(save).toBeDisabled()
+
+  saved = { ...current, revision: -1 }
+  await read.press('Enter')
+  await expect(dialog.getByText(/Could not read the saved Card/)).toBeVisible()
+  await expect(note).toHaveValue('Vor dem Absenden prüfen (DEMO)')
+  expect(updates).toEqual([])
+
+  saved = current
+  await read.press('Enter')
+  await expect(save).toBeFocused()
+  await expect(note).toHaveValue('Vor dem Absenden prüfen (DEMO)')
+  expect(updates).toEqual([])
+  await save.press('Enter')
+  await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toBeVisible()
+  expect(updates).toHaveLength(1)
+  expect(updates[0]).toMatchObject({ expected_revision: 0, user_notes: 'Vor dem Absenden prüfen (DEMO)' })
+  expect(unexpected).toEqual([])
+})
+
+test('Card library recognizes a saved notes edit after another tab saves unrelated fields', async ({ page, context, baseURL }) => {
+  const note = 'Vor der Bewerbung die Unterlagen prüfen (DEMO)'
+  const updates = []
+  let current = savedCard(A_KEY, A_IMPORT, A_CURRENT)
+  const { calls, unexpected } = await openCardLibrary({ page, context, baseURL }, {
+    [`GET ${LIST_PATH}`]: route => route.fulfill({ json: [current] }),
+    [`GET ${A_PATH}`]: route => route.fulfill({ json: current }),
+    [`PATCH ${A_PATH}`]: async (route, request) => {
+      const submitted = request.postDataJSON()
+      updates.push(submitted)
+      current = { ...current, revision: 1, user_notes: submitted.user_notes }
+      await route.abort('failed')
+    },
+  })
+  await page.getByRole('button', { name: `View details: ${A_CURRENT} at Unknown company`, exact: true }).press('Enter')
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
+  await dialog.getByRole('textbox', { name: 'Notes', exact: true }).fill(note)
+  await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter')
+  const read = dialog.getByRole('button', { name: 'Read saved Card', exact: true })
+  await expect(read).toBeFocused()
+  expect(updates).toHaveLength(1)
+  expect(updates[0]).toMatchObject({ expected_revision: 0, user_notes: note })
+  current = {
+    ...savedCard(A_KEY, A_IMPORT, DRAFT_TITLE), revision: 2, user_notes: note,
+  }
+  current.posting.contact = {
+    name: null, email: 'updated@example.test', role: null, phone: null, origin: 'user_defined',
+    source: { excerpts: [], source_urls: [] },
+  }
+  await read.press('Enter')
+  await expect(dialog.getByText('The saved Card matches the submitted changes.', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Review changes', exact: true })).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Use saved version', exact: true }).press('Enter')
+  await expect(dialog.getByRole('heading', { name: DRAFT_TITLE, exact: true })).toBeVisible()
+  await expect(dialog.getByText(note, { exact: true })).toBeVisible()
+  await expect(dialog.getByText('updated@example.test', { exact: true })).toBeVisible()
+  expect(calls).toEqual([`GET ${LIST_PATH}`, `GET ${A_PATH}`, `PATCH ${A_PATH}`, `GET ${A_PATH}`])
+  expect(updates).toHaveLength(1)
+  expect(unexpected).toEqual([])
+})

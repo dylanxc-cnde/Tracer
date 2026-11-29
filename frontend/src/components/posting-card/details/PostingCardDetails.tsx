@@ -265,6 +265,8 @@ export function PostingCardDetails({
         isReading={editor.isReadingSavedCard}
         saveButton={saveButton}
         onRead={editor.readSavedCard}
+        onReviewChanges={editor.reviewSavedVersion}
+        onApplyChoices={editor.applyConflictChoices}
         onUseSavedVersion={() => {
           editor.useSavedVersion()
           dialogRef.current?.focus({ preventScroll: true })
