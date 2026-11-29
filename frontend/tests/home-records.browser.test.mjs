@@ -2971,10 +2971,10 @@ test('HF-KEYBOARD a task can be added and completed and an application recorded 
   expect(state.unexpected, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
 
-for (const viewport of VIEWPORTS) {
-  test(`HF-TODAY-LAYOUT keeps the Today surface and same-data reading position at ${viewport.width}×1000`, async ({ page, context, baseURL }) => {
-    const reduced = viewport.width === 900
-    if (reduced) await page.emulateMedia({ reducedMotion: 'reduce' })
+for (const viewport of VIEWPORTS) for (const reducedMotion of ['no-preference', 'reduce']) {
+  test(`HF-TODAY-LAYOUT keeps schedule movement and reading position at ${viewport.width}×1000 (${reducedMotion})`, async ({ page, context, baseURL }) => {
+    const reduced = reducedMotion === 'reduce'
+    await page.emulateMedia({ reducedMotion })
     const card = cardOf(1, LONG_TITLE, LONG_COMPANY)
     const state = makeState({ cards: [card], tasks: Array.from({ length: 5 }, (_, index) => task(index + 1, `${LONG_TASK} ${index + 1}`)) })
     let gate
@@ -2989,31 +2989,45 @@ for (const viewport of VIEWPORTS) {
     const today = region(page, 'Today')
     const empty = today.getByText(/No more events scheduled today/)
     const upcoming = today.getByText(LONG_EVENT, { exact: true })
-    const scroller = reduced ? '.app-shell__content--home' : '.home-page__overview'
+    const scroller = viewport.width === 900 ? '.app-shell__content--home' : '.home-page__overview'
+    const newTask = task(72, 'Neue Aufgabe zur langfristigen Verkehrsplanung (DEMO)')
     await expect(empty).toBeVisible()
     await expect(page.locator('.home-page__activity-scroll')).toBeVisible()
+    expect(await refresh.boundingBox()).toMatchObject({ width: 44, height: 44 })
 
     async function startFrames() {
-      return page.evaluateHandle(selector => {
+      return page.evaluateHandle(({ selector, newTaskId }) => {
         const surface = document.querySelector('.home-page__today .home-page__featured-event')
         const form = document.querySelector('.home-page__task-form')
         const calendar = document.querySelector('.home-page__activity-scroll')
         const scrollRoot = document.querySelector(selector)
+        const upcoming = document.querySelector('.home-page__upcoming')
+        const search = document.querySelector('.home-page__search')
+        const taskList = document.querySelector('.home-page__task-list')
+        const originalTask = taskList.querySelector('li')
+        const taskShift = row => {
+          const transform = getComputedStyle(row).transform
+          return transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m42
+        }
         const frames = []
         const started = performance.now()
         const finished = new Promise(resolve => {
           function frame() {
             const currentSurface = document.querySelector('.home-page__today .home-page__featured-event')
+            const addedTask = taskList.querySelector(`[data-home-record="task:${newTaskId}"]`)
             frames.push({ sameSurface: currentSurface === surface, height: currentSurface.getBoundingClientRect().height,
               opacity: Number(getComputedStyle(currentSurface).opacity), top: form.getBoundingClientRect().top,
-              calendar: calendar.getBoundingClientRect().top, scroll: scrollRoot.scrollTop })
+              calendar: calendar.getBoundingClientRect().top, scroll: scrollRoot.scrollTop,
+              upcomingHeight: upcoming.getBoundingClientRect().height, searchTop: search.getBoundingClientRect().top,
+              originalTaskOffset: originalTask.getBoundingClientRect().top - taskList.getBoundingClientRect().top,
+              originalTaskShift: taskShift(originalTask), addedTaskShift: addedTask ? taskShift(addedTask) : null })
             if (performance.now() - started < 480) requestAnimationFrame(frame)
             else resolve()
           }
           frame()
         })
         return { frames, finished }
-      }, scroller)
+      }, { selector: scroller, newTaskId: newTask.task_id })
     }
     async function endFrames(capture) {
       const frames = await capture.evaluate(async run => { await run.finished; return run.frames })
@@ -3031,13 +3045,24 @@ for (const viewport of VIEWPORTS) {
       expect(frames.every(frame => frame.sameSurface && frame.opacity === 1)).toBe(true)
       const heights = [...new Set(frames.map(frame => frame.height))]
       const formTops = [...new Set(frames.map(frame => frame.top))]
+      const upcomingHeights = [...new Set(frames.map(frame => frame.upcomingHeight))]
+      const searchTops = [...new Set(frames.map(frame => frame.searchTop))]
       expect(addEvent ? heights.at(-1) > heights[0] : heights.at(-1) < heights[0]).toBe(true)
       if (reduced) {
         expect(heights).toHaveLength(2)
         expect(formTops).toHaveLength(2)
+        expect(upcomingHeights).toHaveLength(2)
+        expect(searchTops).toHaveLength(2)
       } else {
         expect(heights.length).toBeGreaterThan(2)
         expect(formTops.length).toBeGreaterThan(2)
+        expect(upcomingHeights.length).toBeGreaterThan(2)
+        expect(searchTops.length).toBeGreaterThan(2)
+        if (viewport.width === 900) {
+          const upcomingChange = Math.abs(upcomingHeights.at(-1) - upcomingHeights[0])
+          const largestStep = Math.max(...frames.slice(1).map((frame, index) => Math.abs(frame.upcomingHeight - frames[index].upcomingHeight)))
+          expect(largestStep).toBeLessThan(upcomingChange)
+        }
       }
     }
 
@@ -3055,10 +3080,26 @@ for (const viewport of VIEWPORTS) {
     } finally { held.resolve() }
     const frames = await endFrames(capture)
     expect(frames[0].scroll).toBe(200)
-    for (const property of ['scroll', 'top', 'calendar']) {
+    for (const property of ['scroll', 'top', 'calendar', 'upcomingHeight', 'searchTop']) {
       expect([...new Set(frames.map(frame => frame[property]))]).toEqual([frames[0][property]])
     }
     await expect(refresh).toBeFocused()
+
+    await page.locator(scroller).evaluate(node => { node.scrollTop = 0 })
+    const insertion = await startFrames()
+    state.tasks.push(newTask)
+    await refresh.press('Enter')
+    await expect(today.getByText(newTask.title, { exact: true })).toBeVisible()
+    const taskFrames = await endFrames(insertion)
+    const addedShifts = taskFrames.map(frame => frame.addedTaskShift).filter(shift => shift !== null)
+    expect([...new Set(taskFrames.map(frame => frame.originalTaskOffset))]).toEqual([0])
+    expect([...new Set(taskFrames.map(frame => frame.originalTaskShift))]).toEqual([0])
+    expect(addedShifts.at(-1)).toBe(0)
+    if (reduced) expect([...new Set(addedShifts)]).toEqual([0])
+    else {
+      expect(Math.min(...addedShifts)).toBeLessThan(0)
+      expect(Math.max(...addedShifts)).toBe(0)
+    }
     expect(state.writes).toEqual([])
     expect(state.unexpected).toEqual([])
   })

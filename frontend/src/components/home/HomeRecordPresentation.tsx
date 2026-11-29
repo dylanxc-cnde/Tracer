@@ -50,14 +50,14 @@ export function HomeRecordPresentation({ data, skipIntro, children }: { data: Ho
     const easing = style.getPropertyValue('--motion-enter-ease').trim()
     for (const [index, record] of arrivals.entries()) {
       if (record.contains(document.activeElement)) continue
-      const animation = record.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'translateY(0)' }], {
+      const animation = record.animate([{ opacity: 0, transform: 'translateY(-4px)' }, { opacity: 1, transform: 'translateY(0)' }], {
         duration, delay: 20 * Math.min(index, 4), easing, fill: 'backwards',
       })
       animation.id = arrivalAnimation
     }
 
-    // Measure in this commit before the browser can coalesce the resize observation.
-    animateHeight()
+    // The schedule sections measure their own height before this parent can move it again.
+    if (arrivals.some(record => !record.closest('.home-page__schedule-columns'))) animateHeight()
   }, [data, hasEntered, contentRef, motionPreference, animateHeight])
 
   return <div className="home-page__records-entry" data-arriving={!hasEntered || undefined}

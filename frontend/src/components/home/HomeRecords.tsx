@@ -545,7 +545,11 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   ].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
   const nextEvent = data.today.events.find(v => new Date(v.event.ends_at ?? v.event.starts_at).getTime() >= Date.now())
   const { frameRef: todayCard, contentRef: todayCardContent, animateHeight: resizeTodayCard } = useInformationHeight(false)
+  const { frameRef: todayTasks, contentRef: todayTaskContent, animateHeight: resizeTodayTasks } = useInformationHeight(false)
+  const { frameRef: upcomingList, contentRef: upcomingContent, animateHeight: resizeUpcomingList } = useInformationHeight(false)
   useLayoutEffect(resizeTodayCard, [nextEvent, resizeTodayCard])
+  useLayoutEffect(resizeTodayTasks, [data.today.tasks, data.today.completed_count, data.today.completed_tasks, resizeTodayTasks])
+  useLayoutEffect(resizeUpcomingList, [data.upcoming.events, data.upcoming.tasks, resizeUpcomingList])
   return <>
     <div className="home-page__schedule-columns">
       <section className="home-page__today" aria-labelledby="home-today-title">
@@ -563,22 +567,30 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
           </div>
         </div>
         <TaskForm today={today} refresh={refresh} />
-        <ul className="home-page__task-list home-page__stable-list" aria-label="Today's tasks">{data.today.tasks.map(t => <TaskRow key={t.task_id} task={t} refresh={refresh} />)}</ul>
-        {data.today.tasks.length === 0 && <p className="home-page__empty">No pending tasks for today. Add your next step above.</p>}
-        <details className="home-page__completed"><summary>{data.today.completed_count} completed today</summary><ul>{data.today.completed_tasks.map(t => <li key={t.task_id} data-home-record={`task:${t.task_id}`}>{t.title}</li>)}</ul></details>
+        <div className="information-height" ref={todayTasks}>
+          <div ref={todayTaskContent}>
+            <ul className="home-page__task-list home-page__stable-list" aria-label="Today's tasks">{data.today.tasks.map(t => <TaskRow key={t.task_id} task={t} refresh={refresh} />)}</ul>
+            {data.today.tasks.length === 0 && <p className="home-page__empty">No pending tasks for today. Add your next step above.</p>}
+            <details className="home-page__completed"><summary>{data.today.completed_count} completed today</summary><ul>{data.today.completed_tasks.map(t => <li key={t.task_id} data-home-record={`task:${t.task_id}`}>{t.title}</li>)}</ul></details>
+          </div>
+        </div>
       </section>
       <section className="home-page__upcoming" aria-labelledby="home-upcoming-title">
         <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-upcoming-title" ref={eventHeading} tabIndex={-1}>Upcoming</h2><span className="home-page__count">Next 14 days</span><button className="home-page__record-action" type="button" disabled={eventEditor !== null} onClick={() => setEventEditor({ kind: 'create', initialJob: null })}><IconPlus aria-hidden="true" />Add event</button></div>
         {eventEditor && <EventForm key={eventEditor.kind === 'create' ? 'new' : eventEditor.event.event_id}
           editor={eventEditor} refresh={refresh} close={closeEvent} unavailableJobKey={unavailableEventJobKey} />}
-        {upcoming.length === 0 ? <p className="home-page__empty">No recorded deadlines or events in the next 14 days.</p> : <ul className="home-page__upcoming-list" aria-label="Upcoming records">{upcoming.map(item => <li className="home-page__upcoming-row home-page__record-upcoming" key={item.key} data-home-record={`${item.event ? 'event' : 'task'}:${item.key}`}>
-          <div className="home-page__row-copy"><time dateTime={item.date}>{dateTime(item.date)}</time><strong>{item.title}</strong><span>{item.detail}</span></div>
-          {item.event && <div className="home-page__record-actions">
-            <button className="home-page__record-action" type="button" disabled={eventEditor !== null}
-              onClick={() => { if (item.event) setEventEditor({ kind: 'adjust', event: item.event }) }}>Adjust</button>
-            {renderLinkedJobAction(`upcoming:${item.event.event_id}`, item.event.card_key, item.event.title, item.cardMissing)}
-          </div>}
-        </li>)}</ul>}
+        <div className="information-height" ref={upcomingList}>
+          <div ref={upcomingContent}>
+            {upcoming.length === 0 ? <p className="home-page__empty">No recorded deadlines or events in the next 14 days.</p> : <ul className="home-page__upcoming-list" aria-label="Upcoming records">{upcoming.map(item => <li className="home-page__upcoming-row home-page__record-upcoming" key={item.key} data-home-record={`${item.event ? 'event' : 'task'}:${item.key}`}>
+              <div className="home-page__row-copy"><time dateTime={item.date}>{dateTime(item.date)}</time><strong>{item.title}</strong><span>{item.detail}</span></div>
+              {item.event && <div className="home-page__record-actions">
+                <button className="home-page__record-action" type="button" disabled={eventEditor !== null}
+                  onClick={() => { if (item.event) setEventEditor({ kind: 'adjust', event: item.event }) }}>Adjust</button>
+                {renderLinkedJobAction(`upcoming:${item.event.event_id}`, item.event.card_key, item.event.title, item.cardMissing)}
+              </div>}
+            </li>)}</ul>}
+          </div>
+        </div>
       </section>
     </div>
     <section className="home-page__search" aria-labelledby="home-search-title">
