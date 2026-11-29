@@ -1,4 +1,4 @@
-import type { CandidateProfile, JobSearchGoal, MatchView, SaveGoalRequest, SaveJudgmentRequest, SaveProfileRequest } from '../types/profileMatch'
+import type { CandidateProfile, JobSearchGoal, MatchRecord, MatchView, SaveGoalRequest, SaveJudgmentRequest, SaveProfileRequest } from '../types/profileMatch'
 import { constraintKinds, evidenceKinds, statusLabels } from '../types/profileMatch'
 
 const API_BASE_URL = 'http://127.0.0.1:8000'
@@ -77,11 +77,33 @@ function match(v: unknown): boolean {
     && record(coverage) && ['total', 'linked', 'unknown', 'explicitly_not_applicable'].every(k => revision(coverage[k]))
 }
 
-async function request<T>(path: string, method: 'GET' | 'PUT' | 'POST', validate: (v: unknown) => boolean, body?: object): Promise<T> {
+function matchForCard(v: unknown, key: string): boolean {
+  return match(v) && record(v) && (v.match === null || (record(v.match) && v.match.card_key === key))
+}
+
+function matchHistory(v: unknown, key: string): boolean {
+  if (!Array.isArray(v)) return false
+  const cardMissing = record(v[0]) && v[0].current_inputs === null
+  const ids = new Set<string>()
+  let previousVersion = Infinity
+  return v.every(entry => {
+    if (!record(entry) || !record(entry.match) || !matchForCard(entry, key)) return false
+    const { match_id, updated_at, version } = entry.match
+    if (!text(match_id) || ids.has(match_id) || !text(updated_at) || !Number.isFinite(Date.parse(updated_at)) ||
+        typeof version !== 'number' || version >= previousVersion || (entry.current_inputs === null) !== cardMissing) return false
+    if (!Array.isArray(entry.stale_reasons) || entry.stale_reasons.includes('card_missing') !== cardMissing ||
+        (cardMissing && (!entry.stale || entry.stale_reasons.length !== 1))) return false
+    ids.add(match_id)
+    previousVersion = version
+    return true
+  })
+}
+
+async function request<T>(path: string, method: 'GET' | 'PUT' | 'POST', validate: (v: unknown) => boolean, body?: object, signal?: AbortSignal): Promise<T> {
   const writing = method !== 'GET'
   let response: Response
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, { method, ...(body ? {
+    response = await fetch(`${API_BASE_URL}${path}`, { method, signal, ...(body ? {
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     } : {}) })
   } catch {
@@ -107,7 +129,10 @@ export const getJobSearchGoal = () => request<JobSearchGoal | null>('/goal', 'GE
 export const saveCandidateProfile = (body: SaveProfileRequest) => request<CandidateProfile>('/profile', 'PUT', v => v !== null && profile(v), body)
 export const saveJobSearchGoal = (body: SaveGoalRequest) => request<JobSearchGoal>('/goal', 'PUT', v => v !== null && goal(v), body)
 const base = (key: string) => `/matching/card/${encodeURIComponent(key)}`
-export const getPostingMatch = (key: string) => request<MatchView>(base(key), 'GET', v =>
-  match(v) && record(v) && (v.match === null || (record(v.match) && v.match.card_key === key)))
+export const getPostingMatch = (key: string) => request<MatchView>(base(key), 'GET', v => matchForCard(v, key))
+export async function getPostingMatchHistory(key: string, signal: AbortSignal): Promise<{ records: MatchRecord[]; cardMissing: boolean }> {
+  const entries = await request<(MatchView & { match: MatchRecord })[]>(`${base(key)}/history`, 'GET', v => matchHistory(v, key), undefined, signal)
+  return { records: entries.map(entry => entry.match), cardMissing: entries[0]?.current_inputs === null }
+}
 export const evaluatePostingMatch = (key: string, fingerprint: string) => request<MatchView>(`${base(key)}/evaluate`, 'POST', match, { expected_inputs: fingerprint })
 export const savePostingJudgment = (key: string, matchId: string, targetId: string, body: SaveJudgmentRequest) => request<MatchView>(`${base(key)}/${encodeURIComponent(matchId)}/judgment/${encodeURIComponent(targetId)}`, 'PUT', match, body)

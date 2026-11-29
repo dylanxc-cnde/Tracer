@@ -34,3 +34,4 @@ export const statusLabels: Record<MatchStatus, string> = {
 export const evidenceKinds: EvidenceKind[] = ['qualification', 'skill', 'language', 'experience', 'certificate']
 export const constraintKinds: ConstraintKind[] = ['work_type', 'location', 'office', 'hours', 'salary', 'availability']
 export const importanceLabels: Record<RequirementImportance, string> = { required: 'Required', preferred: 'Preferred', unknown: 'Priority unknown' }
+export const matchDimensionLabels: Record<MatchGroup['dimension'], string> = { qualification: 'Eligibility', capability: 'Abilities', preference: 'Preferences' }

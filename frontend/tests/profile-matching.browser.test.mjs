@@ -242,6 +242,228 @@ async function openGroup(page, panel, dimension) {
   return group
 }
 
+for (const width of [1440, 900]) {
+  test(`Match history shows saved evidence by version at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const tablet = width === 900
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const oldProfileReason = 'Die Auswertung barrierefreier Nahverkehrsdaten belegt die geforderte Python-Erfahrung mit kommunalen Datensätzen (DEMO)'
+    const oldProfileEvidence = 'Dokumentation interdisziplinärer Kursprojekte zur Auswertung regionaler Fahrgastinformationssysteme (DEMO)'
+    const oldGoalReason = 'Der damalige Arbeitsort München widersprach meiner bestätigten Standortvorgabe für den Großraum Berlin (DEMO)'
+    const oldGoalEvidence = 'Damals bestätigte Vorgabe zur Erreichbarkeit mit öffentlichen Verkehrsmitteln im Berliner Stadtgebiet (DEMO)'
+    const oldSource = 'Für die Auswertung kommunaler Verkehrsnetze mit vertraulichen Beispieldaten ist nachweisbare Python-Erfahrung erforderlich (DEMO)'
+    const old = reviewView({
+      revision: 4, stale: true, staleReasons: ['profile', 'goal'], currentProfileRev: 2,
+      judged: {
+        python: { status: 'met', reason: oldProfileReason, evidence: [{ kind: 'profile', entry_id: E_SKILL }], confirmed_at: '2026-10-15T09:08:00Z' },
+        loc: { status: 'missing', reason: oldGoalReason, evidence: [{ kind: 'goal', entry_id: C_LOC }], confirmed_at: '2026-10-15T09:09:00Z' },
+      },
+      groupStatus: { python: 'met', loc: 'missing' }, conflicts: ['g-loc'],
+      coverage: { total: 5, linked: 2, unknown: 3, explicitly_not_applicable: 0 },
+    })
+    old.match.posting_snapshot = structuredClone(POSTING)
+    old.match.posting_snapshot.requirements.source.excerpts = [oldSource]
+    old.match.profile_snapshot.evidence[1].description = oldProfileEvidence
+    old.match.goal_snapshot.constraints[0].description = oldGoalEvidence
+    const latest = reviewView({ sfx: '-latest', matchId: 'a0000000-0000-4000-8000-000000000002', fingerprint: 'fp-new', profileRev: 2, goalRev: 2 })
+    latest.match.version = 2
+    const orphaned = [latest, old].map(view => ({ ...view, current_inputs: null, stale: true, stale_reasons: ['card_missing'] }))
+    const wrongKey = { ...old, match: { ...old.match, card_key: 'c0000000-0000-4000-8000-0000000000c2' } }
+    const historyRead = `GET ${matchPath('/history')}`
+    const currentRead = `GET ${matchPath()}`
+    const releaseOrphan = deferred()
+    const diagnostics = []
+    let historyAttempts = 0
+    page.on('pageerror', error => diagnostics.push(error.message))
+    page.on('console', message => { if (['error', 'warning'].includes(message.type())) diagnostics.push(message.text()) })
+    const { calls, unexpected } = await installBackend({ context, baseURL, routes: {
+      [currentRead]: route => route.fulfill({ json: latest }),
+      [historyRead]: async route => {
+        const attempt = ++historyAttempts
+        if (tablet && attempt === 3) await releaseOrphan.promise
+        const versions = !tablet ? [latest, old] : attempt === 1 ? [latest, wrongKey]
+          : attempt === 2 ? [latest, old, old] : orphaned
+        return route.fulfill({ json: versions })
+      },
+    } })
+    await page.goto('/')
+    await expect(page.getByRole('heading', { name: 'Import posting', exact: true })).toBeVisible()
+    const matchReads = () => calls.filter(call => call.startsWith('GET /matching/card/'))
+    expect(matchReads()).toEqual([])
+    await mainNavigation(page).getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+    await page.getByRole('button', { name: `View details: ${LONG_TITLE} at ${LONG_COMPANY}`, exact: true }).press('Enter')
+    const dialog = page.getByRole('dialog')
+    const reviewButton = dialog.getByRole('button', { name: 'Review match', exact: true })
+    await expect(reviewButton).toBeEnabled()
+    expect(matchReads()).toEqual([])
+    await reviewButton.press('Enter')
+    const current = dialog.getByRole('region', { name: 'Local match review', exact: true })
+    await expect(current.getByText(/Review 2, saved revision 1/)).toBeVisible()
+    const historyButton = current.getByRole('button', { name: 'View match history', exact: true })
+    const cardActions = dialog.getByRole('button', { name: /^(Edit card|Plan follow-up|Record application)$/ })
+    await expect(cardActions).toHaveCount(3)
+    expect(matchReads()).toEqual([currentRead])
+    await historyButton.press('Enter')
+    const history = dialog.getByRole('region', { name: 'Match history', exact: true })
+    const historyHeading = history.getByRole('heading', { name: 'Match history', exact: true })
+    await expect(historyHeading).toBeFocused()
+    const latestVersion = history.getByRole('button', { name: 'Review 2', exact: true })
+    const oldVersion = history.getByRole('button', { name: 'Review 1', exact: true })
+    if (tablet) {
+      const error = history.getByRole('alert')
+      const retry = history.getByRole('button', { name: 'Retry match history', exact: true })
+      try {
+        for (const attempt of [1, 2]) {
+          await expect.poll(() => historyAttempts).toBe(attempt)
+          await expect(error).toHaveText('Could not load match history.')
+          await expect(latestVersion).toHaveCount(0)
+          await expect(oldVersion).toHaveCount(0)
+          await retry.press('Enter')
+        }
+        await expect.poll(() => historyAttempts).toBe(3)
+        const edit = dialog.getByRole('button', { name: 'Edit card', exact: true })
+        await edit.focus()
+        await expect(edit).toBeFocused()
+      } finally {
+        releaseOrphan.resolve()
+      }
+      await expect(history.getByText('This job was deleted. Saved versions are still available.', { exact: true })).toBeVisible()
+      await expect(cardActions).toHaveCount(0)
+      await expect(dialog).toBeFocused()
+    }
+    await expect(latestVersion).toHaveAttribute('aria-expanded', 'false')
+    await expect(oldVersion).toHaveAttribute('aria-expanded', 'false')
+    await oldVersion.press('Enter')
+    await expect(oldVersion).toHaveAttribute('aria-expanded', 'true')
+    await expect(latestVersion).toHaveAttribute('aria-expanded', 'false')
+    await expect(history).toContainText(/saved revision 4/i)
+    const python = groupIn(page, history, 'Abilities · requirement 1')
+    await python.locator('summary').first().press('Enter')
+    await expect(python.getByText(`User-confirmed judgment — ${oldProfileReason}`, { exact: true })).toBeVisible()
+    await expect(python.getByText(`Python — ${oldProfileEvidence}`, { exact: true })).toBeVisible()
+    await python.getByText('Posting source context (snapshot)', { exact: true }).press('Enter')
+    const source = python.getByText(oldSource, { exact: true })
+    await expect(source).toBeVisible()
+    const goal = groupIn(page, history, 'Preferences · location')
+    await goal.locator('summary').first().press('Enter')
+    await expect(goal.getByText(`User-confirmed judgment — ${oldGoalReason}`, { exact: true })).toBeVisible()
+    await expect(goal.getByText(`Nur Berlin — ${oldGoalEvidence}`, { exact: true })).toBeVisible()
+    await expect(history.getByRole('button', { name: /^(Start local review|Review current inputs|Re-evaluate current inputs|Confirm or correct .+|Save judgment)$/ })).toHaveCount(0)
+    await source.scrollIntoViewIfNeeded()
+    expect(await history.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('match-history-older-version.png'), animations: 'disabled' })
+    const closeHistory = history.getByRole('button', { name: 'Close match history', exact: true })
+    await expect(closeHistory).toBeEnabled()
+    if (tablet) await closeHistory.focus()
+    await page.keyboard.press('Escape')
+    await expect(history).toHaveCount(0)
+    if (!tablet) {
+      await expect(historyButton).toBeFocused()
+      await expect(current.getByText(/Review 2, saved revision 1/)).toBeVisible()
+      await expect(current.getByText(oldProfileReason, { exact: true })).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await expect(current).toHaveCount(0)
+      await expect(reviewButton).toBeFocused()
+    } else {
+      const savedReview = dialog.getByRole('region', { name: 'Saved match review', exact: true })
+      await expect(savedReview.getByRole('button', { name: 'View match history', exact: true })).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(savedReview).toHaveCount(0)
+      await expect(dialog.getByRole('button', { name: 'View saved match', exact: true })).toHaveCount(0)
+      const outerHistory = dialog.getByRole('button', { name: 'View match history', exact: true })
+      await expect(outerHistory).toBeEnabled()
+      await expect(outerHistory).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(historyHeading).toBeFocused()
+      await expect(oldVersion).toBeVisible()
+      await oldVersion.press('Enter')
+      await python.locator('summary').first().press('Enter')
+      await expect(python.getByText(`Python — ${oldProfileEvidence}`, { exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(history).toHaveCount(0)
+      await expect(outerHistory).toBeFocused()
+    }
+    await expect(dialog).toBeVisible()
+    expect(matchReads()).toEqual([currentRead, ...Array(tablet ? 4 : 1).fill(historyRead)])
+    expect(calls.filter(call => !call.startsWith('GET '))).toEqual([])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
+test('Match history reports an empty saved history only after an explicit read', async ({ page, context, baseURL }) => {
+  const historyRead = `GET ${matchPath('/history')}`
+  const { calls, unexpected } = await installBackend({ context, baseURL, routes: {
+    [`GET ${matchPath()}`]: route => route.fulfill({ json: noReviewView() }),
+    [historyRead]: route => route.fulfill({ json: [] }),
+  } })
+  const dialog = await openCard(page)
+  const panel = await openReview(page, dialog)
+  expect(count(calls, historyRead)).toBe(0)
+  const open = panel.getByRole('button', { name: 'View match history', exact: true })
+  await expect(open).toBeEnabled()
+  await open.press('Enter')
+  const history = dialog.getByRole('region', { name: 'Match history', exact: true })
+  await expect(history.getByText('No saved match history for this job.', { exact: true })).toBeVisible()
+  await expect(history.getByRole('button', { name: /^Review \d/ })).toHaveCount(0)
+  expect(count(calls, historyRead)).toBe(1)
+  expect(calls.filter(call => !call.startsWith('GET '))).toEqual([])
+  expect(unexpected).toEqual([])
+})
+
+test('Match history ignores a delayed orphan response after closing and reopening', async ({ page, context, baseURL }) => {
+  const currentRead = `GET ${matchPath()}`
+  const historyRead = `GET ${matchPath('/history')}`
+  const latest = reviewView({ sfx: '-latest', matchId: 'a0000000-0000-4000-8000-000000000002', revision: 2 })
+  latest.match.version = 2
+  const old = { ...reviewView({}), current_inputs: null, stale: true, stale_reasons: ['card_missing'] }
+  const releaseOld = deferred()
+  const oldFinished = deferred()
+  let attempts = 0
+  const { calls, unexpected } = await installBackend({ context, baseURL, routes: {
+    [currentRead]: route => route.fulfill({ json: latest }),
+    [historyRead]: async route => {
+      if (++attempts !== 1) return route.fulfill({ json: [latest] })
+      await releaseOld.promise
+      try {
+        return await route.fulfill({ json: [old] })
+      } finally {
+        oldFinished.resolve()
+      }
+    },
+  } })
+  const dialog = await openCard(page)
+  const current = await openReview(page, dialog)
+  const open = current.getByRole('button', { name: 'View match history', exact: true })
+  const history = dialog.getByRole('region', { name: 'Match history', exact: true })
+  const newest = history.getByRole('button', { name: 'Review 2', exact: true })
+  const edit = dialog.getByRole('button', { name: 'Edit card', exact: true })
+  try {
+    await expect(open).toBeEnabled()
+    await open.press('Enter')
+    await expect(history.getByRole('heading', { name: 'Match history', exact: true })).toBeFocused()
+    await expect(history.getByRole('status')).toHaveText('Loading match history…')
+    await expect.poll(() => count(calls, historyRead)).toBe(1)
+    await page.keyboard.press('Escape')
+    await expect(history).toHaveCount(0)
+    await expect(open).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(newest).toBeVisible()
+    await expect.poll(() => count(calls, historyRead)).toBe(2)
+  } finally {
+    releaseOld.resolve()
+  }
+  await oldFinished.promise
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect(newest).toBeVisible()
+  await expect(history.getByRole('button', { name: 'Review 1', exact: true })).toHaveCount(0)
+  await expect(history.getByText('This job was deleted. Saved versions are still available.', { exact: true })).toHaveCount(0)
+  await expect(edit).toBeEnabled()
+  expect(calls.filter(call => call.startsWith('GET /matching/card/'))).toEqual([currentRead, historyRead, historyRead])
+  expect(calls.filter(call => !call.startsWith('GET '))).toEqual([])
+  expect(unexpected).toEqual([])
+})
+
 // ------------------------------------------------------------- PM_UI_CONFIRM
 
 test('Profile and Goal are cancelled, skipped and confirmed separately with their own saves', async ({ page, context, baseURL }) => {

@@ -10,6 +10,10 @@
 .posting-match__summary { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--color-border-subtle); }
 .posting-match h4 { font-size: var(--font-size-caption); margin: 0 0 8px; }
 .posting-match ul { margin: 0; padding-left: 20px; }
+.posting-match .posting-match__history-list { list-style: none; padding-left: 0; }
+.posting-match__history-version { padding: 12px 0; border-bottom: 1px solid var(--color-border-subtle); }
+.posting-match__history-version > .posting-match__heading p { margin: 0; }
+.posting-match__history-version button[aria-expanded="true"] { background: var(--color-action-soft); }
 .posting-match__group { padding: 12px 0; border-bottom: 1px solid var(--color-border-subtle); }
 .posting-match summary { cursor: pointer; font-weight: 600; font-size: var(--font-size-caption); }
 .posting-match__target { padding: 12px 0 12px 12px; margin-top: 8px; border-left: 2px solid var(--color-border-subtle); }

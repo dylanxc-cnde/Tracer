@@ -1,20 +1,13 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react'
 import { evaluatePostingMatch, getPostingMatch, MissingPostingMatchCardError, PersonalApiError, savePostingJudgment } from '../../../../profile/api/profileMatch'
-import { importanceLabels, statusLabels } from '../../../../profile/types/profileMatch'
+import { importanceLabels, matchDimensionLabels, statusLabels } from '../../../../profile/types/profileMatch'
 import type { EvidenceReference, Judgment, MatchGroup, MatchRecord, MatchStatus, MatchTarget, MatchView } from '../../../../profile/types/profileMatch'
 import type { RequirementImportance } from '../../../../postings/types/postingDetails'
+import { PostingCardMatchEvidence } from './PostingCardMatchEvidence'
+import { PostingCardMatchHistory } from './PostingCardMatchHistory'
 import './PostingCardMatch.css'
 
 type ReviewDraft = { target: MatchTarget; group: MatchGroup; matchId: string; status: MatchStatus; reason: string; evidence: EvidenceReference[]; priority: RequirementImportance; confirmed: boolean }
-const dimensionLabels = { qualification: 'Eligibility', capability: 'Abilities', preference: 'Preferences' }
-const ruleLabels = { all_of: 'All core items (AND)', any_of: 'One core option (OR)', unknown: 'Relationship unknown' }
-
-function basis(record: MatchRecord, ref: EvidenceReference): string {
-  const entry = ref.kind === 'profile' ? record.profile_snapshot?.evidence.find(e => e.evidence_id === ref.entry_id)
-    : record.goal_snapshot?.constraints.find(e => e.constraint_id === ref.entry_id)
-  return entry ? `${entry.label}${entry.description ? ` — ${entry.description}` : ''}` : 'Evidence unavailable in this snapshot'
-}
-
 function evidenceOptions(record: MatchRecord, group: MatchGroup, target: MatchTarget): { ref: EvidenceReference; label: string }[] {
   if (group.dimension === 'preference') return (record.goal_snapshot?.constraints ?? []).filter(e => e.constraint_id === target.constraint_id)
     .map(e => ({ ref: { kind: 'goal', entry_id: e.constraint_id }, label: `${e.label}${e.description ? ` — ${e.description}` : ''}` }))
@@ -22,29 +15,15 @@ function evidenceOptions(record: MatchRecord, group: MatchGroup, target: MatchTa
     .map(e => ({ ref: { kind: 'profile', entry_id: e.evidence_id }, label: `${e.label}${e.description ? ` — ${e.description}` : ''}` }))
 }
 
-function preferenceFacts(record: MatchRecord, target: MatchTarget): string {
-  const kind = record.goal_snapshot?.constraints.find(e => e.constraint_id === target.constraint_id)?.kind
-  const p = record.posting_snapshot
-  const w = p.work_conditions
-  switch (kind) {
-    case 'work_type': return [p.classification.role_families?.value.join(', '), p.classification.workload_type?.value].filter(Boolean).join(' · ') || 'Not stated'
-    case 'location': return [w.primary_address?.value, ...(w.address_candidates ?? [])].filter(Boolean).join(' · ') || 'Not stated'
-    case 'office': return w.work_modes?.value.join(', ') || 'Not stated'
-    case 'hours': return [w.weekly_hours ? `${w.weekly_hours.minimum ?? '?'}–${w.weekly_hours.maximum ?? '?'} hours/week` : null, w.schedule?.value].filter(Boolean).join(' · ') || 'Not stated'
-    case 'availability': return [w.start_on?.value, w.duration?.value].filter(Boolean).join(' · ') || 'Not stated'
-    case 'salary': return (p.compensation.entries ?? []).map(e => `${e.compensation_type}: ${e.minimum_amount ?? '?'}–${e.maximum_amount ?? '?'} ${e.currency ?? 'currency unknown'} / ${e.period ?? 'period unknown'} (${e.pay_basis}); ${e.applicable_groups.join(', ') || 'groups not stated'}; ${e.payment_conditions ?? 'conditions not stated'}`).join(' · ') || 'Not stated'
-    default: return 'No confirmed Goal constraint'
-  }
-}
-
 type PostingCardMatchProps = {
   cardKey: string
   isReadOnly: boolean
+  showHistory?: boolean
   onCardMissing?: (cardKey: string) => void
   onOpenInLibrary?: () => void
 }
 
-function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onOpenInLibrary, onClose }: PostingCardMatchProps & { cardMissing: boolean; onClose: () => void }) {
+function MatchReview({ cardKey, isReadOnly, showHistory, cardMissing, onCardMissing, onOpenInLibrary, onClose }: PostingCardMatchProps & { cardMissing: boolean; onClose: () => void }) {
   const [view, setView] = useState<MatchView | null>(null)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
@@ -52,9 +31,11 @@ function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onOpenIn
   const [needsRead, setNeedsRead] = useState(false)
   const [hasRead, setHasRead] = useState(false)
   const [draft, setDraft] = useState<ReviewDraft | null>(null)
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false)
   const active = useRef(false)
   const inFlight = useRef(true)
   const heading = useRef<HTMLHeadingElement>(null)
+  const historyTrigger = useRef<HTMLButtonElement>(null)
   const editorHeading = useRef<HTMLHeadingElement>(null)
   const correctionTrigger = useRef<HTMLButtonElement | null>(null)
   const initialRequest = useRef<Promise<MatchView> | null>(null)
@@ -170,6 +151,13 @@ function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onOpenIn
   const gaps = m?.summary.groups.filter(g => g.status === 'missing' || g.status === 'partial') ?? []
   const savedJudgment = draft && m?.judgments.find(j => j.target_id === draft.target.target_id)
 
+  if (isHistoryOpen) {
+    return <PostingCardMatchHistory cardKey={cardKey} onCardMissing={onCardMissing} onClose={() => {
+      setIsHistoryOpen(false)
+      requestAnimationFrame(() => historyTrigger.current?.focus())
+    }} />
+  }
+
   return <section className="posting-match__panel" aria-labelledby="posting-match-title" aria-busy={busy} onKeyDown={event => { if (event.key === 'Escape' && !(event.target instanceof HTMLSelectElement) && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); onClose() } }}>
     <div className="posting-match__heading"><h3 id="posting-match-title" ref={heading} tabIndex={-1}>{isReadOnly ? 'Saved match review' : 'Local match review'}</h3><button type="button" onClick={onClose}>Close match review</button></div>
     {!isReadOnly && <>
@@ -179,6 +167,8 @@ function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onOpenIn
     {error && <p role="alert" className="posting-match__error">{error}</p>}
     <p role="status">{busy ? 'Working…' : message}</p>
     <div className="posting-match__actions"><button type="button" disabled={!onCardMissing && busy} aria-disabled={!!onCardMissing && (busy || cardMissing)} onClick={() => void read()}>Read saved review</button>
+      {showHistory && !draft && !needsRead && <button type="button" ref={historyTrigger} aria-disabled={busy}
+        onClick={() => { if (!inFlight.current) setIsHistoryOpen(true) }}>View match history</button>}
       {!isReadOnly && view?.current_inputs && !draft && <button type="button" className="button--primary" disabled={busy || needsRead} onClick={() => void write(() => evaluatePostingMatch(cardKey, view.current_inputs!.fingerprint))}>{m ? view.stale ? 'Re-evaluate current inputs' : 'Review current inputs' : 'Start local review'}</button>}
     </div>
     {!isReadOnly && needsRead && <div className="posting-match__notice"><p>Writes are locked until you read and compare. No automatic retry. Your correction draft remains below.</p>
@@ -194,7 +184,7 @@ function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onOpenIn
         {!cardMissing && <><br />Current posting: {view?.current_inputs?.posting_revision ?? 'Unavailable'}<br />Current Profile {view?.current_inputs?.profile_revision ?? 'unknown'} · Goal {view?.current_inputs?.goal_revision ?? 'unknown'} · Rules {view?.current_inputs?.rule_revision ?? 'unknown'}</>}
       </p></details>
       <div className="posting-match__summary">
-        <div><h4>Advantages</h4>{advantageGroups.length ? <ul>{advantageGroups.map(g => <li key={g.group_id}>{dimensionLabels[g.dimension]} · {groupName(g.group_id)}</li>)}</ul> : <p>No confirmed advantages yet.</p>}</div>
+        <div><h4>Advantages</h4>{advantageGroups.length ? <ul>{advantageGroups.map(g => <li key={g.group_id}>{matchDimensionLabels[g.dimension]} · {groupName(g.group_id)}</li>)}</ul> : <p>No confirmed advantages yet.</p>}</div>
         <div><h4>Evidence to add</h4><p>{coverage?.unknown ?? 0} unknown judgments; {coverage?.linked ?? 0} of {coverage?.total ?? 0} items linked to confirmed evidence; {coverage?.explicitly_not_applicable ?? 0} explicitly not applicable. These are counts, not a score.</p></div>
         <div><h4>Explicit gaps</h4>{gaps.length ? <ul>{gaps.map(g => <li key={g.group_id}>{groupName(g.group_id)} · {importanceLabels[g.importance]}{m.summary.qualification_warnings.includes(g.group_id) ? ' — required eligibility gate; abilities do not override it' : g.dimension === 'preference' ? ' — preference conflict, not lack of eligibility' : g.dimension === 'capability' ? ' — ability gap' : ' — eligibility gap; priority as confirmed above'}</li>)}</ul> : <p>No confirmed gaps. Unknown does not mean met.</p>}</div>
         {isReadOnly ? !cardMissing && view?.stale && <div><h4>Next steps</h4>{onOpenInLibrary
@@ -202,27 +192,8 @@ function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onOpenIn
           : <p>Open this job in Card library to re-evaluate changed inputs.</p>}</div>
           : <div><h4>Next steps</h4><p>{view?.stale ? 'Re-evaluate changed inputs before confirming judgments.' : coverage?.unknown ? 'Add missing Profile evidence or Goal constraints in Settings, then re-evaluate and confirm comparisons below.' : gaps.length ? 'Review the specific gaps before making your own application decision.' : 'Review your evidence and decide your next action. Saving a match never records an application.'}</p></div>}
       </div>
-      <p className="posting-match__legend">Met: confirmed evidence satisfies the condition. Partially met: confirmed related evidence is insufficient. Confirmed gap: explicitly not satisfied. Unknown: insufficient information. Not applicable: explicitly irrelevant with a reason.</p>
-      {m.groups.map(group => {
-        const result = m.summary.groups.find(g => g.group_id === group.group_id)
-        const source = group.dimension === 'qualification' || group.label === 'work_type' ? m.posting_snapshot.classification.source : group.dimension === 'capability' ? m.posting_snapshot.requirements.source : group.label === 'salary' ? m.posting_snapshot.compensation.source : m.posting_snapshot.work_conditions.source
-        return <details className="posting-match__group" key={group.group_id}>
-          <summary>{dimensionLabels[group.dimension]} · {group.label} <span className={`posting-match__status posting-match__status--${result?.status ?? 'unknown'}`}>{statusLabels[result?.status ?? 'unknown']}</span></summary>
-          <p>{importanceLabels[result?.importance ?? group.importance]} · {ruleLabels[group.item_rule]} · Examples do not decide the group result.</p>
-          {source?.excerpts.length > 0 && <details><summary>Posting source context (snapshot)</summary>{source.excerpts.map((excerpt, index) => <p key={index}>{excerpt}</p>)}</details>}
-          {group.targets.map(target => {
-            const judgment = m.judgments.find(j => j.target_id === target.target_id)
-            return <div className="posting-match__target" key={target.target_id}>
-              <div className="posting-match__heading"><strong>{target.label}{target.is_example ? ' (example)' : ''}</strong><span className={`posting-match__status posting-match__status--${judgment?.status ?? 'unknown'}`}>{statusLabels[judgment?.status ?? 'unknown']}</span></div>
-              {group.dimension === 'preference' && <p>Posting facts: {preferenceFacts(m, target)}</p>}
-              {!target.posting_available && <p>Posting information missing. This cannot be confirmed as satisfied or a gap.</p>}
-              <p>{judgment?.confirmed_at ? 'User-confirmed judgment' : 'Not yet confirmed'}{judgment?.reason ? ` — ${judgment.reason}` : ''}</p>
-              {judgment?.evidence.length ? <ul>{judgment.evidence.map(ref => <li key={`${ref.kind}:${ref.entry_id}`}>{basis(m, ref)}</li>)}</ul> : <p>No linked confirmed evidence.</p>}
-              {!isReadOnly && !view?.stale && <button type="button" disabled={busy || needsRead || draft !== null} onClick={event => edit(group, target, judgment, event.currentTarget)}>Confirm or correct {target.label}</button>}
-            </div>
-          })}
-        </details>
-      })}
+      <PostingCardMatchEvidence match={m} onEdit={!isReadOnly && !view?.stale ? edit : undefined}
+        editDisabled={busy || needsRead || draft !== null} />
     </>}
     {!isReadOnly && draft && m && <form className="posting-match__editor" onSubmit={submit}>
       <h4 ref={editorHeading} tabIndex={-1}>Confirm judgment: {draft.target.label}</h4>
@@ -248,19 +219,30 @@ function MatchReview({ cardKey, isReadOnly, cardMissing, onCardMissing, onOpenIn
   </section>
 }
 
-export function PostingCardMatch({ cardKey, isReadOnly, onCardMissing, onOpenInLibrary, initiallyOpen = false }: PostingCardMatchProps & { initiallyOpen?: boolean }) {
-  const [open, setOpen] = useState(initiallyOpen)
+export function PostingCardMatch({ cardKey, isReadOnly, showHistory, onCardMissing, onOpenInLibrary, initiallyOpen = false }: PostingCardMatchProps & { initiallyOpen?: boolean }) {
+  const [panel, setPanel] = useState<'closed' | 'review' | 'history'>(initiallyOpen ? 'review' : 'closed')
   const [cardMissing, setCardMissing] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
+  const canOpenHistoryOnly = cardMissing && showHistory
 
   function handleCardMissing(key: string) {
+    if (cardMissing) return
     setCardMissing(true)
     onCardMissing?.(key)
   }
 
+  function handleClosePanel() {
+    setPanel('closed')
+    requestAnimationFrame(() => trigger.current?.focus())
+  }
+
   return <div className="posting-match">
-    {!open && <button type="button" ref={trigger} aria-disabled={cardMissing} onClick={() => { if (!cardMissing) setOpen(true) }}>{isReadOnly ? 'View saved match' : 'Review match'}</button>}
-    {open && <MatchReview cardKey={cardKey} isReadOnly={isReadOnly} cardMissing={cardMissing} onCardMissing={isReadOnly || onCardMissing ? handleCardMissing : undefined}
-      onOpenInLibrary={onOpenInLibrary} onClose={() => { setOpen(false); requestAnimationFrame(() => trigger.current?.focus()) }} />}
+    {panel === 'closed' && <button type="button" ref={trigger} aria-disabled={cardMissing && !showHistory} onClick={() => {
+      if (canOpenHistoryOnly) setPanel('history')
+      else if (!cardMissing) setPanel('review')
+    }}>{canOpenHistoryOnly ? 'View match history' : isReadOnly ? 'View saved match' : 'Review match'}</button>}
+    {panel === 'review' && <MatchReview cardKey={cardKey} isReadOnly={isReadOnly} showHistory={showHistory} cardMissing={cardMissing}
+      onCardMissing={isReadOnly || onCardMissing ? handleCardMissing : undefined} onOpenInLibrary={onOpenInLibrary} onClose={handleClosePanel} />}
+    {panel === 'history' && <PostingCardMatchHistory cardKey={cardKey} onClose={handleClosePanel} />}
   </div>
 }

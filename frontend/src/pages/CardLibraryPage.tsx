@@ -376,8 +376,9 @@ export function CardLibraryPage({ matchReviewCardKey, onPlanFollowUp, onRecordAp
           isOriginalSnapshot={isShowingOriginal}
           openMatchInitially={openMatchInitially}
           isReadOnly={matchCardMissing}
-          showSavedMatch={openMatchInitially}
-          onMatchCardMissing={openMatchInitially ? handleMatchCardMissing : undefined}
+          showSavedMatch={openMatchInitially || matchCardMissing}
+          showMatchHistory
+          onMatchCardMissing={handleMatchCardMissing}
           onClose={handleCloseCard}
           onUpdate={handleUpdateCard}
           onSavedVersion={handleSavedVersion}

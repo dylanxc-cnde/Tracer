@@ -1,4 +1,4 @@
-import type { RefObject } from 'react'
+import type { RefCallback, RefObject } from 'react'
 
 type PostingCardDetailsTopbarProps = {
   displayedTitle: string
@@ -7,6 +7,7 @@ type PostingCardDetailsTopbarProps = {
   isEditing: boolean
   isSavingCardChanges: boolean
   isRecoveryLocked: boolean
+  editButton: RefCallback<HTMLButtonElement>
   saveButton: RefObject<HTMLButtonElement | null>
   hasChanges: boolean
   onCancel: () => void
@@ -23,6 +24,7 @@ export function PostingCardDetailsTopbar({
   isEditing,
   isSavingCardChanges,
   isRecoveryLocked,
+  editButton,
   saveButton,
   hasChanges,
   onCancel,
@@ -46,6 +48,7 @@ export function PostingCardDetailsTopbar({
 
       <div className="posting-card-details__topbar-actions">
         {!isReadOnly && (<button
+          ref={editButton}
           className="posting-card-details__edit-toggle"
           type="button"
           aria-label={isEditing ? 'Cancel editing' : 'Edit card'}

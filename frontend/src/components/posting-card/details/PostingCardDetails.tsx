@@ -47,6 +47,7 @@ type PostingCardDetailsProps = {
   isReadOnly?: boolean
   isOriginalSnapshot?: boolean
   showSavedMatch?: boolean
+  showMatchHistory?: boolean
   openMatchInitially?: boolean
   onMatchCardMissing?: (cardKey: string) => void
   onOpenMatchInLibrary?: (cardKey: string) => void
@@ -69,6 +70,7 @@ export function PostingCardDetails({
   isReadOnly: readOnly = false,
   isOriginalSnapshot = false,
   showSavedMatch = false,
+  showMatchHistory = false,
   openMatchInitially = false,
   onMatchCardMissing,
   onOpenMatchInLibrary,
@@ -82,7 +84,7 @@ export function PostingCardDetails({
 }: PostingCardDetailsProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   // Keep focus in the dialog if a refresh removes its focused action.
-  const bindJobActionButton = useCallback((button: HTMLButtonElement | null) => {
+  const bindLiveActionButton = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return
     return () => {
       const dialog = dialogRef.current
@@ -232,6 +234,7 @@ export function PostingCardDetails({
         isEditing={editor.isEditing}
         isSavingCardChanges={editor.isSaving}
         isRecoveryLocked={editor.isRecoveryLocked}
+        editButton={bindLiveActionButton}
         saveButton={saveButton}
         hasChanges={editor.hasChanges}
         onCancel={editor.cancelEditing}
@@ -286,17 +289,17 @@ export function PostingCardDetails({
         {!isOriginalSnapshot && !editor.isEditing && (onPlanFollowUp || onRecordApplication || onViewActivity) && (
           <div className="posting-card-details__job-actions">
             {onPlanFollowUp && (
-              <button ref={bindJobActionButton} type="button" onClick={() => handleCardAction(onPlanFollowUp)}>
+              <button ref={bindLiveActionButton} type="button" onClick={() => handleCardAction(onPlanFollowUp)}>
                 Plan follow-up
               </button>
             )}
             {onRecordApplication && (
-              <button ref={bindJobActionButton} type="button" onClick={() => handleCardAction(onRecordApplication)}>
+              <button ref={bindLiveActionButton} type="button" onClick={() => handleCardAction(onRecordApplication)}>
                 Record application
               </button>
             )}
             {onViewActivity && (
-              <button ref={bindJobActionButton} type="button" onClick={() => handleCardAction(onViewActivity)}>
+              <button ref={bindLiveActionButton} type="button" onClick={() => handleCardAction(onViewActivity)}>
                 View activity
               </button>
             )}
@@ -354,7 +357,7 @@ export function PostingCardDetails({
       <div className="posting-card-details__content">
         {!isOriginalSnapshot && (!isReadOnly || showSavedMatch) && !editor.isEditing && (
           <PostingCardMatch key={`${card.card_key}:${JSON.stringify(card.posting)}`} cardKey={card.card_key} isReadOnly={isReadOnly}
-            initiallyOpen={openMatchOnMount} onCardMissing={onMatchCardMissing}
+            initiallyOpen={openMatchOnMount} showHistory={showMatchHistory} onCardMissing={onMatchCardMissing}
             onOpenInLibrary={onOpenMatchInLibrary ? () => handleCardAction(job => onOpenMatchInLibrary(job.card_key)) : undefined} />
         )}
         <section className="posting-card-details__section">
