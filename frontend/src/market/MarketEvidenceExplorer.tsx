@@ -41,8 +41,9 @@ function roleChoices(jobs: ObservedJob[], active: string) {
   return [...choices].sort((a, b) => a.localeCompare(b, 'de'))
 }
 
-export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, cardRead, missingCardKeys }: {
+export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onReviewSource, returnTo, cardRead, missingCardKeys }: {
   onOpenCard: (key: string, trigger: HTMLButtonElement) => void
+  onDismissCard: () => void
   onReviewSource: (url: string, returnTo: MarketObservationReturn) => void
   returnTo?: MarketObservationReturn
   cardRead: MarketJobRead | null
@@ -179,12 +180,16 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, returnTo, c
 
   return <details className="market-evidence" open={expanded} onToggle={event => {
     if (event.target !== event.currentTarget) return
-    setExpanded(event.currentTarget.open)
-    if (!event.currentTarget.open || firstRead.current) return
+    const open = event.currentTarget.open
+    setExpanded(open)
+    if (!open || event.oldState === 'open') onDismissCard()
+    if (!open || firstRead.current) return
     firstRead.current = true
     void handleObservation()
   }}>
-    <summary ref={summary}>Explore observed jobs</summary>
+    <summary ref={summary} onClick={event => {
+      if (event.currentTarget.closest('details')?.open) onDismissCard()
+    }}>Explore observed jobs</summary>
     <div className="market-evidence__content">
       <form className="market-evidence__import" onSubmit={event => {
         event.preventDefault()

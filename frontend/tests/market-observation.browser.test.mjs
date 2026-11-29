@@ -106,6 +106,65 @@ async function openMarket({ page, context, baseURL }, handlers) {
 const resultsIn = explorer => explorer.getByRole('list', { name: 'Observed job results', exact: true })
 const postingIn = (container, name) => container.getByRole('article', { name, exact: true })
 
+for (const width of [1440, 900]) {
+  test(`R042-05 Market does not resume a pending Observation Card after reopening at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const release = Promise.withResolvers()
+    let cardReads = 0
+    const { explorer, requests, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+      [READ]: route => route.fulfill({ json: batch }),
+      [CARD_READ]: async route => {
+        if (++cardReads === 1) await release.promise
+        await route.fulfill({ json: saved })
+      },
+    })
+    const summary = explorer.getByText('Explore observed jobs', { exact: true })
+    const dialog = page.getByRole('dialog')
+    await summary.press('Enter')
+    const listJob = postingIn(resultsIn(explorer), BERLIN)
+    let origin = listJob
+    if (width === 900) {
+      await listJob.getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+      const map = explorer.getByRole('region', { name: 'Map results', exact: true })
+      await expect(map).toBeFocused()
+      origin = postingIn(map, BERLIN)
+    }
+    const opener = origin.getByRole('button', { name: 'Open saved Card', exact: true })
+    const readStarted = page.waitForRequest(request => request.url() === `${API}${LIST}/${CARD_KEY}`)
+    try {
+      await opener.press('Enter')
+      const pending = await readStarted
+      await expect(opener).toBeDisabled()
+      await summary.press('Enter')
+      await expect(explorer).not.toHaveAttribute('open', '')
+      await expect(summary).toBeFocused()
+      await summary.press('Enter')
+      await expect(explorer).toHaveAttribute('open', '')
+      release.resolve()
+      const response = await pending.response()
+      if (response) await response.finished()
+      await expect(opener).toBeEnabled()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await page.screenshot({ path: testInfo.outputPath('observation-reopened-after-stale-read.png'), animations: 'disabled' })
+      await expect(dialog).toHaveCount(0)
+      await expect(summary).toBeFocused()
+      expect(pending.failure()?.errorText).toBe('net::ERR_ABORTED')
+    } finally {
+      release.resolve()
+    }
+    await opener.press('Enter')
+    await expect(dialog.getByRole('heading', { name: SAVED_TITLE, exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(opener).toBeFocused()
+    await page.screenshot({ path: testInfo.outputPath('observation-explicit-card-return.png'), animations: 'disabled' })
+    expect(requests).toEqual([`GET ${LIST}`, READ, CARD_READ, CARD_READ])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
 test('Market observation drills into dates and shows only eligible workplaces at 1440×1000', async ({ page, context, baseURL }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 })
   const { main, explorer, requests, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {

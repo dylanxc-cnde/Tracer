@@ -54,7 +54,7 @@ async function mockMarket({ page, context, baseURL }, options) {
       if (request.method() === 'GET') {
         reads.push(url.pathname)
         if (url.pathname === '/posting/card') return route.fulfill({ json: [card] })
-        if (url.pathname === cardPath) return route.fulfill({ json: card })
+        if (url.pathname === cardPath) return options.readCard ? options.readCard(route) : route.fulfill({ json: card })
         if (url.pathname === observationsPath) return route.fulfill({ json: options.observation })
         if (url.pathname === trackingPath) return route.fulfill({ json: options.tracking })
       }
@@ -98,6 +98,59 @@ async function submitFile(explorer) {
   })
   await explorer.getByRole('button', { name: 'Import observations', exact: true }).press('Enter')
   await expect(explorer.getByText('Observation imported.', { exact: true })).toBeVisible()
+}
+
+for (const width of [1440, 900]) {
+  test(`R042-05 Market cancels a nested tracking Card read when Observation closes at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const release = Promise.withResolvers()
+    let cardReads = 0
+    const options = {
+      observation: update, tracking: { settings: settings(1, 'active'), latest, comparison },
+      async readCard(route) {
+        if (++cardReads === 1) await release.promise
+        await route.fulfill({ json: card })
+      },
+    }
+    const { reads, writes, unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, options)
+    await page.goto('/')
+    const { explorer, panel } = await openTracking(page)
+    const summary = explorer.getByText('Explore observed jobs', { exact: true })
+    const opener = panel.getByRole('article', { name: title, exact: true }).getByRole('button', { name: 'Open saved Card', exact: true })
+    const dialog = page.getByRole('dialog')
+    const readStarted = page.waitForRequest(request => request.url() === `${api}${cardPath}`)
+    try {
+      await opener.press('Enter')
+      const pending = await readStarted
+      await expect(opener).toBeDisabled()
+      await summary.press('Enter')
+      await expect(explorer).not.toHaveAttribute('open', '')
+      await expect(panel).toHaveAttribute('open', '')
+      await expect(summary).toBeFocused()
+      release.resolve()
+      const response = await pending.response()
+      if (response) await response.finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await page.screenshot({ path: testInfo.outputPath('tracking-closed-after-stale-read.png'), animations: 'disabled' })
+      await expect(dialog).toHaveCount(0)
+      await expect(summary).toBeFocused()
+      expect(pending.failure()?.errorText).toBe('net::ERR_ABORTED')
+    } finally {
+      release.resolve()
+    }
+    await summary.press('Enter')
+    await expect(opener).toBeEnabled()
+    await opener.press('Enter')
+    await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(opener).toBeFocused()
+    expect(reads.filter(path => path === cardPath)).toEqual([cardPath, cardPath])
+    expect(writes).toEqual([])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
 }
 
 test('saved observation tracking compares successive eligible imports at 1440×1000', async ({ page, context, baseURL }, testInfo) => {

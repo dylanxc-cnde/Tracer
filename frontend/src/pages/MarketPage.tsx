@@ -179,7 +179,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
 
     function isCurrent() {
       return detailRequest.current === request && !request.controller.signal.aborted && opener.isConnected &&
-        (scope === 'related' || opener.closest('details')?.open) &&
+        !opener.closest('details:not([open])') &&
         (scope !== 'observation' || opener.dataset.cardKey === cardKey)
     }
 
@@ -255,6 +255,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         onReviewObservedSource(url, snapshot)
       }}
         onOpenCard={(cardKey, opener) => void handleOpenJob(cardKey, opener, 'observation')}
+        onDismissCard={() => dismissDetails('observation')}
         missingCardKeys={missingCardKeys}
         cardRead={detail?.scope === 'observation' && detail.status !== 'opened' ? detail : null} />
       <MarketWatchlist
