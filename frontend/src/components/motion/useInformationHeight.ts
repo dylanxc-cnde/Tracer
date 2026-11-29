@@ -13,6 +13,7 @@ export function useInformationHeight(animateResizes = true) {
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
     let previousHeight = content.getBoundingClientRect().height
     let animation: Animation | null = null
+    let pendingResize: number | null = null
 
     const syncHeight = (animate: boolean) => {
       const nextHeight = content.getBoundingClientRect().height
@@ -30,11 +31,22 @@ export function useInformationHeight(animateResizes = true) {
     function syncPreference() { if (reducedMotion.matches) animation?.cancel() }
 
     measure.current = syncHeight
-    const observer = new ResizeObserver(() => syncHeight(animateResizes))
+    const observer = new ResizeObserver(() => {
+      if (animateResizes || animation?.playState !== 'running') {
+        syncHeight(animateResizes)
+      } else if (pendingResize === null) {
+        // Cancelling an in-flow animation during resize delivery can resize an ancestor again.
+        pendingResize = requestAnimationFrame(() => {
+          pendingResize = null
+          syncHeight(false)
+        })
+      }
+    })
     observer.observe(content)
     reducedMotion.addEventListener('change', syncPreference)
     return () => {
       observer.disconnect()
+      if (pendingResize !== null) cancelAnimationFrame(pendingResize)
       measure.current = null
       reducedMotion.removeEventListener('change', syncPreference)
       animation?.cancel()

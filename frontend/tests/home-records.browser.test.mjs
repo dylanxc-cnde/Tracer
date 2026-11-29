@@ -306,8 +306,9 @@ for (const viewport of VIEWPORTS) {
       const animate = Element.prototype.animate
       Element.prototype.animate = function (frames, options) {
         const record = this.getAttribute('data-home-record')
-        if (record || this.classList.contains('home-page__records-frame')) {
-          window.homeRecordChanges.push({ record, delay: options.delay ?? 0, duration: options.duration, from: frames[0].height, to: frames[1].height })
+        const section = this.matches('.information-height') ? this.closest('.home-page__schedule-columns > section')?.getAttribute('aria-labelledby') : undefined
+        if (record || section || this.classList.contains('home-page__records-frame')) {
+          window.homeRecordChanges.push({ record, section, delay: options.delay ?? 0, duration: options.duration, from: frames[0].height, to: frames[1].height })
         }
         return animate.call(this, frames, options)
       }
@@ -384,15 +385,16 @@ for (const viewport of VIEWPORTS) {
     const changes = () => page.evaluate(() => window.homeRecordChanges)
     if (tablet) expect(await changes()).toEqual([])
     else {
-      await expect.poll(async () => (await changes()).length).toBe(3)
+      await expect.poll(async () => (await changes()).length).toBe(4)
       const sampled = await changes()
-      expect(sampled.map(({ duration }) => duration)).toEqual([150, 150, 150])
+      expect(sampled.map(({ duration }) => duration)).toEqual([150, 150, 150, 150])
       expect(sampled.filter(entry => entry.record).map(({ record, delay }) => ({ record, delay }))).toEqual([
         { record: `task:${newTask.task_id}`, delay: 0 },
         { record: `event:${newEvent.event_id}`, delay: 20 },
       ])
-      const height = sampled.find(entry => !entry.record)
-      expect(Number.parseFloat(height.from)).toBeLessThan(Number.parseFloat(height.to))
+      const heights = sampled.filter(entry => !entry.record)
+      expect(heights.map(entry => entry.section)).toEqual(['home-today-title', 'home-upcoming-title'])
+      for (const height of heights) expect(Number.parseFloat(height.from)).toBeLessThan(Number.parseFloat(height.to))
     }
     const recordedChanges = await changes()
     const history = region(page, 'Your search').locator('details.home-page__application-history')
@@ -415,7 +417,16 @@ for (const viewport of VIEWPORTS) {
     await expect(refresh).toBeFocused()
     expect(await horizontalProblems(page)).toEqual([])
     expect(await page.evaluate(() => window.homeArrivals)).toEqual(arrivals)
-    expect(await changes()).toEqual(recordedChanges)
+    const clearedChanges = await changes()
+    expect(clearedChanges.slice(0, recordedChanges.length)).toEqual(recordedChanges)
+    const exits = clearedChanges.slice(recordedChanges.length)
+    if (tablet) expect(exits).toEqual([])
+    else {
+      expect(exits.map(({ record, section }) => ({ record, section }))).toEqual([
+        { record: null, section: 'home-today-title' }, { record: null, section: 'home-upcoming-title' },
+      ])
+      for (const height of exits) expect(Number.parseFloat(height.from)).toBeGreaterThan(Number.parseFloat(height.to))
+    }
     await page.screenshot({ path: testInfo.outputPath('home-today-empty.png'), animations: 'disabled' })
     expect(state.writes).toEqual([])
     expect(state.unexpected).toEqual([])
@@ -2919,6 +2930,10 @@ test('HF-USAGE budget preferences distinguish not set, zero and a value while us
 // ---------------------------------------------------------------------- keyboard
 
 test('HF-KEYBOARD a task can be added and completed and an application recorded from the keyboard alone', async ({ page, context, baseURL }) => {
+  await page.addInitScript(() => {
+    window.homeKeyboardErrors = []
+    window.addEventListener('error', event => window.homeKeyboardErrors.push(event.message))
+  })
   const card = cardOf(1, SMALL_TITLE, 'Kleine Firma GmbH (DEMO)')
   const state = makeState({ cards: [card] })
   await installHome({ context, baseURL, state })
@@ -2968,6 +2983,7 @@ test('HF-KEYBOARD a task can be added and completed and an application recorded 
   await expect(heading(page, 'Your search')).toBeFocused()
   expect(bodiesOf(state, 'POST /home/applications')).toEqual([{ application_id: expect.stringMatching(UUID_PATTERN), card_key: card.card_key, applied_on: dateOf(0) }])
   await expect(metric(page, 'Active applications')).toHaveText('1')
+  expect(await page.evaluate(() => window.homeKeyboardErrors)).toEqual([])
   expect(state.unexpected, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
 
