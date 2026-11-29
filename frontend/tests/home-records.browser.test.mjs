@@ -3853,3 +3853,53 @@ for (const viewport of VIEWPORTS) {
     expect(state.unexpected).toEqual([])
   })
 }
+
+for (const viewport of VIEWPORTS) {
+  test(`R044-01 Home keeps material drafts with the exact selected job at ${viewport.width}×1000`, async ({ page, context, baseURL }) => {
+    const berlin = cardOf(31, LONG_TITLE, LONG_COMPANY)
+    const dresden = cardOf(32, LONG_TITLE, LONG_COMPANY)
+    berlin.posting.work_conditions = { ...berlin.posting.work_conditions, primary_address: { value: 'Berlin', origin: 'source' } }
+    dresden.posting.work_conditions = { ...dresden.posting.work_conditions, primary_address: { value: 'Dresden', origin: 'source' } }
+    const state = makeState({ cards: [berlin, dresden] })
+    await installHome({ context, baseURL, state, routes: {
+      'POST /home/applications': (route, request) => respond(route, recordMaterials(state, request.postDataJSON())),
+    } })
+    const { form, cv, letter, submit } = await openAssessmentDraft(page, viewport, berlin)
+    const job = form.getByRole('combobox', { name: 'Job', exact: true })
+    const disclosure = form.getByText('Add material text (optional)', { exact: true })
+    const cvText = form.getByRole('textbox', { name: 'CV text (optional)', exact: true })
+    const letterText = form.getByRole('textbox', { name: 'Cover letter text (optional)', exact: true })
+    await cv.fill('Berlin Lebenslauf 4')
+    await letter.fill('Berlin Anschreiben 2')
+    await disclosure.press('Enter')
+    await cvText.fill('  Berliner Werkstudentin\nFassung 4')
+    await letterText.fill('Nur für den Standort Berlin.')
+    await disclosure.press('Enter')
+    await job.selectOption(dresden.card_key)
+
+    if (viewport.width === 900) {
+      await expect(cv).toHaveValue('')
+      await expect(letter).toHaveValue('')
+      await disclosure.press('Enter')
+      await expect(cvText).toHaveValue('')
+      await expect(letterText).toHaveValue('')
+      await job.selectOption(berlin.card_key)
+      await expect(cv).toHaveValue('Berlin Lebenslauf 4')
+      await expect(letter).toHaveValue('Berlin Anschreiben 2')
+      if (!(await cvText.isVisible())) await disclosure.press('Enter')
+      await expect(cvText).toHaveValue('  Berliner Werkstudentin\nFassung 4')
+      await expect(letterText).toHaveValue('Nur für den Standort Berlin.')
+      await job.selectOption(dresden.card_key)
+      await expect(cv).toHaveValue('')
+      await expect(letter).toHaveValue('')
+    }
+
+    await submit.press('Enter')
+    await expect(form).toHaveCount(0)
+    expect(bodiesOf(state, 'POST /home/applications')).toEqual([{
+      application_id: expect.stringMatching(UUID_PATTERN), card_key: dresden.card_key, applied_on: dateOf(0),
+    }])
+    expect(state.writes).toHaveLength(1)
+    expect(state.unexpected).toEqual([])
+  })
+}

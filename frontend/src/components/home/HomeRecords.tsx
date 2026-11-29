@@ -83,6 +83,10 @@ function TaskRow({ task, refresh }: { task: Task; refresh: HomeRecordsRefresh })
 
 type ApplicationEditor = { kind: 'choose'; cardKey: string } | { kind: 'fixed'; card: PostingCard }
 
+const emptyMaterialDraft: ApplicationMaterialDraft = {
+  cvVersion: '', coverLetterVersion: '', cvText: '', coverLetterText: '',
+}
+
 function foldMaterialVersion(value: string) {
   return value.normalize('NFC').toLowerCase().replaceAll('ß', 'ss')
 }
@@ -103,9 +107,8 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   const fixedJob = editor.kind === 'fixed' ? editor.card : null
   const [key, setKey] = useState(editor.kind === 'fixed' ? editor.card.card_key : editor.cardKey)
   const [date, setDate] = useState(fixedJob ? '' : today)
-  const [materialDraft, setMaterialDraft] = useState<ApplicationMaterialDraft>({
-    cvVersion: '', coverLetterVersion: '', cvText: '', coverLetterText: '',
-  })
+  const [materialDrafts, setMaterialDrafts] = useState(() => new Map<string, ApplicationMaterialDraft>())
+  const materialDraft = materialDrafts.get(key) ?? emptyMaterialDraft
   const [validateMaterials, setValidateMaterials] = useState(false)
   const materialInputs: ApplicationMaterialInputs = {
     disclosure: useRef<HTMLDetailsElement>(null),
@@ -127,6 +130,14 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   const attachedRejected = assessment !== null && sameApplicationAssessment(assessment, rejectedAssessment)
   const attachedTooLate = assessment !== null && !assessmentFitsApplicationDate(assessment, date)
 
+  function updateMaterials(changes: Partial<ApplicationMaterialDraft>) {
+    if (!selectedJob) return
+    const cardKey = selectedJob.card_key
+    setMaterialDrafts(current => new Map(current).set(cardKey, {
+      ...(current.get(cardKey) ?? emptyMaterialDraft), ...changes,
+    }))
+  }
+
   function changeAssessment(next: ChosenAssessment | null) {
     if (attachedRejected && !sameApplicationAssessment(next, assessment)) write.clearFeedback()
     setAssessment(next)
@@ -145,7 +156,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
     }
   }, [confirmedRecord, fixedJob, onAlreadyRecorded, write.pending])
   function submit() {
-    if (!key || !date || attachedTooLate || attachedRejected) return
+    if (!selectedJob || !date || attachedTooLate || attachedRejected) return
     if (confirmedRecord && confirmedRecord.application_id !== id.current?.id) return
     const invalidField = (Object.keys(materials.errors) as Array<keyof ApplicationMaterialDraft>)[0]
     if (invalidField !== undefined) {
@@ -209,12 +220,14 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
     <fieldset disabled={write.locked}>
       {!fixedJob && <label>Job<select value={key} required autoFocus aria-describedby={selectedJob ? 'home-selected-job' : undefined} onChange={e => {
         setKey(e.target.value)
+        setValidateMaterials(false)
         changeAssessment(null)
       }}><option value="">Choose a saved job</option>{jobs.map(card => <option key={card.card_key} value={card.card_key}>{jobTitle(card)}</option>)}</select></label>}
       <label>Application date<input ref={dateInput} type="date" value={date} required
         aria-describedby={fixedJob ? 'home-selected-job' : undefined} onChange={e => changeDate(e.target.value)} /></label>
-      <ApplicationMaterialFields draft={materialDraft} errors={validateMaterials ? materials.errors : {}} inputs={materialInputs}
-        onChange={(field, value) => setMaterialDraft(previous => ({ ...previous, [field]: value }))} />
+      {selectedJob && <ApplicationMaterialFields key={selectedJob.card_key} draft={materialDraft}
+        errors={validateMaterials ? materials.errors : {}} inputs={materialInputs}
+        onChange={(field, value) => updateMaterials({ [field]: value })} />}
     </fieldset>
     {selectedJob && <p className="home-page__selected-job" id="home-selected-job" aria-live="polite">
       Selected job: <strong>{jobTitle(selectedJob)}</strong> · {visiblePostingText(selectedJob.posting.identity.company_name?.value) ?? 'Company not specified'}
