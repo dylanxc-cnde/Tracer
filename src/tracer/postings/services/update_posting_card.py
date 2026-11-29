@@ -321,15 +321,30 @@ class UpdatePostingCardService:
         if request.changes("compensation_entries") and compensation_changed:
             updated_entries = []
             original_entries = original_card.posting.compensation.entries
-            current_entries = list(zip(saved_entries, card.posting.compensation.entries, strict=True))
+            current_entries = card.posting.compensation.entries
+            # Reserve unchanged rows for in-place edits before matching moved values.
+            retained_positions = set()
+            if len(saved_entries) == len(requested_entries):
+                retained_positions = {
+                    index for index, (saved, requested) in enumerate(zip(saved_entries, requested_entries, strict=True))
+                    if saved == requested
+                }
+            unmatched_entries = [
+                (value, current_entries[index]) for index, value in enumerate(saved_entries)
+                if index not in retained_positions
+            ]
 
-            for entry in requested_entries:
+            for index, entry in enumerate(requested_entries):
+                if index in retained_positions:
+                    updated_entries.append(current_entries[index].model_dump())
+                    continue
+
                 current_index = next(
-                    (index for index, (value, _) in enumerate(current_entries) if entry == value),
+                    (position for position, (value, _) in enumerate(unmatched_entries) if entry == value),
                     None,
                 )
                 if current_index is not None:
-                    _, current_entry = current_entries.pop(current_index)
+                    _, current_entry = unmatched_entries.pop(current_index)
                     updated_entries.append(current_entry.model_dump())
                     continue
 

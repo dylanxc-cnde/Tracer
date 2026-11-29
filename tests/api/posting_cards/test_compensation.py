@@ -208,6 +208,36 @@ def test_bonus_update_keeps_current_compensation_occurrences_and_source(tmp_path
         assert client.get(f"{path}/original").json() == card.model_dump(mode="json")
 
 
+@pytest.mark.parametrize("edited_index", [0, 1])
+def test_edit_equal_compensation_keeps_the_other_row_origin(tmp_path, edited_index):
+    database_path = tmp_path / "tracer.db"
+    posting = make_posting_details().model_dump(mode="json")
+    salary = make_compensation_entry(maximum_amount=20)
+    compensation = posting["compensation"]
+    compensation["source"]["excerpts"] = ["The payroll entry sets an hourly maximum of 20."]
+    compensation["entries"] = [{**salary, "origin": "source"}, {**salary, "origin": "user_defined"}]
+    original = PostingCard(import_key=uuid4(), posting=PostingDetails.model_validate(posting))
+    PostingCardStore(database_path).add(original)
+    path = f"/posting/card/{original.card_key}"
+    expected_entries = list(compensation["entries"])
+    expected_entries[edited_index] = {**salary, "maximum_amount": 21, "origin": "user_defined"}
+    entries = [salary, salary]
+    entries[edited_index] = {**salary, "maximum_amount": 21}
+    update = make_card_update_request(
+        expected_revision=0, changed_fields=["compensation_entries"], compensation_entries=entries,
+    )
+
+    with TestClient(create_app(database_path=database_path)) as client:
+        response = client.patch(path, json=update)
+        assert response.status_code == 200, response.text
+
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        readback = reopened.get(path).json()
+        assert readback == response.json()
+        assert readback["posting"]["compensation"] == {**compensation, "entries": expected_entries}
+        assert reopened.get(f"{path}/original").json() == original.model_dump(mode="json")
+
+
 @pytest.mark.parametrize("changed_fields", [None, ["user_notes"]])
 def test_notes_save_preserves_an_older_inverted_compensation_range(tmp_path, changed_fields):
     database_path = tmp_path / "tracer.db"
