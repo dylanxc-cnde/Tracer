@@ -13,6 +13,7 @@ from tracer.postings import (
     PostingImportSource,
     PostingParseResult,
 )
+from tracer.postings.models.posting_card import InvalidPostingCardContent
 from tracer.postings.models.posting_source_check import PostingSourceCheck
 from tracer.postings.models.posting_watchlist import WatchedPostingCard
 from tracer.postings.parsers.openai_posting_parser import (
@@ -191,13 +192,16 @@ def create_postings_router(
     ) -> PostingCard:
         get_posting_import(request.import_key)
 
-        card = create_posting_card_service.create(
-            import_key=request.import_key,
-            posting=request.posting,
-            posting_alias=request.posting_alias,
-            user_notes=request.user_notes,
-            tags=request.tags,
-        )
+        try:
+            card = create_posting_card_service.create(
+                import_key=request.import_key,
+                posting=request.posting,
+                posting_alias=request.posting_alias,
+                user_notes=request.user_notes,
+                tags=request.tags,
+            )
+        except InvalidPostingCardContent as error:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from None
         record_activity("card_saved", card)
         return card
 
@@ -297,6 +301,8 @@ def create_postings_router(
             )
         except PostingCardRevisionConflict as error:
             raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from None
+        except InvalidPostingCardContent as error:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from None
         if result is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

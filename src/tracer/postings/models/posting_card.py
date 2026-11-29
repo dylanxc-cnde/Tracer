@@ -1,9 +1,21 @@
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .posting_details import PostingDetails
+
+
+class InvalidPostingCardContent(ValueError):
+    """An intended Card change cannot be applied."""
+
+
+def require_ascending_compensation(
+    bounds: Iterable[tuple[float | None, float | None]],
+) -> None:
+    if any(low is not None and high is not None and low > high for low, high in bounds):
+        raise InvalidPostingCardContent("posting.compensation_range_invalid")
 
 
 class _PostingCardModel(BaseModel):

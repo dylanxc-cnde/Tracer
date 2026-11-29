@@ -1,5 +1,5 @@
 from datetime import date
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import (
@@ -8,6 +8,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -86,18 +87,6 @@ class UpdateCompensationEntryRequest(BaseModel):
     applicable_groups: tuple[str, ...]
     payment_conditions: str | None
 
-    @model_validator(mode="after")
-    def validate_amount_range(self) -> Self:
-        """Keep user-entered compensation bounds in ascending order."""
-        if (
-            self.minimum_amount is not None
-            and self.maximum_amount is not None
-            and self.minimum_amount > self.maximum_amount
-        ):
-            raise ValueError("Minimum compensation must not exceed maximum")
-        return self
-
-
 class UpdatePostingCardRequest(BaseModel):
     """Editable posting card content submitted in one update."""
 
@@ -111,6 +100,7 @@ class UpdatePostingCardRequest(BaseModel):
     posting_language: str | None
     role_summary: str | None
     responsibilities: tuple[str, ...]
+    responsibility_indices: tuple[Annotated[int, Field(ge=0, strict=True)] | None, ...] | None = None
     role_domains: tuple[str, ...]
     requirement_groups: tuple[UpdateRequirementGroupRequest, ...]
     position_title: str | None
@@ -163,7 +153,9 @@ class UpdatePostingCardRequest(BaseModel):
     ) -> frozenset[str] | None:
         if fields is None:
             return None
-        editable_fields = cls.model_fields.keys() - {"changed_fields", "expected_revision"}
+        editable_fields = cls.model_fields.keys() - {
+            "changed_fields", "expected_revision", "responsibility_indices",
+        }
         if fields - editable_fields:
             raise ValueError("changed_fields must name editable Card fields")
         if ("weekly_hours_minimum" in fields) != ("weekly_hours_maximum" in fields):
@@ -172,6 +164,24 @@ class UpdatePostingCardRequest(BaseModel):
 
     def changes(self, field: str) -> bool:
         return self.changed_fields is None or field in self.changed_fields
+
+    @field_validator("responsibility_indices")
+    @classmethod
+    def validate_responsibility_indices(
+        cls, indices: tuple[int | None, ...] | None, info: ValidationInfo,
+    ) -> tuple[int | None, ...] | None:
+        if indices is None:
+            return None
+        values = info.data.get("responsibilities")
+        fields = info.data.get("changed_fields")
+        if values is not None and len(indices) != len(values):
+            raise ValueError("Supply one index or null for each responsibility")
+        if fields is not None and "responsibilities" not in fields:
+            raise ValueError("Indices require responsibility edit intent")
+        retained = [index for index in indices if index is not None]
+        if len(retained) != len(set(retained)):
+            raise ValueError("Each retained responsibility index may be used once")
+        return indices
 
     @field_validator("requirement_groups")
     @classmethod

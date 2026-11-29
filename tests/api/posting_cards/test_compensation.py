@@ -178,6 +178,79 @@ def test_http_requires_compensation_entries_in_update(tmp_path):
     assert store.get_by_card_key(card.card_key) == card
 
 
+@pytest.mark.parametrize("changed_fields", [None, ["user_notes"]])
+def test_notes_save_preserves_an_older_inverted_compensation_range(tmp_path, changed_fields):
+    database_path = tmp_path / "tracer.db"
+    old_entry = make_compensation_entry(minimum_amount=28.5, maximum_amount=20)
+    posting = make_posting_details().model_dump(mode="json")
+    posting["compensation"]["entries"] = [{"origin": "source", **old_entry}]
+    historical = PostingCard(import_key=uuid4(), posting=PostingDetails.model_validate(posting))
+    PostingCardStore(database_path).add(historical)
+    path = f"/posting/card/{historical.card_key}"
+    notes = "Vor dem Gespräch nach der Vergütung fragen (DEMO)"
+    body = make_card_update_request(compensation_entries=[old_entry], user_notes=notes)
+    if changed_fields is not None:
+        body["changed_fields"] = changed_fields
+
+    with TestClient(create_app(database_path=database_path)) as client:
+        original = client.get(f"{path}/original").json()
+        saved = client.patch(path, json={**body, "expected_revision": 0})
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["revision"] == 1
+        assert saved.json()["user_notes"] == notes
+        assert saved.json()["posting"]["compensation"] == posting["compensation"]
+
+        before = database_path.read_bytes()
+        invalid = {**body, "changed_fields": ["compensation_entries"], "expected_revision": 1}
+        explicit_inversion = client.patch(path, json=invalid)
+        assert (explicit_inversion.status_code, explicit_inversion.json()) == (
+            422, {"detail": "posting.compensation_range_invalid"},
+        )
+        invalid_type = client.patch(path, json={
+            **body, "expected_revision": 1,
+            "compensation_entries": [{**old_entry, "minimum_amount": "28.5"}],
+        })
+        assert invalid_type.status_code == 422
+        stale = client.patch(path, json={**invalid, "expected_revision": 0})
+        assert (stale.status_code, stale.json()) == (409, {"detail": "posting.card_revision_conflict"})
+        assert database_path.read_bytes() == before
+
+        after = client.patch(path, json={
+            **invalid,
+            "compensation_entries": [{**old_entry, "maximum_amount": 31}],
+        })
+        assert after.status_code == 200, after.text
+        assert after.json()["revision"] == 2
+        assert after.json()["user_notes"] == notes
+        assert after.json()["posting"]["compensation"]["entries"] == [
+            {**old_entry, "maximum_amount": 31, "origin": "user_defined"}
+        ]
+        assert client.get(f"{path}/original").json() == original
+
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        assert reopened.get(path).json() == after.json()
+        assert reopened.get(f"{path}/original").json() == original
+
+
+def test_create_card_rejects_a_new_inverted_range(tmp_path):
+    with TestClient(create_app(database_path=tmp_path / "tracer.db")) as client:
+        imported = client.post("/posting/import", json={"kind": "text", "text": "Vergütung (DEMO)"})
+        assert imported.status_code == 201, imported.text
+        posting = make_posting_details().model_dump(mode="json")
+        posting["compensation"]["entries"] = [
+            {"origin": "source", **make_compensation_entry(minimum_amount=29, maximum_amount=20)}
+        ]
+        body = {"import_key": imported.json()["import_key"], "posting": posting}
+        rejected = client.post("/posting/card", json=body)
+        assert (rejected.status_code, rejected.json()) == (
+            422, {"detail": "posting.compensation_range_invalid"},
+        )
+        assert client.get("/posting/card").json() == []
+        posting["compensation"]["entries"][0]["maximum_amount"] = 31
+        accepted = client.post("/posting/card", json=body)
+        assert accepted.status_code == 201, accepted.text
+
+
 @pytest.mark.parametrize("amount", [float("nan"), float("inf"), float("-inf")])
 @pytest.mark.parametrize("bound", ["minimum_amount", "maximum_amount"])
 def test_compensation_update_rejects_non_finite_amounts(bound, amount):

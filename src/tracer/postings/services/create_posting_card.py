@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from ..models.posting_card import PostingCard
+from ..models.posting_card import PostingCard, require_ascending_compensation
 from ..models.posting_details import PostingDetails
 from ..stores.posting_card_store import PostingCardStore
 
@@ -35,6 +35,9 @@ class CreatePostingCardService:
         Returns:
             The stored posting card.
         """
+        require_ascending_compensation(
+            (entry.minimum_amount, entry.maximum_amount) for entry in posting.compensation.entries
+        )
         card = PostingCard(
             import_key=import_key,
             posting=posting,

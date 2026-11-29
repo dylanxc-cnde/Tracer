@@ -1,8 +1,9 @@
+from collections import defaultdict, deque
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from ..models.posting_card import PostingCard
-from ..models.posting_details import FactOrigin
+from ..models.posting_card import InvalidPostingCardContent, PostingCard, require_ascending_compensation
+from ..models.posting_details import FactOrigin, ParsedValue
 from ..stores.posting_card_store import PostingCardStore
 
 if TYPE_CHECKING:
@@ -11,6 +12,38 @@ if TYPE_CHECKING:
 
 class PostingCardRevisionConflict(ValueError):
     """The submitter has no current baseline for the edit."""
+
+
+def _edited_responsibilities(
+    current: tuple[ParsedValue[str], ...],
+    original: tuple[ParsedValue[str], ...],
+    values: tuple[str, ...],
+    indices: tuple[int | None, ...] | None,
+) -> tuple[ParsedValue[str], ...]:
+    if indices is not None:
+        edited = []
+        for value, index in zip(values, indices, strict=True):
+            if index is None:
+                edited.append(ParsedValue[str](value=value, origin=FactOrigin.USER_DEFINED))
+            elif index >= len(current) or current[index].value != value:
+                raise InvalidPostingCardContent("posting.responsibility_baseline_invalid")
+            else:
+                edited.append(current[index])
+        return tuple(edited)
+
+    # Legacy callers cannot distinguish equal strings, so retain them in current order.
+    by_value = defaultdict(deque)
+    original_origins = {}
+    for fact in current:
+        by_value[fact.value].append(fact)
+    for fact in original:
+        original_origins.setdefault(fact.value, fact.origin)
+    return tuple(
+        by_value[value].popleft() if by_value[value] else ParsedValue[str](
+            value=value, origin=original_origins.get(value, FactOrigin.USER_DEFINED),
+        )
+        for value in values
+    )
 
 
 class UpdatePostingCardService:
@@ -100,27 +133,16 @@ class UpdatePostingCardService:
                     "origin": origin,
                 }
 
-        saved_responsibilities = tuple(
-            responsibility.value
-            for responsibility in card.posting.role_content.responsibilities
-        )
-        if request.changes("responsibilities") and request.responsibilities != saved_responsibilities:
-            updated_responsibilities = []
-            original_responsibilities = (
-                original_card.posting.role_content.responsibilities
-            )
-
-            for value in request.responsibilities:
-                origin = FactOrigin.USER_DEFINED
-                for original_responsibility in original_responsibilities:
-                    if value == original_responsibility.value:
-                        origin = original_responsibility.origin
-                        break
-
-                updated_responsibilities.append({"value": value, "origin": origin})
-
-            payload["posting"]["role_content"]["responsibilities"] = (
-                updated_responsibilities
+        current_responsibilities = card.posting.role_content.responsibilities
+        if request.changes("responsibilities") and (
+            request.responsibility_indices is not None
+            or request.responsibilities != tuple(fact.value for fact in current_responsibilities)
+        ):
+            payload["posting"]["role_content"]["responsibilities"] = _edited_responsibilities(
+                current_responsibilities,
+                original_card.posting.role_content.responsibilities,
+                request.responsibilities,
+                request.responsibility_indices,
             )
 
         saved_domains = tuple(
@@ -288,7 +310,14 @@ class UpdatePostingCardService:
         requested_entries = [
             entry.model_dump() for entry in request.compensation_entries
         ]
-        if request.changes("compensation_entries") and requested_entries != saved_entries:
+        compensation_changed = requested_entries != saved_entries
+        if request.changes("compensation_entries") and (
+            request.changed_fields is not None or compensation_changed
+        ):
+            require_ascending_compensation(
+                (entry.minimum_amount, entry.maximum_amount) for entry in request.compensation_entries
+            )
+        if request.changes("compensation_entries") and compensation_changed:
             updated_entries = []
             original_entries = original_card.posting.compensation.entries
 
