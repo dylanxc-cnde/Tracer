@@ -623,7 +623,8 @@ for (const { width, status, inInitialList, retry } of [
       [path]: route => route.fulfill({ status, json: status === 200 ? fresh : { detail: 'Posting card not found' } }),
     }, { waitForChart: !inInitialList })
     const watched = main.getByRole('list', { name: 'Watched jobs', exact: true })
-    const opener = watched.getByRole('button', { name: `View saved job: ${WATCHED_TITLE} at ${WATCHED_COMPANY}`, exact: true })
+    const actionName = `View saved job: ${WATCHED_TITLE} at ${WATCHED_COMPANY}`
+    const opener = watched.getByRole('button', { name: /^View saved job: / })
     const unavailable = watched.getByRole('button', { name: 'View saved job: Saved job details unavailable', exact: true })
     const dialog = page.getByRole('dialog')
     const listCalls = retry ? [CARDS, CARDS] : [CARDS]
@@ -633,6 +634,7 @@ for (const { width, status, inInitialList, retry } of [
       await expect.poll(() => calls).toEqual(listCalls)
       await main.getByText('Watchlist', { exact: true }).press('Enter')
       await expect(opener).toBeVisible()
+      await expect(opener).toHaveAccessibleName(inInitialList ? actionName : `${actionName} · No distinguishing details recorded`)
       expect(calls).toEqual([...listCalls, WATCHLIST])
       await opener.press('Enter')
       if (status === 200) {
@@ -657,6 +659,7 @@ for (const { width, status, inInitialList, retry } of [
     const watchedOption = reference.locator(`option[value="${fresh.card_key}"]`)
     await expect(summary).toBeVisible()
     await expect(status === 200 ? opener : unavailable).toBeFocused()
+    if (status === 200) await expect(opener).toHaveAccessibleName(`${actionName} · ${NEW_ADDRESS}`)
     expect(await watchedOption.allTextContents()).toEqual(status === 200
       ? [expect.stringContaining(`${WATCHED_TITLE} · ${NEW_ADDRESS} · ${WATCHED_COMPANY}`)]
       : [])
