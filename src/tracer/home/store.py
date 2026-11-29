@@ -33,6 +33,7 @@ from .models import (
     SaveInterviewPreparationRequest,
     ScheduleEvent,
     Task,
+    has_visible_application_material_text,
     visible_home_text,
 )
 
@@ -570,6 +571,12 @@ class HomeStore:
             if connection.execute("SELECT 1 FROM home_applications WHERE card_key=?", (str(request.card_key),)).fetchone():
                 raise HomeError("home.application_exists")
             self._require_card(connection, request.card_key)
+            # Historical material replays keep their exact text above.
+            if any(
+                text is not None and not has_visible_application_material_text(text)
+                for text in materials
+            ):
+                raise HomeError("home.invalid_request")
             assessment = request.assessment
             if assessment is not None:
                 revision = MatchStore.read_revision(

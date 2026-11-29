@@ -3639,6 +3639,12 @@ test('NS14 Home records and reads exact optional material text from one applicat
     expect(box.height).toBeGreaterThanOrEqual(44)
     expect(box.width).toBeGreaterThanOrEqual(44)
   }
+  await cvText.fill('\u200b\u2060\ufeff')
+  await submit.press('Enter')
+  await expect(cvText).toBeFocused()
+  await expect(form.getByText('Enter visible CV text or leave this field blank.', { exact: true })).toBeVisible()
+  expect(state.writes).toEqual([])
+
   await cvText.fill(cvBody)
   await submit.press('Enter')
   await expect(cv).toBeFocused()

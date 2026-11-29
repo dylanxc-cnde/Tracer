@@ -2,6 +2,7 @@ from datetime import date, datetime, timezone
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
+import regex
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -183,6 +184,13 @@ class ApplicationCreation(HomeModel):
 ApplicationMaterialText = Annotated[
     str, StringConstraints(strict=True, max_length=20000, strip_whitespace=False)
 ]
+_VISIBLE_APPLICATION_MATERIAL_TEXT = regex.compile(
+    r"[^\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\u2800]"
+)
+
+
+def has_visible_application_material_text(value: str) -> bool:
+    return _VISIBLE_APPLICATION_MATERIAL_TEXT.search(value) is not None
 
 
 class CreateApplicationRequest(ApplicationCreation):

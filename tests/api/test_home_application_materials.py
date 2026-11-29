@@ -57,6 +57,87 @@ def application_request(client):
     }
 
 
+@pytest.mark.parametrize(
+    ("body_field", "version_field"),
+    [("cv_text", "cv_version"), ("cover_letter_text", "cover_letter_version")],
+)
+@pytest.mark.parametrize("invisible", [" \u200b\u2060\ufeff\n", "\u2800", "\u0600"])
+def test_new_invisible_material_requires_visible_text(
+    workspace, body_field, version_field, invisible
+):
+    client, database = workspace
+    request = {
+        **application_request(client),
+        body_field: invisible,
+        version_field: "Synthetische Version",
+    }
+    rejected = client.post(APPLICATIONS, json=request)
+    assert (rejected.status_code, rejected.json()) == (
+        422,
+        {"detail": "home.invalid_request"},
+    )
+    assert client.get("/home/overview", params=OVERVIEW).json()["applications"] == []
+    with closing(sqlite3.connect(database)) as connection:
+        assert (
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='home_application_materials'"
+            ).fetchone()
+            is None
+        )
+
+    body = f"  {invisible}Mobilität 🚆 \n"
+    corrected = client.post(APPLICATIONS, json={**request, body_field: body})
+    assert corrected.status_code == 201, corrected.text
+    path = f"{APPLICATIONS}/{request['application_id']}/materials"
+    assert client.get(path).json()[body_field] == body
+
+
+def test_legacy_invisible_material_still_reads_replays_and_restores_exactly(
+    workspace, tmp_path
+):
+    client, database = workspace
+    request = {
+        **application_request(client),
+        "cv_version": "Frühere Version",
+        "cv_text": "Seed legacy receipt",
+    }
+    receipt = client.post(APPLICATIONS, json=request)
+    assert receipt.status_code == 201, receipt.text
+    invisible = "  \u200b\u2060\ufeff\n"
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(
+            "UPDATE home_application_materials SET cv_text=? WHERE application_id=?",
+            (invisible, request["application_id"]),
+        )
+    path = f"{APPLICATIONS}/{request['application_id']}/materials"
+
+    def check_snapshot(api):
+        materials = api.get(path)
+        assert materials.status_code == 200, materials.text
+        assert materials.json()["cv_text"] == invisible
+        previous = api.post(APPLICATIONS, json={**request, "cv_text": invisible})
+        assert (previous.status_code, previous.json()) == (201, receipt.json())
+        for replacement in (None, "\u200b"):
+            conflict = api.post(APPLICATIONS, json={**request, "cv_text": replacement})
+            assert (conflict.status_code, conflict.json()) == (
+                409,
+                {"detail": "home.id_conflict"},
+            )
+        record = api.get("/home/overview", params=OVERVIEW).json()["applications"][0][
+            "record"
+        ]
+        assert record["has_cv_text"] is True
+        assert api.get(path).json()["cv_text"] == invisible
+
+    check_snapshot(client)
+    archive = tmp_path / "legacy-material.tracer-workspace"
+    restored = tmp_path / "legacy-material-restored"
+    export_workspace(database, archive)
+    restore_workspace(archive, restored)
+    with TestClient(create_app(database_path=restored / "tracer.sqlite3")) as reopened:
+        check_snapshot(reopened)
+
+
 def test_exact_materials_are_scoped_to_creation_and_its_replays(workspace):
     client, database = workspace
     cv = "  Synthetischer Lebenslauf 👩🏽‍💻\nDatenanalyse  \n"
