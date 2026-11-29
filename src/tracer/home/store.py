@@ -247,25 +247,33 @@ class HomeStore:
     def application_interviews(self, application_id: UUID) -> ApplicationInterviews:
         with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute("BEGIN")
-            self._application_card_key(connection, application_id)
+            card_key = self._application_card_key(connection, application_id)
             interviews = []
             if self._exists(connection, "home_application_interviews"):
                 rows = connection.execute(
                     """
-                    SELECT e.payload_json, i.preparation_text, i.preparation_revision
+                    SELECT i.event_id, e.payload_json, e.request_json,
+                           i.preparation_text, i.preparation_revision
                     FROM home_application_interviews AS i
                     JOIN home_events AS e ON e.event_id=i.event_id
                     WHERE i.application_id=?
                     """,
                     (str(application_id),),
                 )
-                for payload, text, revision in rows:
+                for event_id, payload, receipt, text, revision in rows:
                     event = ScheduleEvent.model_validate_json(payload)
+                    creation = CreateEventRequest.model_validate_json(receipt)
+                    if any(
+                        (str(record.event_id), record.application_id, str(record.card_key))
+                        != (event_id, application_id, card_key)
+                        for record in (event, creation)
+                    ):
+                        raise sqlite3.DatabaseError("Invalid saved interview linkage")
                     preparation = (
                         InterviewPreparation(text=text, revision=revision) if text is not None else None
                     )
                     interviews.append(
-                        ApplicationInterview(event=event, preparation=preparation)
+                        ApplicationInterview(event=event, creation=creation, preparation=preparation)
                     )
                 interviews.sort(
                     key=lambda interview: (interview.event.starts_at, interview.event.event_id)

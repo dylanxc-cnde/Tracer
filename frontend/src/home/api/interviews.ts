@@ -1,11 +1,19 @@
-import type { ScheduleEvent } from '../types/home'
+import type { CreateEventRequest, ScheduleEvent } from '../types/home'
 
 const API = 'http://127.0.0.1:8000/home/applications'
 export const maxInterviewPreparationLength = 8_000
 
 export type InterviewPreparation = { text: string; revision: number }
+type InterviewCreation = CreateEventRequest & {
+  application_id: string
+  card_key: string
+  kind: 'interview'
+  ends_at: string | null
+  cancelled: boolean
+}
 export type ApplicationInterview = {
-  event: ScheduleEvent & { application_id: string; kind: 'interview' }
+  event: ScheduleEvent & InterviewCreation
+  creation: InterviewCreation
   preparation: InterviewPreparation | null
 }
 type ApplicationInterviewList = { application_id: string; interviews: ApplicationInterview[] }
@@ -22,7 +30,8 @@ export class InterviewPreparationError extends Error {
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 const text = (value: unknown): value is string => typeof value === 'string'
-const timestamp = (value: unknown): value is string => text(value) && Number.isFinite(Date.parse(value))
+const timestamp = (value: unknown): value is string => text(value) &&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value) && Number.isFinite(Date.parse(value))
 
 export function normalizeInterviewPreparation(value: string) {
   for (const character of value) {
@@ -37,14 +46,19 @@ function isPreparation(value: unknown): value is InterviewPreparation {
   return record(value) && text(value.text) && Number.isSafeInteger(value.revision) && Number(value.revision) > 0
 }
 
-function isInterview(value: unknown, applicationId: string): value is ApplicationInterview {
-  if (!record(value) || !record(value.event)) return false
-  const event = value.event
-  return event.application_id === applicationId && event.kind === 'interview' &&
+function isInterviewCreation(event: unknown, applicationId: string): event is InterviewCreation {
+  return record(event) && event.application_id === applicationId && event.kind === 'interview' &&
     text(event.event_id) && event.event_id !== '' && text(event.title) && event.title !== '' &&
     timestamp(event.starts_at) && (event.ends_at === null || timestamp(event.ends_at)) &&
-    (event.card_key === null || text(event.card_key)) && typeof event.cancelled === 'boolean' &&
-    timestamp(event.created_at) && (value.preparation === null || isPreparation(value.preparation))
+    text(event.card_key) && event.card_key !== '' && typeof event.cancelled === 'boolean'
+}
+
+function isInterview(value: unknown, applicationId: string): value is ApplicationInterview {
+  if (!record(value) || !record(value.event)) return false
+  const { event, creation } = value
+  return timestamp(event.created_at) && isInterviewCreation(event, applicationId) && isInterviewCreation(creation, applicationId) &&
+    event.event_id === creation.event_id && event.card_key === creation.card_key &&
+    (value.preparation === null || isPreparation(value.preparation))
 }
 
 function isInterviewList(value: unknown, applicationId: string): value is ApplicationInterviewList {

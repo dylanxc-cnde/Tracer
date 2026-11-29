@@ -106,6 +106,7 @@ class InterviewPreparation(HomeModel):
 
 class ApplicationInterview(HomeModel):
     event: ScheduleEvent
+    creation: CreateEventRequest
     preparation: InterviewPreparation | None
 
 

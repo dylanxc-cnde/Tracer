@@ -13,6 +13,7 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 const JOB = 'Werkstudent für barrierefreie Fahrgastinformation und kommunale Schienenverkehrsentwicklung (DEMO)'
 const FIRST = 'Erstes Vorstellungsgespräch zur regionalen Verkehrsplanung und Fahrgastinformation (DEMO)'
 const SECOND = 'Zweites Gespräch mit der Fachbereichsleitung für kommunale Infrastruktur und Regulierungsmanagement (DEMO)'
+const SECOND_RESCHEDULED = `${SECOND} – Termin verlegt`
 const FIRST_NOTES = 'Beispiele zur Auswertung barrierefreier Fahrgastdaten und zur regionalen Mobilitätsplanung vorbereiten (DEMO)'
 const SECOND_NOTES = 'Rückfragen zur Zusammenarbeit mit Kommunen und zur Datenqualität für Verkehrsentwicklungspläne sammeln (DEMO)'
 const prepPath = eventId => `${INTERVIEWS}/${eventId}/preparation`
@@ -26,8 +27,9 @@ const application = { application_id: APPLICATION_ID, card_key: CARD_KEY, applie
 const otherApplication = { ...application, application_id: OTHER_APPLICATION, card_key: 'a0000000-0000-4000-8000-000000000055' }
 
 function interview(title, id, date, preparation = null) {
-  return { event: { event_id: id, application_id: APPLICATION_ID, card_key: CARD_KEY, title, kind: 'interview', starts_at: date,
-    ends_at: null, cancelled: false, created_at: NOW }, preparation }
+  const creation = { event_id: id, application_id: APPLICATION_ID, card_key: CARD_KEY, title, kind: 'interview', starts_at: date,
+    ends_at: null, cancelled: false }
+  return { creation, event: { ...creation, created_at: NOW }, preparation }
 }
 
 async function openWorkspace({ page, context, baseURL }, { initialSessions = [], maySchedule = false, lostCreateTitle, writePreparation } = {}) {
@@ -67,8 +69,12 @@ async function openWorkspace({ page, context, baseURL }, { initialSessions = [],
         const body = request.postDataJSON()
         writes.push({ key, body })
         const event = { ...body, created_at: NOW }
-        sessions.push({ event, preparation: null })
-        if (event.title === lostCreateTitle) return route.fulfill({ status: 502, json: { detail: 'synthetic lost receipt' } })
+        if (event.title === lostCreateTitle) {
+          // The original request committed. Another client then changed the current session.
+          sessions.push({ creation: body, event: { ...event, title: SECOND_RESCHEDULED, starts_at: '2026-12-23T13:00:00.000Z' }, preparation: null })
+          return route.fulfill({ status: 502, json: { detail: 'synthetic lost receipt' } })
+        }
+        sessions.push({ creation: body, event, preparation: null })
         return route.fulfill({ status: 201, json: event })
       }
       const session = sessions.find(({ event }) => key === `PUT ${prepPath(event.event_id)}`)
@@ -155,20 +161,21 @@ test('Home schedules independent application-linked interview sessions and prepa
       const readback = page.waitForRequest(request => request.method() === 'GET' && request.url() === `${API}${INTERVIEWS}`)
       await check.press('Enter')
       await readback
+      await expect(row.getByText('Interview saved. The session was changed later.', { exact: true })).toBeVisible()
     }
     await expect(form).toHaveCount(0)
-    await expect(sessionTitle(row, title)).toBeVisible()
+    await expect(sessionTitle(row, title === SECOND ? SECOND_RESCHEDULED : title)).toBeVisible()
     expect(writes).toEqual(expectedWrites)
   }
   const [firstEvent, secondEvent] = writes.map(write => write.body.event_id)
   expect(firstEvent).not.toBe(secondEvent)
   const upcoming = page.getByRole('region', { name: 'Upcoming', exact: true })
   await expect(upcoming.getByText(FIRST, { exact: true })).toBeVisible()
-  await expect(upcoming.getByText(SECOND, { exact: true })).toHaveCount(0)
+  await expect(upcoming.getByText(SECOND_RESCHEDULED, { exact: true })).toHaveCount(0)
   await expect(sessionTitle(row, FIRST)).toBeVisible()
-  await expect(sessionTitle(row, SECOND)).toBeVisible()
+  await expect(sessionTitle(row, SECOND_RESCHEDULED)).toBeVisible()
 
-  for (const [title, notes, eventId] of [[FIRST, FIRST_NOTES, firstEvent], [SECOND, SECOND_NOTES, secondEvent]]) {
+  for (const [title, notes, eventId] of [[FIRST, FIRST_NOTES, firstEvent], [SECOND_RESCHEDULED, SECOND_NOTES, secondEvent]]) {
     await sessionToggle(row, title).press('Enter')
     const preparationForm = row.getByRole('form', { name: 'Interview preparation', exact: true })
     const preparation = preparationForm.getByRole('textbox', { name: 'Preparation notes', exact: true })
@@ -191,7 +198,7 @@ test('Home schedules independent application-linked interview sessions and prepa
   const readsBeforeReentry = interviewReads().length
   await openInterviewSessions(history, row)
   await expect.poll(() => interviewReads().length).toBe(readsBeforeReentry + 1)
-  for (const [title, notes] of [[FIRST, FIRST_NOTES], [SECOND, SECOND_NOTES]]) {
+  for (const [title, notes] of [[FIRST, FIRST_NOTES], [SECOND_RESCHEDULED, SECOND_NOTES]]) {
     await sessionToggle(row, title).press('Enter')
     await expect(row.getByRole('textbox', { name: 'Preparation notes', exact: true })).toHaveValue(notes)
     await sessionToggle(row, title).press('Enter')

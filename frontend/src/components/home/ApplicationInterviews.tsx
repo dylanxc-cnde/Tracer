@@ -174,10 +174,11 @@ function InterviewSession({ interview }: { interview: ApplicationInterview }) {
 type ApplicationInterviewsProps = {
   applicationId: string
   refreshToken: number
+  notice?: string
   onSchedule?: (trigger: HTMLButtonElement) => void
 }
 
-export function ApplicationInterviews({ applicationId, refreshToken, onSchedule }: ApplicationInterviewsProps) {
+export function ApplicationInterviews({ applicationId, refreshToken, notice, onSchedule }: ApplicationInterviewsProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [read, setRead] = useState<'loading' | 'failed' | 'ready'>('loading')
@@ -227,6 +228,7 @@ export function ApplicationInterviews({ applicationId, refreshToken, onSchedule 
           if (read !== 'loading') setLoadAttempt(attempt => attempt + 1)
         }}>{read === 'failed' ? 'Retry loading interviews' : 'Reload interviews'}</button>
       </div>
+      {notice && <p role="status">{notice}</p>}
       {read === 'loading' && <p role="status">Loading interview sessions…</p>}
       {read === 'failed' && <p role="alert">Could not load interview sessions.{interviews?.length ? ' Previously loaded sessions are still shown.' : ''}</p>}
       {read === 'ready' && interviews?.length === 0 && <p>No interview sessions recorded.</p>}

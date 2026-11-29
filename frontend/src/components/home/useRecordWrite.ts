@@ -11,7 +11,7 @@ type Operation<Receipt> = {
   send: () => Promise<Receipt>
   saved: (receipt?: Receipt) => void
   matches: (data: HomeOverview) => boolean
-  verify?: () => Promise<boolean>
+  readReceipt?: () => Promise<Receipt | null>
 }
 const supersededCheck = 'A newer overview replaced this check. Refresh to check saved records before retrying.'
 
@@ -73,14 +73,14 @@ export function useRecordWrite<Receipt = unknown>(refresh: HomeRecordsRefresh) {
     clearFeedback()
     const { generation, result } = refresh.start()
     try {
-      const [data, verified] = await Promise.all([result, current.verify?.()])
+      const [data, receipt] = await Promise.all([result, current.readReceipt?.()])
       if (!active.current) return
       if (!refresh.isCurrent(generation)) {
         setError(supersededCheck)
         return
       }
-      if (verified ?? current.matches(data)) {
-        current.saved()
+      if (current.readReceipt ? receipt !== null && receipt !== undefined : current.matches(data)) {
+        current.saved(receipt ?? undefined)
         attempt.current = null
         setUncertain(false)
         setMessage('Saved record found after refresh.')

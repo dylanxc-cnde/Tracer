@@ -69,6 +69,10 @@ def schedule(client, body):
     return response.json()
 
 
+def expected_creation(request, starts_at):
+    return {**request, "starts_at": starts_at, "ends_at": None, "cancelled": False}
+
+
 def test_interviews_are_linked_to_an_exact_application_and_replay_old_events(
     database_path,
 ):
@@ -139,16 +143,41 @@ def test_interviews_are_linked_to_an_exact_application_and_replay_old_events(
             {"kind": "other"},
         ):
             assert client.patch(event_path, json=change).status_code == 422
-        cancelled = client.patch(event_path, json={"cancelled": True})
-        assert cancelled.status_code == 200, cancelled.text
-        assert schedule(client, first) == cancelled.json()
-        assert client.get(path).json() == {
+        with open_workspace(database_path) as another_client:
+            adjusted = another_client.patch(
+                event_path,
+                json={
+                    "title": "Neu angesetztes Gespräch",
+                    "starts_at": "2030-06-18T10:00:00+02:00",
+                    "cancelled": True,
+                },
+            )
+        assert adjusted.status_code == 200, adjusted.text
+        current_event = {
+            **saved_first,
+            "title": "Neu angesetztes Gespräch",
+            "starts_at": "2030-06-18T08:00:00Z",
+            "cancelled": True,
+        }
+        assert adjusted.json() == current_event
+        expected_history = {
             "application_id": application_id,
             "interviews": [
-                {"event": cancelled.json(), "preparation": None},
-                {"event": saved_second, "preparation": None},
+                {
+                    "event": current_event,
+                    "creation": expected_creation(first, "2030-06-10T08:00:00Z"),
+                    "preparation": None,
+                },
+                {
+                    "event": saved_second,
+                    "creation": expected_creation(second, "2030-06-25T08:00:00Z"),
+                    "preparation": None,
+                },
             ],
         }
+        assert client.get(path).json() == expected_history
+        assert schedule(client, first) == current_event
+        assert client.get(path).json() == expected_history
         assert client.get(another_path).json()["interviews"] == []
         for unrelated_event in (legacy, first):
             scope = path if unrelated_event is legacy else another_path
@@ -171,8 +200,9 @@ def test_preparation_is_private_replayed_revisioned_and_restored_after_card_dele
         application = save_application(client)
         path = f"/home/applications/{application['application_id']}/interviews"
         first_request = interview(application)
+        second_request = interview(application, day=25)
         first = schedule(client, first_request)
-        second = schedule(client, interview(application, day=25))
+        second = schedule(client, second_request)
         first_path = f"{path}/{first['event_id']}/preparation"
         second_path = f"{path}/{second['event_id']}/preparation"
         activity_params = {"from": "2000-01-01T00:00:00Z", "to": "2100-01-01T00:00:00Z"}
@@ -230,6 +260,7 @@ def test_preparation_is_private_replayed_revisioned_and_restored_after_card_dele
             }
         ]
         assert "preparation" not in overview.text
+        assert "creation" not in overview.text
 
         assert (
             client.delete(f"/posting/card/{application['card_key']}").status_code == 204
@@ -250,10 +281,16 @@ def test_preparation_is_private_replayed_revisioned_and_restored_after_card_dele
                 "interviews": [
                     {
                         "event": first,
+                        "creation": expected_creation(
+                            first_request, "2030-06-10T08:00:00Z"
+                        ),
                         "preparation": {"text": first_text, "revision": 1},
                     },
                     {
                         "event": second,
+                        "creation": expected_creation(
+                            second_request, "2030-06-25T08:00:00Z"
+                        ),
                         "preparation": {"text": second_text, "revision": 1},
                     },
                 ],
@@ -270,6 +307,26 @@ def test_preparation_is_private_replayed_revisioned_and_restored_after_card_dele
             "text": "",
             "revision": 2,
         }
+
+
+@pytest.mark.parametrize("field", ["application_id", "card_key", "event_id"])
+def test_interview_read_rejects_creation_receipt_for_different_identity(
+    database_path, field
+):
+    with open_workspace(database_path) as client:
+        application = save_application(client)
+        event = schedule(client, interview(application))
+        with closing(sqlite3.connect(database_path)) as connection, connection:
+            connection.execute(
+                "UPDATE home_events SET request_json=json_set(request_json, ?, ?) WHERE event_id=?",
+                (f"$.{field}", str(uuid4()), event["event_id"]),
+            )
+        path = f"/home/applications/{application['application_id']}/interviews"
+        response = client.get(path)
+        assert (response.status_code, response.json()) == (
+            503,
+            {"detail": "home.storage_unavailable"},
+        )
 
 
 def test_concurrent_preparation_writes_commit_only_one_different_value(database_path):

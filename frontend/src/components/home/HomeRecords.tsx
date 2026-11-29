@@ -311,6 +311,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   const [eventEditor, setEventEditor] = useState<EventEditor | null>(() =>
     homeIntent?.kind === 'follow-up' ? { kind: 'create', initialJob: homeIntent.card } : null)
   const [interviewRefresh, setInterviewRefresh] = useState<Record<string, number>>({})
+  const [changedInterviewApplication, setChangedInterviewApplication] = useState<string | null>(null)
   const initialEventJobKey = eventEditor?.kind === 'create' ? eventEditor.interview?.cardKey ?? eventEditor.initialJob?.card_key : undefined
   const unavailableEventJobKey = data.applications.find(({ record, card_missing }) =>
     card_missing && record.card_key === initialEventJobKey)?.record.card_key
@@ -428,10 +429,11 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
     setAlreadyRecorded(card)
     setApplicationEditor(null)
   }
-  function closeEvent(saved = false) {
+  function closeEvent(saved = false, laterChange = false) {
     const interview = eventEditor?.kind === 'create' ? eventEditor.interview : undefined
     const applicationId = interview?.applicationId ?? (eventEditor?.kind === 'adjust' ? eventEditor.event.application_id : undefined)
     if (saved && applicationId) setInterviewRefresh(current => ({ ...current, [applicationId]: (current[applicationId] ?? 0) + 1 }))
+    if (laterChange && applicationId) setChangedInterviewApplication(applicationId)
     setEventEditor(null)
     requestAnimationFrame(() => {
       const trigger = interview?.trigger
@@ -446,6 +448,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
     setEventEditor(current => current ?? { kind: 'create', initialJob: card, focusTitle: true })
   }
   function handleScheduleInterview(record: ApplicationRecord, title: string, trigger: HTMLButtonElement) {
+    setChangedInterviewApplication(current => current === record.application_id ? null : current)
     setEventEditor(current => current ?? { kind: 'create', initialJob: null,
       interview: { applicationId: record.application_id, cardKey: record.card_key, title, trigger } })
   }
@@ -619,6 +622,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
           linkedJobAction={renderLinkedJobAction(`application:${record.application_id}`, record.card_key, rowTitle, card_missing)}
           interviewSessions={<ApplicationInterviews applicationId={record.application_id}
             refreshToken={interviewRefresh[record.application_id] ?? 0}
+            notice={changedInterviewApplication === record.application_id ? 'Interview saved. The session was changed later.' : undefined}
             onSchedule={!card_missing && eventEditor === null ? trigger => handleScheduleInterview(record, rowTitle, trigger) : undefined} />}
           onViewActivity={() => onViewApplicationActivity({
             kind: 'application', cardKey: record.card_key, title, missing: card_missing,
