@@ -726,6 +726,7 @@ for (const viewport of VIEWPORTS) {
     await history.getByText('Recorded applications (6)', { exact: true }).press('Enter')
     const filter = history.getByRole('textbox', { name: 'Filter by CV or cover letter version', exact: true })
     const dateFilter = history.getByRole('combobox', { name: 'Application date range', exact: true })
+    const statusFilter = history.getByRole('combobox', { name: 'Application status', exact: true })
     const clear = history.getByRole('button', { name: 'Clear version filter', exact: true })
     const status = history.getByRole('status')
     const rows = history.getByRole('listitem')
@@ -735,6 +736,8 @@ for (const viewport of VIEWPORTS) {
     const deletedRow = rows.filter({ hasText: 'Job deleted' })
     await expect(dateFilter).toHaveValue('all')
     await expect(dateFilter.getByRole('option')).toHaveText(['All dates', 'Last 30 days', 'Last 90 days'])
+    await expect(statusFilter).toHaveValue('all')
+    await expect(statusFilter.getByRole('option')).toHaveText(['All statuses', 'Applied', 'Interviewing', 'Offer', 'Rejected', 'Withdrawn'])
     await expect(filter).toHaveValue('')
     await expect(clear).toHaveCount(0)
     await expect(rows).toHaveCount(6)
@@ -824,12 +827,194 @@ for (const viewport of VIEWPORTS) {
       await statusForm.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
       await expect(unknownRow).toContainText('· rejected')
     }
+    await dateFilter.selectOption('all')
+    await statusFilter.selectOption('offer')
+    await expect(status).toHaveText('No applications match this status.')
+    await expect(rows).toHaveCount(0)
+    await statusFilter.press('ArrowUp')
+    await expect(statusFilter).toHaveValue('interviewing')
+    await expect(statusFilter).toBeFocused()
+    await expect(rows).toHaveCount(1)
+    await expect(secondRow).toBeVisible()
+    await dateFilter.selectOption('30')
+    await filter.fill('STRASSE')
+    await expect(status).toHaveText('1 matching application')
+    await expect(secondRow).toBeVisible()
+    await expect(firstRow).toHaveCount(0)
+    await statusFilter.selectOption('withdrawn')
+    await expect(status).toHaveText('No applications match these filters.')
+    await expect(rows).toHaveCount(0)
+    await dateFilter.selectOption('90')
+    await filter.fill('a\u0308ltere fassung')
+    await expect(status).toHaveText('1 matching application')
+    await expect(deletedRow).toBeVisible()
+    await history.scrollIntoViewIfNeeded()
+    expect(await horizontalProblems(page)).toEqual([])
+    await page.screenshot({ path: testInfo.outputPath('application-status-date-and-version.png'), animations: 'disabled' })
+    await clear.press('Enter')
+    await expect(filter).toBeFocused()
+    await expect(statusFilter).toHaveValue('withdrawn')
+    await expect(dateFilter).toHaveValue('90')
+    await expect(rows).toHaveCount(1)
+    await expect(deletedRow).toBeVisible()
     expect(state.calls).toEqual(initialCalls)
     expect(state.writes).toEqual([])
     expect(state.unexpected).toEqual([])
     expect(diagnostics).toEqual([])
   })
 }
+
+for (const viewport of VIEWPORTS) {
+  test(`Home filters applications by confirmed status before an overview refresh at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }, testInfo) => {
+    if (viewport.width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const card = cardOf(1, LONG_TITLE, LONG_COMPANY)
+    const application = { application_id: uuid(728), card_key: card.card_key, status: 'applied',
+      applied_on: dateOf(-3), created_at: iso(-3), updated_at: iso(-3) }
+    const state = makeState({ cards: [card], applications: [application] })
+    const releaseRefresh = deferred()
+    let failRefresh = false
+    const diagnostics = []
+    page.on('pageerror', error => diagnostics.push({ type: 'pageerror', text: error.message }))
+    page.on('console', message => {
+      if (['error', 'warning'].includes(message.type())) {
+        diagnostics.push({ type: message.type(), url: message.location().url, text: message.text() })
+      }
+    })
+    await installHome({ context, baseURL, state, routes: {
+      'GET /home/overview': async (route, request, ok) => {
+        if (!failRefresh) return ok()
+        await releaseRefresh.promise
+        return route.fulfill({ status: 503, json: { detail: 'Synthetic overview unavailable' } })
+      },
+    } })
+    await openHome(page, viewport)
+    const history = region(page, 'Your search').locator('details.home-page__application-history')
+    await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+    const statusFilter = history.getByRole('combobox', { name: 'Application status', exact: true })
+    const row = history.getByRole('listitem')
+    const draft = row.getByRole('form', { name: 'Change application status', exact: true })
+    const draftStatus = draft.getByRole('combobox', { name: 'Status', exact: true })
+    const overviewCalls = count(state, 'GET /home/overview')
+    const annualCalls = count(state, 'GET /home/activity')
+
+    await statusFilter.selectOption('applied')
+    await row.getByRole('button', { name: 'Change status', exact: true }).press('Enter')
+    await draftStatus.selectOption('interviewing')
+    await expect(row).toContainText(`${LONG_TITLE} · applied`)
+    await expect(history.getByText('1 matching application', { exact: true })).toBeVisible()
+    expect(count(state, 'GET /home/overview')).toBe(overviewCalls)
+    expect(count(state, 'GET /home/activity')).toBe(annualCalls)
+    expect(state.writes).toEqual([])
+
+    failRefresh = true
+    try {
+      await draft.getByRole('button', { name: 'Save status', exact: true }).press('Enter')
+      await expect(page.getByText('Refreshing records…', { exact: true })).toBeVisible()
+      await expect(row).toHaveCount(0)
+      await expect(history.getByRole('status')).toHaveText('No applications match this status.')
+      await expect(statusFilter).toBeFocused()
+      await statusFilter.press('ArrowDown')
+      await expect(statusFilter).toHaveValue('interviewing')
+      await expect(row).toContainText(`${LONG_TITLE} · interviewing`)
+      await expect(history.getByText('1 matching application', { exact: true })).toBeVisible()
+      await expect(draft).toHaveCount(0)
+    } finally {
+      releaseRefresh.resolve()
+    }
+    await expect(page.getByRole('alert')).toHaveText('Local storage is unavailable. Please retry.')
+    await expect(page.getByText('Showing the last loaded records, not a confirmed current overview. Drafts remain here.', { exact: true })).toBeVisible()
+    await expect(row.getByRole('status')).toContainText('Saved, but the updated overview could not be loaded.')
+    await expect(row).toContainText(`${LONG_TITLE} · interviewing`)
+    await expect(statusFilter).toBeFocused()
+    expect(state.writes).toEqual([{ key: 'PATCH /home/applications/:id', path: `/home/applications/${application.application_id}`,
+      body: { status: 'interviewing' } }])
+    expect(count(state, 'GET /home/overview')).toBe(overviewCalls + 1)
+    expect(count(state, 'GET /home/activity')).toBe(annualCalls + 1)
+    expect(state.calls.filter(call => call.startsWith('GET /posting/'))).toEqual([])
+    expect(state.unexpected).toEqual([])
+    expect(diagnostics.length).toBeLessThanOrEqual(1)
+    for (const diagnostic of diagnostics) {
+      expect(diagnostic).toEqual({ type: 'error', url: expect.stringContaining(`${API}/home/overview?`), text: expect.stringContaining('503') })
+    }
+    expect(await horizontalProblems(page)).toEqual([])
+    await page.screenshot({ path: testInfo.outputPath('application-confirmed-status-after-refresh-error.png'), animations: 'disabled' })
+  })
+}
+
+test('Home keeps the newer application status when an older save receipt arrives last', async ({ page, context, baseURL }) => {
+  const card = cardOf(1, LONG_TITLE, LONG_COMPANY)
+  const application = { application_id: uuid(729), card_key: card.card_key, status: 'applied',
+    applied_on: dateOf(-3), created_at: iso(-3), updated_at: iso(-3), cv_version: 'Lebenslauf – Überarbeitung (DEMO)' }
+  const state = makeState({ cards: [card], applications: [application] })
+  const releaseReceipt = deferred()
+  const olderTimestamp = '2026-11-27T12:00:00.123456Z'
+  const newerTimestamp = '2026-11-27T12:00:00.123457Z'
+  let failRefresh = false
+  const diagnostics = []
+  page.on('pageerror', error => diagnostics.push({ type: 'pageerror', text: error.message }))
+  page.on('console', message => {
+    if (['error', 'warning'].includes(message.type())) {
+      diagnostics.push({ type: message.type(), url: message.location().url, text: message.text() })
+    }
+  })
+  await installHome({ context, baseURL, state, routes: {
+    'PATCH /home/applications/:id': async (route, request) => {
+      const result = state.patchApplication(idOf(request), request.postDataJSON())
+      result.json.updated_at = olderTimestamp
+      const receipt = structuredClone(result)
+      await releaseReceipt.promise
+      return respond(route, receipt)
+    },
+    'GET /home/overview': (route, request, ok) => failRefresh
+      ? route.fulfill({ status: 503, json: { detail: 'Synthetic overview unavailable' } }) : ok(),
+  } })
+  await openHome(page, VIEWPORTS[0])
+  const history = region(page, 'Your search').locator('details.home-page__application-history')
+  await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+  const statusFilter = history.getByRole('combobox', { name: 'Application status', exact: true })
+  const materialFilter = history.getByRole('textbox', { name: 'Filter by CV or cover letter version', exact: true })
+  const row = history.getByRole('listitem')
+  const editor = row.getByRole('form', { name: 'Change application status', exact: true })
+  const overviewCalls = count(state, 'GET /home/overview')
+  const annualCalls = count(state, 'GET /home/activity')
+  await statusFilter.selectOption('applied')
+  await row.getByRole('button', { name: 'Change status', exact: true }).press('Enter')
+  await editor.getByRole('combobox', { name: 'Status', exact: true }).selectOption('interviewing')
+  try {
+    await editor.getByRole('button', { name: 'Save status', exact: true }).press('Enter')
+    await expect(editor.getByRole('button', { name: 'Saving…', exact: true })).toBeVisible()
+    await expect.poll(() => state.applications[0].updated_at).toBe(olderTimestamp)
+    state.applications[0] = { ...state.applications[0], status: 'offer', updated_at: newerTimestamp }
+    await page.getByRole('button', { name: 'Refresh Home', exact: true }).press('Enter')
+    await expect(row).toHaveCount(0)
+    await statusFilter.selectOption('offer')
+    await expect(row).toContainText(`${LONG_TITLE} · offer`)
+    await expect(editor.getByRole('button', { name: 'Saving…', exact: true })).toBeVisible()
+    await materialFilter.focus()
+    await expect(materialFilter).toBeFocused()
+    failRefresh = true
+  } finally {
+    releaseReceipt.resolve()
+  }
+  await expect(page.getByRole('alert')).toHaveText('Local storage is unavailable. Please retry.')
+  await expect(row.getByRole('status')).toContainText('Saved, but the updated overview could not be loaded.')
+  await expect(row).toContainText(`${LONG_TITLE} · offer`)
+  await expect(editor).toHaveCount(0)
+  await expect(materialFilter).toBeFocused()
+  await statusFilter.selectOption('interviewing')
+  await expect(history.getByRole('status')).toHaveText('No applications match this status.')
+  await expect(row).toHaveCount(0)
+  expect(state.writes).toEqual([{ key: 'PATCH /home/applications/:id', path: `/home/applications/${application.application_id}`,
+    body: { status: 'interviewing' } }])
+  expect(count(state, 'GET /home/overview')).toBe(overviewCalls + 2)
+  expect(count(state, 'GET /home/activity')).toBe(annualCalls + 2)
+  expect(state.calls.filter(call => call.startsWith('GET /posting/'))).toEqual([])
+  expect(state.unexpected).toEqual([])
+  expect(diagnostics.length).toBeLessThanOrEqual(1)
+  for (const diagnostic of diagnostics) {
+    expect(diagnostic).toEqual({ type: 'error', url: expect.stringContaining(`${API}/home/overview?`), text: expect.stringContaining('503') })
+  }
+})
 
 test.describe('Home application filters in Europe/Berlin', () => {
   test.use({ timezoneId: 'Europe/Berlin' })
@@ -1433,12 +1618,14 @@ for (const viewport of VIEWPORTS) {
     const missingKey = uuid(998)
     const targetKey = tablet ? missingKey : older.card_key
     const version = 'Lebenslauf – Überarbeitung für Verkehrsplanung und barrierefreie Fahrgastinformation (DEMO)'
+    const duplicateVersion = `${version} – Zweite Bewerbung`
     const versionQuery = 'U\u0308BERARBEITUNG'
     const dateRange = tablet ? '90' : '30'
+    const applicationStatus = tablet ? 'withdrawn' : 'interviewing'
     const recentCards = Array.from({ length: 5 }, (_, index) => cardOf(index + 1, `Neuere gespeicherte Stelle ${index + 1} (DEMO)`, LONG_COMPANY))
     const applications = [
       { application_id: uuid(730), card_key: older.card_key, status: 'interviewing', cv_version: tablet ? undefined : version, applied_on: dateOf(-29) },
-      { application_id: uuid(731), card_key: duplicate.card_key, status: 'offer', cv_version: version, applied_on: dateOf(-12) },
+      { application_id: uuid(731), card_key: duplicate.card_key, status: applicationStatus, cv_version: duplicateVersion, applied_on: dateOf(-12) },
       { application_id: uuid(732), card_key: missingKey, status: 'withdrawn', cv_version: tablet ? version : undefined, applied_on: dateOf(-89) },
     ].map(record => ({ ...record, created_at: iso(-12, 9), updated_at: iso(-12, 9) }))
     const target = activity(41, tablet ? 'application_status_changed' : 'application_recorded', iso(-12, 9), 'application:target', targetKey)
@@ -1503,13 +1690,15 @@ for (const viewport of VIEWPORTS) {
     await expect(recent).not.toContainText(currentTitle)
     const history = region(page, 'Your search').locator('details.home-page__application-history')
     await history.getByText('Recorded applications (3)', { exact: true }).press('Enter')
-    const targetRow = history.getByRole('listitem').filter({ hasText: tablet ? 'Job deleted · withdrawn' : `${currentTitle} · interviewing` })
+    const targetRow = history.getByRole('listitem').filter({ has: page.getByText(`CV version: ${version}`, { exact: true }) })
     const open = targetRow.getByRole('button', { name: 'View application activity', exact: true })
-    const duplicateOpen = history.getByRole('listitem').filter({ hasText: `${currentTitle} · offer` })
+    const duplicateOpen = history.getByRole('listitem').filter({ has: page.getByText(`CV version: ${duplicateVersion}`, { exact: true }) })
       .getByRole('button', { name: 'View application activity', exact: true })
     const versionFilter = history.getByRole('textbox', { name: 'Filter by CV or cover letter version', exact: true })
     const dateFilter = history.getByRole('combobox', { name: 'Application date range', exact: true })
+    const statusFilter = history.getByRole('combobox', { name: 'Application status', exact: true })
     await dateFilter.selectOption(dateRange)
+    await statusFilter.selectOption(applicationStatus)
     await versionFilter.fill(versionQuery)
     await expect(history.getByRole('status')).toHaveText('2 matching applications')
     await expect(open).toHaveAccessibleDescription(tablet ? 'Job deleted' : currentTitle)
@@ -1626,6 +1815,7 @@ for (const viewport of VIEWPORTS) {
     await expect(history).toHaveAttribute('open', '')
     await expect(versionFilter).toHaveValue(versionQuery)
     await expect(dateFilter).toHaveValue(dateRange)
+    await expect(statusFilter).toHaveValue(applicationStatus)
     await expect.poll(() => annualActivityReads.length).toBeGreaterThan(annualBeforeBack)
     expect(overviewReads.length).toBeGreaterThan(overviewBeforeBack)
     for (const query of overviewReads.slice(overviewBeforeBack)) expect(query).toEqual(overviewReads[0])
@@ -1662,6 +1852,7 @@ for (const viewport of VIEWPORTS) {
       await expect(history).toHaveAttribute('open', '')
       await expect(versionFilter).toHaveValue(versionQuery)
       await expect(dateFilter).toHaveValue(dateRange)
+      await expect(statusFilter).toHaveValue(applicationStatus)
       await expect(search).toBeFocused()
       await page.keyboard.press('Escape')
     } else {
@@ -2009,10 +2200,25 @@ for (const viewport of VIEWPORTS) {
     const check = row.getByRole('button', { name: 'Refresh to check', exact: true })
     await frameTargets([['Pending outcome', alert], ['Readback action', check]])
     await page.screenshot({ path: testInfo.outputPath('application-status-unknown.png') })
+    const statusFilter = history.getByRole('combobox', { name: 'Application status', exact: true })
+    if (viewport.width === 900) {
+      await statusFilter.selectOption('applied')
+      await expect(check).toBeVisible()
+    }
     await check.press('Enter')
 
-    await expect(form).toHaveCount(0)
-    await expect(change).toBeFocused()
+    if (viewport.width === 900) {
+      await expect(row).toHaveCount(0)
+      await expect(statusFilter).toBeFocused()
+      await statusFilter.press('ArrowDown')
+      await expect(statusFilter).toHaveValue('interviewing')
+      await expect(row).toContainText(`${LONG_TITLE} · interviewing`)
+      await expect(form).toHaveCount(0)
+      await statusFilter.selectOption('all')
+    } else {
+      await expect(form).toHaveCount(0)
+      await expect(change).toBeFocused()
+    }
     await expect(recentJob).toContainText('Application: interviewing')
     await expect(metric(page, 'Active applications')).toHaveText('2')
     await expect(metric(page, 'Awaiting reply')).toHaveText('0')

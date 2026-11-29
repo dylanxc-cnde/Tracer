@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode, RefObject } from 'react'
 import { IconBuilding, IconCalendarEvent, IconFileText, IconMail, IconPlus } from '@tabler/icons-react'
 import { PostingCardDetails } from '../posting-card/details/PostingCardDetails'
 import { visiblePostingText } from '../posting-card/details/PostingCardFormatters'
-import { applicationStatusLabels } from '../../home/applicationStatuses'
+import { applicationStatusLabels, isApplicationStatus } from '../../home/applicationStatuses'
 import {
   adjustEvent, changeApplication, completeTask, createApplication, createEvent, createTask,
   getApplicationJobs, HomeApiError, localDate, localDateTime,
 } from '../../home/api/home'
-import type { ApplicationActivityIntent, ApplicationHistoryDateRange, ApplicationRecord, ApplicationStatus, CreateApplicationRequest, CreateEventRequest, CreateTaskRequest, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview, ScheduleEvent, Task } from '../../home/types/home'
+import type {
+  ApplicationActivityIntent, ApplicationHistoryDateRange, ApplicationHistoryStatusFilter, ApplicationRecord, ApplicationStatus,
+  CreateApplicationRequest, CreateEventRequest, CreateTaskRequest, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview, ScheduleEvent, Task,
+} from '../../home/types/home'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { getPostingCard, MissingPostingCardError } from '../../postings/api/postings'
 import { HomeEventJobField } from './HomeEventJobField'
@@ -244,14 +247,27 @@ function canUseCardOpener({ trigger, sourceKey }: CardOpener) {
     (sourceKey === undefined || trigger.dataset.jobSource === sourceKey)
 }
 
-function ApplicationRow({ record, title, refresh, linkedJobAction, hidden, onViewActivity, activityActionRef, onHideFocusedRow }: {
+type ApplicationStatusReceipt = { previous: ApplicationRecord; status: ApplicationStatus }
+
+function isLaterStatusRevision(next: string, previous: string) {
+  const nextTime = Date.parse(next)
+  const previousTime = Date.parse(previous)
+  if (nextTime !== previousTime) return nextTime > previousTime
+  // The API retains microseconds, which Date.parse drops.
+  const fractionalSecond = (value: string) =>
+    (value.match(/\.(\d+)(?:Z|[+-]\d{2}:\d{2})?$/i)?.[1] ?? '').padEnd(6, '0')
+  return fractionalSecond(next) > fractionalSecond(previous)
+}
+
+function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, hidden, onViewActivity, activityActionRef, hiddenFocusTarget, onStatusConfirmed }: {
   record: ApplicationRecord; title: string; refresh: HomeRecordsRefresh; linkedJobAction: ReactNode; hidden: boolean
+  savedStatus: ApplicationStatus
   onViewActivity: () => void
   activityActionRef?: RefObject<HTMLButtonElement | null>
-  onHideFocusedRow: () => void
+  hiddenFocusTarget: RefObject<HTMLSelectElement | null>
+  onStatusConfirmed: (receipt: ApplicationStatusReceipt) => void
 }) {
   const [draft, setDraft] = useState<{ initial: ApplicationStatus; status: ApplicationStatus } | null>(null)
-  const [receipt, setReceipt] = useState<{ previous: ApplicationRecord; status: ApplicationStatus } | null>(null)
   const latestRecord = useRef(record)
   const action = useRef<HTMLButtonElement>(null)
   const row = useRef<HTMLLIElement>(null)
@@ -260,18 +276,20 @@ function ApplicationRow({ record, title, refresh, linkedJobAction, hidden, onVie
   const titleId = useId()
   const write = useRecordWrite<ApplicationRecord>(refresh)
   const isEditing = draft !== null
-  // Retain the confirmed PATCH result until another overview is available.
-  const savedStatus = receipt?.previous === record ? receipt.status : record.status
   const cvVersion = visiblePostingText(record.cv_version)
   const coverLetterVersion = visiblePostingText(record.cover_letter_version)
 
-  useEffect(() => { latestRecord.current = record }, [record])
+  useLayoutEffect(() => { latestRecord.current = record }, [record])
   useLayoutEffect(() => {
-    // Move focus before hiding the row, including when it ages out at midnight.
     if (!row.current || row.current.hidden === hidden) return
-    if (hidden && row.current.contains(document.activeElement)) onHideFocusedRow()
+    const focused = document.activeElement
+    // A confirmed save can close the focused editor in the same render that hides its row.
+    if (hidden && (row.current.contains(focused) || (returnFocus.current && focused === document.body))) {
+      returnFocus.current = false
+      hiddenFocusTarget.current?.focus()
+    }
     row.current.hidden = hidden
-  }, [hidden, onHideFocusedRow])
+  }, [hidden, hiddenFocusTarget])
   useEffect(() => {
     if (!isEditing && !write.pending && returnFocus.current) {
       returnFocus.current = false
@@ -318,7 +336,10 @@ function ApplicationRow({ record, title, refresh, linkedJobAction, hidden, onVie
         return result
       },
       saved: result => {
-        if (result) setReceipt({ previous: latestRecord.current, status: result.status })
+        const currentRecord = latestRecord.current
+        if (result && (currentRecord === record || isLaterStatusRevision(result.updated_at, currentRecord.updated_at))) {
+          onStatusConfirmed({ previous: currentRecord, status: result.status })
+        }
         closeEditor()
       },
       matches: data => data.applications.some(({ record: saved }) => saved.application_id === applicationId && saved.status === requestedStatus),
@@ -377,6 +398,8 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   const [linkedJobRead, setLinkedJobRead] = useState<LinkedJobRead | null>(null)
   const [applicationVersionFilter, setApplicationVersionFilter] = useState(applicationHistoryReturn?.versionFilter ?? '')
   const [applicationDateRange, setApplicationDateRange] = useState<ApplicationHistoryDateRange>(applicationHistoryReturn?.dateRange ?? 'all')
+  const [applicationStatusFilter, setApplicationStatusFilter] = useState<ApplicationHistoryStatusFilter>(applicationHistoryReturn?.statusFilter ?? 'all')
+  const [statusReceipts, setStatusReceipts] = useState(() => new Map<string, ApplicationStatusReceipt>())
   const pendingLinkedJob = useRef<(LinkedJobRead & { controller: AbortController }) | null>(null)
   const active = useRef(false)
   const jobsGuard = useRef(false)
@@ -385,6 +408,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   const applicationHistorySummary = useRef<HTMLElement>(null)
   const applicationHistoryList = useRef<HTMLUListElement>(null)
   const applicationDateRangeInput = useRef<HTMLSelectElement>(null)
+  const applicationStatusInput = useRef<HTMLSelectElement>(null)
   const applicationVersionFilterInput = useRef<HTMLInputElement>(null)
   const returnedApplicationAction = useRef<HTMLButtonElement>(null)
   const pendingApplicationHistoryReturn = useRef(applicationHistoryReturn !== undefined)
@@ -403,18 +427,35 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   function matchesDate(record: ApplicationRecord) {
     return !historyStart || (record.applied_on >= historyStart && record.applied_on <= today)
   }
-  const matchingApplications = versionQuery || historyStart ? new Set(data.applications.filter(({ record }) =>
-    matchesVersion(record) && matchesDate(record)).map(({ record }) => record.application_id)) : null
+  function getSavedStatus(record: ApplicationRecord) {
+    // Share confirmed write status with the row and filter until a new overview arrives.
+    const receipt = statusReceipts.get(record.application_id)
+    return receipt?.previous === record ? receipt.status : record.status
+  }
+  function matchesStatus(status: ApplicationStatus) {
+    return applicationStatusFilter === 'all' || status === applicationStatusFilter
+  }
+  const filterCount = [versionQuery, historyStart, applicationStatusFilter !== 'all'].filter(Boolean).length
+  const matchingApplications = filterCount ? new Set(data.applications.filter(({ record }) =>
+    matchesVersion(record) && matchesDate(record) && matchesStatus(getSavedStatus(record))).map(({ record }) => record.application_id)) : null
   const hasApplications = data.applications.length > 0
   const noMatchingApplications = matchingApplications?.size === 0
-  const emptyFilterMessage = historyStart
-    ? (versionQuery ? 'No applications match these filters.' : 'No applications match this date range.')
-    : 'No applications match this version.'
+  const emptyFilterMessage = filterCount > 1 ? 'No applications match these filters.'
+    : applicationStatusFilter !== 'all' ? 'No applications match this status.'
+    : historyStart ? 'No applications match this date range.' : 'No applications match this version.'
   const showApplicationVersionFilter = applicationVersionFilter !== '' || data.applications.some(({ record }) =>
     visiblePostingText(record.cv_version) || visiblePostingText(record.cover_letter_version))
-  const handleHideFocusedApplication = useCallback(() => {
-    (applicationDateRangeInput.current ?? applicationHistorySummary.current)?.focus()
-  }, [])
+  function handleApplicationStatusConfirmed(receipt: ApplicationStatusReceipt) {
+    setStatusReceipts(current => new Map(current).set(receipt.previous.application_id, receipt))
+  }
+  useEffect(() => {
+    setStatusReceipts(current => {
+      if (current.size === 0) return current
+      const currentRecords = new Set(data.applications.map(({ record }) => record))
+      const remaining = new Map([...current].filter(([, receipt]) => currentRecords.has(receipt.previous)))
+      return remaining.size === current.size ? current : remaining
+    })
+  }, [data.applications])
   useEffect(() => {
     active.current = true
     return () => { active.current = false; pendingLinkedJob.current?.controller.abort() }
@@ -455,6 +496,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   function showRecordedApplication(card: PostingCard, record: ApplicationRecord) {
     if (!matchesVersion(record)) handleApplicationVersionFilter('')
     if (!matchesDate(record)) handleApplicationDateRange('all')
+    if (!matchesStatus(getSavedStatus(record))) handleApplicationStatusFilter('all')
     setAlreadyRecorded(card)
     setApplicationEditor(null)
   }
@@ -482,6 +524,10 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   function handleApplicationDateRange(range: ApplicationHistoryDateRange) {
     cancelApplicationJobRead()
     setApplicationDateRange(range)
+  }
+  function handleApplicationStatusFilter(status: ApplicationHistoryStatusFilter) {
+    cancelApplicationJobRead()
+    setApplicationStatusFilter(status)
   }
   function handleClearApplicationVersionFilter() {
     handleApplicationVersionFilter('')
@@ -595,6 +641,15 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
               {applicationHistoryRanges.map(days => <option key={days} value={days}>Last {days} days</option>)}
             </select>
           </label>
+          <label>Application status
+            <select ref={applicationStatusInput} value={applicationStatusFilter} onChange={event => {
+              const value = event.target.value
+              handleApplicationStatusFilter(isApplicationStatus(value) ? value : 'all')
+            }}>
+              <option value="all">All statuses</option>
+              {Object.entries(applicationStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
           {showApplicationVersionFilter && <label>Filter by CV or cover letter version
             <input ref={applicationVersionFilterInput} value={applicationVersionFilter} onChange={event => handleApplicationVersionFilter(event.target.value)} />
           </label>}
@@ -611,14 +666,19 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
           data.recent_jobs.find(j => j.card.card_key === record.card_key)?.card ?? jobs?.find(j => j.card_key === record.card_key)
         const title = card_missing ? null : confirmedTitle ?? (card ? jobTitle(card) : null)
         const rowTitle = card_missing ? 'Job deleted' : title ?? 'Saved job'
-        return <ApplicationRow key={record.application_id} record={record} title={rowTitle} refresh={refresh}
+        const savedStatus = getSavedStatus(record)
+        return <ApplicationRow key={record.application_id} record={record} title={rowTitle} savedStatus={savedStatus} refresh={refresh}
           hidden={matchingApplications !== null && !matchingApplications.has(record.application_id)}
-          onHideFocusedRow={handleHideFocusedApplication}
+          hiddenFocusTarget={matchesStatus(savedStatus) ? applicationDateRangeInput : applicationStatusInput}
+          onStatusConfirmed={handleApplicationStatusConfirmed}
           activityActionRef={record.application_id === applicationHistoryReturn?.applicationId ? returnedApplicationAction : undefined}
           linkedJobAction={renderLinkedJobAction(`application:${record.application_id}`, record.card_key, rowTitle, card_missing)}
           onViewActivity={() => onViewApplicationActivity({
             kind: 'application', cardKey: record.card_key, title, missing: card_missing,
-            returnTo: { applicationId: record.application_id, versionFilter: applicationVersionFilter, dateRange: applicationDateRange },
+            returnTo: {
+              applicationId: record.application_id, versionFilter: applicationVersionFilter,
+              dateRange: applicationDateRange, statusFilter: applicationStatusFilter,
+            },
           })} />
       })}</ul></details>}
     </section>
