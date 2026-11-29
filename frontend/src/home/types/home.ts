@@ -2,6 +2,9 @@ import type { PostingCard } from '../../postings/types/postingCard'
 
 export type HomeCardIntent = { kind: 'follow-up' | 'application'; card: PostingCard }
 
+export type ApplicationActivityIntent = { kind: 'application'; cardKey: string; title: string | null; missing: boolean }
+export type ActivityIntent = { kind: 'job'; card: PostingCard } | ApplicationActivityIntent
+
 export type ApplicationStatus = 'applied' | 'interviewing' | 'offer' | 'rejected' | 'withdrawn'
 export type EventKind = 'interview' | 'deadline' | 'other'
 export type ActivityKind = 'card_saved' | 'card_updated' | 'task_completed' | 'application_recorded'

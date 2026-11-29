@@ -4,7 +4,7 @@ import { visiblePostingText } from '../components/posting-card/details/PostingCa
 import { activityLabels } from '../home/activityLabels'
 import { applicationStatusLabels } from '../home/applicationStatuses'
 import { getHomeActivityInWindow, localDate } from '../home/api/home'
-import type { ActivityEvent, ActivityLinkedJob, HomeActivityData } from '../home/types/home'
+import type { ActivityEvent, ActivityIntent, ActivityLinkedJob, HomeActivityData } from '../home/types/home'
 import { getPostingCard, MissingPostingCardError } from '../postings/api/postings'
 import type { PostingCard } from '../postings/types/postingCard'
 import './ActivityPage.css'
@@ -49,27 +49,39 @@ function groupActivity(rows: ActivityRow[]) {
   return [...days.values()]
 }
 
-type ActivityScope = { cardKey: string; title: string; missing: boolean }
+type ActivityScope = { cardKey: string; title: string | null; missing: boolean; unnamedLabel: 'Saved job' | 'Untitled job' }
 
 function updateScope(scope: ActivityScope | undefined, jobs?: ActivityLinkedJob[]) {
   const job = scope && jobs?.find(item => item.card_key === scope.cardKey)
   if (!scope || !job) return scope
   return {
     ...scope,
-    title: job.card_missing ? scope.title : job.card_title ?? 'Untitled job',
+    title: job.card_missing ? scope.title : job.card_title,
     missing: job.card_missing,
+    unnamedLabel: job.card_missing ? scope.unnamedLabel : 'Untitled job',
   }
 }
 
-export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
-  const [scopedJob, setScopedJob] = useState<ActivityScope | undefined>(() => initialJob && {
-    cardKey: initialJob.card_key,
-    title: visiblePostingText(initialJob.posting_alias) ?? visiblePostingText(initialJob.posting.identity.position_title?.value) ?? 'Untitled job',
-    missing: false,
+export function ActivityPage({ initialIntent }: { initialIntent?: ActivityIntent }) {
+  const [handedOffJob, setHandedOffJob] = useState<ActivityScope | undefined>(() => {
+    if (!initialIntent) return undefined
+    if (initialIntent.kind === 'application') {
+      const { cardKey, title, missing } = initialIntent
+      return { cardKey, title, missing, unnamedLabel: 'Saved job' }
+    }
+    const card = initialIntent.card
+    return {
+      cardKey: card.card_key,
+      title: visiblePostingText(card.posting_alias) ?? visiblePostingText(card.posting.identity.position_title?.value),
+      missing: false,
+      unnamedLabel: 'Untitled job',
+    }
   })
+  const [scopeCleared, setScopeCleared] = useState(false)
+  const scopedJob = scopeCleared ? undefined : handedOffJob
   const [requestedWindow, setRequestedWindow] = useState(() => activityWindow(30))
   const [snapshot, setSnapshot] = useState<ActivitySnapshot | null>(null)
-  const [applicationsOnly, setApplicationsOnly] = useState(false)
+  const [applicationsOnly, setApplicationsOnly] = useState(initialIntent?.kind === 'application')
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [cardRead, setCardRead] = useState<{ row: ActivityRow; error: string | null } | null>(null)
@@ -87,8 +99,8 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
   const applicationStatuses = new Map(activity?.application_statuses?.map(item => [item.event_id, item]))
 
   useLayoutEffect(() => {
-    if (initialJob && document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
-  }, [initialJob])
+    if (initialIntent && document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
+  }, [initialIntent])
 
   useEffect(() => {
     const request = new AbortController()
@@ -111,7 +123,7 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
           }
         }
         setSnapshot({ window: requestedWindow, data: result })
-        setScopedJob(scope => updateScope(scope, result.linked_jobs))
+        setHandedOffJob(scope => updateScope(scope, result.linked_jobs))
       } catch {
         if (!request.signal.aborted) setError('Activity could not be loaded. Please retry.')
       } finally {
@@ -136,7 +148,7 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
 
   function handleClearScope() {
     cancelCardRead()
-    setScopedJob(undefined)
+    setScopeCleared(true)
     heading.current?.focus({ preventScroll: true })
   }
 
@@ -165,12 +177,14 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
   }
 
   function updateLinkedJob(job: ActivityLinkedJob) {
-    setScopedJob(scope => updateScope(scope, [job]))
-    if (!linkedJobs.has(job.card_key)) return
+    setHandedOffJob(scope => updateScope(scope, [job]))
+    const isProjected = linkedJobs.has(job.card_key)
     const focused = document.activeElement
-    if (job.card_missing && focused instanceof HTMLButtonElement && focused.dataset.activityCardKey === job.card_key) {
+    if (job.card_missing && (isProjected || handedOffJob?.cardKey === job.card_key) &&
+      focused instanceof HTMLButtonElement && focused.dataset.activityCardKey === job.card_key) {
       refreshButton.current?.focus({ preventScroll: true })
     }
+    if (!isProjected) return
     setSnapshot(current => current?.data.linked_jobs ? {
       ...current,
       data: {
@@ -234,7 +248,10 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
         </div>
       </header>
       {scopedJob && <div className="activity-page__scope">
-        <p id="activity-job-scope">Activity for <strong>{scopedJob.title}</strong>{scopedJob.missing && ' · Job deleted'}</p>
+        <p id="activity-job-scope">
+          Activity for <strong>{scopedJob.title ?? (scopedJob.missing ? 'a deleted job' : scopedJob.unnamedLabel)}</strong>
+          {scopedJob.missing && scopedJob.title && ' · Job deleted'}
+        </p>
         <button type="button" onClick={handleClearScope}>{applicationsOnly ? 'Clear job filter' : 'View all activity'}</button>
       </div>}
       <label className="activity-page__application-filter">
@@ -261,7 +278,8 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
               const cvVersion = visiblePostingText(materials?.cv_version)
               const coverLetterVersion = visiblePostingText(materials?.cover_letter_version)
               const job = event.card_key ? linkedJobs.get(event.card_key) : undefined
-              const jobLabel = job ? (job.card_missing ? 'Job deleted' : `Current job: ${job.card_title ?? 'Untitled job'}`) : null
+              const missing = job?.card_missing ?? (handedOffJob?.cardKey === event.card_key && handedOffJob.missing)
+              const jobLabel = missing ? 'Job deleted' : job ? `Current job: ${job.card_title ?? 'Untitled job'}` : null
               const jobLabelId = jobLabel ? `activity-job-${row.index}` : undefined
               return <li key={row.key}>
                 <time dateTime={event.occurred_at}>{new Date(event.occurred_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</time>
@@ -271,7 +289,7 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
                   {cvVersion && <small>CV version: {cvVersion}</small>}
                   {coverLetterVersion && <small>Cover letter version: {coverLetterVersion}</small>}
                 </div>
-                {event.card_key && !job?.card_missing && <button type="button" aria-disabled={isLoading || read?.error === null}
+                {event.card_key && !missing && <button type="button" aria-disabled={isLoading || read?.error === null}
                   data-activity-row-key={row.key} data-activity-card-key={event.card_key}
                   aria-describedby={jobLabelId} aria-haspopup="dialog" onClick={e => void handleOpenJob(row, e.currentTarget)}>
                   {read?.error === null ? 'Opening job…' : 'Open job'}

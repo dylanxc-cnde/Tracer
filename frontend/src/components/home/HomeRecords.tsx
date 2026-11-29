@@ -8,7 +8,7 @@ import {
   adjustEvent, changeApplication, completeTask, createApplication, createEvent, createTask,
   getApplicationJobs, HomeApiError, localDateTime,
 } from '../../home/api/home'
-import type { ApplicationRecord, ApplicationStatus, CreateApplicationRequest, CreateEventRequest, CreateTaskRequest, HomeCardIntent, HomeOverview, ScheduleEvent, Task } from '../../home/types/home'
+import type { ApplicationActivityIntent, ApplicationRecord, ApplicationStatus, CreateApplicationRequest, CreateEventRequest, CreateTaskRequest, HomeCardIntent, HomeOverview, ScheduleEvent, Task } from '../../home/types/home'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { getPostingCard, MissingPostingCardError } from '../../postings/api/postings'
 import { HomeEventJobField } from './HomeEventJobField'
@@ -229,8 +229,9 @@ function canUseCardOpener({ trigger, sourceKey }: CardOpener) {
     (sourceKey === undefined || trigger.dataset.jobSource === sourceKey)
 }
 
-function ApplicationRow({ record, title, refresh, linkedJobAction, hidden }: {
+function ApplicationRow({ record, title, refresh, linkedJobAction, hidden, onViewActivity }: {
   record: ApplicationRecord; title: string; refresh: HomeRecordsRefresh; linkedJobAction: ReactNode; hidden: boolean
+  onViewActivity: () => void
 }) {
   const [draft, setDraft] = useState<{ initial: ApplicationStatus; status: ApplicationStatus } | null>(null)
   const [receipt, setReceipt] = useState<{ previous: ApplicationRecord; status: ApplicationStatus } | null>(null)
@@ -309,6 +310,8 @@ function ApplicationRow({ record, title, refresh, linkedJobAction, hidden }: {
       </span>
       <div className="home-page__record-actions">
         {linkedJobAction}
+        <button type="button" className="home-page__record-action" aria-describedby={titleId}
+          onClick={onViewActivity} disabled={isEditing || write.pending}>View application activity</button>
         {!isEditing && <button ref={action} type="button" className="home-page__record-action" aria-describedby={titleId}
           onClick={handleChangeStatus} disabled={write.pending}>Change status</button>}
       </div>
@@ -328,8 +331,9 @@ function ApplicationRow({ record, title, refresh, linkedJobAction, hidden }: {
   </li>
 }
 
-export function HomeRecords({ data, today, refresh, homeIntent }: {
+export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicationActivity }: {
   data: HomeOverview; today: string; refresh: HomeRecordsRefresh; homeIntent?: HomeCardIntent
+  onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
 }) {
   const [eventEditor, setEventEditor] = useState<EventEditor | null>(() =>
     homeIntent?.kind === 'follow-up' ? { kind: 'create', initialJob: homeIntent.card } : null)
@@ -531,10 +535,12 @@ export function HomeRecords({ data, today, refresh, homeIntent }: {
         const handedOffCard = applicationJob?.card_key === record.card_key ? applicationJob : undefined
         const card = confirmedTitle ? undefined : handedOffCard ??
           data.recent_jobs.find(j => j.card.card_key === record.card_key)?.card ?? jobs?.find(j => j.card_key === record.card_key)
-        const title = card_missing ? 'Job deleted' : confirmedTitle ?? (card ? jobTitle(card) : 'Saved job')
-        return <ApplicationRow key={record.application_id} record={record} title={title} refresh={refresh}
+        const title = card_missing ? null : confirmedTitle ?? (card ? jobTitle(card) : null)
+        const rowTitle = card_missing ? 'Job deleted' : title ?? 'Saved job'
+        return <ApplicationRow key={record.application_id} record={record} title={rowTitle} refresh={refresh}
           hidden={matchingApplications !== null && !matchingApplications.has(record.application_id)}
-          linkedJobAction={renderLinkedJobAction(`application:${record.application_id}`, record.card_key, title, card_missing)} />
+          linkedJobAction={renderLinkedJobAction(`application:${record.application_id}`, record.card_key, rowTitle, card_missing)}
+          onViewActivity={() => onViewApplicationActivity({ kind: 'application', cardKey: record.card_key, title, missing: card_missing })} />
       })}</ul></details>}
     </section>
     <section className="home-page__recent-jobs" aria-labelledby="home-recent-jobs-title"><div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-recent-jobs-title">Recent jobs</h2><span className="home-page__count">Latest saved jobs</span></div>

@@ -1334,6 +1334,233 @@ for (const viewport of VIEWPORTS) {
 }
 
 for (const viewport of VIEWPORTS) {
+  test(`Home opens application-scoped Activity from history at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }, testInfo) => {
+    const tablet = viewport.width === 900
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const currentTitle = `${LONG_TITLE} – Schwerpunkt kommunale Verkehrsnetze`
+    const projectedTitle = `${currentTitle} – Standort Nord`
+    const older = cardOf(7, currentTitle, LONG_COMPANY)
+    const duplicate = cardOf(8, currentTitle, LONG_COMPANY)
+    const missingKey = uuid(998)
+    const targetKey = tablet ? missingKey : older.card_key
+    const recentCards = Array.from({ length: 5 }, (_, index) => cardOf(index + 1, `Neuere gespeicherte Stelle ${index + 1} (DEMO)`, LONG_COMPANY))
+    const applications = [
+      { application_id: uuid(730), card_key: older.card_key, status: 'interviewing' },
+      { application_id: uuid(731), card_key: duplicate.card_key, status: 'offer' },
+      { application_id: uuid(732), card_key: missingKey, status: 'withdrawn' },
+    ].map(record => ({ ...record, applied_on: dateOf(-12), created_at: iso(-12, 9), updated_at: iso(-12, 9) }))
+    const target = activity(41, tablet ? 'application_status_changed' : 'application_recorded', iso(-12, 9), 'application:target', targetKey)
+    const other = activity(42, 'application_status_changed', iso(0, 9), 'application:other', duplicate.card_key)
+    const saved = activity(43, 'card_saved', iso(-1, 9), 'card:target', targetKey)
+    const state = makeState({ cards: [...recentCards, older, duplicate], applications, activities: [target, other, saved] })
+    const period = {
+      from: iso(-29, 0), to: iso(1, 0), include_linked_jobs: 'true', include_application_statuses: 'true',
+    }
+    const week = { ...period, from: iso(-6, 0) }
+    const activityReads = []
+    const releaseActivity = deferred()
+    const diagnostics = []
+    page.on('pageerror', error => diagnostics.push({ type: 'pageerror', text: error.message }))
+    page.on('console', message => {
+      if (['error', 'warning'].includes(message.type())) {
+        diagnostics.push({ type: message.type(), url: message.location().url, text: message.text() })
+      }
+    })
+    await installHome({ context, baseURL, state, routes: {
+      'GET /home/activity': async (route, request, ok) => {
+        const query = Object.fromEntries(new URL(request.url()).searchParams)
+        if (!query.include_linked_jobs) return ok()
+        activityReads.push(query)
+        if (activityReads.length === 1) {
+          if (tablet) return route.fulfill({ status: 503, json: { detail: 'Synthetic activity unavailable' } })
+          await releaseActivity.promise
+        }
+        const events = state.activities.filter(event => event.occurred_at >= query.from && event.occurred_at < query.to)
+        return route.fulfill({ json: {
+          events, recording_started_at: target.occurred_at,
+          ...(tablet ? {} : { linked_jobs: [...new Set(events.map(event => event.card_key))].map(cardKey => ({
+            card_key: cardKey, card_title: projectedTitle, card_missing: false,
+          })) }),
+          application_statuses: [
+            { event_id: target.event_id, status: tablet ? 'withdrawn' : 'applied' },
+            { event_id: other.event_id, status: 'rejected' },
+          ].filter(item => events.some(event => event.event_id === item.event_id)),
+        } })
+      },
+    } })
+    await openHome(page, viewport)
+    const recent = page.getByRole('list', { name: 'Recent saved jobs', exact: true })
+    await expect(recent.getByRole('listitem')).toHaveCount(5)
+    await expect(recent).not.toContainText(currentTitle)
+    const history = region(page, 'Your search').locator('details.home-page__application-history')
+    await history.getByText('Recorded applications (3)', { exact: true }).press('Enter')
+    const targetRow = history.getByRole('listitem').filter({ hasText: tablet ? 'Job deleted · withdrawn' : `${currentTitle} · interviewing` })
+    const open = targetRow.getByRole('button', { name: 'View application activity', exact: true })
+    await expect(open).toHaveAccessibleDescription(tablet ? 'Job deleted' : currentTitle)
+    if (!tablet) {
+      const duplicateRow = history.getByRole('listitem').filter({ hasText: `${currentTitle} · offer` })
+      await expect(duplicateRow.getByRole('button', { name: 'View application activity', exact: true })).toHaveAccessibleDescription(currentTitle)
+      const change = targetRow.getByRole('button', { name: 'Change status', exact: true })
+      await change.press('Enter')
+      const draft = targetRow.getByRole('form', { name: 'Change application status', exact: true })
+      await draft.getByRole('combobox', { name: 'Status', exact: true }).selectOption('offer')
+      await expect(open).toBeDisabled()
+      await draft.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
+      await expect(draft).toHaveCount(0)
+      await expect(change).toBeFocused()
+      await expect(open).toBeEnabled()
+    }
+    expect(activityReads).toEqual([])
+
+    const main = page.getByRole('main')
+    const heading = main.getByRole('heading', { name: 'Activity', level: 1, exact: true })
+    const filter = main.getByRole('checkbox', { name: 'Application activity only', exact: true })
+    const range = main.getByRole('combobox', { name: 'Time range', exact: true })
+    const scope = main.getByText(/^Activity for /)
+    const rows = main.getByRole('listitem')
+    try {
+      await open.press('Enter')
+      await expect(heading).toBeFocused()
+      await expect(filter).toBeChecked()
+      await expect(range).toHaveValue('30')
+      await expect(scope).toHaveText(tablet ? 'Activity for a deleted job' : `Activity for ${currentTitle}`)
+      await expect.poll(() => activityReads).toEqual([period])
+      if (tablet) {
+        await expect(main.getByRole('alert')).toHaveText('Activity could not be loaded. Please retry.')
+        await main.getByRole('button', { name: 'Retry activity', exact: true }).press('Enter')
+      } else await expect(main.getByRole('status')).toHaveText('Loading activity…')
+    } finally {
+      releaseActivity.resolve()
+    }
+
+    await expect(scope).toHaveText(tablet ? 'Activity for a deleted job' : `Activity for ${projectedTitle}`)
+    await expect(rows).toHaveCount(1)
+    await expect(rows).toContainText(tablet ? 'Application status changed · Withdrawn' : 'Application recorded · Applied')
+    if (tablet) {
+      await expect(rows.getByText('Job deleted', { exact: true })).toBeVisible()
+      await expect(rows.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
+    } else await expect(rows).toContainText(`Current job: ${projectedTitle}`)
+    await page.screenshot({ path: testInfo.outputPath('home-application-activity-scope.png'), animations: 'disabled' })
+    if (tablet) {
+      await range.press('Home')
+      await expect(range).toHaveValue('7')
+      await expect(filter).toBeChecked()
+      await expect(scope).toHaveText('Activity for a deleted job')
+      await expect(main.getByText('No application activity recorded for this job in the last 7 days.', { exact: true })).toBeVisible()
+      await expect(rows).toHaveCount(0)
+    }
+
+    await main.getByRole('button', { name: 'Clear job filter', exact: true }).press('Enter')
+    await expect(scope).toHaveCount(0)
+    await expect(heading).toBeFocused()
+    await expect(filter).toBeChecked()
+    await expect(range).toHaveValue(tablet ? '7' : '30')
+    await expect(rows).toHaveCount(tablet ? 1 : 2)
+    const otherRow = rows.filter({ hasText: 'Application status changed · Rejected' })
+    if (tablet) await expect(otherRow.getByRole('button', { name: 'Open job', exact: true })).toBeVisible()
+    else await expect(otherRow).toContainText(`Current job: ${projectedTitle}`)
+    expect(activityReads).toEqual(tablet ? [period, period, week] : [period])
+    expect(state.calls.filter(call => call.startsWith('GET /posting/'))).toEqual([])
+    expect(state.writes).toEqual([])
+    expect(state.unexpected).toEqual([])
+    if (tablet) {
+      expect(diagnostics.length).toBeLessThanOrEqual(1)
+      for (const diagnostic of diagnostics) {
+        expect(diagnostic).toEqual({ type: 'error', url: expect.stringContaining(`${API}/home/activity?`), text: expect.stringContaining('503') })
+      }
+    } else expect(diagnostics).toEqual([])
+    await page.screenshot({ path: testInfo.outputPath('home-application-activity-cleared.png'), animations: 'disabled' })
+    if (tablet) {
+      await range.press('ArrowDown')
+      await expect(range).toHaveValue('30')
+      await expect(rows).toHaveCount(2)
+      const deletedActivity = rows.filter({ hasText: 'Application status changed · Withdrawn' })
+      await expect(deletedActivity.getByText('Job deleted', { exact: true })).toBeVisible()
+      await expect(deletedActivity.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
+      expect(activityReads).toEqual([period, period, week, period])
+      expect(state.calls.filter(call => call.startsWith('GET /posting/'))).toEqual([])
+      expect(state.writes).toEqual([])
+      expect(state.unexpected).toEqual([])
+    }
+  })
+}
+
+test('Home application Activity waits for a verified title when older Home omitted it', async ({ page, context, baseURL }) => {
+  const older = cardOf(7, LONG_TITLE, LONG_COMPANY)
+  const recentCards = Array.from({ length: 5 }, (_, index) => cardOf(index + 1, `Neuere Stelle ${index + 1} (DEMO)`, LONG_COMPANY))
+  const application = { application_id: uuid(733), card_key: older.card_key, status: 'applied',
+    applied_on: dateOf(-4), created_at: iso(-4, 9), updated_at: iso(-4, 9) }
+  const recorded = activity(49, 'application_recorded', iso(-4, 9), 'application:older', older.card_key)
+  const state = makeState({ cards: [...recentCards, older], applications: [application], activities: [recorded] })
+  const releaseActivity = deferred()
+  const activityReads = []
+  const detailPath = `/posting/card/${older.card_key}`
+  const diagnostics = []
+  page.on('pageerror', error => diagnostics.push({ type: 'pageerror', text: error.message }))
+  page.on('console', message => {
+    if (['error', 'warning'].includes(message.type())) {
+      diagnostics.push({ type: message.type(), url: message.location().url, text: message.text() })
+    }
+  })
+  await installHome({ context, baseURL, state, routes: {
+    'GET /home/overview': (route, request) => {
+      const data = state.overview(new URL(request.url()).searchParams)
+      return route.fulfill({ json: { ...data, applications: data.applications.map(({ record, card_missing }) => ({ record, card_missing })) } })
+    },
+    'GET /home/activity': async (route, request, ok) => {
+      const query = Object.fromEntries(new URL(request.url()).searchParams)
+      if (!query.include_linked_jobs) return ok()
+      activityReads.push(query)
+      if (activityReads.length > 1) return ok()
+      await releaseActivity.promise
+      return route.fulfill({ json: { ...state.activityData(), linked_jobs: [{ card_key: older.card_key, card_title: null, card_missing: false }] } })
+    },
+    [`GET ${detailPath}`]: route => route.fulfill({ status: 404, json: { detail: 'Synthetic deleted Card' } }),
+  } })
+  await openHome(page, VIEWPORTS[0])
+  const history = region(page, 'Your search').locator('details.home-page__application-history')
+  await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+  const row = history.getByRole('listitem')
+  await expect(row.getByText('Saved job', { exact: true })).toBeVisible()
+  const open = row.getByRole('button', { name: 'View application activity', exact: true })
+  await expect(open).toHaveAccessibleDescription('Saved job')
+  const main = page.getByRole('main')
+  const scope = main.getByText(/^Activity for /)
+  try {
+    await open.press('Enter')
+    await expect(scope).toHaveText('Activity for Saved job')
+    await expect(main.getByRole('status')).toHaveText('Loading activity…')
+  } finally {
+    releaseActivity.resolve()
+  }
+  await expect(scope).toHaveText('Activity for Untitled job')
+  const activityRow = main.getByRole('listitem')
+  await expect(activityRow).toContainText('Current job: Untitled job')
+  const period = { from: iso(-29, 0), to: iso(1, 0), include_linked_jobs: 'true', include_application_statuses: 'true' }
+  expect(activityReads).toEqual([period])
+  expect(state.calls.filter(call => call.startsWith('GET /posting/'))).toEqual([])
+  const refresh = main.getByRole('button', { name: 'Refresh activity', exact: true })
+  await refresh.press('Enter')
+  await expect.poll(() => activityReads).toEqual([period, period])
+  await expect(refresh).toBeEnabled()
+  await expect(scope).toHaveText('Activity for Untitled job')
+  const openJob = activityRow.getByRole('button', { name: 'Open job', exact: true })
+  await openJob.press('Enter')
+  await expect(scope).toHaveText('Activity for a deleted job')
+  await expect(activityRow.getByText('Job deleted', { exact: true })).toBeVisible()
+  await expect(openJob).toHaveCount(0)
+  await expect(refresh).toBeFocused()
+  expect(activityReads).toEqual([period, period])
+  expect(state.calls.filter(call => call.startsWith('GET /posting/'))).toEqual([`GET ${detailPath}`])
+  expect(state.writes).toEqual([])
+  expect(state.unexpected).toEqual([])
+  expect(diagnostics.length).toBeLessThanOrEqual(1)
+  for (const diagnostic of diagnostics) {
+    expect(diagnostic).toEqual({ type: 'error', url: `${API}${detailPath}`, text: expect.stringContaining('404') })
+  }
+})
+
+for (const viewport of VIEWPORTS) {
   test(`Home opens current jobs from older recorded applications at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }, testInfo) => {
     const tablet = viewport.width === 900
     if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })

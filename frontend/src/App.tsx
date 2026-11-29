@@ -9,7 +9,7 @@ import { MarketPage } from './pages/MarketPage'
 import { PostingImportPage } from './pages/PostingImportPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { GlobalSearch } from './components/search/GlobalSearch'
-import type { HomeCardIntent } from './home/types/home'
+import type { ActivityIntent, HomeCardIntent } from './home/types/home'
 import type { PostingCard } from './postings/types/postingCard'
 
 type AppPage =
@@ -21,7 +21,7 @@ type AppPage =
   | 'import-history'
   | 'settings'
 
-type AppLocation = { page: AppPage; homeIntent?: HomeCardIntent; activityJob?: PostingCard }
+type AppLocation = { page: AppPage; homeIntent?: HomeCardIntent; activityIntent?: ActivityIntent }
 
 function App() {
   const [location, setLocation] = useState<AppLocation>({ page: 'posting-import' })
@@ -39,8 +39,8 @@ function App() {
     setLocation({ page: 'home', homeIntent: { kind: 'application', card } })
   }
 
-  function handleViewActivity(card: PostingCard) {
-    setLocation({ page: 'activity', activityJob: card })
+  function handleOpenActivity(intent: ActivityIntent) {
+    setLocation({ page: 'activity', activityIntent: intent })
   }
 
   return (
@@ -130,17 +130,17 @@ function App() {
 
       {/* Recreate only the page container so its scroll position starts at the top. */}
       <main key={currentPage} className={`app-shell__content app-shell__content--${currentPage}`}>
-        {currentPage === 'home' && <HomePage homeIntent={location.homeIntent} />}
+        {currentPage === 'home' && <HomePage homeIntent={location.homeIntent} onViewApplicationActivity={handleOpenActivity} />}
         {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication} />}
         {currentPage === 'posting-import' && <PostingImportPage />}
         {currentPage === 'card-library' && (
           <CardLibraryPage
             onPlanFollowUp={handlePlanFollowUp}
             onRecordApplication={handleRecordApplication}
-            onViewActivity={handleViewActivity}
+            onViewActivity={card => handleOpenActivity({ kind: 'job', card })}
           />
         )}
-        {currentPage === 'activity' && <ActivityPage initialJob={location.activityJob} />}
+        {currentPage === 'activity' && <ActivityPage initialIntent={location.activityIntent} />}
         {currentPage === 'import-history' && <ImportHistoryPage />}
         {currentPage === 'settings' && <SettingsPage />}
       </main>
