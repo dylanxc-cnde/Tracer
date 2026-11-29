@@ -14,7 +14,10 @@ export class HomeApiError extends Error {
 }
 
 export class HomeEventRevisionConflictError extends HomeApiError {
-  constructor() { super('The saved event changed. Read it before saving your draft again.') }
+  constructor(revisionRequired = false) {
+    super(revisionRequired ? 'Read the saved event before saving this draft.' :
+      'The saved event changed. Read it before saving your draft again.')
+  }
 }
 
 export function localDate(date: Date): string {
@@ -163,6 +166,7 @@ export async function adjustEvent(id: string, body: AdjustEventRequest): Promise
   if (response.status === 409) {
     const value: unknown = await response.json().catch(() => null)
     if (record(value) && value.detail === 'home.event_revision_conflict') throw new HomeEventRevisionConflictError()
+    if (record(value) && value.detail === 'home.event_revision_required') throw new HomeEventRevisionConflictError(true)
   }
   if (response.status === 422) throw new HomeApiError('Check the title, dates and selected job. Your draft is still here.')
   if (response.status === 404) throw new HomeApiError('This event or job is no longer available. Your draft is still here.')

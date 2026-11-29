@@ -64,7 +64,7 @@ the immutable creation request, not the current mutable record. Creation returns
 | POST `/home/tasks/{task_id}/complete` | No body; returns current Task, repeated completion is a no-op |
 | POST `/home/tasks/{task_id}/reopen` | No body; clears current completion, retains historical activity |
 | POST `/home/events` | `{event_id, kind, title, starts_at, ends_at?, card_key?, cancelled?}` → ScheduleEvent with `created_at` |
-| PATCH `/home/events/{event_id}` | Only supplied fields change; `ends_at` and `card_key` may be cleared with null |
+| PATCH `/home/events/{event_id}` | Send `expected_revision` from the read and the changed fields. An optional `adjustment_id` identifies an exact retry. `ends_at` and `card_key` can be cleared with null. |
 | POST `/home/applications` | `{application_id, card_key, applied_on, status?, cv_version?, cover_letter_version?, assessment?}` → ApplicationRecord with `created_at`, `updated_at` |
 | PATCH `/home/applications/{application_id}` | `{status}` → current ApplicationRecord |
 | GET `/home/applications/{application_id}/assessment` | Exact saved MatchRecord attached to the application, or 404 when absent |
@@ -77,6 +77,13 @@ Event kinds: `interview`, `deadline`, `other`. Application statuses: `applied`
 (default), `interviewing`, `offer`, `rejected`, `withdrawn`. Timestamps require a
 timezone and are normalized to UTC; end cannot precede start. A new Card reference
 must exist. Existing references to deleted Cards can remain on adjusted records.
+
+An adjustment without `expected_revision` returns `409 home.event_revision_required`.
+A revision that has since changed returns `409 home.event_revision_conflict`.
+If an older tab still has a draft, keep the edited values and open the current
+editor. The editor reads the saved event before offering a new save. A retry
+with an existing `adjustment_id` keeps the original receipt and preserves any
+later edits or cancellation.
 
 At application recording, users can optionally select the exact previously
 saved assessment that informed their decision. The request carries its

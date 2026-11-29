@@ -340,13 +340,13 @@ def test_event_creation_and_adjustment_keep_upcoming_and_interview_counts_consis
     assert overview["your_search"]["interviews"] == 1
 
     moved_in = client.patch(
-        f"/home/events/{later_id}", json={"starts_at": "2030-06-14T10:00:00+00:00"}
+        f"/home/events/{later_id}", json={"starts_at": "2030-06-14T10:00:00+00:00", "expected_revision": 0}
     )
     assert moved_in.status_code == 200
     assert get_overview(client)["your_search"]["interviews"] == 2
 
     moved_out = client.patch(
-        f"/home/events/{later_id}", json={"starts_at": "2030-07-01T10:00:00+00:00"}
+        f"/home/events/{later_id}", json={"starts_at": "2030-07-01T10:00:00+00:00", "expected_revision": 1}
     )
     assert moved_out.status_code == 200
     overview = get_overview(client)
@@ -359,7 +359,7 @@ def test_cancelled_events_are_not_counted_or_listed(client):
     other = post_event(client, "other", "2030-06-11T09:00:00+00:00", title="Career fair")
     other_id = other.json()["event_id"]
 
-    cancelled = client.patch(f"/home/events/{interview}", json={"cancelled": True})
+    cancelled = client.patch(f"/home/events/{interview}", json={"cancelled": True, "expected_revision": 0})
 
     assert cancelled.status_code == 200
     assert cancelled.json()["cancelled"] is True
@@ -373,11 +373,11 @@ def test_unchanged_event_patch_adds_no_activity_and_unknown_event_is_not_found(c
     event_id = post_event(client, "deadline", "2030-06-12T12:00:00+00:00").json()["event_id"]
     assert activity_kinds(client) == Counter({"event_recorded": 1})
 
-    unchanged = client.patch(f"/home/events/{event_id}", json={"title": "Interview with the data team"})
+    unchanged = client.patch(f"/home/events/{event_id}", json={"title": "Interview with the data team", "expected_revision": 0})
     assert unchanged.status_code == 200
     assert activity_kinds(client) == Counter({"event_recorded": 1})
 
-    changed = client.patch(f"/home/events/{event_id}", json={"title": "Portal closes"})
+    changed = client.patch(f"/home/events/{event_id}", json={"title": "Portal closes", "expected_revision": 0})
     assert changed.status_code == 200
     assert changed.json()["title"] == "Portal closes"
     assert activity_kinds(client) == Counter({"event_recorded": 1, "event_adjusted": 1})
@@ -933,7 +933,7 @@ def test_invalid_event_adjustments_return_the_fixed_detail_and_keep_the_event(cl
         {"ends_at": "2030-06-10T08:00:00+00:00"},
         {"title": PRIVATE, "unknown_field": PRIVATE},
     ):
-        response = client.patch(f"/home/events/{event_id}", json=body)
+        response = client.patch(f"/home/events/{event_id}", json={**body, "expected_revision": 0})
 
         assert response.status_code == 422, body
         assert response.json() == INVALID
@@ -1011,7 +1011,7 @@ def test_activity_returns_only_the_requested_range_and_the_earliest_recording_st
     time.sleep(0.02)
     event_id = post_event(client, "deadline", "2030-06-12T12:00:00+00:00").json()["event_id"]
     time.sleep(0.02)
-    assert client.patch(f"/home/events/{event_id}", json={"title": "Portal closes"}).status_code == 200
+    assert client.patch(f"/home/events/{event_id}", json={"title": "Portal closes", "expected_revision": 0}).status_code == 200
 
     wide = get_activity(client)
     ordered = sorted(

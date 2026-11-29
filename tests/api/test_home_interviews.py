@@ -142,7 +142,7 @@ def test_interviews_are_linked_to_an_exact_application_and_replay_old_events(
             {"card_key": None},
             {"kind": "other"},
         ):
-            assert client.patch(event_path, json=change).status_code == 422
+            assert client.patch(event_path, json={**change, "expected_revision": 0}).status_code == 422
         with open_workspace(database_path) as another_client:
             adjusted = another_client.patch(
                 event_path,
@@ -150,6 +150,7 @@ def test_interviews_are_linked_to_an_exact_application_and_replay_old_events(
                     "title": "Neu angesetztes Gespräch",
                     "starts_at": "2030-06-18T10:00:00+02:00",
                     "cancelled": True,
+                    "expected_revision": 0,
                 },
             )
         assert adjusted.status_code == 200, adjusted.text

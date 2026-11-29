@@ -311,10 +311,9 @@ class HomeStore:
                     if request_json != saved[0]:
                         raise HomeError("home.id_conflict")
                     return saved[1]
-            if (
-                request.expected_revision is not None
-                and request.expected_revision != current.revision
-            ):
+            if request.expected_revision is None:
+                raise HomeError("home.event_revision_required")
+            if request.expected_revision != current.revision:
                 raise HomeError("home.event_revision_conflict")
             changes = request.model_dump(
                 exclude_unset=True,

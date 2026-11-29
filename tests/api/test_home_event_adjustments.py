@@ -45,6 +45,61 @@ def get_adjusted_activity(client):
     ]
 
 
+def test_legacy_event_retry_cannot_reactivate_a_cancelled_interview(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    with open_workspace(database) as old, open_workspace(database) as new:
+        path, _, original = create_event(old)
+        legacy_retry = {
+            "title": original["title"],
+            "kind": "interview",
+            "starts_at": "2030-06-11T08:00:00Z",
+            "ends_at": None,
+            "cancelled": False,
+        }
+        # Model a committed adjustment whose acknowledgement the old tab lost.
+        original_change = {
+            **legacy_retry, "expected_revision": 0, "adjustment_id": str(uuid4())
+        }
+        assert old.patch(path, json=original_change).status_code == 200
+        cancelled = new.patch(
+            path, json={"cancelled": True, "expected_revision": 1},
+        )
+        assert cancelled.status_code == 200
+        assert old.get(path).json()["cancelled"] is True
+        rejected = old.patch(path, json=legacy_retry)
+
+    with open_workspace(database) as reopened:
+        assert reopened.get(path).json() == cancelled.json()
+        assert len(get_adjusted_activity(reopened)) == 2
+        assert (rejected.status_code, rejected.json()) == (
+            409, {"detail": "home.event_revision_required"},
+        )
+        receipt = reopened.get(f"{path}/adjustments/{original_change['adjustment_id']}")
+        assert receipt.json()["starts_at"] == legacy_retry["starts_at"]
+        assert receipt.json()["cancelled"] is False
+
+
+def test_legacy_title_only_editor_cannot_restore_an_old_date(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    with open_workspace(database) as old, open_workspace(database) as new:
+        path, _, original = create_event(old)
+        moved = new.patch(path, json={
+            "starts_at": "2030-06-12T08:00:00Z", "expected_revision": 0,
+        })
+        assert moved.status_code == 200
+        rejected = old.patch(path, json={
+            "title": "Synthetischer neuer Titel", "kind": "interview",
+            "starts_at": original["starts_at"], "ends_at": None, "cancelled": False,
+        })
+
+    with open_workspace(database) as reopened:
+        assert reopened.get(path).json() == moved.json()
+        assert len(get_adjusted_activity(reopened)) == 1
+        assert (rejected.status_code, rejected.json()) == (
+            409, {"detail": "home.event_revision_required"},
+        )
+
+
 def test_stale_event_update_cannot_overwrite_a_confirmed_change(tmp_path):
     database = tmp_path / "tracer.sqlite3"
     with open_workspace(database) as first, open_workspace(database) as second:
@@ -172,11 +227,16 @@ def test_exact_reads_leave_no_adjustment_table_and_legacy_event_starts_at_zero(
         assert client.get(f"{path}/adjustments/{uuid4()}").status_code == 404
         unguarded = client.patch(path, json={"title": "Alte Aufrufweise"})
         assert (unguarded.status_code, unguarded.json()) == (
+            409, {"detail": "home.event_revision_required"},
+        )
+        assert client.get(path).json() == original
+        guarded = client.patch(path, json={"title": "Alte Aufrufweise", "expected_revision": 0})
+        assert (guarded.status_code, guarded.json()) == (
             200,
             {**original, "title": "Alte Aufrufweise", "revision": 1},
         )
         assert (
-            client.patch(path, json={"expected_revision": 1}).json() == unguarded.json()
+            client.patch(path, json={"expected_revision": 1}).json() == guarded.json()
         )
         assert client.patch(path, json={"expected_revision": 0}).status_code == 409
         for invalid in (
