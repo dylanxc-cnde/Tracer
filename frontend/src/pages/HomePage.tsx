@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom'
 import { HomeGreeting } from '../components/home/HomeGreeting'
 import { HomeRecordPresentation } from '../components/home/HomeRecordPresentation'
 import { HomeRecords } from '../components/home/HomeRecords'
-import type { HomeRecordsRefresh } from '../components/home/useRecordWrite'
 import { HomeActivity } from '../components/home/HomeActivity'
 import { getHomeActivity, getHomeOverview, HomeApiError, localDate, overviewWindow } from '../home/api/home'
 import type { ApplicationActivityIntent, HomeActivityData, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview } from '../home/types/home'
@@ -21,6 +20,8 @@ import {
   IconRefresh,
   IconSparkles,
 } from '@tabler/icons-react'
+
+type ActivityRequest = 'idle' | 'records' | 'manual'
 
 function formatHomeTime(time: Date): string {
   return time.toLocaleTimeString('en-GB', {
@@ -69,12 +70,12 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   }, [])
   const [activity, setActivity] = useState<HomeActivityData | null>(null)
   const [activityError, setActivityError] = useState<string | null>(null)
-  const [activityLoading, setActivityLoading] = useState(true)
+  const [activityRequest, setActivityRequest] = useState<ActivityRequest>('records')
   const active = useRef(false)
   const readGeneration = useRef(0)
   const activityGeneration = useRef(0)
   const overviewRequestPending = useRef(true)
-  const activityRequestPending = useRef(true)
+  const currentActivityRequest = useRef<ActivityRequest>('records')
   // Use the device's local time; no profile or server timezone is needed yet.
   const [clockTimes, setClockTimes] = useState(() => {
     const currentTime = new Date()
@@ -127,10 +128,11 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   const time = formatHomeTime(currentTime)
   const previousTimeText = formatHomeTime(previousTime)
 
-  const refreshActivity = useCallback(async (year: number) => {
+  const refreshActivity = useCallback(async (year: number, manual = false) => {
     const generation = ++activityGeneration.current
-    activityRequestPending.current = true
-    setActivityLoading(true)
+    const request = manual ? 'manual' : 'records'
+    currentActivityRequest.current = request
+    setActivityRequest(request)
     try {
       const result = await getHomeActivity(year)
       if (active.current && generation === activityGeneration.current) { setActivity(result); setActivityError(null) }
@@ -138,13 +140,13 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
       if (active.current && generation === activityGeneration.current) setActivityError(caught instanceof HomeApiError ? caught.message : 'Activity could not be loaded. Please retry.')
     } finally {
       if (active.current && generation === activityGeneration.current) {
-        activityRequestPending.current = false
-        setActivityLoading(false)
+        currentActivityRequest.current = 'idle'
+        setActivityRequest('idle')
       }
     }
   }, [])
   const isCurrentOverview = useCallback((generation: number) => active.current && generation === readGeneration.current, [])
-  const refreshRecords: HomeRecordsRefresh['start'] = useCallback(() => {
+  const refreshRecords = useCallback((manual = false) => {
     const now = new Date()
     const generation = ++readGeneration.current
     overviewRequestPending.current = true
@@ -171,7 +173,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
     }
     // Refresh both projections after every confirmed write; an activity failure
     // is shown independently and never turns a confirmed save into a failed one.
-    const result = Promise.all([readOverview(), refreshActivity(now.getFullYear())]).then(([data]) => data)
+    const result = Promise.all([readOverview(), refreshActivity(now.getFullYear(), manual)]).then(([data]) => data)
     return { generation, result }
   }, [refreshActivity, isCurrentOverview, searchApplicationReturn])
   useEffect(() => {
@@ -186,12 +188,13 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
     }
   }, [applicationHistoryReturn, overview, overviewError, overviewLoading, waitingForSearchApplication])
 
-  const homeLoading = overviewLoading || activityLoading
+  const homeLoading = overviewLoading || activityRequest === 'manual'
   function handleRefreshHome() {
-    if (!overviewRequestPending.current && !activityRequestPending.current) void refreshRecords().result.catch(() => {})
+    // A record check can be superseded once its overview has settled.
+    if (!overviewRequestPending.current && currentActivityRequest.current !== 'manual') void refreshRecords(true).result.catch(() => {})
   }
   function handleRetryActivity() {
-    if (!activityRequestPending.current) void refreshActivity(new Date().getFullYear())
+    if (currentActivityRequest.current === 'idle') void refreshActivity(new Date().getFullYear(), true)
   }
 
   return (
@@ -222,7 +225,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
                 refresh={{ generation: overviewGeneration, isCurrent: isCurrentOverview, start: refreshRecords }} />
             </HomeRecordPresentation>}
           </div>
-          <HomeActivity overview={overviewError ? null : overview} activity={activity} error={activityError} loading={activityLoading} year={year} today={date} retry={handleRetryActivity} />
+          <HomeActivity overview={overviewError ? null : overview} activity={activity} error={activityError} loading={activityRequest !== 'idle'} year={year} today={date} retry={handleRetryActivity} />
         </div>
       </section>
 
