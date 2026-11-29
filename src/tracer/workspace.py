@@ -1,5 +1,6 @@
 import argparse
 import sqlite3
+import sys
 from pathlib import Path
 from uuid import UUID
 from zipfile import BadZipFile
@@ -102,6 +103,11 @@ def main(argv: list[str] | None = None) -> int:
             if not 1 <= args.port <= 65535:
                 parser.error("The port must be from 1 to 65535.")
             serve_workspace(args.workspace, args.port)
+    except KeyboardInterrupt:
+        if args.command != "export":
+            raise
+        print("Workspace export cancelled.", file=sys.stderr)
+        return 130
     except FileExistsError:
         parser.error("The output already exists. Choose a new path.")
     except FileNotFoundError:

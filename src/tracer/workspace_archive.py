@@ -23,8 +23,10 @@ class WorkspaceArchiveError(ValueError):
     pass
 
 
-def _read_database(path: Path) -> sqlite3.Connection:
-    return sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)
+def _read_database(path: Path, *, timeout: float = 5) -> sqlite3.Connection:
+    return sqlite3.connect(
+        path.resolve(strict=True).as_uri() + "?mode=ro", uri=True, timeout=timeout
+    )
 
 
 def verify_workspace(path: Path) -> None:
@@ -94,15 +96,20 @@ def _manifest(path: Path) -> dict[str, str | int]:
     }
 
 
+def _check_backup_interrupt(_status: int, _remaining: int, _total: int) -> None:
+    """Let Python deliver pending signals between SQLite backup attempts."""
+
+
 def export_workspace(source: Path, output: Path) -> None:
     with TemporaryDirectory(prefix=".tracer-export-", dir=output.parent) as scratch:
         directory = Path(scratch)
         snapshot = directory / DATABASE_FILENAME
         with (
-            closing(_read_database(source)) as original,
+            closing(_read_database(source, timeout=0)) as original,
             closing(sqlite3.connect(snapshot)) as copy,
         ):
-            original.backup(copy)
+            # Let backup retry busy steps so the progress callback can run between them.
+            original.backup(copy, pages=256, progress=_check_backup_interrupt)
         verify_workspace(snapshot)
         with closing(sqlite3.connect(snapshot)) as copy:
             copy.execute("PRAGMA trusted_schema = OFF")

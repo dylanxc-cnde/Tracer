@@ -1,5 +1,6 @@
 import hashlib
 import json
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -71,6 +72,54 @@ def restored_service(cwd: Path, workspace: Path):
 def read(url: str, path: str):
     with urlopen(f"{url}{path}", timeout=2) as response:
         return json.load(response)
+
+
+@pytest.mark.parametrize("occupied", [False, True])
+def test_export_interrupt_exits_while_the_database_is_still_locked(tmp_path, occupied):
+    source = tmp_path / "source.sqlite3"
+    archive = tmp_path / "saved.tracer-workspace"
+    existing = b"existing archive must remain intact"
+    if occupied:
+        archive.write_bytes(existing)
+    create_app(database_path=source)
+    export = ("export", "--database", source, "--output", archive)
+
+    with closing(sqlite3.connect(source)) as lock:
+        assert lock.execute("PRAGMA journal_mode = DELETE").fetchone() == ("delete",)
+        lock.execute("BEGIN EXCLUSIVE")
+        with subprocess.Popen(
+            [*CLI, *export],
+            cwd=tmp_path,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as process:
+            try:
+                deadline = time.monotonic() + 10
+                while not list(tmp_path.glob(".tracer-export-*/tracer.sqlite3")):
+                    assert process.poll() is None
+                    assert time.monotonic() < deadline, (
+                        "Export did not start its snapshot"
+                    )
+                    time.sleep(0.02)
+                with pytest.raises(subprocess.TimeoutExpired):
+                    process.wait(timeout=0.35)
+                process.send_signal(signal.SIGINT)
+                stdout, stderr = process.communicate(timeout=2)
+                assert process.returncode == 130, stderr
+                assert not stdout
+                assert stderr.strip() == "Workspace export cancelled."
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+
+    assert not list(tmp_path.glob(".tracer-export-*"))
+    if occupied:
+        assert archive.read_bytes() == existing
+    else:
+        assert not archive.exists()
+        assert command(tmp_path, *export).returncode == 0
 
 
 def test_export_restore_reopens_saved_workspace_with_uncheckpointed_records(tmp_path):
