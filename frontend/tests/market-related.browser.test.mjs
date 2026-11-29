@@ -717,3 +717,75 @@ test('Market preserves counterpart evidence when a saved match confirms its rela
   expect(calls.slice(1).sort()).toEqual([referenceMatchPath, nearMatchPath].sort())
   expect(unexpected).toEqual([])
 })
+
+for (const width of [1440, 900]) {
+  test(`R043-07 Market retains the selected workplace before recording an application at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const title = 'Werkstudent (m/w/d) für barrierefreie Fahrgastinformation und regionale Schienenverkehrsentwicklung (DEMO)'
+    const berlin = 'Invalidenstraße 1, 10115 Berlin, Deutschland'
+    const dresden = 'Wiener Platz 4, 01069 Dresden, Deutschland'
+    const freshWorkplace = 'Forschungszentrum für öffentliche Verkehrsplanung und barrierefreie Mobilitätsentwicklung, Dresden, Deutschland'
+    const makeComparisonCard = (id, address, externalId) => {
+      const card = savedCard(id, title, ['Datenanalyse'])
+      card.posting.work_conditions.primary_address = { value: address, origin: 'source' }
+      card.posting.identity.external_job_id = { value: externalId, origin: 'source' }
+      return card
+    }
+    const first = makeComparisonCard(6, berlin, 'DE-61')
+    const selected = makeComparisonCard(7, dresden, 'DE-72')
+    const sameAddress = makeComparisonCard(8, dresden, 'DE-83')
+    const fresh = structuredClone(selected)
+    fresh.posting.work_conditions.primary_address = width === 1440
+      ? { value: freshWorkplace, origin: 'user_defined' }
+      : null
+    const cardPath = `${LIST}/${selected.card_key}`
+    let attempts = 0
+    const { main, reference, calls, unexpected } = await openMarket({ page, context, baseURL }, {
+      [LIST]: route => route.fulfill({ json: [first, selected, sameAddress] }),
+      [matchPath(first)]: route => route.fulfill({ json: savedMatch(first, { reason: null }) }),
+      [matchPath(selected)]: route => route.fulfill({ json: savedMatch(selected, { reason: null }) }),
+      [cardPath]: route => ++attempts === 1 && width === 900
+        ? route.fulfill({ status: 503, json: { detail: 'Synthetic Card read failure' } })
+        : route.fulfill({ json: fresh }),
+      '/home/overview': route => route.fulfill({ json: {
+        today: { tasks: [], completed_tasks: [], completed_count: 0, events: [] }, upcoming: { tasks: [], events: [] },
+        your_search: { active: 0, awaiting_reply: 0, interviews: 0 }, applications: [], recent_jobs: [], recent_activity: [],
+        ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+      } }),
+      '/home/activity': route => route.fulfill({ json: { events: [], recording_started_at: null } }),
+    })
+    await reference.selectOption(first.card_key)
+    const row = main.getByRole('list', { name: 'Related saved jobs', exact: true })
+      .getByRole('listitem').filter({ hasText: 'Job ID: DE-72' })
+    await row.getByRole('button', { name: 'Compare saved matches', exact: true }).press('Enter')
+    const comparison = comparisonIn(main)
+    const side = comparison.getByRole('article').filter({ hasText: 'Job ID: DE-72' })
+    await expect(side).toContainText(dresden)
+    const record = side.getByRole('button', { name: 'Record application', exact: true })
+    await record.press('Enter')
+    if (width === 900) {
+      await expect(side.getByRole('alert')).toHaveText('Could not read the current Card. Try recording again.')
+      await expect(record).toBeFocused()
+      await expect(main.getByRole('form', { name: 'Record application', exact: true })).toHaveCount(0)
+      await record.press('Enter')
+    }
+    const form = main.getByRole('form', { name: 'Record application', exact: true })
+    const date = form.getByLabel('Application date', { exact: true })
+    await expect(date).toBeFocused()
+    await expect(date).toHaveValue('')
+    await expect(date).toHaveAccessibleDescription(new RegExp(`Workplace: ${width === 1440 ? 'Forschungszentrum' : 'Not specified'}`))
+    const identity = form.getByText(/^Selected job:/)
+    await expect(identity).toContainText(title)
+    await expect(identity).toContainText(width === 1440 ? `Workplace: ${freshWorkplace}` : 'Workplace: Not specified')
+    await expect(identity).toContainText('Job ID: DE-72')
+    await expect(identity).not.toContainText(dresden)
+    await expect(identity).not.toContainText(berlin)
+    await expect(identity).not.toContainText('DE-83')
+    await expect(form.getByRole('button', { name: 'Choose saved assessment (optional)', exact: true })).toBeVisible()
+    expect(attempts).toBe(width === 900 ? 2 : 1)
+    expect(calls.some(call => call.startsWith('POST '))).toBe(false)
+    expect(unexpected).toEqual([])
+    await form.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
+    await expect(form).toHaveCount(0)
+  })
+}

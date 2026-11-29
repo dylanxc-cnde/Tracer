@@ -121,6 +121,8 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   const id = useRef<{ key: string; id: string } | null>(null)
   const write = useRecordWrite(refresh)
   const selectedJob = fixedJob ?? jobs.find(card => card.card_key === key)
+  const workplace = visiblePostingText(selectedJob?.posting.work_conditions.primary_address?.value)
+  const externalJobId = visiblePostingText(selectedJob?.posting.identity.external_job_id?.value)
   const rejectedAssessment = rejection?.date === date ? rejection.assessment : null
   const attachedRejected = assessment !== null && sameApplicationAssessment(assessment, rejectedAssessment)
   const attachedTooLate = assessment !== null && !assessmentFitsApplicationDate(assessment, date)
@@ -214,7 +216,10 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
       <ApplicationMaterialFields draft={materialDraft} errors={validateMaterials ? materials.errors : {}} inputs={materialInputs}
         onChange={(field, value) => setMaterialDraft(previous => ({ ...previous, [field]: value }))} />
     </fieldset>
-    {selectedJob && <p className="home-page__selected-job" id="home-selected-job" aria-live="polite">Selected job: <strong>{jobTitle(selectedJob)}</strong> · {visiblePostingText(selectedJob.posting.identity.company_name?.value) ?? 'Company not specified'}</p>}
+    {selectedJob && <p className="home-page__selected-job" id="home-selected-job" aria-live="polite">
+      Selected job: <strong>{jobTitle(selectedJob)}</strong> · {visiblePostingText(selectedJob.posting.identity.company_name?.value) ?? 'Company not specified'}
+      {' · Workplace: '}{workplace ?? 'Not specified'}{externalJobId && ` · Job ID: ${externalJobId}`}
+    </p>}
     {selectedJob && <ApplicationAssessmentChoice key={key} cardKey={key} appliedOn={date} chosen={assessment}
       rejected={rejectedAssessment} disabled={write.locked} onChoose={changeAssessment} />}
     {(attachedTooLate || attachedRejected) && !(attachedRejected && write.error) && <p role="alert" className="posting-match__error">
