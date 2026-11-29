@@ -2215,7 +2215,7 @@ test('Home application Activity waits for a verified title when older Home omitt
       await releaseActivity.promise
       return route.fulfill({ json: { ...state.activityData(), linked_jobs: [{ card_key: older.card_key, card_title: null, card_missing: false }] } })
     },
-    [`GET ${detailPath}`]: route => route.fulfill({ status: 404, json: { detail: 'Synthetic deleted Card' } }),
+    [`GET ${detailPath}`]: route => route.fulfill({ status: 404, json: { detail: 'Posting card not found' } }),
   } })
   await openHome(page, VIEWPORTS[0])
   const history = region(page, 'Your search').locator('details.home-page__application-history')
@@ -4403,6 +4403,94 @@ for (const viewport of VIEWPORTS) {
   })
 }
 
+for (const viewport of VIEWPORTS) {
+  test(`R046 frozen application retry unlocks a confirmed missing Card at ${viewport.width}×1000`, async ({ page, context, baseURL }) => {
+    const other = cardOf(51, 'Werkstudentin für Verkehrsplanung (DEMO)', LONG_COMPANY)
+    const gone = cardOf(52, 'Koordination der regionalen Buslinien (DEMO)', LONG_COMPANY)
+    const state = makeState({ cards: [other, gone] })
+    const create = 'POST /home/applications'
+    const cardRead = `GET /posting/card/${gone.card_key}`
+    await installHome({ context, baseURL, state, routes: {
+      [create]: (route, _request, ok) => count(state, create) === 1 ? route.abort('failed') : ok(),
+      'GET /search': route => route.fulfill({ json: {
+        results: [{ type: 'job', source: 'Card library', title: gone.posting.identity.position_title.value,
+          snippet: 'Regionale Buslinien (DEMO)', target: { kind: 'card', id: gone.card_key }, card_missing: false }],
+        has_more: false,
+      } }),
+      [cardRead]: route => route.fulfill({ status: 404, json: { detail: 'posting.card_not_found' } }),
+    } })
+
+    const { form, date, cv, letter, submit } = await openAssessmentDraft(page, viewport, other)
+    const job = form.getByRole('combobox', { name: 'Job', exact: true })
+    const disclosure = form.getByText('Add material text (optional)', { exact: true })
+    const cvText = form.getByRole('textbox', { name: 'CV text (optional)', exact: true })
+    const letterText = form.getByRole('textbox', { name: 'Cover letter text (optional)', exact: true })
+    const cancel = form.getByRole('button', { name: 'Cancel', exact: true })
+    const check = form.getByRole('button', { name: 'Refresh to check', exact: true })
+    const retry = form.getByRole('button', { name: 'Retry same request', exact: true })
+    const otherDraft = ['Verkehrsplanung Lebenslauf', 'Verkehrsplanung Anschreiben', 'Berliner Entwurf\n', '  Anschreiben für Berlin']
+    const deletedDraft = ['Buslinien Lebenslauf', 'Buslinien Anschreiben', '  Lebenslauf für Ankara\n', 'Anschreiben Ankara 🙂\n']
+    async function fillMaterialDraft([cvName, letterName, cvBody, letterBody]) {
+      await cv.fill(cvName)
+      await letter.fill(letterName)
+      await disclosure.press('Enter')
+      await cvText.fill(cvBody)
+      await letterText.fill(letterBody)
+    }
+
+    await fillMaterialDraft(otherDraft)
+    await job.selectOption(gone.card_key)
+    await fillMaterialDraft(deletedDraft)
+    await date.fill(dateOf(-2))
+    await submit.press('Enter')
+    await expect(form.getByText(/Save outcome unknown/)).toBeVisible()
+    await expect(retry).toBeDisabled()
+    await expect(cancel).toBeDisabled()
+    expect(state.applications).toEqual([])
+    const [original] = bodiesOf(state, create)
+    expect(original).toEqual({
+      application_id: expect.stringMatching(UUID_PATTERN), card_key: gone.card_key, applied_on: dateOf(-2),
+      cv_version: deletedDraft[0], cover_letter_version: deletedDraft[1], cv_text: deletedDraft[2], cover_letter_text: deletedDraft[3],
+    })
+    state.cards = state.cards.filter(card => card.card_key !== gone.card_key)
+
+    const input = page.getByRole('combobox', { name: 'Search your workspace', exact: true })
+    const results = page.getByRole('listbox', { name: 'Search results', exact: true })
+    await input.fill('buslinien')
+    await expect(results.getByRole('option')).toHaveCount(1)
+    await input.press('Enter')
+    const dialog = page.getByRole('dialog', { name: 'Search record', exact: true })
+    await expect(dialog.getByRole('alert')).toContainText('This record is no longer available')
+    expect(count(state, cardRead)).toBeGreaterThan(0)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(form.getByText('This saved job is no longer available. Your draft is still here.', { exact: true })).toBeVisible()
+    await expect(job).toBeDisabled()
+    await expect(retry).toBeDisabled()
+
+    await check.press('Enter')
+    await expect(form.getByText(/This view does not confirm the change/)).toBeVisible()
+    expect(bodiesOf(state, create)).toEqual([original])
+    await expect(retry).toBeEnabled()
+    await expect(cancel).toBeDisabled()
+    await retry.press('Enter')
+    await expect(form.getByText(/This record or job is no longer available/)).toBeVisible()
+    await expect(check).toHaveCount(0)
+    await expect(cancel).toBeEnabled()
+    await expect(job).toBeEnabled()
+    await expect(submit).toBeDisabled()
+    await form.dispatchEvent('submit')
+
+    await job.selectOption(other.card_key)
+    await disclosure.press('Enter')
+    for (const [index, field] of [cv, letter, cvText, letterText].entries()) await expect(field).toHaveValue(otherDraft[index])
+    await expect(submit).toBeEnabled()
+    expect(bodiesOf(state, create)).toEqual([original, original])
+    expect(state.applications).toEqual([])
+    expect(state.unexpected).toEqual([])
+  })
+}
+
 test('R044 returns focus when Escape cancels a pending saved material read', async ({ page, context, baseURL }) => {
   const sourceCard = cardOf(44, SMALL_TITLE, LONG_COMPANY)
   const target = cardOf(45, LONG_TITLE, LONG_COMPANY)
@@ -4599,6 +4687,111 @@ for (const viewport of VIEWPORTS) {
     await form.getByRole('button', { name: 'Link saved job', exact: true }).press('Enter')
     await expect(byKey(picker, old)).toHaveCount(0)
     await expect(byKey(picker, peer)).toContainText(SMALL_TITLE)
+    expect(state.writes).toEqual([])
+    expect(state.unexpected).toEqual([])
+  })
+}
+
+for (const viewport of VIEWPORTS) {
+  test(`Home adjusts an existing interview after confirming its Card deletion at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }) => {
+    const lostResponse = viewport.width === 900
+    const card = cardOf(1, SMALL_TITLE, LONG_COMPANY)
+    const applicationId = uuid(950)
+    const saved = event(56, LONG_EVENT, 'interview', iso(2, 11), { card_key: card.card_key, application_id: applicationId })
+    const state = makeState({
+      cards: [card], events: [saved],
+      applications: [{ application_id: applicationId, card_key: card.card_key, status: 'interviewing',
+        applied_on: dateOf(-2), created_at: iso(-2), updated_at: iso(-2) }],
+    })
+    const detail = `GET /posting/card/${card.card_key}`
+    const patch = 'PATCH /home/events/:id'
+    await installHome({ context, baseURL, state, routes: {
+      [detail]: route => {
+        state.cards = []
+        return route.fulfill({ status: 404, json: { detail: 'Posting card not found' } })
+      },
+      [patch]: (route, request, ok) => lostResponse && count(state, patch) === 1 ? route.abort() : ok(),
+    } })
+    if (lostResponse) await page.emulateMedia({ reducedMotion: 'reduce' })
+    await openHome(page, viewport)
+    const upcoming = region(page, 'Upcoming')
+    await upcoming.getByRole('button', { name: `View linked job: ${LONG_EVENT}`, exact: true }).press('Enter')
+    await expect(upcoming.getByRole('alert')).toHaveText('This linked job is no longer available.')
+    await upcoming.getByRole('button', { name: 'Adjust', exact: true }).press('Enter')
+    const form = upcoming.getByRole('form', { name: 'Adjust event', exact: true })
+    await expect(form.getByText('Interview · Original application', { exact: true })).toBeVisible()
+    const title = 'Verschobenes und abgesagtes Gespräch (DEMO)'
+    await form.getByLabel('Event title').fill(title)
+    await form.getByLabel('Starts (local time)').fill(localInput(3, 12, 30))
+    await form.getByLabel('Cancel this event').check()
+    const save = form.getByRole('button', { name: 'Save event', exact: true })
+    await expect(save).toBeEnabled()
+    await save.press('Enter')
+    if (lostResponse) {
+      await form.getByRole('button', { name: 'Read saved event', exact: true }).press('Enter')
+      const retry = form.getByRole('button', { name: 'Retry same request', exact: true })
+      await expect(retry).toBeEnabled()
+      await retry.press('Enter')
+      expect(count(state, 'GET /home/events/:id')).toBe(1)
+      expect(count(state, 'GET /home/events/:id/adjustments/:adjustment_id')).toBe(1)
+    }
+    await expect(form).toHaveCount(0)
+    await expect(upcoming.getByRole('button', { name: 'Adjust', exact: true })).toHaveCount(0)
+    const adjustment = {
+      title, starts_at: iso(3, 12, 30), cancelled: true,
+      expected_revision: 0, adjustment_id: expect.stringMatching(UUID_PATTERN),
+    }
+    const requests = bodiesOf(state, patch)
+    expect(requests).toEqual(lostResponse ? [adjustment, adjustment] : [adjustment])
+    if (lostResponse) expect(requests[1]).toEqual(requests[0])
+    expect(state.events[0]).toMatchObject({
+      event_id: saved.event_id, title, starts_at: iso(3, 12, 30), cancelled: true, revision: 1,
+      card_key: card.card_key, application_id: applicationId,
+    })
+    expect(state.adjustments).toBe(1)
+    expect(state.unexpected).toEqual([])
+  })
+}
+
+for (const viewport of VIEWPORTS) {
+  test(`Home retries an unclassified Card GET 404 without discarding its link at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }) => {
+    const card = { ...cardOf(1, SMALL_TITLE, LONG_COMPANY), revision: 1 }
+    const currentTitle = `${SMALL_TITLE} – aktualisiert`
+    const current = { ...card, revision: 2, posting_alias: currentTitle }
+    const savedEvent = event(55, LONG_EVENT, 'interview', iso(2, 10), { card_key: card.card_key })
+    const state = makeState({ cards: [card], events: [savedEvent] })
+    const path = `/posting/card/${card.card_key}`
+    const detail = `GET ${path}`
+    await installHome({ context, baseURL, state, routes: {
+      [detail]: route => count(state, detail) === 1
+        ? route.fulfill(viewport.width === 1440
+          ? { status: 404, json: { detail: 'Not Found' } }
+          : { status: 404, contentType: 'text/html', body: '<h1>Not Found</h1>' })
+        : route.fulfill({ json: current }),
+    } })
+    if (viewport.width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    await openHome(page, viewport)
+    const upcoming = region(page, 'Upcoming')
+    const open = upcoming.getByRole('button', { name: `View linked job: ${LONG_EVENT}`, exact: true })
+    await open.press('Enter')
+    const alert = upcoming.getByRole('alert')
+    await expect(alert).toBeVisible()
+    const firstAlert = await alert.textContent()
+    await expect(open).toBeFocused()
+    const retry = page.waitForResponse(response => new URL(response.url()).pathname === path && response.status() === 200)
+    await open.press('Enter')
+    await retry
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('heading', { name: currentTitle, exact: true })).toBeVisible()
+    expect(firstAlert).toBe('Could not open the linked job. Try again.')
+    await page.keyboard.press('Escape')
+    await expect(open).toBeFocused()
+    await upcoming.getByRole('button', { name: 'Add event', exact: true }).press('Enter')
+    const form = upcoming.getByRole('form', { name: 'Add event', exact: true })
+    await form.getByRole('button', { name: 'Link saved job', exact: true }).press('Enter')
+    const picker = form.getByRole('combobox', { name: 'Saved job', exact: true })
+    await expect(picker.locator(`option[value="${card.card_key}"]`)).toContainText(currentTitle)
+    expect(count(state, detail)).toBe(2)
     expect(state.writes).toEqual([])
     expect(state.unexpected).toEqual([])
   })

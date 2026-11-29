@@ -915,7 +915,7 @@ for (const width of [1440, 900]) {
           notifyCardReadStarted()
           await held
         }
-        await route.fulfill({ status: missing ? 404 : 503, json: { detail: 'Synthetic linked job read' } })
+        await route.fulfill({ status: missing ? 404 : 503, json: { detail: missing ? 'Posting card not found' : 'Synthetic linked job read' } })
           .catch(error => { if (!held) throw error })
       },
     })

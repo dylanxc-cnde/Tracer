@@ -88,7 +88,7 @@ const TRIMMED_TITLE = 'Standortleitung'
 const PADDED_TITLE = '  Standortleitung  '
 const ORIGINAL_CARD = `${CARD}/original`
 
-async function openTitleCorrection({ page, context, baseURL }, width, initialTitle) {
+async function openTitleCorrection({ page, context, baseURL }, width, initialTitle, firstPatchMissing = false) {
   await page.setViewportSize({ width, height: 1000 })
   if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
   const { details } = postingFixture(IMPORT_KEY, PADDED_TITLE, { kind: 'text', text: PADDED_TITLE, source_url: null })
@@ -124,6 +124,10 @@ async function openTitleCorrection({ page, context, baseURL }, width, initialTit
         requests.push(key)
         const update = request.postDataJSON()
         payloads.push(update)
+        if (firstPatchMissing && payloads.length === 1) {
+          await route.fulfill({ status: 404, contentType: 'text/html', body: '<h1>Not Found</h1>' })
+          return
+        }
         if (update.expected_revision !== current.revision) {
           await route.fulfill({ status: 409, json: { detail: 'posting.card_revision_conflict' } })
           return
@@ -173,6 +177,24 @@ async function verifyTrimmedSavedTitle(page, editor) {
   await expect(title).toHaveValue(TRIMMED_TITLE)
   expect(unexpected).toEqual([])
 }
+
+test('Card library keeps a pending edit after an unclassified Card PATCH 404', async ({ page, context, baseURL }) => {
+  const editor = await openTitleCorrection({ page, context, baseURL }, 1440, PADDED_TITLE, true)
+  const corrected = 'Standortplanung und Einsatzkoordination (DEMO)'
+  const { dialog, payloads, requests, save, title, unexpected } = editor
+  await title.fill(corrected)
+  await save.press('Enter')
+  const read = dialog.getByRole('button', { name: 'Read saved Card', exact: true })
+  await expect(read).toBeFocused()
+  await expect(title).toHaveValue(corrected)
+  await read.press('Enter')
+  await expect(save).toBeFocused()
+  await save.press('Enter')
+  await expect(dialog.getByRole('heading', { name: corrected, exact: true })).toBeVisible()
+  expect(requests).toEqual([`GET ${LIST}`, `GET ${CARD}`, `PATCH ${CARD}`, `GET ${CARD}`, `PATCH ${CARD}`])
+  expect(payloads).toEqual([payloads[0], payloads[0]])
+  expect(unexpected).toEqual([])
+})
 
 test('Card library saves an explicit whitespace-only title correction at 1440×1000', async ({ page, context, baseURL }) => {
   const editor = await openTitleCorrection({ page, context, baseURL }, 1440, PADDED_TITLE)

@@ -388,7 +388,7 @@ test('Card library removes a missing current Card even if a stale refresh return
       if (listReads === 2) await refreshGate.promise
       await route.fulfill({ json: [cardA, cardB] })
     },
-    [`GET ${A_PATH}`]: route => route.fulfill({ status: 404, json: { detail: 'Synthetic missing Card' } }),
+    [`GET ${A_PATH}`]: route => route.fulfill({ status: 404, json: { detail: 'Posting card not found' } }),
   })
 
   const openA = page.getByRole('button', { name: `View details: ${A_CURRENT} at Unknown company`, exact: true })
@@ -969,3 +969,83 @@ for (const width of [1440, 900]) {
     expect(unexpected).toEqual([])
   })
 }
+
+test('Card library accepts a higher revision from a pending list after opening older details', async ({ page, context, baseURL }) => {
+  const earlier = { ...savedCard(A_KEY, A_IMPORT, A_CURRENT), revision: 1 }
+  const latestTitle = 'Aktuelle Aufgabe in der regionalen Verkehrsplanung (DEMO)'
+  const latest = { ...earlier, revision: 3, posting_alias: latestTitle }
+  const releaseList = Promise.withResolvers()
+  let listReads = 0
+  const { calls, unexpected } = await openCardLibrary({ page, context, baseURL }, {
+    [`GET ${LIST_PATH}`]: async route => {
+      if (++listReads === 1) return route.fulfill({ json: [earlier] })
+      await releaseList.promise
+      return route.fulfill({ json: [latest] })
+    },
+    [`GET ${A_PATH}`]: route => route.fulfill({ json: earlier }),
+  })
+  const open = page.getByRole('button', { name: `View details: ${A_CURRENT} at Unknown company`, exact: true })
+  const dialog = page.getByRole('dialog')
+  try {
+    await expect(open).toBeVisible()
+    await page.getByRole('button', { name: 'Refresh card library', exact: true }).press('Enter')
+    await expect.poll(() => listReads).toBe(2)
+    await open.press('Enter')
+    await expect(dialog.getByRole('heading', { name: A_CURRENT, exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(open).toBeFocused()
+  } finally { releaseList.resolve() }
+  await expect(page.getByRole('button', { name: `View details: ${latestTitle} at Unknown company`, exact: true })).toBeVisible()
+  expect(calls).toEqual([`GET ${LIST_PATH}`, `GET ${LIST_PATH}`, `GET ${A_PATH}`])
+  expect(unexpected).toEqual([])
+})
+
+test('Card library shows the accepted latest Card after a delayed valid save receipt', async ({ page, context, baseURL }) => {
+  const earlier = { ...savedCard(A_KEY, A_IMPORT, A_CURRENT), revision: 1 }
+  const note = 'Notiz zum Bewerbungsgespräch (DEMO)'
+  const receipt = { ...earlier, revision: 2, user_notes: note }
+  const latestTitle = 'Aktuelle Aufgabe in der regionalen Verkehrsplanung (DEMO)'
+  const latest = { ...receipt, revision: 3, posting_alias: latestTitle }
+  const releaseList = Promise.withResolvers()
+  const releaseReceipt = Promise.withResolvers()
+  const patchStarted = Promise.withResolvers()
+  let listReads = 0
+  const { calls, unexpected } = await openCardLibrary({ page, context, baseURL }, {
+    [`GET ${LIST_PATH}`]: async route => {
+      if (++listReads === 1) return route.fulfill({ json: [earlier] })
+      await releaseList.promise
+      return route.fulfill({ json: [latest] })
+    },
+    [`GET ${A_PATH}`]: route => route.fulfill({ json: earlier }),
+    [`PATCH ${A_PATH}`]: async (route, request) => {
+      expect(request.postDataJSON()).toMatchObject({ expected_revision: 1, changed_fields: ['user_notes'], user_notes: note })
+      patchStarted.resolve()
+      await releaseReceipt.promise
+      return route.fulfill({ json: receipt })
+    },
+  })
+  const open = page.getByRole('button', { name: `View details: ${A_CURRENT} at Unknown company`, exact: true })
+  const dialog = page.getByRole('dialog')
+  try {
+    await expect(open).toBeVisible()
+    await page.getByRole('button', { name: 'Refresh card library', exact: true }).press('Enter')
+    await expect.poll(() => listReads).toBe(2)
+    await open.press('Enter')
+    await dialog.getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
+    await dialog.getByRole('textbox', { name: 'Notes', exact: true }).fill(note)
+    await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter')
+    await patchStarted.promise
+    releaseList.resolve()
+    await expect(page.locator('.card-library-page__list-region')).toHaveAttribute('aria-busy', 'false')
+  } finally {
+    releaseList.resolve()
+    releaseReceipt.resolve()
+  }
+  await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('heading', { name: latestTitle, exact: true })).toBeVisible()
+  await expect(dialog.getByText(note, { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: `View details: ${latestTitle} at Unknown company`, exact: true })).toBeVisible()
+  expect(calls).toEqual([`GET ${LIST_PATH}`, `GET ${LIST_PATH}`, `GET ${A_PATH}`, `PATCH ${A_PATH}`])
+  expect(unexpected).toEqual([])
+})

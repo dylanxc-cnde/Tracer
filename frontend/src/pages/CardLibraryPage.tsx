@@ -9,7 +9,7 @@ import {
   updatePostingCard,
   getOriginalPostingCard,
 } from '../postings/api/postings'
-import { rememberMissingPostingCard } from '../postings/currentPostingCards'
+import { preferCurrentPostingCard, rememberMissingPostingCard } from '../postings/currentPostingCards'
 import { usePostingImportSession } from '../postings/context/usePostingImportSession'
 import type {
   PostingCard,
@@ -107,7 +107,7 @@ export function CardLibraryPage({ matchReviewCardKey, onPlanFollowUp, onRecordAp
       const reconciledCards = storedCards.flatMap((card) => {
         // A pending list response can predate an accepted detail or mutation.
         const confirmed = confirmedCards.get(card.card_key)
-        return confirmed === null ? [] : [confirmed ?? card]
+        return confirmed === null ? [] : [preferCurrentPostingCard(card, confirmed)]
       })
       for (const [cardKey, confirmed] of confirmedCards) {
         if (confirmed && !listedKeys.has(cardKey)) reconciledCards.push(confirmed)

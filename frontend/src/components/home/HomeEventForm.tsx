@@ -54,8 +54,9 @@ export function EventForm({ editor, refresh, close, unavailableJobKey }: {
     ...(cancelled !== base.cancelled ? { cancelled } : {}),
     ...(cardKey !== base.card_key ? { card_key: cardKey } : {}),
   } : {}
-  // Keep the original payload available while verifying an uncertain save.
-  const mustChangeLink = cardKey !== null && (cardKey === unavailableJobKey || isCurrentPostingCardMissing(cardKey)) && !write.uncertain
+  // Existing links may remain on adjusted records. Keep recovery requests intact.
+  const mustChangeLink = cardKey !== null && cardKey !== base?.card_key && !recovery && !write.uncertain &&
+    (cardKey === unavailableJobKey || isCurrentPostingCardMissing(cardKey))
   useLayoutEffect(() => {
     if (interview || (initialJob && (focusTitle || document.activeElement === document.body))) titleInput.current?.focus()
   }, [initialJob, interview, focusTitle])
@@ -144,7 +145,7 @@ export function EventForm({ editor, refresh, close, unavailableJobKey }: {
       <label className="home-page__event-time-field">Ends (optional)<input type="datetime-local" value={end} onChange={e => setEnd(e.target.value)} /></label>
       {event && <label className="home-page__check-label"><input type="checkbox" checked={cancelled} onChange={e => setCancelled(e.target.checked)} />Cancel this event</label>}
     </fieldset>
-    {!applicationId && <HomeEventJobField cardKey={cardKey} initialJob={initialJob} unavailableJobKey={unavailableJobKey}
+    {!applicationId && <HomeEventJobField cardKey={cardKey} initialJob={initialJob} unavailableJobKey={unavailableJobKey} mustChangeLink={mustChangeLink}
       onChange={setCardKey} disabled={locked} />}
     {applicationId && mustChangeLink && <p role="alert">This application's saved job is no longer available. Your draft is still here.</p>}
     {validation && <p role="alert">{validation}</p>}

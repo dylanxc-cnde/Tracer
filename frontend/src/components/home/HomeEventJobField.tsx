@@ -9,6 +9,7 @@ type HomeEventJobFieldProps = {
   cardKey: string | null
   initialJob?: PostingCard | null
   unavailableJobKey?: string
+  mustChangeLink: boolean
   onChange: (cardKey: string | null) => void
   disabled: boolean
 }
@@ -22,7 +23,7 @@ function savedJobLabel(card: PostingCard) {
   return company ? `${title} · ${company}` : title
 }
 
-export function HomeEventJobField({ cardKey, initialJob, unavailableJobKey, onChange, disabled }: HomeEventJobFieldProps) {
+export function HomeEventJobField({ cardKey, initialJob, unavailableJobKey, mustChangeLink, onChange, disabled }: HomeEventJobFieldProps) {
   const currentCards = useSyncExternalStore(subscribeCurrentPostingCards, readCurrentPostingCards)
   const [isOpen, setIsOpen] = useState(false)
   const [read, setRead] = useState<JobRead | null>(null)
@@ -119,7 +120,7 @@ export function HomeEventJobField({ cardKey, initialJob, unavailableJobKey, onCh
       </>}
     </div>
     {isUnavailable ? <div>
-      <p role="alert">This linked job is no longer available.{!disabled && ' Remove or change the link before saving.'}</p>
+      <p role="alert">This linked job is no longer available.{!disabled && mustChangeLink && ' Remove or change the link before saving.'}</p>
       <button type="button" className="home-page__record-action" disabled={disabled} onClick={() => {
         onChange(null)
         toggle.current?.focus({ preventScroll: true })

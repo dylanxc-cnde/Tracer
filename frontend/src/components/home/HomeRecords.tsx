@@ -134,6 +134,8 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   const write = useRecordWrite(refresh)
   const unavailable = key !== '' && isCurrentPostingCardMissing(key)
   const selectedJob = unavailable ? undefined : fixedJob ?? jobs.find(card => card.card_key === key)
+  // A checked retry replays the original request even if its Card has since disappeared.
+  const checkedRetry = write.uncertain && write.checked
   const distinctions = savedJobDistinctions(jobs)
   const workplace = visiblePostingText(selectedJob?.posting.work_conditions.primary_address?.value)
   const externalJobId = visiblePostingText(selectedJob?.posting.identity.external_job_id?.value)
@@ -163,7 +165,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
     }
   }, [confirmedRecord, fixedJob, onAlreadyRecorded, write.pending])
   function submit() {
-    if (!selectedJob || !date || attachedTooLate || attachedRejected) return
+    if ((!selectedJob && !checkedRetry) || !date || attachedTooLate || attachedRejected) return
     if (confirmedRecord && confirmedRecord.application_id !== id.current?.id) return
     const invalidField = (Object.keys(materials.errors) as Array<keyof ApplicationMaterialDraft>)[0]
     if (invalidField !== undefined) {
@@ -253,7 +255,13 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
     {(attachedTooLate || attachedRejected) && !(attachedRejected && write.error) && <p role="alert" className="posting-match__error">
       The attached assessment was saved after the application date. Choose another assessment or remove it to continue.
     </p>}
-    <div className="home-page__record-actions"><button className="home-page__record-primary" disabled={unavailable || attachedTooLate || attachedRejected || write.pending || (write.uncertain && !write.checked)}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Record application'}</button><button type="button" className="home-page__record-action" disabled={write.locked} onClick={() => close()}>Cancel</button></div>
+    <div className="home-page__record-actions">
+      <button className="home-page__record-primary" disabled={(unavailable && !checkedRetry) || attachedTooLate || attachedRejected ||
+        write.pending || (write.uncertain && !write.checked)}>
+        {write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Record application'}
+      </button>
+      <button type="button" className="home-page__record-action" disabled={write.locked} onClick={() => close()}>Cancel</button>
+    </div>
     <WriteFeedback write={write} />
   </form>
 }

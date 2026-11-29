@@ -103,7 +103,7 @@ async function openWorkspace({ page, context, baseURL }, {
       }
       if (url.pathname === MISSING_CARD_PATH) {
         cardReads.push(url.pathname)
-        await route.fulfill({ status: 404, json: { detail: 'Synthetic deleted Card' } })
+        await route.fulfill({ status: 404, json: { detail: 'Posting card not found' } })
         return
       }
       if (url.pathname === MATCH_PATH && readMatch) {
@@ -686,7 +686,7 @@ test('Activity does not open a Library match for a Card deleted during handoff',
   let reads = 0
   const { navigation, cardListReads, cardReads, matchReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
     cards: [CARD],
-    readCard: route => ++reads === 1 ? route.fulfill({ json: CARD }) : route.fulfill({ status: 404, json: { detail: 'Synthetic deleted Card' } }),
+    readCard: route => ++reads === 1 ? route.fulfill({ json: CARD }) : route.fulfill({ status: 404, json: { detail: 'Posting card not found' } }),
     readMatch: route => route.fulfill({ json: stale }),
   })
   const handoff = await openActivityMatchHandoff(page, navigation)
@@ -1496,7 +1496,7 @@ for (const width of [1440, 900]) {
           return linkedJobs.map(job => ({ ...job, card_title: null, card_missing: true }))
         },
         readCard: route => cardMissing
-          ? route.fulfill({ status: 404, json: { detail: 'Synthetic deleted Card' } })
+          ? route.fulfill({ status: 404, json: { detail: 'Posting card not found' } })
           : route.fulfill({ json: currentCard }),
       },
     )

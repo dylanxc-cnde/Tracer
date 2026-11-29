@@ -59,6 +59,12 @@ export class PostingWatchlistChangedError extends Error {
   constructor() { super('This saved job was watched again. Check the watchlist to refresh it.') }
 }
 
+async function confirmsMissingPostingCard(response: Response) {
+  const error: unknown = await response.json().catch(() => null)
+  return typeof error === 'object' && error !== null && 'detail' in error &&
+    error.detail === 'Posting card not found'
+}
+
 export async function createPostingImport(
     source: PostingImportSource,
 ): Promise<PostingImportRequest> {
@@ -192,8 +198,12 @@ export async function listPostingCards(): Promise<PostingCard[]> {
 export async function getPostingCard(cardKey: string, signal: AbortSignal): Promise<PostingCard> {
   const response = await fetch(`${API_BASE_URL}/posting/card/${encodeURIComponent(cardKey)}`, { signal, cache: 'no-store' })
   signal.throwIfAborted()
-  if (response.status === 404) throw new MissingPostingCardError()
-  if (!response.ok) throw new Error('Could not load the saved Card.')
+  if (!response.ok) {
+    const missing = response.status === 404 && await confirmsMissingPostingCard(response)
+    signal.throwIfAborted()
+    if (missing) throw new MissingPostingCardError()
+    throw new Error('Could not load the saved Card.')
+  }
 
   const card: unknown = await response.json()
   if (!isPostingCardResponse(card, cardKey)) throw new Error('The saved Card response could not be read.')
@@ -394,7 +404,10 @@ export async function updatePostingCard(
     throw new PostingCardUpdateUncertainError()
   }
   if (response.status >= 500) throw new PostingCardUpdateUncertainError()
-  if (response.status === 404) throw new MissingPostingCardError()
+  if (response.status === 404) {
+    if (await confirmsMissingPostingCard(response)) throw new MissingPostingCardError()
+    throw new PostingCardUpdateUncertainError()
+  }
 
   if (response.status === 409) {
     const error: unknown = await response.json().catch(() => null)
@@ -424,6 +437,5 @@ export async function updatePostingCard(
     throw new PostingCardUpdateUncertainError()
   }
   if (isCurrentPostingCardMissing(cardKey)) throw new MissingPostingCardError()
-  rememberCurrentPostingCard(card)
-  return card
+  return rememberCurrentPostingCard(card)
 }
