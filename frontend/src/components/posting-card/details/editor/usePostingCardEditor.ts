@@ -58,7 +58,7 @@ export function usePostingCardEditor(
     submitted: updateRequest, retained: editBaseline?.retained ?? [],
   })
   // This is the saved position title, not the creation-time original snapshot.
-  const positionTitle = card.posting.identity.position_title?.value ?? null
+  const positionTitle = visiblePostingText(card.posting.identity.position_title?.value)
   const displayedAlias = visiblePostingText(isEditing
     ? updateRequest.posting_alias
     : card.posting_alias)

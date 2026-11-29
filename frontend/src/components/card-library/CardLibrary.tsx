@@ -1,6 +1,6 @@
 import { IconBuilding, IconChevronRight, IconHistory, IconTrash } from '@tabler/icons-react'
 import type { PostingCard } from '../../postings/types/postingCard'
-import { formatAddressPreview, formatEnumValue } from '../posting-card/details/PostingCardFormatters'
+import { formatAddressPreview, formatEnumValue, visiblePostingText } from '../posting-card/details/PostingCardFormatters'
 
 type CardLibraryProps = {
   cards: PostingCard[]
@@ -23,7 +23,8 @@ export function CardLibrary({
     <ul className="card-library__rows">
       {cards.map((card) => {
         const posting = card.posting
-        const title = card.posting_alias ?? posting.identity.position_title?.value ?? 'Unknown position'
+        const title = visiblePostingText(card.posting_alias) ??
+          visiblePostingText(posting.identity.position_title?.value) ?? 'Unknown position'
         const company = posting.identity.company_name?.value ?? 'Unknown company'
         const location = formatAddressPreview(posting.work_conditions.primary_address?.value ?? null) ?? 'Unknown location'
         const workModes = posting.work_conditions.work_modes?.value ?? []

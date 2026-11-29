@@ -1,5 +1,5 @@
 import type { PostingCard } from '../../postings/types/postingCard'
-import { formatAddressPreview } from './details/PostingCardFormatters'
+import { formatAddressPreview, visiblePostingText } from './details/PostingCardFormatters'
 
 type PostingCardSummaryProps = {
     card: PostingCard
@@ -13,8 +13,8 @@ export function PostingCardSummary(
     {card, isDeleting, onDelete, onOpen, onShowOriginal} : PostingCardSummaryProps
 ) {
     const posting = card.posting
-    const title = card.posting_alias ??
-        posting.identity.position_title?.value ??
+    const title = visiblePostingText(card.posting_alias) ??
+        visiblePostingText(posting.identity.position_title?.value) ??
         'Unknown position'
 
     const company = posting.identity.company_name?.value ??

@@ -58,6 +58,65 @@ async function openCardLibrary({ page, context, baseURL }, routes) {
   return { calls, unexpected }
 }
 
+for (const width of [1440, 900]) {
+  test(`R009-01 Card library uses visible saved titles at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const aliases = [null, '', '  ', '\u200b', 'Meine Wahl für das Wintersemester (DEMO)', '\u200b']
+    const company = 'Verkehrsverbund für nachhaltige Mobilität (DEMO)'
+    const titles = [
+      A_CURRENT, B_CURRENT, 'Werkstudentin für örtliche Fahrgastinformation (DEMO)',
+      'Praktikum für die Nahverkehrsentwicklung im Rheinland (DEMO)',
+      'Werkstudentin für kommunale Schienenverkehrsentwicklung (DEMO)', 'Unknown position',
+    ]
+    const locations = ['Berlin', 'Dresden', 'Köln', 'Bremen', 'Hamburg', 'Bonn']
+    const key = id => `a0000000-0000-4000-8000-${String(id).padStart(12, '0')}`
+    const cards = aliases.map((alias, i) => {
+      const card = savedCard(key(71 + i), key(91 + i), titles[i])
+      card.posting_alias = alias
+      card.posting.identity.company_name = { origin: 'source', value: company }
+      card.posting.work_conditions.primary_address = { origin: 'source', value: locations[i] }
+      if (i === 5) card.posting.identity.position_title.value = '\u200b  '
+      return card
+    })
+    const diagnostics = []
+    page.on('pageerror', error => diagnostics.push(error.message))
+    page.on('console', msg => { if (['warning', 'error'].includes(msg.type())) diagnostics.push(msg.text()) })
+    const chosen = cards[3]
+    const unknown = cards[5]
+    const { calls, unexpected } = await openCardLibrary({ page, context, baseURL }, {
+      [`GET ${LIST_PATH}`]: route => route.fulfill({ json: cards }),
+      [`GET ${LIST_PATH}/${chosen.card_key}`]: route => route.fulfill({ json: chosen }),
+      [`GET ${LIST_PATH}/${unknown.card_key}`]: route => route.fulfill({ json: unknown }),
+    })
+    const rows = page.getByRole('main').getByRole('listitem')
+    await expect(rows).toHaveCount(cards.length)
+    await rows.nth(3).scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('saved-card-row-titles.png'), animations: 'disabled' })
+    const expectedTitles = [...titles]
+    expectedTitles[4] = aliases[4]
+    await expect(rows.locator('.card-library__title')).toHaveText(expectedTitles)
+    for (const [index, title] of expectedTitles.entries()) {
+      const row = rows.nth(index)
+      await expect(row.getByRole('button', { name: `View details: ${title} at ${company}`, exact: true })).toBeVisible()
+      await expect(row.getByRole('button', { name: `Show original: ${title}`, exact: true })).toBeVisible()
+      await expect(row.getByText(locations[index], { exact: true })).toBeVisible()
+    }
+    const opener = rows.nth(3).getByRole('button', { name: `View details: ${titles[3]} at ${company}`, exact: true })
+    await opener.press('Enter')
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('heading', { name: titles[3], exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog', { includeHidden: true })).toHaveCount(0)
+    await expect(opener).toBeFocused()
+    await rows.nth(5).getByRole('button', { name: `View details: Unknown position at ${company}`, exact: true }).press('Enter')
+    await expect(dialog.getByRole('heading', { name: 'Unknown Position', exact: true })).toBeVisible()
+    expect(calls).toEqual([`GET ${LIST_PATH}`, `GET ${LIST_PATH}/${chosen.card_key}`, `GET ${LIST_PATH}/${unknown.card_key}`])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
 for (const { width, action, regionName, formName, field, cancel } of [
   { width: 1440, action: 'Plan follow-up', regionName: 'Upcoming', formName: 'Add event', field: 'Event title', cancel: 'Cancel editing' },
   { width: 900, action: 'Record application', regionName: 'Your search', formName: 'Record application', field: 'Application date', cancel: 'Cancel' },

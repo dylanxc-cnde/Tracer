@@ -136,7 +136,7 @@ const parsePath = (posting) => `/posting/import/${posting.importKey}/parse-resul
 
 async function openImport(
   { page, context, baseURL },
-  { releaseA, releaseCard, releaseDelete, resultA, failFirstParse, failFirstCard = false, replaceMissingA } = {},
+  { releaseA, releaseCard, releaseDelete, resultA, failFirstParse, failFirstCard = false, replaceMissingA, updateSavedCard } = {},
 ) {
   const imports = []
   const parses = []
@@ -198,11 +198,16 @@ async function openImport(
           if (savedPosting === REVIEW) postingAlias = REVIEW_SAVED_TITLE
           await route.fulfill({ status: 201, json: {
             card_key: cardKey, import_key: savedPosting.importKey, schema_version: 1, created_at: CREATED_AT,
-            posting: savedPosting.details, posting_alias: postingAlias, user_notes: null, tags: [],
+            posting: savedPosting.details, posting_alias: updateSavedCard ? null : postingAlias, user_notes: null, tags: [],
+            ...(updateSavedCard && { revision: 0 }),
           } })
           return
         }
       }
+    }
+    if (url.origin === API && request.method() === 'PATCH' && url.pathname === oldCardPath && updateSavedCard) {
+      await route.fulfill({ json: updateSavedCard(request.postDataJSON()) })
+      return
     }
     if (url.origin === API && request.method() === 'DELETE' && url.pathname === oldCardPath && releaseDelete) {
       deletes.push(OLD_CARD_KEY)
@@ -236,6 +241,49 @@ async function openImport(
     confirm: page.getByRole('button', { name: 'Confirm and save', exact: true }),
     imports, parses, cards, deletes, unexpected,
   }
+}
+
+for (const width of [1440, 900]) {
+  test(`R009-01 Posting import keeps a visible summary after editing the saved alias at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const lastAlias = 'Mein Praktikum im kommunalen Nahverkehr (DEMO)'
+    const edits = []
+    const { input, analyze, confirm, cards, unexpected } = await openImport({ page, context, baseURL }, {
+      updateSavedCard: request => {
+        edits.push(request)
+        return { card_key: OLD_CARD_KEY, import_key: A.importKey, schema_version: 1, created_at: CREATED_AT,
+          posting: A.details, posting_alias: request.posting_alias, user_notes: null, tags: [], revision: edits.length }
+      },
+    })
+    await input.fill(A.importSource.text)
+    await analyze.press('Enter')
+    await page.getByRole('button', { name: 'Select', exact: true }).press('Enter')
+    await confirm.press('Enter')
+    const summary = page.locator('.posting-card-summary')
+    await expect(summary.getByRole('heading', { name: A.title, exact: true })).toBeVisible()
+    const dialog = page.getByRole('dialog')
+    async function editAlias(alias) {
+      await summary.getByRole('button', { name: 'View details', exact: true }).press('Enter')
+      await dialog.getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
+      await dialog.getByRole('textbox', { name: 'Alias', exact: true }).fill(alias)
+      await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter')
+      await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(dialog).toHaveCount(0)
+    }
+    await editAlias('\u200b')
+    await summary.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('saved-import-summary-title.png'), animations: 'disabled' })
+    await expect(summary.getByRole('heading', { name: A.title, exact: true })).toBeVisible()
+    await editAlias(lastAlias)
+    await expect(summary.getByRole('heading', { name: lastAlias, exact: true })).toBeVisible()
+    expect(cards).toHaveLength(1)
+    expect(edits.map(({ posting_alias, expected_revision }) => ({ posting_alias, expected_revision }))).toEqual([
+      { posting_alias: '\u200b', expected_revision: 0 }, { posting_alias: lastAlias, expected_revision: 1 },
+    ])
+    expect(unexpected).toEqual([])
+  })
 }
 
 test('Posting import discards a selected proposal after the source changes and saves only the new confirmed proposal', async ({ page, context, baseURL }) => {
