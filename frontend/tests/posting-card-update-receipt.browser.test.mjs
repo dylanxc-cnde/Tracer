@@ -265,6 +265,81 @@ const responsibilityFacts = [
 const correctedResponsibility = 'Barrierefreie Verkehrsberichte erarbeiten'
 
 for (const width of [1440, 900]) {
+  for (const outcome of ['wrong receipt', 'lost receipt']) {
+    test(`R043 provenance detects ${outcome} for an opposite duplicate deletion at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+      await page.setViewportSize({ width, height: 1000 })
+      if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+      const text = 'Haltestellen im Regionalverkehr erfassen'
+      const sourced = { value: text, origin: 'source' }
+      const entered = { value: text, origin: 'user_defined' }
+      const { details } = postingFixture(IMPORT_KEY, TITLE, { kind: 'text', text: TITLE, source_url: null })
+      details.role_content.responsibilities = [sourced, entered]
+      let card = { card_key: CARD_KEY, import_key: IMPORT_KEY, created_at: '2026-11-29T10:00:00Z', schema_version: 1,
+        revision: 3, posting: details, posting_alias: null, user_notes: null, tags: [] }
+      const calls = []
+      const submitted = []
+      const unexpected = []
+      await context.route('**/*', async route => {
+        const request = route.request()
+        const url = new URL(request.url())
+        const key = `${request.method()} ${url.pathname}`
+        if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) return route.continue()
+        if (url.origin === API) {
+          if (key === `GET ${LIST}` || key === `GET ${CARD}`) {
+            calls.push(key)
+            return route.fulfill({ json: key === `GET ${LIST}` ? [card] : card })
+          }
+          if (key === `PATCH ${CARD}`) {
+            calls.push(key)
+            submitted.push(request.postDataJSON())
+            card = { ...card, revision: 4, posting: { ...card.posting,
+              role_content: { ...card.posting.role_content, responsibilities: [entered] } } }
+            return outcome === 'lost receipt' ? route.abort('connectionreset') : route.fulfill({ json: card })
+          }
+        }
+        unexpected.push(key)
+        return route.abort('blockedbyclient')
+      })
+      await answerAppSettings(context)
+      await page.goto('/')
+      await page.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+      await page.getByRole('button', { name: `View details: ${TITLE} at Unknown company`, exact: true }).press('Enter')
+      const dialog = page.getByRole('dialog')
+      await dialog.getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
+      await dialog.getByRole('button', { name: 'Delete responsibility 2', exact: true }).press('Enter')
+      await dialog.getByRole('group', { name: 'Delete this responsibility?', exact: true })
+        .getByRole('button', { name: 'Delete', exact: true }).press('Enter')
+      const save = dialog.getByRole('button', { name: 'Save', exact: true })
+      await save.press('Enter')
+      const read = dialog.getByRole('button', { name: 'Read saved Card', exact: true })
+      await expect(read).toBeFocused()
+      await expect(save).toBeDisabled()
+      await expect(dialog.getByRole('textbox', { name: 'Responsibility 1', exact: true })).toHaveValue(text)
+      expect(submitted[0]).toMatchObject({ expected_revision: 3, responsibilities: [text], responsibility_indices: [0] })
+      await read.press('Enter')
+      await expect(dialog.getByText('The saved Card has different changes.', { exact: true })).toBeVisible()
+      await expect(dialog.getByText('The saved Card matches the submitted changes.', { exact: true })).toHaveCount(0)
+      await dialog.getByRole('button', { name: 'Review changes', exact: true }).press('Enter')
+      const conflict = dialog.getByRole('group', { name: 'Responsibilities', exact: true })
+      const keepWording = conflict.getByRole('radio', { name: /^Keep my draft with missing sources as user-entered/ })
+      const keepSaved = conflict.getByRole('radio', { name: /^Keep the saved value/ })
+      await expect(keepWording).toHaveAccessibleName(`Keep my draft with missing sources as user-entered ${text} · From source`)
+      await expect(keepSaved).toHaveAccessibleName(`Keep the saved value ${text} · User-entered`)
+      await expect(conflict.getByText('Keeping your draft marks entries whose source is unavailable as user-entered.', { exact: true })).toBeVisible()
+      await conflict.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath('exact-source-conflict.png'), animations: 'disabled' })
+      await (width === 1440 ? keepWording : keepSaved).press('Space')
+      await dialog.getByRole('button', { name: 'Apply choices to draft', exact: true }).press('Enter')
+      await expect(save).toBeDisabled()
+      await expect(dialog.getByRole('textbox', { name: 'Responsibility 1', exact: true })).toHaveValue(text)
+      expect(card.posting.role_content.responsibilities).toEqual([entered])
+      expect(calls).toEqual([`GET ${LIST}`, `GET ${CARD}`, `PATCH ${CARD}`, `GET ${CARD}`])
+      expect(unexpected).toEqual([])
+    })
+  }
+}
+
+for (const width of [1440, 900]) {
   test(`R043-01 Card edits and removes responsibilities without rewriting untouched facts at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })

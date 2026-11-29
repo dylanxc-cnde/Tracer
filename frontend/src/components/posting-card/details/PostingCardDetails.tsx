@@ -3,7 +3,7 @@ import './PostingCardDetails.css'
 import type {
   PostingCard,
   PostingSourceObservation,
-  UpdatePostingCardRequest,
+  PostingCardUpdate,
 } from '../../../postings/types/postingCard'
 import type { PostingDetails } from '../../../postings/types/postingDetails'
 import { getOriginalPostingCard } from '../../../postings/api/postings'
@@ -53,10 +53,7 @@ type PostingCardDetailsProps = {
   onMatchCardMissing?: (cardKey: string) => void
   onOpenMatchInLibrary?: (cardKey: string) => void
   onClose: () => void
-  onUpdate: (
-    cardKey: string,
-    request: UpdatePostingCardRequest,
-  ) => Promise<PostingCard>
+  onUpdate: PostingCardUpdate
   onSavedVersion?: (card: PostingCard) => void
   onSourceCheckObserved?: (observation: PostingSourceObservation) => void
   onPlanFollowUp?: (card: PostingCard) => void

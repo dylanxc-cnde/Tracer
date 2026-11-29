@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import {
   getPostingCard, PostingCardRevisionConflictError, PostingCardUpdateUncertainError,
 } from '../../../../postings/api/postings'
-import type { PostingCard, UpdatePostingCardFields, UpdatePostingCardRequest } from '../../../../postings/types/postingCard'
-import { getSavedPostingCardFields } from '../../../../postings/postingCardFieldComparisons'
+import type {
+  PostingCard, PostingCardResponsibility, PostingCardUpdate, UpdatePostingCardFields, UpdatePostingCardRequest,
+} from '../../../../postings/types/postingCard'
+import { getSavedPostingCardFields, savedResponsibilitiesMatch } from '../../../../postings/postingCardFieldComparisons'
 import type { PostingCardUserDraft } from './PostingCardDraft'
 import { createCardUserDraft } from './PostingCardDraftCreator'
 import { createPostingCardUpdateRequest, projectResponsibilityEdits } from './PostingCardDraftRequest'
@@ -13,7 +15,10 @@ import {
 import type { PostingCardConflictChoices } from './PostingCardDraftRebase'
 
 type ChangedFields = UpdatePostingCardRequest['changed_fields']
-type SaveAttempt = { baseline: PostingCard; draft: PostingCardUserDraft; changedFields: ChangedFields }
+type SaveAttempt = {
+  baseline: PostingCard; draft: PostingCardUserDraft; changedFields: ChangedFields
+  expectedResponsibilities?: readonly PostingCardResponsibility[]
+}
 type Reason = 'uncertain' | 'changed' | 'unversioned'
 type Rebase = ReturnType<typeof preparePostingCardRebase>
 
@@ -26,7 +31,7 @@ export type PostingCardRecovery =
 
 type SaveOptions = {
   card: PostingCard
-  updateCard: (cardKey: string, request: UpdatePostingCardRequest) => Promise<PostingCard>
+  updateCard: PostingCardUpdate
   onSavedVersion?: (card: PostingCard) => void
   onComplete: (card: PostingCard) => void
   onRebase: (card: PostingCard, draft: PostingCardUserDraft, retained: ChangedFields) => void
@@ -62,7 +67,9 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
   async function save(submitted: UpdatePostingCardFields, changedFields: ChangedFields, draft: PostingCardUserDraft) {
     if (inFlight.current || isRecoveryLocked) return
 
-    const attempt = { baseline: card, draft, changedFields }
+    const edits = changedFields.includes('responsibilities') ? projectResponsibilityEdits(draft.responsibilities) : undefined
+    const expectedResponsibilities = edits?.map(({ value, origin }) => ({ value, origin }))
+    const attempt = { baseline: card, draft, changedFields, expectedResponsibilities }
     resetFeedback()
     if (card.revision === undefined) {
       askForRead('unversioned', attempt)
@@ -74,10 +81,8 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     try {
       const updatedCard = await updateCard(card.card_key, {
         ...submitted, expected_revision: card.revision, changed_fields: changedFields,
-        ...(changedFields.includes('responsibilities') && {
-          responsibility_indices: projectResponsibilityEdits(draft.responsibilities).map(item => item.index),
-        }),
-      })
+        ...(edits && { responsibility_indices: edits.map(item => item.index) }),
+      }, expectedResponsibilities)
       if (active.current) onComplete(updatedCard)
     } catch (error) {
       if (!active.current) return
@@ -127,7 +132,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     setIsReading(true)
     setRecovery({ ...recovery, readIssue: null })
     try {
-      const { baseline, draft, changedFields } = recovery.attempt
+      const { baseline, draft, changedFields, expectedResponsibilities } = recovery.attempt
       const saved = await getPostingCard(baseline.card_key, controller.signal)
       if (controller.signal.aborted) return
       if (saved.revision === undefined) {
@@ -140,7 +145,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
         return
       }
 
-      const rebase = preparePostingCardRebase(baseline, saved, draft, changedFields)
+      const rebase = preparePostingCardRebase(baseline, saved, draft, changedFields, expectedResponsibilities)
       if (recovery.reason !== 'uncertain') {
         reviewChanges(saved, recovery.attempt, rebase)
         return
@@ -148,6 +153,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
 
       const matchesSubmission = !rebase.hasPendingEdits
       const matchesBaseline = saved.revision === baseline.revision &&
+        savedResponsibilitiesMatch(saved, baseline.posting.role_content.responsibilities) &&
         getPostingCardChangedFields(getSavedPostingCardFields(baseline), getSavedPostingCardFields(saved)).length === 0
       if (!matchesSubmission && matchesBaseline) {
         rebaseDraft(saved, rebase.draft, changedFields)

@@ -1,5 +1,6 @@
 import type {
   PostingCard,
+  PostingCardResponsibility,
   UpdateCompensationEntryRequest,
   UpdatePostingCardFields,
   UpdatePostingCardRequest,
@@ -128,7 +129,16 @@ export function samePostingCardField(key: Field, left: Fields, right: Fields): b
   }
 }
 
-export function postingCardUpdateReceiptMatches(card: PostingCard, request: UpdatePostingCardRequest): boolean {
+export function savedResponsibilitiesMatch(card: PostingCard, expected: readonly PostingCardResponsibility[]): boolean {
+  const actual = card.posting.role_content.responsibilities
+  return actual.length === expected.length && expected.every((fact, index) =>
+    fact.value === actual[index].value && fact.origin === actual[index].origin)
+}
+
+export function postingCardUpdateReceiptMatches(
+  card: PostingCard, request: UpdatePostingCardRequest, expectedResponsibilities?: readonly PostingCardResponsibility[],
+): boolean {
+  if (expectedResponsibilities && !savedResponsibilitiesMatch(card, expectedResponsibilities)) return false
   const saved = getSavedPostingCardFields(card)
   return request.changed_fields.every(key => Object.hasOwn(saved, key) && samePostingCardField(key, request, saved))
 }

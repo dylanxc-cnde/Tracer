@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { RefObject } from 'react'
+import type { PostingCardResponsibility } from '../../../../postings/types/postingCard'
 import type { PostingCardConflict, PostingCardConflictChoices } from '../editor/PostingCardDraftRebase'
 import type { PostingCardRecovery } from '../editor/usePostingCardSave'
 import './PostingCardSaveError.css'
@@ -82,6 +83,12 @@ function markWhitespace(value: string) {
   return value.replace(/\s/g, space => marks[space] ?? `[U+${space.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}]`)
 }
 
+function describeResponsibilityFacts(facts: readonly PostingCardResponsibility[], showWhitespace: boolean) {
+  if (facts.length === 0) return 'Empty'
+  return facts.map(({ origin, value }) =>
+    `${showWhitespace ? markWhitespace(value) : value} · ${origin === 'source' ? 'From source' : 'User-entered'}`).join('\n')
+}
+
 function ConflictChoices({
   conflicts, onApplyChoices,
 }: { conflicts: PostingCardConflict[]; onApplyChoices: RecoveryProps['onApplyChoices'] }) {
@@ -91,22 +98,29 @@ function ConflictChoices({
 
   return <>
     <div className="posting-card-save-recovery__choices">
-      {conflicts.map(({ key, name, mine, saved }) => {
+      {conflicts.map(({ key, name, mine, saved, responsibilityFacts }) => {
         const mineText = describeValue(mine)
         const savedText = describeValue(saved)
         const formattingOnly = mineText !== savedText &&
           mineText.trim().replace(/\s+/g, ' ') === savedText.trim().replace(/\s+/g, ' ')
+        const sourceUnavailable = responsibilityFacts?.sourceUnavailable
+        const mineLabel = sourceUnavailable ? 'Keep my draft with missing sources as user-entered' : 'Keep my draft'
         return <fieldset key={key}>
           <legend>{name}</legend>
           {formattingOnly && <p className="posting-card-save-error__hint">Spaces are shown as ␠. Tabs and line breaks are marked.</p>}
+          {sourceUnavailable && <p className="posting-card-save-error__hint">
+            Keeping your draft marks entries whose source is unavailable as user-entered.
+          </p>}
           {([
-            { choice: 'mine', label: 'Keep my draft', text: mineText },
+            { choice: 'mine', label: mineLabel, text: mineText },
             { choice: 'saved', label: 'Keep the saved value', text: savedText },
           ] as const).map(({ choice, label, text }) => <label key={choice}>
             <input type="radio" name={`${groupId}-${key}`} value={choice}
               checked={choices[key] === choice}
               onChange={() => setChoices({ ...choices, [key]: choice })} />
-            <span><strong>{label}</strong><span>{formattingOnly ? markWhitespace(text) : text}</span></span>
+            <span><strong>{label}</strong><span>{responsibilityFacts
+              ? describeResponsibilityFacts(responsibilityFacts[choice], formattingOnly)
+              : formattingOnly ? markWhitespace(text) : text}</span></span>
           </label>)}
         </fieldset>
       })}

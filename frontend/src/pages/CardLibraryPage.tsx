@@ -13,6 +13,7 @@ import { usePostingImportSession } from '../postings/context/usePostingImportSes
 import type {
   PostingCard,
   UpdatePostingCardRequest,
+  PostingCardResponsibility,
 } from '../postings/types/postingCard'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
 import './CardLibraryPage.css'
@@ -239,9 +240,10 @@ export function CardLibraryPage({ matchReviewCardKey, onPlanFollowUp, onRecordAp
   async function handleUpdateCard(
     cardKey: string,
     request: UpdatePostingCardRequest,
+    expectedResponsibilities?: readonly PostingCardResponsibility[],
   ) {
     try {
-      const updatedCard = await updatePostingCard(cardKey, request)
+      const updatedCard = await updatePostingCard(cardKey, request, expectedResponsibilities)
       handleSavedVersion(updatedCard)
       return updatedCard
     } catch (caughtError) {

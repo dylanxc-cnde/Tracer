@@ -107,6 +107,14 @@ export type UpdatePostingCardRequest = UpdatePostingCardFields & {
   responsibility_indices?: (number | null)[]
 }
 
+export type PostingCardResponsibility = PostingDetails['role_content']['responsibilities'][number]
+
+export type PostingCardUpdate = (
+  cardKey: string,
+  request: UpdatePostingCardRequest,
+  expectedResponsibilities?: readonly PostingCardResponsibility[],
+) => Promise<PostingCard>
+
 export type PostingSourceCheckResult = 'listed' | 'not_listed' | 'unable_to_confirm'
 
 export type RecordPostingSourceCheckRequest = {

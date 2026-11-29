@@ -6,6 +6,7 @@ import type {
   PostingWatchChange,
   RecordPostingSourceCheckRequest,
   UpdatePostingCardRequest,
+  PostingCardResponsibility,
   WatchedPostingCard,
   WatchedPostingCardIdentity,
 } from '../types/postingCard'
@@ -363,6 +364,7 @@ export async function deletePostingCard(
 export async function updatePostingCard(
   cardKey: string,
   request: UpdatePostingCardRequest,
+  expectedResponsibilities?: readonly PostingCardResponsibility[],
 ): Promise<PostingCard> {
   let response: Response
   try {
@@ -401,7 +403,7 @@ export async function updatePostingCard(
   const card: unknown = await response.json().catch(() => null)
   if (!isPostingCardResponse(card, cardKey) || card.revision === undefined ||
     card.revision < request.expected_revision || card.revision > request.expected_revision + 1 ||
-    !postingCardUpdateReceiptMatches(card, request)) {
+    !postingCardUpdateReceiptMatches(card, request, expectedResponsibilities)) {
     throw new PostingCardUpdateUncertainError()
   }
   return card

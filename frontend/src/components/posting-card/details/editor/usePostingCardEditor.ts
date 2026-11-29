@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import type { PostingCard, UpdatePostingCardRequest } from '../../../../postings/types/postingCard'
+import type { PostingCard, PostingCardUpdate, UpdatePostingCardRequest } from '../../../../postings/types/postingCard'
 import { getSavedPostingCardFields } from '../../../../postings/postingCardFieldComparisons'
 import type {
   ApplicationChannel,
@@ -37,7 +37,7 @@ type EditorBaseline = { card: PostingCard; retained: UpdatePostingCardRequest['c
 // Editor which serves card detail component.
 export function usePostingCardEditor(
   card: PostingCard,
-  updateCard: (cardKey: string, request: UpdatePostingCardRequest) => Promise<PostingCard>,
+  updateCard: PostingCardUpdate,
   isReadOnly: boolean,
   onSavedVersion?: (card: PostingCard) => void,
 ) {

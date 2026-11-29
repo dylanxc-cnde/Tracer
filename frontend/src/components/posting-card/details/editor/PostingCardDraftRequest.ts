@@ -1,4 +1,5 @@
 import type {
+  PostingCardResponsibility,
   UpdateCompensationEntryRequest,
   UpdatePostingCardFields,
   UpdateRequirementGroupRequest,
@@ -37,12 +38,15 @@ function projectTextItems(items: TextItemDraft[], text: DraftText): string[] {
   })
 }
 
-export function projectResponsibilityEdits(items: ResponsibilityDraft[], mode: 'submitted' | 'raw' = 'submitted') {
+export function projectResponsibilityEdits(
+  items: ResponsibilityDraft[], mode: 'submitted' | 'raw' = 'submitted',
+): (PostingCardResponsibility & { index: number | null })[] {
   const text = mode === 'raw' ? preserveOptionalText : normalizeOptionalText
   return items.flatMap(item => {
     const value = item.saved?.value === item.value ? item.value : text(item.value)
     if (value === null) return []
-    return [{ value, index: item.saved?.value === value ? item.saved.index : null }]
+    const retained = item.saved?.value === value && item.saved.index !== null ? item.saved : null
+    return [{ value, index: retained?.index ?? null, origin: retained?.origin ?? 'user_defined' }]
   })
 }
 

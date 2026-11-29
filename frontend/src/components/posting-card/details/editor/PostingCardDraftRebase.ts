@@ -1,5 +1,5 @@
-import type { PostingCard, UpdatePostingCardFields } from '../../../../postings/types/postingCard'
-import { getSavedPostingCardFields, samePostingCardField } from '../../../../postings/postingCardFieldComparisons'
+import type { PostingCard, PostingCardResponsibility, UpdatePostingCardFields } from '../../../../postings/types/postingCard'
+import { getSavedPostingCardFields, samePostingCardField, savedResponsibilitiesMatch } from '../../../../postings/postingCardFieldComparisons'
 import type { PostingCardUserDraft } from './PostingCardDraft'
 import { createCardUserDraft } from './PostingCardDraftCreator'
 import { createPostingCardUpdateRequest, projectResponsibilityEdits } from './PostingCardDraftRequest'
@@ -91,10 +91,7 @@ export function getPostingCardChangedFields(baseline: UpdatePostingCardFields, d
 }
 
 export function hasResponsibilityEdits(card: PostingCard, draft: Draft) {
-  const current = card.posting.role_content.responsibilities
-  const edits = projectResponsibilityEdits(draft.responsibilities)
-  return edits.length !== current.length || edits.some(({ value, index }, position) =>
-    value !== current[position].value || (index === null ? 'user_defined' : current[index]?.origin) !== current[position].origin)
+  return !savedResponsibilitiesMatch(card, projectResponsibilityEdits(draft.responsibilities))
 }
 
 export function getPostingCardIntentFields({ baseline, originalDraft, draft, submitted, retained, responsibilitiesChanged }: {
@@ -121,16 +118,14 @@ export type PostingCardConflict = {
   name: string
   mine: ReturnType<typeof fieldValue>
   saved: ReturnType<typeof fieldValue>
+  responsibilityFacts?: {
+    mine: readonly PostingCardResponsibility[]
+    saved: readonly PostingCardResponsibility[]
+    sourceUnavailable: boolean
+  }
 }
 
 export type PostingCardConflictChoices = Partial<Record<FieldKey, 'mine' | 'saved'>>
-
-function sameSavedResponsibilities(baseline: PostingCard, latest: PostingCard) {
-  const original = baseline.posting.role_content.responsibilities
-  const current = latest.posting.role_content.responsibilities
-  return original.length === current.length &&
-    original.every((fact, index) => fact.value === current[index].value && fact.origin === current[index].origin)
-}
 
 function refreshResponsibilityIndices(draft: Draft, latest: PostingCard): Draft {
   const current = latest.posting.role_content.responsibilities
@@ -155,8 +150,11 @@ function refreshResponsibilityIndices(draft: Draft, latest: PostingCard): Draft 
 
 export function preparePostingCardRebase(
   baseline: PostingCard, latest: PostingCard, draft: Draft, changedFields: ReadonlyArray<keyof UpdatePostingCardFields>,
+  expectedResponsibilities?: readonly PostingCardResponsibility[],
 ) {
   const baseFields = getSavedPostingCardFields(baseline)
+  // Mapping an unavailable source to a new entry does not change the submitted intent.
+  const responsibilitiesMatch = expectedResponsibilities !== undefined && savedResponsibilitiesMatch(latest, expectedResponsibilities)
   const currentDraft = changedFields.includes('responsibilities') ? refreshResponsibilityIndices(draft, latest) : draft
   const myFields = createPostingCardUpdateRequest(currentDraft)
   const savedFields = getSavedPostingCardFields(latest)
@@ -168,18 +166,27 @@ export function preparePostingCardRebase(
     if (!changedFields.includes(key)) continue
     const isResponsibilities = key === 'responsibilities'
     const matchesSaved = isResponsibilities
-      ? !hasResponsibilityEdits(latest, currentDraft)
+      ? responsibilitiesMatch
       : samePostingCardField(key, myFields, savedFields)
     if (matchesSaved) continue
     hasPendingEdits = true
 
     const savedUnchanged = isResponsibilities
-      ? sameSavedResponsibilities(baseline, latest)
+      ? savedResponsibilitiesMatch(latest, baseline.posting.role_content.responsibilities)
       : samePostingCardField(key, baseFields, savedFields)
     if (savedUnchanged) {
       merged = fields[key].copy(merged, currentDraft)
     } else {
-      conflicts.push({ key, name: fields[key].name, mine: fieldValue(myFields, key), saved: fieldValue(savedFields, key) })
+      const conflict: PostingCardConflict = { key, name: fields[key].name, mine: fieldValue(myFields, key), saved: fieldValue(savedFields, key) }
+      if (isResponsibilities && expectedResponsibilities) {
+        const remapped = projectResponsibilityEdits(currentDraft.responsibilities)
+        conflict.responsibilityFacts = {
+          mine: expectedResponsibilities,
+          saved: latest.posting.role_content.responsibilities,
+          sourceUnavailable: expectedResponsibilities.some((fact, index) => fact.origin === 'source' && remapped[index]?.origin !== 'source'),
+        }
+      }
+      conflicts.push(conflict)
     }
   }
 

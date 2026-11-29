@@ -7,6 +7,7 @@ import { usePostingImportSession } from '../postings/context/usePostingImportSes
 import type {
   PostingCard,
   UpdatePostingCardRequest,
+  PostingCardResponsibility,
 } from '../postings/types/postingCard'
 import type { PostingParseResult, PostingRefinementReason } from '../postings/types/postingParse'
 
@@ -90,8 +91,9 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
   async function handleUpdateCard(
     cardKey: string,
     request: UpdatePostingCardRequest,
+    expectedResponsibilities?: readonly PostingCardResponsibility[],
   ) {
-    const updatedCard = await updatePostingCard(cardKey, request)
+    const updatedCard = await updatePostingCard(cardKey, request, expectedResponsibilities)
     handleSavedVersion(updatedCard)
     return updatedCard
   }
