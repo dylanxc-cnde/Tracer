@@ -89,5 +89,5 @@
   "source_snapshot_time": "06:19:26",
   "attribution": "© Statistisches Bundesamt (Destatis), 2026",
   "methodology_url": "https://statistik.arbeitsagentur.de/DE/Navigation/Grundlagen/Methodik-Qualitaet/Methodische-Hinweise/gemeldete-Arbeitsstellen-Meth-Hinweise/gemeldete-Arbeitsstellen-Meth-Hinweise-Nav.html",
-  "extraction_note": "Selected national monthly counts, normalized month and number formats. The source marker ... is represented as null. Counts are unchanged."
+  "extraction_note": "Tracer selected these months and reformatted their labels and counts. The source marker “...” appears as “Unavailable.” Published counts are unchanged."
 }

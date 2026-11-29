@@ -10,6 +10,7 @@ const snapshot = {
   publisher: 'Synthetic statistics publisher (DEMO)',
   attribution: '© Synthetic statistics publisher (DEMO)',
   statistical_origin: 'Synthetic data authority (DEMO)',
+  extraction_note: 'Tracer selected these months and reformatted their labels and counts. The source marker “...” appears as “Unavailable.” Published counts are unchanged.',
   source_url: `${syntheticSource}/table`,
   table_code: 'DEMO-0001',
   source_measure_label: 'Gemeldete Arbeitsstellen',
@@ -102,6 +103,9 @@ for (const width of [1440, 900]) {
     await expect(table.getByRole('row', { name: 'December 2026 Unavailable' })).toBeVisible()
     await expect(panel.getByText('20 Nov 2026 06:19:26', { exact: true })).toBeVisible()
     await expect(panel.getByText('Synthetic data authority (DEMO)', { exact: false })).toBeVisible()
+    const adaptation = panel.getByText(/Tracer selected these months/)
+    await expect(adaptation).toContainText('Published counts are unchanged.')
+    await expect(adaptation).toContainText('Tracer added the bars')
     await expect(panel.getByText(/student jobs/)).toBeVisible()
     const source = panel.getByRole('link', { name: 'Open GENESIS table DEMO-0001' })
     const licence = panel.getByRole('link', { name: 'Datenlizenz Deutschland – Namensnennung – Version 2.0' })

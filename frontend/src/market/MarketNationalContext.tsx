@@ -9,6 +9,7 @@ type Snapshot = {
   source_snapshot_time: string
   attribution: string
   statistical_origin: string
+  extraction_note: string
   source_url: string
   licence_url: string
   methodology_url: string
@@ -41,6 +42,7 @@ function isSnapshot(value: unknown): value is Snapshot {
     !webUrl(value.source_url) || !webUrl(value.licence_url) || !webUrl(value.methodology_url) ||
     typeof value.attribution !== 'string' || !value.attribution.trim() ||
     typeof value.statistical_origin !== 'string' || !value.statistical_origin.trim() ||
+    typeof value.extraction_note !== 'string' || !value.extraction_note.trim() ||
     typeof value.table_code !== 'string' || !value.table_code.trim() ||
     !Array.isArray(value.rows) || !value.rows.every(isMonth)) return false
 
@@ -68,7 +70,8 @@ function NationalStock({ snapshot }: { snapshot: Snapshot }) {
         </span>}</td>
       </tr>)}</tbody>
     </table>
-    <p>{snapshot.attribution} · Source data: {snapshot.statistical_origin}.</p>
+    <p>{snapshot.attribution} · Data from {snapshot.statistical_origin}.</p>
+    <p>{snapshot.extraction_note} Tracer added the bars to show relative counts.</p>
     <div className="market-national-context__links">
       <a href={snapshot.source_url} target="_blank" rel="noreferrer">Open GENESIS table {snapshot.table_code}</a>
       <a href={snapshot.licence_url} target="_blank" rel="noreferrer">Datenlizenz Deutschland – Namensnennung – Version 2.0</a>
