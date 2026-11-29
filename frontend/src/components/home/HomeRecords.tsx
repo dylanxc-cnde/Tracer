@@ -4,6 +4,7 @@ import { IconBuilding, IconCalendarEvent, IconFileText, IconMail, IconPlus } fro
 import { PostingCardDetails } from '../posting-card/details/PostingCardDetails'
 import { visiblePostingText } from '../posting-card/details/PostingCardFormatters'
 import { applicationStatusLabels, isApplicationStatus } from '../../home/applicationStatuses'
+import { sameApplicationAssessment } from '../../home/api/applicationAssessment'
 import {
   changeApplication, completeTask, createApplication, createTask,
   getApplicationJobs, HomeApiError, localDate,
@@ -19,6 +20,8 @@ import { EventForm } from './HomeEventForm'
 import type { EventEditor } from './HomeEventForm'
 import { WriteFeedback } from './HomeRecordWriteFeedback'
 import { ApplicationInterviews } from './ApplicationInterviews'
+import { ApplicationAssessmentChoice, RecordedApplicationAssessment } from './HomeApplicationAssessment'
+import type { ChosenAssessment } from './HomeApplicationAssessment'
 import { creationId, useRecordWrite } from './useRecordWrite'
 import type { HomeRecordsRefresh } from './useRecordWrite'
 import './HomeRecords.css'
@@ -103,6 +106,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   const [date, setDate] = useState(fixedJob ? '' : today)
   const [cvVersion, setCvVersion] = useState('')
   const [coverLetterVersion, setCoverLetterVersion] = useState('')
+  const [assessment, setAssessment] = useState<ChosenAssessment | null>(null)
   const dateInput = useRef<HTMLInputElement>(null)
   const id = useRef<{ key: string; id: string } | null>(null)
   const write = useRecordWrite(refresh)
@@ -125,12 +129,14 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
       applied_on: date,
       ...(cv ? { cv_version: cv } : {}),
       ...(coverLetter ? { cover_letter_version: coverLetter } : {}),
+      ...(assessment ? { assessment: { match_id: assessment.match_id, revision: assessment.revision } } : {}),
     }
     const body: CreateApplicationRequest = { ...fields, application_id: creationId(id, fields) }
     function matchesCreation(record: ApplicationRecord) {
       return record.application_id === body.application_id && record.card_key === body.card_key
         && record.applied_on === body.applied_on && (record.cv_version ?? null) === cv
         && (record.cover_letter_version ?? null) === coverLetter
+        && sameApplicationAssessment(record.assessment, body.assessment)
     }
     void write.run({
       send: async () => {
@@ -147,7 +153,10 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   return <form className="home-page__record-form" aria-label="Record application" onSubmit={e => { e.preventDefault(); submit() }}>
     <p>Record an application you have already submitted. Saving a job is not applying.</p>
     <fieldset disabled={write.locked}>
-      {!fixedJob && <label>Job<select value={key} required autoFocus aria-describedby={selectedJob ? 'home-selected-job' : undefined} onChange={e => setKey(e.target.value)}><option value="">Choose a saved job</option>{jobs.map(card => <option key={card.card_key} value={card.card_key}>{jobTitle(card)}</option>)}</select></label>}
+      {!fixedJob && <label>Job<select value={key} required autoFocus aria-describedby={selectedJob ? 'home-selected-job' : undefined} onChange={e => {
+        setKey(e.target.value)
+        setAssessment(null)
+      }}><option value="">Choose a saved job</option>{jobs.map(card => <option key={card.card_key} value={card.card_key}>{jobTitle(card)}</option>)}</select></label>}
       <label>Application date<input ref={dateInput} type="date" value={date} required
         aria-describedby={fixedJob ? 'home-selected-job' : undefined} onChange={e => setDate(e.target.value)} /></label>
       <label className="home-page__application-material-field">CV version used (optional)
@@ -158,6 +167,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
       </label>
     </fieldset>
     {selectedJob && <p className="home-page__selected-job" id="home-selected-job" aria-live="polite">Selected job: <strong>{jobTitle(selectedJob)}</strong> · {visiblePostingText(selectedJob.posting.identity.company_name?.value) ?? 'Company not specified'}</p>}
+    {selectedJob && <ApplicationAssessmentChoice key={key} cardKey={key} chosen={assessment} disabled={write.locked} onChoose={setAssessment} />}
     <div className="home-page__record-actions"><button className="home-page__record-primary" disabled={write.pending || (write.uncertain && !write.checked)}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Record application'}</button><button type="button" className="home-page__record-action" disabled={write.locked} onClick={close}>Cancel</button></div>
     <WriteFeedback write={write} />
   </form>
@@ -300,6 +310,8 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
       </div>
     </form>}
     <WriteFeedback write={write} onCheckStart={focusEditor} />
+    {record.assessment && <RecordedApplicationAssessment key={`${record.assessment.match_id}:${record.assessment.revision}`}
+      applicationId={record.application_id} cardKey={record.card_key} assessment={record.assessment} titleId={titleId} />}
     {interviewSessions}
   </li>
 }

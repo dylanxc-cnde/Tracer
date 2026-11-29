@@ -140,7 +140,7 @@ class MatchService:
             records = MatchStore.read_all(connection, card_key)
             return self._view(inputs, records[0] if records else None)
 
-    def history(self, card_key: UUID) -> tuple[MatchView, ...]:
+    def history(self, card_key: UUID, *, include_revisions: bool = False) -> tuple[MatchView, ...]:
         with closing(sqlite3.connect(self.database_path)) as connection, connection:
             connection.execute("BEGIN")
             records = MatchStore.read_all(connection, card_key)
@@ -150,8 +150,9 @@ class MatchService:
                 if not records:
                     raise
                 inputs = None
-            # The store keeps every judgment revision; history lists each assessment
-            # once, at its latest revision (records are ordered newest first).
+            if include_revisions:
+                return tuple(self._view(inputs, record) for record in records)
+            # The default history lists each assessment at its latest revision.
             latest: dict[UUID, MatchRecord] = {}
             for record in records:
                 latest.setdefault(record.match_id, record)

@@ -136,6 +136,11 @@ class AdjustEventRequest(HomeModel):
         return self
 
 
+class ApplicationAssessmentReference(HomeModel):
+    match_id: UUID
+    revision: int = Field(strict=True, ge=1)
+
+
 class CreateApplicationRequest(HomeModel):
     application_id: UUID
     card_key: UUID
@@ -153,6 +158,9 @@ class CreateApplicationRequest(HomeModel):
         strict=True,
         max_length=200,
         exclude_if=lambda value: value is None,
+    )
+    assessment: ApplicationAssessmentReference | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
     @field_validator("cv_version", "cover_letter_version")

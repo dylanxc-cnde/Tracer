@@ -8,6 +8,8 @@ from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 
+from tracer.matching.models import MatchRecord
+from tracer.matching.store import MatchStore
 from tracer.postings.models.posting_card import PostingCard
 
 from .models import (
@@ -437,6 +439,11 @@ class HomeStore:
             if connection.execute("SELECT 1 FROM home_applications WHERE card_key=?", (str(request.card_key),)).fetchone():
                 raise HomeError("home.application_exists")
             self._require_card(connection, request.card_key)
+            assessment = request.assessment
+            if assessment is not None and MatchStore.read_revision(
+                connection, request.card_key, assessment.match_id, assessment.revision
+            ) is None:
+                raise HomeError("home.assessment_unavailable")
             now = datetime.now(timezone.utc)
             record = ApplicationRecord(**request.model_dump(), created_at=now, updated_at=now)
             connection.execute("INSERT INTO home_applications VALUES(?,?,?,?)", (
@@ -444,6 +451,31 @@ class HomeStore:
             ))
             self._application_event(connection, record, now)
             self._activity(connection, "application_recorded", f"application_recorded:{record.application_id}", now, record.card_key)
+            return record
+
+    def read_application_assessment(self, application_id: UUID) -> MatchRecord:
+        with closing(sqlite3.connect(self.database_path)) as connection:
+            connection.execute("BEGIN")
+            if not self._exists(connection, "home_applications"):
+                raise HomeError("home.not_found")
+            row = connection.execute(
+                "SELECT card_key, request_json FROM home_applications WHERE application_id=?",
+                (str(application_id),),
+            ).fetchone()
+            if row is None:
+                raise HomeError("home.not_found")
+            card_key, creation = row
+            request = CreateApplicationRequest.model_validate_json(creation)
+            assessment = request.assessment
+            if assessment is None or (request.application_id, str(request.card_key)) != (
+                application_id, card_key
+            ):
+                raise HomeError("home.assessment_not_found")
+            record = MatchStore.read_revision(
+                connection, request.card_key, assessment.match_id, assessment.revision
+            )
+            if record is None:
+                raise HomeError("home.assessment_not_found")
             return record
 
     def change_application(self, application_id: UUID, request: ChangeApplicationRequest) -> ApplicationRecord:
@@ -500,7 +532,7 @@ class HomeStore:
     @classmethod
     def _activity_application_statuses(
         cls, connection: sqlite3.Connection, events: tuple[ActivityEvent, ...]
-    ) -> tuple[dict[str, UUID | str], ...]:
+    ) -> tuple[dict[str, object], ...]:
         event_counts = Counter(event.event_id for event in events)
         related = {
             str(event.event_id): event
@@ -581,7 +613,7 @@ class HomeStore:
     @staticmethod
     def _verified_activity_status_entry(
         activity: ActivityEvent, application_id: str, payload: str
-    ) -> dict[str, UUID | str] | None:
+    ) -> dict[str, object] | None:
         try:
             if activity.kind == "application_recorded":
                 request = CreateApplicationRequest.model_validate_json(payload)
@@ -593,7 +625,7 @@ class HomeStore:
                     and "status" in request.model_fields_set
                 ):
                     submitted = request.model_dump(
-                        include={"status", "cv_version", "cover_letter_version"},
+                        include={"status", "cv_version", "cover_letter_version", "assessment"},
                         exclude_none=True,
                     )
                     return {"event_id": activity.event_id, **submitted}

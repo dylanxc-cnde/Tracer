@@ -33,8 +33,8 @@ def create_matching_router(*, database_path: Path) -> APIRouter:
         return perform(lambda: service.get(card_key))
 
     @router.get("/history", response_model=tuple[MatchView, ...])
-    def read_history(card_key: UUID) -> tuple[MatchView, ...]:
-        return perform(lambda: service.history(card_key))
+    def read_history(card_key: UUID, include_revisions: bool = False) -> tuple[MatchView, ...]:
+        return perform(lambda: service.history(card_key, include_revisions=include_revisions))
 
     @router.post("/evaluate", response_model=MatchView)
     def evaluate_match(card_key: UUID, request: EvaluateMatchRequest) -> MatchView:

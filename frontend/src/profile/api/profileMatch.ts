@@ -55,8 +55,9 @@ function match(v: unknown): boolean {
   if (!record(v) || typeof v.stale !== 'boolean' || !Array.isArray(v.stale_reasons)
     || !v.stale_reasons.every(r => ['posting', 'profile', 'goal', 'rules', 'card_missing'].includes(r))
     || !(v.current_inputs === null || inputs(v.current_inputs))) return false
-  const m = v.match
-  if (m === null) return true
+  return v.match === null || matchRecord(v.match)
+}
+function matchRecord(m: unknown): boolean {
   if (!record(m) || !text(m.match_id) || !text(m.card_key) || !revision(m.version) || !revision(m.revision)
     || m.mode !== 'local_review' || !inputs(m.inputs) || !profile(m.profile_snapshot) || !goal(m.goal_snapshot)
     || !postingContext(m.posting_snapshot)
@@ -77,24 +78,33 @@ function match(v: unknown): boolean {
     && record(coverage) && ['total', 'linked', 'unknown', 'explicitly_not_applicable'].every(k => revision(coverage[k]))
 }
 
+export function isMatchRecordForCard(value: unknown, key: string): value is MatchRecord {
+  return record(value) && value.card_key === key && matchRecord(value)
+    && text(value.created_at) && Number.isFinite(Date.parse(value.created_at))
+    && text(value.updated_at) && Number.isFinite(Date.parse(value.updated_at))
+}
+
 function matchForCard(v: unknown, key: string): boolean {
   return match(v) && record(v) && (v.match === null || (record(v.match) && v.match.card_key === key))
 }
 
-function matchHistory(v: unknown, key: string): boolean {
+function matchHistory(v: unknown, key: string, includeRevisions: boolean): boolean {
   if (!Array.isArray(v)) return false
   const cardMissing = record(v[0]) && v[0].current_inputs === null
   const ids = new Set<string>()
-  let previousVersion = Infinity
+  let previous: { match_id: string; version: number; revision: number } | undefined
   return v.every(entry => {
     if (!record(entry) || !record(entry.match) || !matchForCard(entry, key)) return false
-    const { match_id, updated_at, version } = entry.match
-    if (!text(match_id) || ids.has(match_id) || !text(updated_at) || !Number.isFinite(Date.parse(updated_at)) ||
-        typeof version !== 'number' || version >= previousVersion || (entry.current_inputs === null) !== cardMissing) return false
+    const { match_id, updated_at, version, revision } = entry.match
+    if (!text(match_id) || !text(updated_at) || !Number.isFinite(Date.parse(updated_at)) ||
+        typeof version !== 'number' || typeof revision !== 'number' || (entry.current_inputs === null) !== cardMissing) return false
+    if (previous && version === previous.version) {
+      if (!includeRevisions || match_id !== previous.match_id || revision >= previous.revision) return false
+    } else if (ids.has(match_id) || (previous && version > previous.version)) return false
     if (!Array.isArray(entry.stale_reasons) || entry.stale_reasons.includes('card_missing') !== cardMissing ||
         (cardMissing && (!entry.stale || entry.stale_reasons.length !== 1))) return false
     ids.add(match_id)
-    previousVersion = version
+    previous = { match_id, version, revision }
     return true
   })
 }
@@ -130,9 +140,16 @@ export const saveCandidateProfile = (body: SaveProfileRequest) => request<Candid
 export const saveJobSearchGoal = (body: SaveGoalRequest) => request<JobSearchGoal>('/goal', 'PUT', v => v !== null && goal(v), body)
 const base = (key: string) => `/matching/card/${encodeURIComponent(key)}`
 export const getPostingMatch = (key: string, signal?: AbortSignal) => request<MatchView>(base(key), 'GET', v => matchForCard(v, key), undefined, signal)
-export async function getPostingMatchHistory(key: string, signal: AbortSignal): Promise<{ records: MatchRecord[]; cardMissing: boolean }> {
-  const entries = await request<(MatchView & { match: MatchRecord })[]>(`${base(key)}/history`, 'GET', v => matchHistory(v, key), undefined, signal)
-  return { records: entries.map(entry => entry.match), cardMissing: entries[0]?.current_inputs === null }
+export async function getPostingMatchHistory(key: string, signal: AbortSignal, { includeRevisions = false } = {}): Promise<{
+  records: MatchRecord[]; cardMissing: boolean; earlierInputs: ReadonlySet<string>
+}> {
+  const path = `${base(key)}/history${includeRevisions ? '?include_revisions=true' : ''}`
+  const entries = await request<(MatchView & { match: MatchRecord })[]>(path, 'GET', v => matchHistory(v, key, includeRevisions), undefined, signal)
+  return {
+    records: entries.map(entry => entry.match),
+    cardMissing: entries[0]?.current_inputs === null,
+    earlierInputs: new Set(entries.filter(entry => entry.stale).map(entry => entry.match.match_id)),
+  }
 }
 export const evaluatePostingMatch = (key: string, fingerprint: string) => request<MatchView>(`${base(key)}/evaluate`, 'POST', match, { expected_inputs: fingerprint })
 export const savePostingJudgment = (key: string, matchId: string, targetId: string, body: SaveJudgmentRequest) => request<MatchView>(`${base(key)}/${encodeURIComponent(matchId)}/judgment/${encodeURIComponent(targetId)}`, 'PUT', match, body)

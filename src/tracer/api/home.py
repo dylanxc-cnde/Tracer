@@ -20,6 +20,7 @@ from tracer.home.models import (
     Task,
 )
 from tracer.home.store import HomeError, HomeStore
+from tracer.matching.models import MatchRecord
 from tracer.settings.settings_store import SettingsStore
 
 
@@ -37,7 +38,9 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
                 "home.not_found": 404,
                 "home.card_not_found": 404,
                 "home.adjustment_not_found": 404,
+                "home.assessment_not_found": 404,
                 "home.application_exists": 409,
+                "home.assessment_unavailable": 409,
                 "home.event_revision_conflict": 409,
                 "home.preparation_conflict": 409,
             }[error.code]
@@ -132,6 +135,10 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
     @router.post("/applications", status_code=201, response_model=ApplicationRecord)
     def create_application(request: CreateApplicationRequest) -> ApplicationRecord:
         return perform(lambda: store.create_application(request))
+
+    @router.get("/applications/{application_id}/assessment", response_model=MatchRecord)
+    def read_application_assessment(application_id: UUID) -> MatchRecord:
+        return perform(lambda: store.read_application_assessment(application_id))
 
     @router.patch("/applications/{application_id}", response_model=ApplicationRecord)
     def change_application(application_id: UUID, request: ChangeApplicationRequest) -> ApplicationRecord:

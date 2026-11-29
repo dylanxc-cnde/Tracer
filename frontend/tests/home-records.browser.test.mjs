@@ -2953,13 +2953,15 @@ test('HF-KEYBOARD a task can be added and completed and an application recorded 
   await expect(form.getByLabel('Job')).toHaveValue(card.card_key)
   await page.keyboard.press('Tab')
   await expect(form.getByLabel('Application date')).toBeFocused()
-  // A native date input exposes several keyboard stops (day, month, year segments) before the next
-  // control, so Tab until the submit button is reached; the bound keeps a lost focus path from looping.
+  // Native date segments and optional materials come before the optional assessment and submit.
+  const assessment = form.getByRole('button', { name: 'Choose saved assessment (optional)', exact: true })
   const submit = form.getByRole('button', { name: 'Record application', exact: true })
   for (let presses = 0; presses < 6; presses += 1) {
     await page.keyboard.press('Tab')
-    if (await submit.evaluate((node) => node === document.activeElement)) break
+    if (await assessment.evaluate((node) => node === document.activeElement)) break
   }
+  await expect(assessment).toBeFocused()
+  await page.keyboard.press('Tab')
   await expect(submit).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(form).toHaveCount(0)
@@ -3061,6 +3063,113 @@ for (const viewport of VIEWPORTS) {
     expect(state.unexpected).toEqual([])
   })
 }
+
+test('Home attaches an explicitly chosen saved assessment and reads only that recorded revision', async ({ page, context, baseURL }) => {
+  const card = cardOf(1, LONG_TITLE, LONG_COMPANY)
+  const state = makeState({ cards: [card] })
+  const snapshot = (version, matchId, revision) => ({
+    match_id: matchId, card_key: card.card_key, version, revision, created_at: iso(-4), updated_at: iso(-3),
+    mode: 'local_review', posting_snapshot: card.posting, profile_snapshot: null, goal_snapshot: null,
+    inputs: { fingerprint: `inputs-${version}`, posting_revision: 'saved-card', profile_revision: version, goal_revision: 1, rule_revision: 'local-review-v1' },
+    groups: [], judgments: [], summary: { groups: [], qualification_warnings: [], capability_gaps: [], preference_conflicts: [],
+      evidence_coverage: { total: 0, linked: 0, unknown: 0, explicitly_not_applicable: 0 } },
+  })
+  const older = snapshot(1, uuid(951), 2)
+  const newerRevision = snapshot(1, older.match_id, 3)
+  const current = snapshot(2, uuid(952), 4)
+  const reference = { match_id: older.match_id, revision: older.revision }
+  const historyRead = `GET /matching/card/${card.card_key}/history`
+  await installHome({ context, baseURL, state, routes: {
+    [historyRead]: (route, request) => {
+      expect(new URL(request.url()).searchParams.get('include_revisions')).toBe('true')
+      return route.fulfill({ json: [
+        { match: current, current_inputs: current.inputs, stale: false, stale_reasons: [] },
+        { match: newerRevision, current_inputs: current.inputs, stale: true, stale_reasons: ['profile'] },
+        { match: older, current_inputs: current.inputs, stale: true, stale_reasons: ['profile'] },
+      ] })
+    },
+    'POST /home/applications': (route, request) => {
+      const body = request.postDataJSON()
+      const created = state.createApplication(body)
+      created.json.assessment = body.assessment
+      return respond(route, created)
+    },
+    'GET /home/applications/:id/assessment': (route, request) => {
+      expect(idOf(request)).toBe(state.applications[0].application_id)
+      return route.fulfill({ json: older })
+    },
+  } })
+  await openHome(page, VIEWPORTS[0])
+  const search = region(page, 'Your search')
+  await search.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+  const form = search.getByRole('form', { name: 'Record application', exact: true })
+  await form.getByRole('combobox', { name: 'Job', exact: true }).selectOption(card.card_key)
+  await form.getByLabel('CV version used (optional)', { exact: true }).fill('Lebenslauf für Energieversorgung, Fassung 3')
+  expect(count(state, historyRead)).toBe(0)
+  await form.getByRole('button', { name: 'Choose saved assessment (optional)', exact: true }).press('Enter')
+  const chooser = form.getByRole('region', { name: 'Saved assessments', exact: true })
+  await expect(chooser.getByRole('heading', { name: 'Saved assessments', exact: true })).toBeFocused()
+  const attach = chooser.getByRole('button', { name: 'Attach selected assessment', exact: true })
+  await expect(attach).toBeDisabled()
+  await chooser.getByRole('combobox', { name: 'Saved assessment version', exact: true }).selectOption(`${older.match_id}:${older.revision}`)
+  await expect(chooser.getByText('This saved review uses earlier inputs.', { exact: true })).toBeVisible()
+  await expect(form.getByText(/Assessment attached to this draft/)).toHaveCount(0)
+  await attach.press('Enter')
+  await expect(form.getByRole('button', { name: 'Change saved assessment', exact: true })).toBeFocused()
+  await expect(form.getByText(/Assessment attached to this draft.*Review 1, saved revision 2/)).toBeVisible()
+  expect(count(state, historyRead)).toBe(1)
+  expect(state.writes).toEqual([])
+  await form.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+  await expect(form).toHaveCount(0)
+  expect(bodiesOf(state, 'POST /home/applications')).toEqual([{
+    application_id: expect.stringMatching(UUID_PATTERN), card_key: card.card_key, applied_on: dateOf(0),
+    cv_version: 'Lebenslauf für Energieversorgung, Fassung 3', assessment: reference,
+  }])
+  expect(count(state, 'GET /home/applications/:id/assessment')).toBe(0)
+  await search.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+  const open = search.getByRole('button', { name: 'View assessment used', exact: true })
+  await open.press('Enter')
+  const recorded = search.getByRole('region', { name: 'Assessment used for this application', exact: true })
+  await expect(recorded).toContainText('Review 1, saved revision 2')
+  await expect(recorded).toContainText('Profile 1 · Goal 1 · Rules local-review-v1')
+  await expect(recorded.getByRole('heading')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(open).toBeFocused()
+  expect(count(state, 'GET /home/applications/:id/assessment')).toBe(1)
+  expect(state.writes).toHaveLength(1)
+  expect(state.unexpected).toEqual([])
+})
+
+test('Home can record without an assessment after a failed and empty history read', async ({ page, context, baseURL }) => {
+  const card = cardOf(1, LONG_TITLE, LONG_COMPANY)
+  const state = makeState({ cards: [card] })
+  const historyRead = `GET /matching/card/${card.card_key}/history`
+  await installHome({ context, baseURL, state, routes: {
+    [historyRead]: route => count(state, historyRead) === 1
+      ? route.fulfill({ status: 503, json: { detail: 'Synthetic local read failure' } })
+      : route.fulfill({ json: [] }),
+  } })
+  await openHome(page, VIEWPORTS[1])
+  const search = region(page, 'Your search')
+  await search.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+  const form = search.getByRole('form', { name: 'Record application', exact: true })
+  await form.getByRole('combobox', { name: 'Job', exact: true }).selectOption(card.card_key)
+  await form.getByLabel('Cover letter version used (optional)', { exact: true }).fill('Anschreiben für kommunale Infrastruktur, Fassung B')
+  await form.getByRole('button', { name: 'Choose saved assessment (optional)', exact: true }).press('Enter')
+  await expect(form.getByRole('alert')).toBeVisible()
+  await form.getByRole('button', { name: 'Retry saved assessments', exact: true }).press('Enter')
+  await expect(form.getByText(/No saved assessments for this job/)).toBeVisible()
+  expect(count(state, historyRead)).toBe(2)
+  expect(state.writes).toEqual([])
+  await form.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+  await expect(form).toHaveCount(0)
+  expect(bodiesOf(state, 'POST /home/applications')).toEqual([{
+    application_id: expect.stringMatching(UUID_PATTERN), card_key: card.card_key, applied_on: dateOf(0),
+    cover_letter_version: 'Anschreiben für kommunale Infrastruktur, Fassung B',
+  }])
+  await expect(search.getByRole('button', { name: 'View assessment used', exact: true })).not.toBeVisible()
+  expect(state.unexpected).toEqual([])
+})
 
 // ------------------------------------------------------------------ visual evidence
 

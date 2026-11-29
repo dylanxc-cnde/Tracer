@@ -1,6 +1,7 @@
 import { listPostingCards } from '../../postings/api/postings'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { isApplicationStatus } from '../applicationStatuses'
+import { isApplicationAssessment } from './applicationAssessment'
 import type {
   AdjustEventRequest, ApplicationRecord, ApplicationStatus, CreateApplicationRequest,
   CreateEventRequest, CreateTaskRequest, HomeActivityData, HomeOverview, OverviewWindow, ScheduleEvent, Task,
@@ -55,6 +56,7 @@ function application(v: unknown): boolean {
     && isApplicationStatus(v.status) && text(v.created_at) && text(v.updated_at)
     && (v.cv_version === undefined || nullableText(v.cv_version))
     && (v.cover_letter_version === undefined || nullableText(v.cover_letter_version))
+    && (v.assessment === undefined || v.assessment === null || isApplicationAssessment(v.assessment))
 }
 function activity(v: unknown): boolean {
   return record(v) && text(v.event_id) && text(v.occurred_at) && text(v.subject_key) && nullableText(v.card_key)
@@ -94,7 +96,13 @@ async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', valida
     // Fixed messages only: never echo backend bodies or record contents.
     if (response.status === 422) throw new HomeApiError('Check the title, dates and selected job. Your draft is still here.')
     if (response.status === 404) throw new HomeApiError('This record or job is no longer available. Refresh to check your records.')
-    if (response.status === 409) throw new HomeApiError('This job already has an application, or the record ID is in use. Use Refresh UI to check. This request was rejected.')
+    if (response.status === 409) {
+      const failure: unknown = path === '/applications' ? await response.json().catch(() => null) : null
+      if (record(failure) && failure.detail === 'home.assessment_unavailable') {
+        throw new HomeApiError('This assessment revision is unavailable. Choose another assessment or remove it. Your draft is still here.')
+      }
+      throw new HomeApiError('This job already has an application, or the record ID is in use. Use Refresh UI to check. This request was rejected.')
+    }
     if (response.status === 503) throw new HomeApiError(writing ? 'Local storage could not save this change. Your draft is still here. Please retry.' : 'Local storage is unavailable. Please retry.')
     throw new HomeApiError(writing ? 'Save could not be confirmed. Refresh to check saved records before retrying.' : 'Local storage is unavailable. Please retry.', writing)
   }

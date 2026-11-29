@@ -12,16 +12,48 @@ class MatchStore:
         self.database_path = database_path
 
     @staticmethod
-    def read_all(connection: sqlite3.Connection, card_key: UUID) -> tuple[MatchRecord, ...]:
-        if not connection.execute(
+    def _has_revisions(connection: sqlite3.Connection) -> bool:
+        return connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='match_revisions'"
-        ).fetchone():
+        ).fetchone() is not None
+
+    @classmethod
+    def read_all(
+        cls, connection: sqlite3.Connection, card_key: UUID
+    ) -> tuple[MatchRecord, ...]:
+        if not cls._has_revisions(connection):
             return ()
         rows = connection.execute(
             "SELECT payload_json FROM match_revisions WHERE card_key=? "
             "ORDER BY version DESC, revision DESC", (str(card_key),)
         ).fetchall()
         return tuple(MatchRecord.model_validate_json(row[0]) for row in rows)
+
+    @classmethod
+    def read_revision(
+        cls,
+        connection: sqlite3.Connection,
+        card_key: UUID,
+        match_id: UUID,
+        revision: int,
+    ) -> MatchRecord | None:
+        if not cls._has_revisions(connection):
+            return None
+        row = connection.execute(
+            "SELECT payload_json FROM match_revisions "
+            "WHERE match_id=? AND revision=? AND card_key=?",
+            # SQLite compares the integer column by numeric affinity, even when
+            # an out-of-range positive request revision cannot fit a bound int.
+            (str(match_id), str(revision), str(card_key)),
+        ).fetchone()
+        if row is None:
+            return None
+        record = MatchRecord.model_validate_json(row[0])
+        if (record.card_key, record.match_id, record.revision) != (
+            card_key, match_id, revision
+        ):
+            return None
+        return record
 
     @staticmethod
     def append(connection: sqlite3.Connection, record: MatchRecord) -> None:

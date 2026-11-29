@@ -65,8 +65,9 @@ the immutable creation request, not the current mutable record. Creation returns
 | POST `/home/tasks/{task_id}/reopen` | No body; clears current completion, retains historical activity |
 | POST `/home/events` | `{event_id, kind, title, starts_at, ends_at?, card_key?, cancelled?}` → ScheduleEvent with `created_at` |
 | PATCH `/home/events/{event_id}` | Only supplied fields change; `ends_at` and `card_key` may be cleared with null |
-| POST `/home/applications` | `{application_id, card_key, applied_on, status?}` → ApplicationRecord with `created_at`, `updated_at` |
+| POST `/home/applications` | `{application_id, card_key, applied_on, status?, cv_version?, cover_letter_version?, assessment?}` → ApplicationRecord with `created_at`, `updated_at` |
 | PATCH `/home/applications/{application_id}` | `{status}` → current ApplicationRecord |
+| GET `/home/applications/{application_id}/assessment` | Exact saved MatchRecord attached to the application, or 404 when absent |
 | GET `/home/activity?from=...&to=...` | `{events: ActivityEvent[], recording_started_at: timestamp|null}` |
 | GET `/home/overview?today=...&day_start=...&day_end=...&upcoming_end=...&interviews_end=...` | Projection below |
 
@@ -74,6 +75,13 @@ Event kinds: `interview`, `deadline`, `other`. Application statuses: `applied`
 (default), `interviewing`, `offer`, `rejected`, `withdrawn`. Timestamps require a
 timezone and are normalized to UTC; end cannot precede start. A new Card reference
 must exist. Existing references to deleted Cards can remain on adjusted records.
+
+At application recording, users can optionally select the exact previously
+saved assessment that informed their decision. The request carries its
+`{match_id, revision}` alongside the material versions. A missing or different
+Card's assessment revision returns `409 home.assessment_unavailable`. Match
+history owns the saved evidence. Reading the assessment from the application
+continues to show the selected judgment revision after later Match edits.
 
 Home errors return only fixed `detail`, without request text or raw exceptions:
 
