@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
 import { MarketEvidenceExplorer } from '../market/MarketEvidenceExplorer'
+import { MarketNationalContext } from '../market/MarketNationalContext'
 import type { MarketObservationReturn } from '../market/observationNavigation'
 import { getPostingCard, listPostingCards, MissingPostingCardError } from '../postings/api/postings'
 import type { PostingCard } from '../postings/types/postingCard'
@@ -262,6 +263,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         onDismissTrackingCard={discardPendingDetail}
         missingCardKeys={missingCardKeys}
         cardRead={detail?.scope === 'observation' && detail.status !== 'opened' ? detail : null} />
+      <MarketNationalContext />
       <MarketWatchlist
         ref={watchlist}
         cards={cards}

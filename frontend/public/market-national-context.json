@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "kind": "manual_reference_extract_from_official_web_table",
+  "publisher": "Statistisches Bundesamt (Destatis)",
+  "statistical_origin": "Bundesagentur für Arbeit, Nürnberg",
+  "source_url": "https://genesis.destatis.de/datenbank/online/table/13211-0002/table-toolbar",
+  "table_code": "13211-0002",
+  "source_statistic_code": "13211",
+  "source_status_text": "20.11.2026 / 06:19:26",
+  "source_snapshot_date": "2026-11-20",
+  "source_measure_label": "Gemeldete Arbeitsstellen",
+  "scope_label": "Insgesamt",
+  "unit": "Anzahl",
+  "licence": "dl-de/by-2-0",
+  "licence_url": "https://www.govdata.de/dl-de/by-2-0",
+  "receipt_checked_at_utc": "2026-11-29 20:37:14 UTC",
+  "rows": [
+    {
+      "period": "2025-11",
+      "source_cell": "623.934",
+      "value": 623934
+    },
+    {
+      "period": "2025-12",
+      "source_cell": "619.351",
+      "value": 619351
+    },
+    {
+      "period": "2026-01",
+      "source_cell": "598.110",
+      "value": 598110
+    },
+    {
+      "period": "2026-02",
+      "source_cell": "637.559",
+      "value": 637559
+    },
+    {
+      "period": "2026-03",
+      "source_cell": "637.640",
+      "value": 637640
+    },
+    {
+      "period": "2026-04",
+      "source_cell": "641.205",
+      "value": 641205
+    },
+    {
+      "period": "2026-05",
+      "source_cell": "642.814",
+      "value": 642814
+    },
+    {
+      "period": "2026-06",
+      "source_cell": "648.242",
+      "value": 648242
+    },
+    {
+      "period": "2026-07",
+      "source_cell": "653.328",
+      "value": 653328
+    },
+    {
+      "period": "2026-08",
+      "source_cell": "656.481",
+      "value": 656481
+    },
+    {
+      "period": "2026-09",
+      "source_cell": "659.691",
+      "value": 659691
+    },
+    {
+      "period": "2026-10",
+      "source_cell": "653.993",
+      "value": 653993
+    },
+    {
+      "period": "2026-11",
+      "source_cell": "...",
+      "value": null
+    },
+    {
+      "period": "2026-12",
+      "source_cell": "...",
+      "value": null
+    }
+  ],
+  "source_snapshot_time": "06:19:26",
+  "attribution": "© Statistisches Bundesamt (Destatis), 2026",
+  "methodology_url": "https://statistik.arbeitsagentur.de/DE/Navigation/Grundlagen/Methodik-Qualitaet/Methodische-Hinweise/gemeldete-Arbeitsstellen-Meth-Hinweise/gemeldete-Arbeitsstellen-Meth-Hinweise-Nav.html",
+  "extraction_note": "Selected national monthly counts, normalized month and number formats. The source marker ... is represented as null. Counts are unchanged."
+}
