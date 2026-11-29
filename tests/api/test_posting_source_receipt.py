@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests.api.factories import (
+    patch_current_card,
     FakePostingParser,
     make_card_update_request,
     make_parse_result,
@@ -71,7 +72,8 @@ def test_card_source_receipt_keeps_original_link_after_a_card_edit(tmp_path):
     with TestClient(app) as client:
         receipt, card = save_card(client, {"kind": "url", "url": SUBMITTED_URL})
         card_url = f"/posting/card/{card['card_key']}"
-        update = client.patch(
+        update = patch_current_card(
+            client,
             card_url, json=make_card_update_request(canonical_posting_url=edited_url)
         )
         response = client.get(f"{card_url}/source-receipt")

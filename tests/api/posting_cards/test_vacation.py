@@ -8,6 +8,8 @@ from tracer.postings import PostingCard, PostingDetails
 from tracer.postings.stores.posting_card_store import PostingCardStore
 
 from tests.api.factories import (
+    card_content,
+    patch_current_card,
     make_card_update_request,
     make_posting_details,
 )
@@ -57,7 +59,8 @@ def test_http_updates_and_restores_vacation_days(
     )
 
     with TestClient(app) as client:
-        response = client.patch(
+        response = patch_current_card(
+            client,
             f"/posting/card/{card.card_key}", json=update_request
         )
         assert response.status_code == 200
@@ -67,34 +70,36 @@ def test_http_updates_and_restores_vacation_days(
             if new_value is not None
             else None
         )
-        assert response.json() == expected_payload
-        assert client.get(f"/posting/card/{card.card_key}").json() == expected_payload
-        assert client.get("/posting/card").json() == [expected_payload]
+        assert card_content(response.json()) == card_content(expected_payload)
+        assert card_content(client.get(f"/posting/card/{card.card_key}").json()) == card_content(expected_payload)
+        assert card_content(client.get("/posting/card").json()) == card_content([expected_payload])
 
         update_request["posting_alias"] = "Renamed after saving vacation"
-        repeated_response = client.patch(
+        repeated_response = patch_current_card(
+            client,
             f"/posting/card/{card.card_key}", json=update_request
         )
         expected_payload["posting_alias"] = update_request["posting_alias"]
         assert repeated_response.status_code == 200
-        assert repeated_response.json() == expected_payload
+        assert card_content(repeated_response.json()) == card_content(expected_payload)
 
         update_request["vacation_days"] = original_value
-        restored_response = client.patch(
+        restored_response = patch_current_card(
+            client,
             f"/posting/card/{card.card_key}", json=update_request
         )
         assert restored_response.status_code == 200
         expected_payload["posting"]["compensation"]["vacation_days"] = (
             posting_payload["compensation"]["vacation_days"]
         )
-        assert restored_response.json() == expected_payload
+        assert card_content(restored_response.json()) == card_content(expected_payload)
         assert client.get(
             f"/posting/card/{card.card_key}/original"
         ).json() == card.model_dump(mode="json")
 
     reopened_store = PostingCardStore(database_path)
-    assert reopened_store.get_by_card_key(card.card_key) == (
-        PostingCard.model_validate(expected_payload)
+    assert card_content(reopened_store.get_by_card_key(card.card_key)) == (
+        card_content(PostingCard.model_validate(expected_payload))
     )
     assert reopened_store.get_original_by_card_key(card.card_key) == card
 
@@ -110,7 +115,8 @@ def test_http_requires_vacation_days_in_card_update(tmp_path):
     del update_request["vacation_days"]
 
     with TestClient(app) as client:
-        response = client.patch(
+        response = patch_current_card(
+            client,
             f"/posting/card/{card.card_key}",
             json=update_request,
         )

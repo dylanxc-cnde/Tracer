@@ -8,7 +8,7 @@ from tracer.api.app import create_app
 from tracer.postings import PostingCard, PostingDetails
 from tracer.postings.stores.posting_card_store import PostingCardStore
 
-from tests.api.factories import make_card_update_request, make_posting_details
+from tests.api.factories import make_card_update_request, make_posting_details, patch_current_card, card_content
 
 
 IDENTITY_FIELDS = [
@@ -60,20 +60,20 @@ def test_http_updates_clears_and_restores_identity(
             (original_value, original_origin),
         ]:
             request[field] = value
-            response = client.patch(f"/posting/card/{card.card_key}", json=request)
+            response = patch_current_card(client, f"/posting/card/{card.card_key}", json=request)
             expected["posting"]["identity"][field] = (
                 None if origin is None else {"value": value, "origin": origin}
             )
             assert response.status_code == 200
-            assert response.json() == expected
-            assert client.get(f"/posting/card/{card.card_key}").json() == expected
-            assert client.get("/posting/card").json() == [expected]
+            assert card_content(response.json()) == card_content(expected)
+            assert card_content(client.get(f"/posting/card/{card.card_key}").json()) == card_content(expected)
+            assert card_content(client.get("/posting/card").json()) == card_content([expected])
             assert client.get(f"/posting/card/{card.card_key}/original").json() == (
                 card.model_dump(mode="json")
             )
 
             reopened_store = PostingCardStore(database_path)
-            assert reopened_store.get_by_card_key(card.card_key).model_dump(mode="json") == expected
+            assert card_content(reopened_store.get_by_card_key(card.card_key).model_dump(mode="json")) == card_content(expected)
             assert reopened_store.get_original_by_card_key(card.card_key) == card
             # Query columns must track current values, including clearing them.
             identity = expected["posting"]["identity"]
@@ -108,26 +108,26 @@ def test_http_adds_missing_identity_and_keeps_it_on_later_saves(tmp_path):
         expected["posting"]["identity"][field] = {"value": value, "origin": "user_defined"}
 
     with TestClient(create_app(database_path=database_path)) as client:
-        response = client.patch(f"/posting/card/{card.card_key}", json=request)
+        response = patch_current_card(client, f"/posting/card/{card.card_key}", json=request)
         assert response.status_code == 200
-        assert response.json() == expected
+        assert card_content(response.json()) == card_content(expected)
 
         request["user_notes"] = "Only notes change on this save."
         expected["user_notes"] = request["user_notes"]
-        response = client.patch(f"/posting/card/{card.card_key}", json=request)
+        response = patch_current_card(client, f"/posting/card/{card.card_key}", json=request)
         assert response.status_code == 200
-        assert response.json() == expected
+        assert card_content(response.json()) == card_content(expected)
 
         for field in IDENTITY_FIELDS:
             request[field] = None
             expected["posting"]["identity"][field] = None
-        response = client.patch(f"/posting/card/{card.card_key}", json=request)
+        response = patch_current_card(client, f"/posting/card/{card.card_key}", json=request)
         assert response.status_code == 200
-        assert response.json() == expected
-        assert client.get("/posting/card").json() == [expected]
+        assert card_content(response.json()) == card_content(expected)
+        assert card_content(client.get("/posting/card").json()) == card_content([expected])
 
     reopened_store = PostingCardStore(database_path)
-    assert reopened_store.get_by_card_key(card.card_key).model_dump(mode="json") == expected
+    assert card_content(reopened_store.get_by_card_key(card.card_key).model_dump(mode="json")) == card_content(expected)
     assert reopened_store.get_original_by_card_key(card.card_key) == card
 
 
@@ -141,7 +141,7 @@ def test_http_rejects_invalid_identity_without_writing(tmp_path, field, value):
     request = make_card_update_request(**{field: value})
 
     with TestClient(create_app(database_path=database_path)) as client:
-        response = client.patch(f"/posting/card/{card.card_key}", json=request)
+        response = patch_current_card(client, f"/posting/card/{card.card_key}", json=request)
         assert response.status_code == 422
     assert store.get_by_card_key(card.card_key) == card
     assert store.get_original_by_card_key(card.card_key) == card
@@ -157,7 +157,7 @@ def test_http_requires_identity_in_full_card_update(tmp_path, field):
     del request[field]
 
     with TestClient(create_app(database_path=database_path)) as client:
-        response = client.patch(f"/posting/card/{card.card_key}", json=request)
+        response = patch_current_card(client, f"/posting/card/{card.card_key}", json=request)
         assert response.status_code == 422
     assert store.get_by_card_key(card.card_key) == card
     assert store.get_original_by_card_key(card.card_key) == card

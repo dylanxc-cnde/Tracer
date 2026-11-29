@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.api.factories import make_card_update_request, make_posting_details
+from tests.api.factories import make_card_update_request, make_posting_details, patch_current_card
 from tracer.api.app import create_app
 from tracer.postings.models.posting_card import PostingCard
 from tracer.postings.stores import posting_watchlist_store
@@ -127,7 +127,7 @@ def test_watchlist_projects_current_card_identity_after_correction(
     }
     cleared = dict.fromkeys(corrected)
     for identity in (corrected, cleared):
-        response = client.patch(card_path, json=make_card_update_request(**identity))
+        response = patch_current_card(client, card_path, json=make_card_update_request(**identity))
         assert response.status_code == 200
         expected = {**watched.json(), "card_identity": identity}
         assert client.get(WATCHLIST_PATH).json() == [expected]

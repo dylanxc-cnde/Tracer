@@ -2,6 +2,7 @@
 
 from tracer.postings import (
     ParsedPosting,
+    PostingCard,
     PostingDetails,
     PostingImportRequest,
     PostingParseResult,
@@ -173,3 +174,26 @@ def make_card_update_request(contact_values=None, **changes):
     }
     request.update(changes)
     return request
+
+
+def patch_current_card(client, path, *, json):
+    """Send an edit from a fresh Card read for field and provenance tests."""
+    current = client.get(path)
+    assert current.status_code in (200, 404), current.text
+    before = current.json()
+    revision = before["revision"] if current.status_code == 200 else 0
+    response = client.patch(path, json={**json, "expected_revision": revision})
+    if response.status_code == 200:
+        saved = response.json()
+        assert saved["revision"] == revision + (card_content(before) != card_content(saved))
+        assert client.get(path).json() == saved
+    return response
+
+
+def card_content(card):
+    """Compare Card facts and provenance independently of the edit revision."""
+    if isinstance(card, PostingCard):
+        return card.model_dump(mode="json", exclude={"revision"})
+    if isinstance(card, list):
+        return [card_content(item) for item in card]
+    return {field: value for field, value in card.items() if field != "revision"}

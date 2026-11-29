@@ -5,6 +5,7 @@ from tracer.postings import PostingCard, PostingImportRequest, PostingParseResul
 from tracer.postings.stores.posting_import_request_store import PostingImportRequestStore
 
 from tests.api.factories import (
+    patch_current_card,
     FakePostingParser,
     make_card_update_request,
     make_parse_result,
@@ -95,7 +96,8 @@ def test_http_flow_parses_creates_and_reads_posting_card(tmp_path):
             for item in cards_response.json()
         ) == (card,)
 
-        update_card_response = client.patch(
+        update_card_response = patch_current_card(
+            client,
             f"/posting/card/{card.card_key}",
             json=make_card_update_request(
                 posting_alias="Velora analytics",

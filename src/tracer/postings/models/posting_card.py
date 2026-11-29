@@ -23,6 +23,7 @@ class PostingCard(_PostingCardModel):
     card_key: UUID = Field(default_factory=uuid4)
     import_key: UUID
     schema_version: int = Field(default=1, ge=1)
+    revision: int = Field(default=0, ge=0, strict=True)
     created_at: datetime = Field(default_factory=_utc_now)
     posting: PostingDetails
     posting_alias: str | None = None

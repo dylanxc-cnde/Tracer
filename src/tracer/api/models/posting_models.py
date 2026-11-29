@@ -103,6 +103,7 @@ class UpdatePostingCardRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    expected_revision: int | None = Field(default=None, ge=0, strict=True)
     canonical_posting_url: AnyHttpUrl | None
     source_platform: str | None
     published_on: date | None

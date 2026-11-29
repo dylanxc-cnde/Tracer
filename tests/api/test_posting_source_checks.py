@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.api.factories import make_card_update_request, make_posting_details
+from tests.api.factories import make_card_update_request, make_posting_details, patch_current_card
 from tracer.api.app import create_app
 from tracer.postings.models.posting_card import PostingCard
 from tracer.postings.models.posting_import import PostingImportRequest
@@ -96,7 +96,8 @@ def test_records_manual_checks_newest_first(client, source):
 def test_edited_card_link_does_not_enable_source_checks(client):
     card_path, _ = save_card(client, TEXT_SOURCE)
     assert (
-        client.patch(
+        patch_current_card(
+            client,
             card_path,
             json=make_card_update_request(canonical_posting_url=SUBMITTED_LINK),
         ).status_code

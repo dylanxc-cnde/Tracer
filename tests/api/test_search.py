@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
 from tests.api.factories import (
+    patch_current_card,
     FakePostingParser,
     make_card_update_request,
     make_parse_result,
@@ -43,7 +44,8 @@ def test_search_opens_only_the_current_confirmed_card(tmp_path):
             "target"
         ] == {"kind": "card", "id": card_key}
 
-        edited = client.patch(
+        edited = patch_current_card(
+            client,
             f"/posting/card/{card_key}",
             json=make_card_update_request(position_title=current_title),
         )

@@ -21,6 +21,7 @@ from tracer.postings.stores.posting_card_store import PostingCardStore
 from tracer.settings.api_key_store import ApiKeyStore
 
 from tests.api.factories import (
+    patch_current_card,
     make_card_update_request,
     make_create_ai_provider_request,
     make_posting_details,
@@ -810,7 +811,8 @@ def test_changed_inputs_mark_the_review_stale_keep_it_readable_and_reject_old_wr
             {"kind": "location", "label": "Potsdam only", "importance": "required"},
         ], revision=1)
     else:
-        response = client.patch(
+        response = patch_current_card(
+            client,
             f"/posting/card/{card.card_key}",
             json=make_card_update_request(
                 position_title="Senior Data Analyst",

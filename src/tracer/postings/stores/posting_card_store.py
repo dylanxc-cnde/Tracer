@@ -1,4 +1,6 @@
 import sqlite3
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from uuid import UUID
 
@@ -45,6 +47,12 @@ _SELECT_POSTING_CARD_BY_CARD_KEY = """
 
 _SELECT_ORIGINAL_POSTING_CARD_BY_CARD_KEY = """
     SELECT original_payload_json
+    FROM posting_cards
+    WHERE card_key = ?
+"""
+
+_SELECT_CARD_VERSIONS = """
+    SELECT payload_json, original_payload_json
     FROM posting_cards
     WHERE card_key = ?
 """
@@ -300,26 +308,50 @@ class PostingCardStore:
         Returns:
             True if the card was updated, otherwise False.
         """
-        company_name = new_card.posting.identity.company_name
-        position_title = new_card.posting.identity.position_title
-        connection = sqlite3.connect(self._database_path)
+        with closing(sqlite3.connect(self._database_path)) as connection, connection:
+            return self._replace_current(connection, new_card)
 
-        try:
-            cursor = connection.execute(
-                _UPDATE_POSTING_CARD_BY_CARD_KEY,
-                (
-                    str(new_card.import_key),
-                    new_card.schema_version,
-                    new_card.created_at.isoformat(),
-                    company_name.value if company_name is not None else None,
-                    position_title.value if position_title is not None else None,
-                    new_card.model_dump_json(),
-                    str(new_card.card_key),
-                ),
+    def update_current(
+        self,
+        card_key: UUID,
+        apply: Callable[[PostingCard, PostingCard], PostingCard],
+    ) -> tuple[PostingCard, bool] | None:
+        """Apply a checked update to one committed Card snapshot."""
+        with closing(sqlite3.connect(self._database_path)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(_SELECT_CARD_VERSIONS, (str(card_key),)).fetchone()
+            if row is None:
+                return None
+            current, original = (
+                PostingCard.model_validate_json(payload) for payload in row
             )
-            connection.commit()
-            updated = cursor.rowcount > 0
-        finally:
-            connection.close()
+            if (
+                current.card_key != card_key
+                or original.card_key != card_key
+                or current.import_key != original.import_key
+                or current.created_at != original.created_at
+            ):
+                raise sqlite3.DatabaseError("Card does not match its original snapshot")
+            updated = apply(current, original)
+            if updated == current:
+                return current, False
+            updated = updated.model_copy(update={"revision": current.revision + 1})
+            self._replace_current(connection, updated)
+            return updated, True
 
-        return updated
+    @staticmethod
+    def _replace_current(connection: sqlite3.Connection, card: PostingCard) -> bool:
+        company_name = card.posting.identity.company_name
+        position_title = card.posting.identity.position_title
+        return connection.execute(
+            _UPDATE_POSTING_CARD_BY_CARD_KEY,
+            (
+                str(card.import_key),
+                card.schema_version,
+                card.created_at.isoformat(),
+                company_name.value if company_name is not None else None,
+                position_title.value if position_title is not None else None,
+                card.model_dump_json(),
+                str(card.card_key),
+            ),
+        ).rowcount > 0

@@ -39,7 +39,7 @@ from tracer.settings.models import (
 )
 from tracer.settings.settings_store import SettingsStore
 
-from tests.api.factories import make_card_update_request, make_posting_details
+from tests.api.factories import make_card_update_request, make_posting_details, patch_current_card
 
 
 PRIVATE = "PRIVATE-TITLE-do-not-echo"
@@ -486,7 +486,8 @@ def test_overview_names_older_applications_from_current_cards(client, database_p
     }
 
     alias = "Meine Werkstudentenstelle in der Fahrgastinformation (DEMO)"
-    updated = client.patch(
+    updated = patch_current_card(
+        client,
         f"/posting/card/{first_key}",
         json=make_card_update_request(position_title=older_titles[0], posting_alias=alias),
     )
@@ -780,20 +781,23 @@ def test_card_writes_record_one_activity_per_saved_or_substantive_update(client)
     events = get_activity(client)["events"]
     assert [(event["kind"], event["card_key"]) for event in events] == [("card_saved", card_key)]
 
-    first_edit = client.patch(
+    first_edit = patch_current_card(
+        client,
         f"/posting/card/{card_key}", json=make_card_update_request(user_notes="First note")
     )
     assert first_edit.status_code == 200
     assert activity_kinds(client) == Counter({"card_saved": 1, "card_updated": 1})
 
-    unchanged = client.patch(
+    unchanged = patch_current_card(
+        client,
         f"/posting/card/{card_key}", json=make_card_update_request(user_notes="First note")
     )
     assert unchanged.status_code == 200
     assert unchanged.json() == first_edit.json()
     assert activity_kinds(client) == Counter({"card_saved": 1, "card_updated": 1})
 
-    second_edit = client.patch(
+    second_edit = patch_current_card(
+        client,
         f"/posting/card/{card_key}", json=make_card_update_request(user_notes="Second note")
     )
     assert second_edit.status_code == 200
@@ -805,9 +809,9 @@ def test_rejected_or_missing_card_updates_record_no_activity(client):
     invalid = make_card_update_request(user_notes="Never saved")
     invalid["responsibilities"] = "not a list"
 
-    assert client.patch(f"/posting/card/{card_key}", json=invalid).status_code == 422
+    assert patch_current_card(client, f"/posting/card/{card_key}", json=invalid).status_code == 422
     assert (
-        client.patch(f"/posting/card/{uuid4()}", json=make_card_update_request()).status_code
+        patch_current_card(client, f"/posting/card/{uuid4()}", json=make_card_update_request()).status_code
         == 404
     )
 
@@ -824,7 +828,8 @@ def test_activity_storage_failure_never_changes_the_card_response(client, databa
     stored = client.get(f"/posting/card/{card['card_key']}")
     assert stored.status_code == 200
     assert stored.json() == card
-    edited = client.patch(
+    edited = patch_current_card(
+        client,
         f"/posting/card/{card['card_key']}",
         json=make_card_update_request(user_notes="Saved despite activity failure"),
     )
@@ -1273,13 +1278,15 @@ def test_activity_projects_current_titles_only_for_linked_jobs_in_the_window(
     unknown_key = save_card(client, "Title to be cleared")["card_key"]
     deleted_key = save_card(client, "Title of deleted job")["card_key"]
     assert post_application(client, live_key).status_code == 201
-    assert client.patch(
+    assert patch_current_card(
+        client,
         f"/posting/card/{live_key}",
         json=make_card_update_request(
             position_title="Aktuelle Stelle", posting_alias="  Meine Auswahl  "
         ),
     ).status_code == 200
-    assert client.patch(
+    assert patch_current_card(
+        client,
         f"/posting/card/{unknown_key}",
         json=make_card_update_request(position_title=None, posting_alias=None),
     ).status_code == 200
@@ -1320,7 +1327,8 @@ def test_activity_projects_current_titles_only_for_linked_jobs_in_the_window(
         ],
     }
 
-    assert client.patch(
+    assert patch_current_card(
+        client,
         f"/posting/card/{live_key}",
         json=make_card_update_request(position_title="Korrigierte Stelle", posting_alias=None),
     ).status_code == 200
@@ -1345,7 +1353,8 @@ def test_home_title_projections_skip_invisible_card_aliases(client, alias):
     application = post_application(client, key)
     assert application.status_code == 201
     title = "Korrigierte Werkstudentenstelle"
-    corrected = client.patch(
+    corrected = patch_current_card(
+        client,
         f"/posting/card/{key}",
         json=make_card_update_request(position_title=title, posting_alias=alias),
     )

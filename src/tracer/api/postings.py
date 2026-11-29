@@ -28,6 +28,7 @@ from tracer.postings.services.posting_source_checks import (
 )
 from tracer.postings.services.resolve_posting_parser import ResolvePostingParserService
 from tracer.postings.services.update_posting_card import (
+    PostingCardRevisionConflict,
     UpdatePostingCardService,
 )
 from tracer.postings.stores.posting_card_store import PostingCardStore
@@ -289,18 +290,21 @@ def create_postings_router(
         card_key: UUID,
         request: UpdatePostingCardRequest,
     ) -> PostingCard:
-        previous = posting_card_store.get_by_card_key(card_key) if activity_hook is not None else None
-        card = update_posting_card_service.update_user_content(
-            card_key=card_key,
-            request=request,
-        )
-        if card is None:
+        try:
+            result = update_posting_card_service.update_user_content(
+                card_key=card_key,
+                request=request,
+            )
+        except PostingCardRevisionConflict as error:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from None
+        if result is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Posting card not found",
             )
 
-        if previous is not None and card != previous:
+        card, changed = result
+        if changed:
             record_activity("card_updated", card)
         return card
 

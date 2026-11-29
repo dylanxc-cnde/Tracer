@@ -9,6 +9,10 @@ if TYPE_CHECKING:
     from tracer.api.models.posting_models import UpdatePostingCardRequest
 
 
+class PostingCardRevisionConflict(ValueError):
+    """The submitter has no current baseline for the edit."""
+
+
 class UpdatePostingCardService:
     """Update the editable content of stored posting cards.
 
@@ -23,24 +27,23 @@ class UpdatePostingCardService:
         self,
         card_key: UUID,
         request: "UpdatePostingCardRequest",
-    ) -> PostingCard | None:
-        """Update allowed fields while preserving sources and card metadata.
+    ) -> tuple[PostingCard, bool] | None:
+        def apply(current: PostingCard, original: PostingCard) -> PostingCard:
+            if request.expected_revision is None:
+                raise PostingCardRevisionConflict("posting.card_revision_required")
+            if request.expected_revision != current.revision:
+                raise PostingCardRevisionConflict("posting.card_revision_conflict")
+            return self._updated_content(current, original, request)
 
-        Args:
-            card_key: The posting card to update.
-            request: The editable content submitted by the user.
+        return self._posting_card_store.update_current(card_key, apply)
 
-        Returns:
-            The updated card, or None if it does not exist.
-        """
-        card = self._posting_card_store.get_by_card_key(card_key)
-        if card is None:
-            return None
-
-        original_card = self._posting_card_store.get_original_by_card_key(card_key)
-        if original_card is None:
-            return None
-
+    @staticmethod
+    def _updated_content(
+        card: PostingCard,
+        original_card: PostingCard,
+        request: "UpdatePostingCardRequest",
+    ) -> PostingCard:
+        """Update allowed fields while preserving sources and card metadata."""
         payload = card.model_dump()
         saved_identity = card.posting.identity
         original_identity = original_card.posting.identity
@@ -519,9 +522,4 @@ class UpdatePostingCardService:
         payload["posting_alias"] = request.posting_alias
         payload["user_notes"] = request.user_notes
         payload["tags"] = request.tags
-        updated_card = PostingCard.model_validate(payload)
-
-        if not self._posting_card_store.update(updated_card):
-            return None
-
-        return updated_card
+        return PostingCard.model_validate(payload)
