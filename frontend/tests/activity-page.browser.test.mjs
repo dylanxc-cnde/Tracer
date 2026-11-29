@@ -273,6 +273,54 @@ for (const width of [1440, 900]) {
   })
 }
 
+test('Activity reveals the original application after it leaves the prior status filter', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const { current } = savedMatchFixture()
+  const applicationId = 'a0000000-0000-4000-8000-000000000073'
+  const event = {
+    ...operation(45, 'application_recorded', '2026-12-31T23:15:00.000Z', CARD_KEY),
+    subject_key: `application_recorded:${applicationId}`,
+  }
+  const assessment = { match_id: current.match.match_id, revision: current.match.revision }
+  const record = {
+    application_id: applicationId, card_key: CARD_KEY, status: 'applied', applied_on: '2026-12-30',
+    created_at: event.occurred_at, updated_at: event.occurred_at, assessment,
+    cv_version: 'CV v3', cover_letter_version: null,
+  }
+  const { navigation, unexpected } = await openWorkspace({ page, context, baseURL }, {
+    events: [event],
+    applicationStatuses: [{ event_id: event.event_id, application_id: applicationId, status: 'applied', assessment }],
+    readLinkedJobs: () => [{ card_key: CARD_KEY, card_title: null, card_missing: true }],
+    readAssessment: route => route.fulfill({ json: current.match }),
+    readOverview: route => route.fulfill({ json: {
+      today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] },
+      upcoming: { tasks: [], events: [] },
+      your_search: { active: 1, awaiting_reply: 0, interviews: 0 }, recent_jobs: [], recent_activity: [],
+      applications: [{ record, card_missing: true }],
+      ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+    } }),
+  })
+
+  await navigation.getByRole('button', { name: 'Home', exact: true }).press('Enter')
+  const main = page.getByRole('main')
+  await main.getByText('Recorded applications (1)', { exact: true }).click()
+  const status = main.getByRole('combobox', { name: 'Application status', exact: true })
+  await status.selectOption('applied')
+  const original = main.locator(`[data-home-record="application:${applicationId}"]`)
+  const viewActivity = original.getByRole('button', { name: 'View application activity', exact: true })
+  await viewActivity.press('Enter')
+  await main.getByRole('button', { name: 'View assessment used', exact: true }).press('Enter')
+  record.status = 'interviewing'
+  await main.getByRole('button', { name: 'Open original application', exact: true }).press('Enter')
+
+  await expect(original).toBeVisible()
+  await expect(viewActivity).toBeFocused()
+  await expect(original).toContainText('· interviewing ·')
+  await expect(status).toHaveValue('all')
+  expect(unexpected).toEqual([])
+})
+
 for (const width of [1440, 900]) {
   test(`Activity reads a saved match without editing it at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })

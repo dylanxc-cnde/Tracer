@@ -83,10 +83,10 @@ function App() {
   }
 
   function handleOpenOriginalApplication(applicationId: string) {
-    const scopedReturn = location.activityIntent?.kind === 'application' ? location.activityIntent.returnTo : undefined
-    setLocation({ page: 'home', applicationHistoryReturn: scopedReturn?.applicationId === applicationId
-      ? scopedReturn
-      : { applicationId, versionFilter: '', dateRange: 'all', statusFilter: 'all' } })
+    setLocation({
+      page: 'home',
+      applicationHistoryReturn: { applicationId, versionFilter: '', dateRange: 'all', statusFilter: 'all' },
+    })
   }
 
   return (
