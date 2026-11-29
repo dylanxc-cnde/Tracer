@@ -13,6 +13,7 @@ export function MarketObservationTrends({ observation, jobs, onPeriod, onIndustr
   const current = currentJobs.length
   const unknown = jobs.filter(job => job.period === 'unknown').length
   const outside = jobs.filter(job => job.period === 'outside').length
+  const afterObservation = jobs.filter(job => job.period === 'after_observation').length
   const industries = new Map<string, number>()
   for (const job of currentJobs) {
     if (job.industry) industries.set(job.industry, (industries.get(job.industry) ?? 0) + 1)
@@ -42,6 +43,7 @@ export function MarketObservationTrends({ observation, jobs, onPeriod, onIndustr
       </ul>
       {unknown > 0 && <button type="button" onClick={() => onPeriod('unknown')}>Publication date unknown ({unknown})</button>}
       {outside > 0 && <button type="button" onClick={() => onPeriod('outside')}>Outside these periods ({outside})</button>}
+      {afterObservation > 0 && <button type="button" onClick={() => onPeriod('after_observation')}>After observation date ({afterObservation})</button>}
     </div>
     <div>
       <h3>Industry hotspots</h3>

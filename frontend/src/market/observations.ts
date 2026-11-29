@@ -11,7 +11,7 @@ export const workModes = {
 
 export const precisionLabels = { worksite: 'Workplace', city: 'Approximate city', region: 'Approximate region' } as const
 
-export type ObservedPeriod = 'previous' | 'current' | 'outside' | 'unknown'
+export type ObservedPeriod = 'previous' | 'current' | 'outside' | 'unknown' | 'after_observation'
 export type ObservationWindow = { start_on: string; end_before: string; complete: boolean }
 export type Workplace = { latitude: number; longitude: number; label: string; precision: keyof typeof precisionLabels; source_url: string }
 export type ObservedJob = {
@@ -84,7 +84,7 @@ function observedJob(value: unknown) {
     (value.published_on === null || day(value.published_on)) && (value.region === null || member(value.region, regions)) &&
     (value.work_mode === null || member(value.work_mode, workModes)) && workplace(value.workplace) &&
     (value.card_key === null || (text(value.card_key) && /^[\da-f-]{36}$/i.test(value.card_key))) &&
-    ['previous', 'current', 'outside', 'unknown'].some(period => period === value.period)
+    ['previous', 'current', 'outside', 'unknown', 'after_observation'].some(period => period === value.period)
 }
 
 function isObservation(value: unknown): value is MarketObservation {

@@ -18,6 +18,8 @@ const REMOTE = 'Werkstudent für digitale Fahrgastbefragung im Homeoffice (DEMO)
 const HYBRID = 'Werkstudentin für hybride Verkehrsplanung mit noch unbekanntem Arbeitsort (DEMO)'
 const UNKNOWN = 'Werkstudent für Erreichbarkeitsanalysen mit unbekanntem Veröffentlichungsdatum (DEMO)'
 const OUTSIDE = 'Werkstudentin für Projektberichte nach dem Beobachtungsfenster (DEMO)'
+const AFTER_OBSERVATION = 'Werkstudent für eine erst nach dem Beobachtungsdatum veröffentlichte Verkehrsplanung (DEMO)'
+const FUTURE_INDUSTRY = 'Digitale Verkehrsleitsysteme und Mobilitätsdaten'
 const SAVED_TITLE = `${BERLIN} – aktuelle gespeicherte Fassung`
 const fixture = postingFixture('a0000000-0000-4000-8000-000000000042', SAVED_TITLE, { kind: 'text', text: SAVED_TITLE, source_url: null })
 const saved = { card_key: CARD_KEY, import_key: fixture.importKey, schema_version: 1, created_at: '2026-11-28T10:00:00Z',
@@ -51,11 +53,13 @@ const batch = {
     observedJob('hybrid', HYBRID, 'current', { published_on: '2026-11-28', region: 'DE-BE', work_mode: 'hybrid' }),
     observedJob('unknown', UNKNOWN, 'unknown', { region: 'DE-BE' }),
     observedJob('outside', OUTSIDE, 'outside', { published_on: '2026-11-29', region: 'DE-BE' }),
+    observedJob('future', AFTER_OBSERVATION, 'after_observation', { published_on: '2026-11-30', region: 'DE-BE', industry: FUTURE_INDUSTRY,
+      work_mode: 'onsite', workplace: berlinSite }),
   ],
 }
 
-function observationFile() {
-  const raw = structuredClone(batch)
+function observationFile(observation = batch) {
+  const raw = structuredClone(observation)
   delete raw.file_sha256
   delete raw.imported_at
   delete raw.comparable
@@ -132,12 +136,20 @@ test('Market observation drills into dates and shows only eligible workplaces at
   await trends.getByRole('button', { name: 'Outside these periods (1)', exact: true }).press('Enter')
   await expect(period).toHaveValue('outside')
   await expect(postingIn(results, OUTSIDE)).toBeVisible()
+  await expect(period.getByRole('option', { name: 'After observation date', exact: true })).toHaveCount(1)
+  await trends.getByRole('button', { name: 'After observation date (1)', exact: true }).press('Enter')
+  await expect(period).toHaveValue('after_observation')
+  await expect(heading).toBeFocused()
+  await expect(results.getByRole('article')).toHaveCount(1)
+  await expect(postingIn(results, AFTER_OBSERVATION)).toBeVisible()
+  await expect(trends.getByRole('button', { name: new RegExp(FUTURE_INDUSTRY) })).toHaveCount(0)
   await previous.press('Enter')
   await expect(period).toHaveValue('previous')
   await expect(results.getByRole('article')).toHaveCount(2)
   await current.press('Enter')
   await expect(period).toHaveValue('current')
   await expect(results.getByRole('article')).toHaveCount(4)
+  await expect(postingIn(results, AFTER_OBSERVATION)).toHaveCount(0)
   await trends.getByRole('button', { name: `${INDUSTRY} 2`, exact: true }).press('Enter')
   await expect(results.getByRole('article')).toHaveCount(2)
   await expect(postingIn(results, BERLIN)).toBeVisible()
@@ -188,6 +200,97 @@ test('Market observation drills into dates and shows only eligible workplaces at
   await viewport.scrollIntoViewIfNeeded()
   await page.screenshot({ path: testInfo.outputPath('market-observation-map-desktop.png'), animations: 'disabled' })
   expect(requests).toEqual([`GET ${LIST}`, READ, CARD_READ])
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
+
+test('Market observation clears a reused map selection and preserves the next file during an import', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const replacementTitle = 'Werkstudent für kommunale Bahnanlagen beim zweiten Beobachtungsanbieter (DEMO)'
+  const laterTitle = 'Werkstudent für Fahrgastdaten im dritten Beobachtungsbestand (DEMO)'
+  function replacement(id, title) {
+    const origin = `https://observations-${id}.example.test`
+    const place = { ...berlinSite, source_url: `${origin}/workplace` }
+    return { ...batch, file_sha256: id.repeat(64), source: { ...batch.source, name: `Synthetic publisher ${id} (DEMO)`,
+      url: `${origin}/bulletin`, license_url: `${origin}/license` },
+      jobs: [observedJob('berlin', title, 'current', { published_on: '2026-11-22', region: 'DE-BE',
+        work_mode: 'onsite', workplace: place, source_url: `${origin}/jobs/berlin`, card_key: CARD_KEY })] }
+  }
+  const replacementBatch = replacement('b', replacementTitle)
+  const laterBatch = replacement('c', laterTitle)
+  const replacementBytes = Buffer.from(JSON.stringify(observationFile(replacementBatch)))
+  const laterBytes = Buffer.from(JSON.stringify(observationFile(laterBatch)))
+  const releaseImport = Promise.withResolvers()
+  const releaseCard = Promise.withResolvers()
+  const uploads = []
+  const { explorer, requests, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+    [READ]: route => route.fulfill({ json: batch }),
+    [CARD_READ]: async route => {
+      await releaseCard.promise
+      return route.fulfill({ json: saved })
+    },
+    [WRITE]: async (route, request) => {
+      uploads.push(request.postDataBuffer())
+      if (uploads.length === 1) {
+        await releaseImport.promise
+        return route.fulfill({ json: replacementBatch })
+      }
+      return route.fulfill({ json: laterBatch })
+    },
+  })
+  await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+  const region = explorer.getByRole('combobox', { name: 'Region', exact: true })
+  const role = explorer.getByRole('combobox', { name: 'Role', exact: true })
+  const period = explorer.getByRole('combobox', { name: 'Publication period', exact: true })
+  await region.selectOption('DE-BE')
+  await role.selectOption('Werkstudent')
+  await period.selectOption('all')
+  const results = resultsIn(explorer)
+  const selected = explorer.getByRole('heading', { name: 'Selected workplace', exact: true })
+  const viewport = explorer.getByRole('group', { name: 'Map viewport', exact: true })
+  await postingIn(results, BERLIN).getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+  await expect(selected).toBeVisible()
+  await expect(viewport.getByRole('button', { name: `${BERLIN} · Worksite`, exact: true })).toHaveAttribute('aria-pressed', 'true')
+
+  const file = explorer.getByLabel('Observation file', { exact: true })
+  const importButton = explorer.getByRole('button', { name: 'Import observations', exact: true })
+  const replacementMarker = viewport.getByRole('button', { name: `${replacementTitle} · Worksite`, exact: true })
+  const replacementOpener = postingIn(results, replacementTitle).getByRole('button', { name: 'Open saved Card', exact: true })
+  const originalOpener = postingIn(results, BERLIN).getByRole('button', { name: 'Open saved Card', exact: true })
+  try {
+    await originalOpener.press('Enter')
+    await expect(originalOpener).toBeDisabled()
+    await expect.poll(() => requests).toEqual([`GET ${LIST}`, READ, CARD_READ])
+    await file.setInputFiles({ name: 'replacement-observations.json', mimeType: 'application/json', buffer: replacementBytes })
+    await importButton.press('Enter')
+    await expect(explorer.getByText('Checking observation file…', { exact: true })).toBeVisible()
+    await expect.poll(() => uploads).toEqual([replacementBytes])
+    await file.setInputFiles({ name: 'next-observations.json', mimeType: 'application/json', buffer: laterBytes })
+    await expect(importButton).toBeDisabled()
+    await expect(selected).toBeVisible()
+    expect(requests).toEqual([`GET ${LIST}`, READ, CARD_READ, WRITE])
+    releaseImport.resolve()
+    await expect(replacementMarker).toHaveAttribute('aria-pressed', 'false')
+    await expect(selected).toHaveCount(0)
+  } finally {
+    releaseImport.resolve()
+    releaseCard.resolve()
+  }
+  await expect(replacementOpener).toBeEnabled()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(postingIn(results, BERLIN)).toHaveCount(0)
+  await expect(region).toHaveValue('DE-BE')
+  await expect(role).toHaveValue('Werkstudent')
+  await expect(period).toHaveValue('all')
+  expect(await file.evaluate(input => Array.from(input.files, selectedFile => selectedFile.name))).toEqual(['next-observations.json'])
+  await expect(importButton).toBeEnabled()
+  expect(uploads).toEqual([replacementBytes])
+
+  await importButton.press('Enter')
+  await expect(postingIn(results, laterTitle)).toBeVisible()
+  await expect(importButton).toBeDisabled()
+  expect(uploads).toEqual([replacementBytes, laterBytes])
+  expect(requests).toEqual([`GET ${LIST}`, READ, CARD_READ, WRITE, WRITE])
   expect(unexpected).toEqual([])
   expect(diagnostics).toEqual([])
 })

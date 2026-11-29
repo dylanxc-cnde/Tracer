@@ -188,6 +188,55 @@ def test_individually_valid_windows_remain_visible_without_declaring_comparison(
     assert response.json()["source"]["attribution"] is None
 
 
+def test_market_retains_later_publications_outside_observed_period_counts(
+    client, database_path, observation
+):
+    observation["observed_on"] = "2024-01-15"
+    observation["previous"] = {
+        "start_on": "2024-01-01",
+        "end_before": "2024-01-11",
+        "complete": True,
+    }
+    observation["current"] = {
+        "start_on": "2024-01-11",
+        "end_before": "2024-01-21",
+        "complete": False,
+    }
+    observation["jobs"] = [
+        job("previous", published_on="2024-01-10"),
+        job("on-observation", published_on="2024-01-15"),
+        job("later-in-window", published_on="2024-01-20"),
+        job("later-outside-window", published_on="2024-01-21"),
+        job("undated"),
+    ]
+    response = client.put(PATH, json=observation)
+    assert response.status_code == 200, response.text
+    accepted = response.json()
+    assert accepted["comparable"] is False
+    assert [row["period"] for row in accepted["jobs"]] == [
+        "previous",
+        "current",
+        "after_observation",
+        "after_observation",
+        "unknown",
+    ]
+    assert [row["source_posting_id"] for row in accepted["jobs"]] == [
+        row["source_posting_id"] for row in observation["jobs"]
+    ]
+
+    old_payload = response.json()
+    old_payload["jobs"][2]["period"] = "current"
+    old_payload["jobs"][3]["period"] = "outside"
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute(
+            "UPDATE market_observation SET payload_json = ?",
+            (json.dumps(old_payload),),
+        )
+
+    assert client.get(PATH).json() == accepted
+    assert client.put(PATH, json=observation).json() == accepted
+
+
 def invalid_batch(observation, case):
     if case == "missing-license":
         observation["source"].pop("license_url")

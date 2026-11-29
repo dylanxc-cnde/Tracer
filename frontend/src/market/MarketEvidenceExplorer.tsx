@@ -9,7 +9,10 @@ import './MarketEvidenceExplorer.css'
 const ObservationMap = lazy(() => import('./MarketObservationMap').then(module => ({ default: module.MarketObservationMap })))
 const preferenceKey = 'tracer.market.filters.v1'
 const defaults = { region: '', role: '' }
-const periodLabels = { current: 'Current period', previous: 'Previous period', unknown: 'Publication date unknown', outside: 'Outside these periods', all: 'All dates' } as const
+const periodLabels = {
+  current: 'Current period', previous: 'Previous period', unknown: 'Publication date unknown', outside: 'Outside these periods',
+  after_observation: 'After observation date', all: 'All dates',
+} as const
 type Period = keyof typeof periodLabels
 
 function readConditions() {
@@ -50,6 +53,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, cardRead, m
   const [limit, setLimit] = useState(15)
   const [focusRequest, setFocusRequest] = useState<{ target: 'map' | 'results' | 'selection' } | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
+  const selectedFile = useRef<File | null>(null)
   const activeRequest = useRef<AbortController | null>(null)
   const firstRead = useRef(false)
   const mapRegion = useRef<HTMLDivElement>(null)
@@ -73,9 +77,11 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, cardRead, m
     try {
       const batch = nextFile ? await importMarketObservation(nextFile, request.signal) : await getMarketObservation(request.signal)
       if (request.signal.aborted) return
+      if (observation?.file_sha256 !== batch?.file_sha256) setSelectedId(null)
       setObservation(batch)
       setHasRead(true)
-      if (nextFile) {
+      if (nextFile && selectedFile.current === nextFile) {
+        selectedFile.current = null
         setFile(null)
         if (fileInput.current) fileInput.current.value = ''
       }
@@ -136,7 +142,10 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, cardRead, m
         event.preventDefault()
         if (file && !initialReadPending) void handleObservation(file)
       }}>
-        <label>Observation file<input ref={fileInput} type="file" accept="application/json,.json" onChange={event => setFile(event.target.files?.[0] ?? null)} /></label>
+        <label>Observation file<input ref={fileInput} type="file" accept="application/json,.json" onChange={event => {
+          selectedFile.current = event.target.files?.[0] ?? null
+          setFile(selectedFile.current)
+        }} /></label>
         <button type="submit" aria-disabled={!file || action !== null || initialReadPending}>Import observations</button>
         <button type="button" aria-disabled={action !== null} onClick={() => void handleObservation()}>{error && !file ? 'Retry observation read' : 'Refresh observations'}</button>
         <a href="/market-observation-template.json" download>Download JSON template</a>
@@ -179,7 +188,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onReviewSource, cardRead, m
         <div className="market-evidence__results" data-view={view}>
           <div>
             {visibleJobs.length > 0 ? <ul className="market-evidence__jobs" aria-label="Observed job results">
-              {visibleJobs.slice(0, limit).map(job => <li key={job.source_posting_id}><MarketObservedJob job={job}
+              {visibleJobs.slice(0, limit).map(job => <li key={`${observation.file_sha256}:${job.source_posting_id}`}><MarketObservedJob job={job}
                 opening={cardRead?.status === 'loading' && cardRead.cardKey === job.card_key}
                 linkedCardUnavailable={job.card_key !== null && missingCardKeys.has(job.card_key)}
                 onShowMap={() => handleShowMap(job.source_posting_id)} onOpenCard={onOpenCard} onReviewSource={onReviewSource} /></li>)}

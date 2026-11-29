@@ -44,7 +44,9 @@ GermanRegion = Literal[
     "DE-ST",
     "DE-TH",
 ]
-ObservationPeriod = Literal["previous", "current", "outside", "unknown"]
+ObservationPeriod = Literal[
+    "previous", "current", "outside", "after_observation", "unknown"
+]
 
 
 class _MarketModel(BaseModel):

@@ -19,7 +19,8 @@ class MarketObservationService:
         self._store = store
 
     def read(self) -> ImportedMarketObservation | None:
-        return self._store.get()
+        observation = self._store.get()
+        return self._refresh_periods(observation) if observation is not None else None
 
     def import_json(self, payload: bytes) -> ImportedMarketObservation:
         source = MarketObservation.model_validate_json(payload)
@@ -50,7 +51,20 @@ class MarketObservationService:
             imported_at=imported_at,
             comparable=comparable,
         )
-        return self._store.replace(observation)
+        return self._refresh_periods(self._store.replace(observation))
+
+    @classmethod
+    def _refresh_periods(
+        cls, observation: ImportedMarketObservation
+    ) -> ImportedMarketObservation:
+        # A stored receipt can predate the current classification rule.
+        jobs = []
+        for job in observation.jobs:
+            period = cls._period_for(job.published_on, observation)
+            if period != job.period:
+                job = job.model_copy(update={"period": period})
+            jobs.append(job)
+        return observation.model_copy(update={"jobs": tuple(jobs)})
 
     @staticmethod
     def _period_for(
@@ -58,6 +72,8 @@ class MarketObservationService:
     ) -> ObservationPeriod:
         if published_on is None:
             return "unknown"
+        if published_on > source.observed_on:
+            return "after_observation"
         if source.previous.start_on <= published_on < source.previous.end_before:
             return "previous"
         if source.current.start_on <= published_on < source.current.end_before:
