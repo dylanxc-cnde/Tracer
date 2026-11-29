@@ -740,6 +740,8 @@ class HomeStore:
                         include={"status", "cv_version", "cover_letter_version", "assessment"},
                         exclude_none=True,
                     )
+                    if request.assessment is not None:
+                        submitted["application_id"] = request.application_id
                     return {"event_id": activity.event_id, **submitted}
             else:
                 transition = ApplicationEvent.model_validate_json(payload)

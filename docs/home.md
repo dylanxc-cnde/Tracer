@@ -91,6 +91,9 @@ saved assessment that informed their decision. The request carries its
 Card's assessment revision returns `409 home.assessment_unavailable`. Match
 history owns the saved evidence. Reading the assessment from the application
 continues to show the selected judgment revision after later Match edits.
+In Activity, **View assessment used** opens the same recorded evidence from the
+original application entry, including when the job was deleted. **Open original
+application** returns to the recorded application in Home.
 
 Open a session from its original application to prepare or reflect on it.
 Preparation and reflection each have a separate revision. The reflection write

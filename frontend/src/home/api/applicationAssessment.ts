@@ -2,10 +2,14 @@ import { isMatchRecordForCard } from '../../profile/api/profileMatch'
 import type { MatchRecord } from '../../profile/types/profileMatch'
 import type { ApplicationAssessment } from '../types/home'
 
+export function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
+}
+
 export function isApplicationAssessment(value: unknown): value is ApplicationAssessment {
-  if (typeof value !== 'object' || value === null) return false
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const fields = value as Record<string, unknown>
-  return typeof fields.match_id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(fields.match_id)
+  return isUuid(fields.match_id)
     && Number.isSafeInteger(fields.revision) && Number(fields.revision) > 0
 }
 

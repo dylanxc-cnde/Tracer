@@ -172,6 +172,7 @@ def test_application_reads_the_chosen_revision_after_new_evaluation_and_card_del
     recorded_status, changed_status = activity.json()["application_statuses"]
     assert recorded_status == {
         "event_id": recorded["event_id"],
+        "application_id": request["application_id"],
         "status": "applied",
         "cv_version": request["cv_version"],
         "cover_letter_version": request["cover_letter_version"],

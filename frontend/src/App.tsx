@@ -82,6 +82,13 @@ function App() {
     }
   }
 
+  function handleOpenOriginalApplication(applicationId: string) {
+    const scopedReturn = location.activityIntent?.kind === 'application' ? location.activityIntent.returnTo : undefined
+    setLocation({ page: 'home', applicationHistoryReturn: scopedReturn?.applicationId === applicationId
+      ? scopedReturn
+      : { applicationId, versionFilter: '', dateRange: 'all', statusFilter: 'all' } })
+  }
+
   return (
     <div className="app-shell">
       <header className="app-shell__topbar">
@@ -186,6 +193,7 @@ function App() {
         )}
         {currentPage === 'activity' && <ActivityPage initialIntent={location.activityIntent} onPlanFollowUp={handlePlanFollowUp}
           onOpenMatchInLibrary={handleOpenMatchInLibrary}
+          onOpenOriginalApplication={handleOpenOriginalApplication}
           onReturnToApplications={location.activityIntent?.kind === 'application' ? handleReturnToApplications : undefined} />}
         {currentPage === 'import-history' && <ImportHistoryPage />}
         {currentPage === 'settings' && <Suspense fallback={<p role="status">Loading settings…</p>}><SettingsPage /></Suspense>}

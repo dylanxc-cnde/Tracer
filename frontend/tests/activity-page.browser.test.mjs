@@ -47,7 +47,7 @@ const OPERATIONS = [
 
 async function openWorkspace({ page, context, baseURL }, {
   failFirstActivity = false, events = OPERATIONS, now = NOW, readLinkedJobs, applicationStatuses, readActivity,
-  cards = [], readCards, readCard = route => route.fulfill({ json: CARD }), readOriginalCard, readOverview, writeEvent, readMatch,
+  cards = [], readCards, readCard = route => route.fulfill({ json: CARD }), readOriginalCard, readOverview, writeEvent, readMatch, readAssessment,
 } = {}) {
   const activityReads = []
   const cardListReads = []
@@ -111,6 +111,10 @@ async function openWorkspace({ page, context, baseURL }, {
         await readMatch(route, matchReads.length)
         return
       }
+      if (readAssessment && /^\/home\/applications\/[^/]+\/assessment$/.test(url.pathname)) {
+        await readAssessment(route, url.pathname)
+        return
+      }
     }
     if (writeEvent && url.origin === API && url.pathname === '/home/events' && request.method() === 'POST') {
       await writeEvent(route, request.postDataJSON())
@@ -168,6 +172,105 @@ function savedMatchFixture() {
   const stale = { ...current, stale: true, stale_reasons: ['profile'],
     current_inputs: { ...inputs, fingerprint: 'changed-profile-fingerprint', profile_revision: 2 } }
   return { current, stale, label, reason, evidence, quotedPosting }
+}
+
+for (const width of [1440, 900]) {
+  test(`Activity reopens a recorded assessment and its original application at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const { current } = savedMatchFixture()
+    const applicationId = 'a0000000-0000-4000-8000-000000000071'
+    const anotherId = 'a0000000-0000-4000-8000-000000000072'
+    const event = {
+      ...operation(41, 'application_recorded', '2026-12-31T23:15:00.000Z', CARD_KEY),
+      subject_key: `application_recorded:${applicationId}`,
+    }
+    const prior = operation(42, 'application_recorded', '2026-12-31T23:14:00.000Z', MISSING_CARD_KEY)
+    const transition = operation(43, 'application_status_changed', '2026-12-31T23:16:00.000Z', CARD_KEY)
+    const legacy = operation(44, 'application_recorded', '2026-12-31T23:13:00.000Z', MISSING_CARD_KEY)
+    const assessment = { match_id: current.match.match_id, revision: current.match.revision }
+    const materials = {
+      cv_version: 'Lebenslauf für die Bewerbung zur kommunalen Schienenverkehrsentwicklung, Version 3',
+      cover_letter_version: 'Anschreiben, Version 2',
+    }
+    const matchingPath = `/home/applications/${applicationId}/assessment`
+    const record = {
+      application_id: applicationId, card_key: CARD_KEY, status: 'interviewing', applied_on: '2026-12-30',
+      created_at: event.occurred_at, updated_at: transition.occurred_at, assessment, ...materials,
+    }
+    const assessmentReads = []
+    const { navigation, activityReads, cardListReads, cardReads, matchReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+      events: [event, prior, transition, legacy],
+      applicationStatuses: [
+        { event_id: event.event_id, application_id: applicationId, status: 'applied', assessment, ...materials },
+        { event_id: prior.event_id, status: 'applied' },
+        { event_id: transition.event_id, status: 'interviewing' },
+        { event_id: legacy.event_id, status: 'applied', assessment },
+      ],
+      readLinkedJobs: () => [{ card_key: CARD_KEY, card_title: null, card_missing: true }],
+      readAssessment: (route, path) => {
+        assessmentReads.push(path)
+        if (assessmentReads.length === 1) return route.fulfill({ status: 503, json: { detail: 'Synthetic read failed' } })
+        if (assessmentReads.length === 2) {
+          return route.fulfill({ json: { ...current.match, revision: current.match.revision + 1 } })
+        }
+        return route.fulfill({ json: current.match })
+      },
+      readOverview: route => route.fulfill({ json: {
+        today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] },
+        upcoming: { tasks: [], events: [] },
+        your_search: { active: 0, awaiting_reply: 0, interviews: 0 }, recent_jobs: [], recent_activity: [],
+        applications: [
+          { record: { ...record, application_id: anotherId, card_key: MISSING_CARD_KEY }, card_missing: true },
+          { record, card_missing: true },
+        ],
+        ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+      } }),
+    })
+    await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+    const main = page.getByRole('main')
+    const row = main.getByRole('listitem').filter({ hasText: materials.cv_version })
+    const opener = row.getByRole('button', { name: 'View assessment used', exact: true })
+    await expect(opener).toBeVisible()
+    await expect(main.getByRole('button', { name: 'View assessment used', exact: true })).toHaveCount(1)
+    await expect(row.getByText('Job deleted', { exact: true })).toBeVisible()
+    await expect(row.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
+    expect(assessmentReads).toEqual([])
+    const openerBox = await opener.boundingBox()
+    expect(openerBox?.width).toBeGreaterThanOrEqual(44)
+    expect(openerBox?.height).toBeGreaterThanOrEqual(44)
+    await opener.press('Enter')
+    const panel = row.getByRole('region', { name: 'Assessment used for this application', exact: true })
+    await expect(panel.getByRole('alert')).toHaveText('Could not read the recorded assessment. Try again.')
+    const retry = panel.getByRole('button', { name: 'Retry recorded assessment', exact: true })
+    await retry.press('Enter')
+    await expect(panel.getByRole('alert')).toBeVisible()
+    await expect(panel.getByRole('button', { name: 'Open original application', exact: true })).toHaveCount(0)
+    await retry.press('Enter')
+    const openApplication = panel.getByRole('button', { name: 'Open original application', exact: true })
+    await expect(openApplication).toBeVisible()
+    await expect(panel.getByText(/Review 1, saved revision 2/)).toBeVisible()
+    await expect(panel.getByRole('heading', { level: 3 })).toBeFocused()
+    const returnBox = await openApplication.boundingBox()
+    expect(returnBox?.width).toBeGreaterThanOrEqual(44)
+    expect(returnBox?.height).toBeGreaterThanOrEqual(44)
+    await page.screenshot({ path: testInfo.outputPath('activity-recorded-assessment.png') })
+    await page.keyboard.press('Escape')
+    await expect(panel).toHaveCount(0)
+    await expect(opener).toBeFocused()
+    await opener.press('Enter')
+    await openApplication.press('Enter')
+    const original = main.locator(`[data-home-record="application:${applicationId}"]`)
+    await expect(original.getByRole('button', { name: 'View application activity', exact: true })).toBeFocused()
+    await expect(original.getByText(`CV version: ${materials.cv_version}`, { exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('original-application-from-activity.png') })
+    expect(assessmentReads).toEqual(Array(4).fill(matchingPath))
+    expect(activityReads[0]).toEqual(RANGE)
+    expect(cardListReads).toEqual([])
+    expect(cardReads).toEqual([])
+    expect(matchReads).toEqual([])
+    expect(unexpected).toEqual([])
+  })
 }
 
 for (const width of [1440, 900]) {

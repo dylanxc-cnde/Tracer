@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { RecordedApplicationAssessment } from '../components/home/HomeApplicationAssessment'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
 import { visiblePostingText } from '../components/posting-card/details/PostingCardFormatters'
 import { activityLabels } from '../home/activityLabels'
@@ -62,9 +63,10 @@ function updateScope(scope: ActivityScope | undefined, jobs?: ActivityLinkedJob[
   }
 }
 
-export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFollowUp, onOpenMatchInLibrary }: {
+export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFollowUp, onOpenMatchInLibrary, onOpenOriginalApplication }: {
   initialIntent?: ActivityIntent; onReturnToApplications?: () => void; onPlanFollowUp: (card: PostingCard) => void
   onOpenMatchInLibrary: (cardKey: string) => void
+  onOpenOriginalApplication: (applicationId: string) => void
 }) {
   const [handedOffJob, setHandedOffJob] = useState<ActivityScope | undefined>(() => {
     if (!initialIntent) return undefined
@@ -295,6 +297,8 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
               const isApplicationRecorded = event.kind === 'application_recorded'
               const application = isApplicationEvent(event) ? applicationStatuses.get(event.event_id) : undefined
               const materials = isApplicationRecorded ? application : undefined
+              const originalApplicationId = materials?.application_id
+              const assessment = materials?.assessment
               const cvVersion = visiblePostingText(materials?.cv_version)
               const coverLetterVersion = visiblePostingText(materials?.cover_letter_version)
               const job = event.card_key ? linkedJobs.get(event.card_key) : undefined
@@ -302,10 +306,11 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
                 (job?.card_missing ?? (handedOffJob?.cardKey === event.card_key && handedOffJob.missing))
               const jobLabel = missing ? 'Job deleted' : job ? `Current job: ${job.card_title ?? 'Untitled job'}` : null
               const jobLabelId = jobLabel ? `activity-job-${row.index}` : undefined
+              const entryId = `activity-entry-${row.index}`
               return <li key={row.key}>
                 <time dateTime={event.occurred_at}>{new Date(event.occurred_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</time>
                 <div className="activity-page__entry">
-                  <span>{activityLabels[event.kind]}{application && ` · ${applicationStatusLabels[application.status]}`}</span>
+                  <span id={entryId}>{activityLabels[event.kind]}{application && ` · ${applicationStatusLabels[application.status]}`}</span>
                   {jobLabel && <small id={jobLabelId}>{jobLabel}</small>}
                   {cvVersion && <small>CV version: {cvVersion}</small>}
                   {coverLetterVersion && <small>Cover letter version: {coverLetterVersion}</small>}
@@ -315,6 +320,12 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
                   aria-describedby={jobLabelId} aria-haspopup="dialog" onClick={e => void handleOpenJob(row, e.currentTarget)}>
                   {read?.error === null ? 'Opening job…' : 'Open job'}
                 </button>}
+                {originalApplicationId && assessment && event.card_key && <div className="activity-page__assessment">
+                  <RecordedApplicationAssessment key={`${originalApplicationId}:${assessment.match_id}:${assessment.revision}`}
+                    applicationId={originalApplicationId} cardKey={event.card_key} assessment={assessment}
+                    titleId={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
+                    onOpenApplication={() => onOpenOriginalApplication(originalApplicationId)} />
+                </div>}
                 {read?.error && <p role="alert">{read.error}</p>}
               </li>
             })}

@@ -126,8 +126,9 @@ export function ApplicationAssessmentChoice({ cardKey, chosen, disabled, onChoos
   </div>
 }
 
-export function RecordedApplicationAssessment({ applicationId, cardKey, assessment, titleId }: {
+export function RecordedApplicationAssessment({ applicationId, cardKey, assessment, titleId, onOpenApplication }: {
   applicationId: string; cardKey: string; assessment: ApplicationAssessment; titleId: string
+  onOpenApplication?: () => void
 }) {
   const reader = useAssessmentRead(signal => getApplicationAssessment(applicationId, cardKey, assessment, signal),
     'Could not read the recorded assessment. Try again.')
@@ -154,6 +155,7 @@ export function RecordedApplicationAssessment({ applicationId, cardKey, assessme
         <p>This snapshot preserves the review attached to the application.</p>
         <AssessmentFacts match={match} />
         <details><summary>Review saved evidence</summary><PostingCardMatchEvidence match={match} /></details>
+        {onOpenApplication && <button type="button" onClick={onOpenApplication}>Open original application</button>}
       </>}
     </section>}
   </div>
