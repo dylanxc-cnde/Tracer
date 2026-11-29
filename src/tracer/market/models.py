@@ -1,0 +1,175 @@
+from datetime import date
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import (
+    AfterValidator,
+    AnyHttpUrl,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import PydanticCustomError
+
+
+def _without_url_credentials(url: AnyHttpUrl) -> AnyHttpUrl:
+    if url.username is not None or url.password is not None:
+        raise PydanticCustomError(
+            "market.url_credentials", "Use a URL without credentials"
+        )
+    return url
+
+
+WebUrl = Annotated[AnyHttpUrl, AfterValidator(_without_url_credentials)]
+Text = Annotated[str, Field(min_length=1)]
+GermanRegion = Literal[
+    "DE-BB",
+    "DE-BE",
+    "DE-BW",
+    "DE-BY",
+    "DE-HB",
+    "DE-HE",
+    "DE-HH",
+    "DE-MV",
+    "DE-NI",
+    "DE-NW",
+    "DE-RP",
+    "DE-SH",
+    "DE-SL",
+    "DE-SN",
+    "DE-ST",
+    "DE-TH",
+]
+ObservationPeriod = Literal["previous", "current", "outside", "unknown"]
+
+
+class _MarketModel(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        strict=True,
+        str_strip_whitespace=True,
+        allow_inf_nan=False,
+        hide_input_in_errors=True,
+    )
+
+
+class MarketObservationSource(_MarketModel):
+    name: Text
+    url: WebUrl
+    reuse_basis: Literal["licensed", "user-provided"]
+    license_url: WebUrl | None = None
+    attribution: Text | None = None
+
+    @model_validator(mode="after")
+    def require_license_evidence(self) -> "MarketObservationSource":
+        if self.reuse_basis == "licensed":
+            if self.license_url is None:
+                raise PydanticCustomError(
+                    "market.license_url_required", "Provide the redistribution terms"
+                )
+            if self.attribution is None:
+                raise PydanticCustomError(
+                    "market.attribution_required", "Provide the required attribution"
+                )
+        return self
+
+
+class MarketObservationCohort(_MarketModel):
+    label: Text
+    method_version: Text
+    country_code: Literal["DE"]
+
+
+class MarketObservationWindow(_MarketModel):
+    start_on: date
+    end_before: date
+    complete: bool
+
+    @field_validator("end_before")
+    @classmethod
+    def end_follows_start(cls, value: date, info: ValidationInfo) -> date:
+        start_on = info.data.get("start_on")
+        if start_on is not None and value <= start_on:
+            raise PydanticCustomError(
+                "market.period_end", "Exclusive period end must follow its start"
+            )
+        return value
+
+
+class MarketWorkplace(_MarketModel):
+    latitude: Annotated[float, Field(ge=-90, le=90)]
+    longitude: Annotated[float, Field(ge=-180, le=180)]
+    label: Text
+    precision: Literal["worksite", "city", "region"]
+    source_url: WebUrl
+
+
+class MarketObservationJob(_MarketModel):
+    source_posting_id: Text
+    title: Text
+    employer: Text | None = None
+    role: Text
+    industry: Text | None = None
+    source_url: WebUrl
+    published_on: date | None = None
+    region: GermanRegion | None = None
+    work_mode: Literal["onsite", "hybrid", "remote", "field_based", "other"] | None = (
+        None
+    )
+    workplace: MarketWorkplace | None = None
+    card_key: UUID | None = None
+
+
+class MarketObservation(_MarketModel):
+    schema_version: Annotated[int, Field(ge=1, le=1)]
+    observed_on: date
+    source: MarketObservationSource
+    cohort: MarketObservationCohort
+    previous: MarketObservationWindow
+    current: MarketObservationWindow
+    jobs: tuple[MarketObservationJob, ...]
+
+    @field_validator("current")
+    @classmethod
+    def previous_precedes_current(
+        cls, value: MarketObservationWindow, info: ValidationInfo
+    ) -> MarketObservationWindow:
+        previous = info.data.get("previous")
+        if previous is not None and previous.end_before > value.start_on:
+            raise PydanticCustomError(
+                "market.period_overlap",
+                "The current period must follow the previous period",
+            )
+        return value
+
+    @field_validator("jobs")
+    @classmethod
+    def unique_posting_ids(
+        cls, jobs: tuple[MarketObservationJob, ...]
+    ) -> tuple[MarketObservationJob, ...]:
+        seen = set()
+        for index, job in enumerate(jobs):
+            if job.source_posting_id in seen:
+                raise PydanticCustomError(
+                    "market.duplicate_posting_id",
+                    "Source posting ID is repeated",
+                    {"index": index},
+                )
+            seen.add(job.source_posting_id)
+        return jobs
+
+
+class ImportedMarketObservationJob(MarketObservationJob):
+    period: ObservationPeriod
+
+
+class ImportedMarketObservation(MarketObservation):
+    jobs: tuple[ImportedMarketObservationJob, ...]
+    file_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    imported_at: AwareDatetime
+    comparable: bool

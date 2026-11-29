@@ -53,6 +53,11 @@
   cursor: pointer;
 }
 
+.market-page__job > .market-page__action {
+  min-width: 44px;
+  min-height: 44px;
+}
+
 .market-page__action:hover:not([aria-disabled='true']) {
   background-color: var(--color-action-soft);
 }

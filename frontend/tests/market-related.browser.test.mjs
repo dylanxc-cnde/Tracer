@@ -460,3 +460,168 @@ test('Market ignores an older saved match response after a reference change', as
   expect(calls.slice(3).sort()).toEqual([matchPath(cards.older), matchPath(cards.near)].sort())
   expect(unexpected).toEqual([])
 })
+
+test('Market preserves saved match evidence and restores focus when the follow-up Card was deleted', async ({ page, context, baseURL }) => {
+  const release = Promise.withResolvers()
+  const stale = savedMatch(cards.near, { reason: 'Früheres bestätigtes Projekt (DEMO)' })
+  stale.stale = true
+  stale.stale_reasons = ['profile']
+  stale.current_inputs = { ...stale.current_inputs, fingerprint: 'updated-profile', profile_revision: 3 }
+  const { main, reference, calls, unexpected } = await openMarket({ page, context, baseURL }, {
+    [matchPath(cards.reference)]: route => route.fulfill({ json: savedMatch(cards.reference, { reason: 'Referenzprojekt (DEMO)' }) }),
+    [matchPath(cards.near)]: route => route.fulfill({ json: stale }),
+    [nearPath]: async route => {
+      await release.promise
+      await route.fulfill({ status: 404, json: { detail: 'Posting card not found' } })
+    },
+  })
+  await reference.selectOption(cards.reference.card_key)
+  await compareRow(main, NEAR).press('Enter')
+  const comparison = comparisonIn(main)
+  const related = matchColumn(page, comparison, NEAR)
+  const library = related.getByRole('button', { name: 'Open match in Card library', exact: true })
+  const plan = related.getByRole('button', { name: 'Plan follow-up', exact: true })
+  try {
+    await expect(library).toBeVisible()
+    await related.getByText('Review saved evidence', { exact: true }).press('Enter')
+    await related.locator('summary').filter({ hasText: 'Abilities · kommunale Datenanalyse' }).press('Enter')
+    await plan.press('Enter')
+    await expect.poll(() => calls.at(-1)).toBe(nearPath)
+    await library.focus()
+  } finally {
+    release.resolve()
+  }
+  await expect(related.getByRole('heading', { name: NEAR, exact: true })).toBeFocused()
+  await expect(related.getByText('User-confirmed judgment — Früheres bestätigtes Projekt (DEMO)', { exact: true })).toBeVisible()
+  await expect(plan).toBeDisabled()
+  await expect(library).toHaveCount(0)
+  await expect(reference.locator(`option[value="${cards.near.card_key}"]`)).toHaveCount(0)
+  await expect(comparison.getByText(DIFFERENT_INPUTS, { exact: true })).toBeVisible()
+  expect(calls.slice(1, 3).sort()).toEqual([matchPath(cards.reference), matchPath(cards.near)].sort())
+  expect(calls.slice(3)).toEqual([nearPath])
+  expect(unexpected).toEqual([])
+})
+
+test('Market opening a comparison supersedes an earlier pending related Card', async ({ page, context, baseURL }) => {
+  const releaseCard = Promise.withResolvers()
+  const cardFinished = Promise.withResolvers()
+  const referenceMatchPath = matchPath(cards.reference)
+  const nearMatchPath = matchPath(cards.near)
+  const { main, reference, calls, unexpected } = await openMarket({ page, context, baseURL }, {
+    [nearPath]: async route => {
+      await releaseCard.promise
+      try { return await route.fulfill({ json: cards.near }) }
+      finally { cardFinished.resolve() }
+    },
+    [referenceMatchPath]: route => route.fulfill({ json: savedMatch(cards.reference, { reason: 'Bestätigter Bezug (DEMO)' }) }),
+    [nearMatchPath]: route => route.fulfill({ json: savedMatch(cards.near, { reason: 'Bestätigter Vergleich (DEMO)' }) }),
+  })
+  const comparison = comparisonIn(main)
+  const title = comparison.getByRole('heading', { name: 'Saved match comparison', exact: true })
+  await reference.selectOption(cards.reference.card_key)
+  try {
+    await main.getByRole('button', { name: `View saved job: ${NEAR}`, exact: true }).press('Enter')
+    await expect.poll(() => calls).toEqual([LIST, nearPath])
+    await compareRow(main, NEAR).press('Enter')
+    await expect(title).toBeFocused()
+    await expect(comparison.getByText(SAME_INPUTS, { exact: true })).toBeVisible()
+  } finally {
+    releaseCard.resolve()
+  }
+  await cardFinished.promise
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(comparison.getByText(SAME_INPUTS, { exact: true })).toBeVisible()
+  await expect(title).toBeFocused()
+  expect(calls.slice(0, 2)).toEqual([LIST, nearPath])
+  expect(calls.slice(2).sort()).toEqual([referenceMatchPath, nearMatchPath].sort())
+  expect(unexpected).toEqual([])
+})
+
+test('Market opening another Card supersedes a pending comparison follow-up', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const releasePlan = Promise.withResolvers()
+  const planFinished = Promise.withResolvers()
+  const nearMatchPath = matchPath(cards.near)
+  const referenceMatchPath = matchPath(cards.reference)
+  const { main, reference, calls, unexpected } = await openMarket({ page, context, baseURL }, {
+    [nearPath]: async route => {
+      await releasePlan.promise
+      try { return await route.fulfill({ json: cards.near }) }
+      finally { planFinished.resolve() }
+    },
+    [olderPath]: route => route.fulfill({ json: cards.older }),
+    [referenceMatchPath]: route => route.fulfill({ json: savedMatch(cards.reference, { reason: 'Bestätigter Bezug (DEMO)' }) }),
+    [nearMatchPath]: route => route.fulfill({ json: savedMatch(cards.near, { reason: 'Bestätigter Vergleich (DEMO)' }) }),
+  })
+  await reference.selectOption(cards.reference.card_key)
+  await compareRow(main, NEAR).press('Enter')
+  const comparison = comparisonIn(main)
+  const plan = matchColumn(page, comparison, NEAR).getByRole('button', { name: 'Plan follow-up', exact: true })
+  const openOlder = main.getByRole('button', { name: `View saved job: ${cards.older.posting_alias}`, exact: true })
+  const dialog = page.getByRole('dialog')
+  const currentTitle = dialog.getByRole('heading', { name: cards.older.posting_alias, exact: true })
+  try {
+    await expect(plan).toBeEnabled()
+    await plan.press('Enter')
+    await expect.poll(() => calls.at(-1)).toBe(nearPath)
+    await expect(plan).toBeDisabled()
+    await openOlder.press('Enter')
+    await expect(currentTitle).toBeVisible()
+  } finally {
+    releasePlan.resolve()
+  }
+  await planFinished.promise
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect(currentTitle).toBeVisible()
+  await expect(page.getByRole('form', { name: 'Add event', exact: true })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(openOlder).toBeFocused()
+  expect(calls[0]).toBe(LIST)
+  expect(calls.slice(1, 3).sort()).toEqual([referenceMatchPath, nearMatchPath].sort())
+  expect(calls.slice(3)).toEqual([nearPath, olderPath])
+  expect(unexpected).toEqual([])
+})
+
+test('Market preserves counterpart evidence when a saved match confirms its related job is deleted', async ({ page, context, baseURL }) => {
+  const releaseMissing = Promise.withResolvers()
+  const reason = 'Bestätigtes Hochschulprojekt zur regionalen Mobilitätsplanung (DEMO)'
+  const referenceMatchPath = matchPath(cards.reference)
+  const nearMatchPath = matchPath(cards.near)
+  const { main, reference, calls, unexpected } = await openMarket({ page, context, baseURL }, {
+    [referenceMatchPath]: route => route.fulfill({ json: savedMatch(cards.reference, { reason }) }),
+    [nearMatchPath]: async route => {
+      await releaseMissing.promise
+      return route.fulfill({ status: 404, json: { detail: 'match.card_not_found' } })
+    },
+  })
+  const comparison = comparisonIn(main)
+  const referenceMatch = matchColumn(page, comparison, REFERENCE)
+  const relatedMatch = matchColumn(page, comparison, NEAR)
+  const judgment = referenceMatch.getByText(`User-confirmed judgment — ${reason}`, { exact: true })
+  const removedOption = reference.locator(`option[value="${cards.near.card_key}"]`)
+  await reference.selectOption(cards.reference.card_key)
+  try {
+    await compareRow(main, NEAR).press('Enter')
+    await expect(removedOption).toHaveCount(1)
+    await expect.poll(() => calls.slice(1).sort()).toEqual([referenceMatchPath, nearMatchPath].sort())
+    await referenceMatch.getByText('Review saved evidence', { exact: true }).press('Enter')
+    await referenceMatch.locator('summary').filter({ hasText: 'Abilities · kommunale Datenanalyse' }).press('Enter')
+    await expect(judgment).toBeVisible()
+  } finally {
+    releaseMissing.resolve()
+  }
+  await expect(relatedMatch.getByText('This saved job is no longer available.', { exact: true })).toBeVisible()
+  await expect(relatedMatch.getByRole('button', { name: 'Plan follow-up', exact: true })).toHaveCount(0)
+  await expect(judgment).toBeVisible()
+  await expect(removedOption).toHaveCount(0)
+  await expect(compareRow(main, NEAR)).toHaveCount(0)
+  await comparison.getByRole('button', { name: 'Close comparison', exact: true }).press('Enter')
+  await expect(comparison).toHaveCount(0)
+  await expect(reference).toBeFocused()
+  expect(calls[0]).toBe(LIST)
+  expect(calls.slice(1).sort()).toEqual([referenceMatchPath, nearMatchPath].sort())
+  expect(unexpected).toEqual([])
+})

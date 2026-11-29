@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { PostingCandidateCard } from '../components/posting-import/PostingCandidateCard'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
 import { PostingCardSummary } from '../components/posting-card/PostingCardSummary'
@@ -23,8 +23,15 @@ function getParseFeedback(result: PostingParseResult) {
     || 'Add more detail to the source and analyze again.'
 }
 
-export function PostingImportPage() {
+export function PostingImportPage({ marketSourceUrl, onDismissMarketSource }: {
+  marketSourceUrl?: string
+  onDismissMarketSource: () => void
+}) {
   const [openedCard, setOpenedCard] = useState<PostingCard | null>(null)
+  const useLink = useRef<HTMLButtonElement>(null)
+  const sourceInput = useRef<HTMLInputElement>(null)
+  const sourceText = useRef<HTMLTextAreaElement>(null)
+  const focusSource = useRef(false)
   const {
     sourceKind,
     sourceValue,
@@ -39,6 +46,7 @@ export function PostingImportPage() {
     isDeletingCreatedCard,
     selectPostingSource,
     updatePostingSource,
+    loadPostingLink,
     selectPostingCandidate,
     analyzePosting,
     createCardFromSelectedPosting,
@@ -49,6 +57,20 @@ export function PostingImportPage() {
   const suggestions = parseResult?.status === 'refinement_required'
     ? (parseResult.refinement_suggestions ?? [])
     : []
+
+  useLayoutEffect(() => {
+    if (marketSourceUrl) useLink.current?.focus()
+    else if (focusSource.current) {
+      focusSource.current = false
+      const input = sourceKind === 'url' ? sourceInput.current : sourceText.current
+      input?.focus()
+    }
+  }, [marketSourceUrl, sourceKind])
+
+  function handleDismissMarketSource() {
+    focusSource.current = true
+    onDismissMarketSource()
+  }
 
   function getSaveButtonLabel() {
     if (createdCard) return 'Saved'
@@ -82,6 +104,16 @@ export function PostingImportPage() {
     <>
       <h1 className="page-title">Import posting</h1>
 
+      {marketSourceUrl && <section className="market-source-handoff" aria-label="Market posting link">
+        <p>Review this Market source before replacing the current link draft.</p>
+        <p>{marketSourceUrl}</p>
+        <button ref={useLink} type="button" onClick={() => {
+          loadPostingLink(marketSourceUrl)
+          handleDismissMarketSource()
+        }}>Use Market link</button>
+        <button type="button" onClick={handleDismissMarketSource}>Keep current draft</button>
+      </section>}
+
       {importSessionError && <p role="alert">{importSessionError}</p>}
 
       <fieldset className="posting-import-page__source-options">
@@ -92,6 +124,7 @@ export function PostingImportPage() {
 
       {sourceKind === 'text' ? <>
         <textarea
+          ref={sourceText}
           className="posting-import-page__input"
           aria-label="Posting text"
           placeholder="Paste a job posting here"
@@ -102,6 +135,7 @@ export function PostingImportPage() {
       </> : <div className="posting-import-page__link">
         <label htmlFor="posting-import-link">Posting link</label>
         <input
+          ref={sourceInput}
           id="posting-import-link"
           type="url"
           placeholder="Paste a job posting link"

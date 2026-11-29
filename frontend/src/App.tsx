@@ -26,6 +26,7 @@ type AppPage =
 type AppLocation = {
   page: AppPage; homeIntent?: HomeCardIntent; activityIntent?: ActivityIntent; applicationHistoryReturn?: HomeApplicationHistoryReturn
   matchReviewCardKey?: string
+  marketSourceUrl?: string
 }
 
 function App() {
@@ -152,8 +153,9 @@ function App() {
         {currentPage === 'home' && <HomePage homeIntent={location.homeIntent} onViewApplicationActivity={handleOpenActivity}
           applicationHistoryReturn={location.applicationHistoryReturn} />}
         {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
-          onOpenMatchInLibrary={handleOpenMatchInLibrary} />}
-        {currentPage === 'posting-import' && <PostingImportPage />}
+          onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={url => setLocation({ page: 'posting-import', marketSourceUrl: url })} />}
+        {currentPage === 'posting-import' && <PostingImportPage marketSourceUrl={location.marketSourceUrl}
+          onDismissMarketSource={() => setLocation({ page: 'posting-import' })} />}
         {currentPage === 'card-library' && (
           <CardLibraryPage
             matchReviewCardKey={location.matchReviewCardKey}

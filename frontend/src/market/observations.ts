@@ -1,0 +1,146 @@
+export const regions = {
+  'DE-BW': 'Baden-Württemberg', 'DE-BY': 'Bayern', 'DE-BE': 'Berlin', 'DE-BB': 'Brandenburg',
+  'DE-HB': 'Bremen', 'DE-HH': 'Hamburg', 'DE-HE': 'Hessen', 'DE-MV': 'Mecklenburg-Vorpommern',
+  'DE-NI': 'Niedersachsen', 'DE-NW': 'Nordrhein-Westfalen', 'DE-RP': 'Rheinland-Pfalz', 'DE-SL': 'Saarland',
+  'DE-SN': 'Sachsen', 'DE-ST': 'Sachsen-Anhalt', 'DE-SH': 'Schleswig-Holstein', 'DE-TH': 'Thüringen',
+} as const
+
+export const workModes = {
+  onsite: 'On-site', hybrid: 'Hybrid', remote: 'Remote', field_based: 'Field-based', other: 'Other work mode',
+} as const
+
+export const precisionLabels = { worksite: 'Workplace', city: 'Approximate city', region: 'Approximate region' } as const
+
+export type ObservedPeriod = 'previous' | 'current' | 'outside' | 'unknown'
+export type ObservationWindow = { start_on: string; end_before: string; complete: boolean }
+export type Workplace = { latitude: number; longitude: number; label: string; precision: keyof typeof precisionLabels; source_url: string }
+export type ObservedJob = {
+  source_posting_id: string
+  title: string
+  employer: string | null
+  role: string
+  industry: string | null
+  source_url: string
+  published_on: string | null
+  region: keyof typeof regions | null
+  work_mode: keyof typeof workModes | null
+  workplace: Workplace | null
+  card_key: string | null
+  period: ObservedPeriod
+}
+export type MarketObservation = {
+  schema_version: 1
+  file_sha256: string
+  imported_at: string
+  observed_on: string
+  source: { name: string; url: string; reuse_basis: 'licensed' | 'user-provided'; license_url: string | null; attribution: string | null }
+  cohort: { label: string; method_version: string; country_code: 'DE' }
+  previous: ObservationWindow
+  current: ObservationWindow
+  comparable: boolean
+  jobs: ObservedJob[]
+}
+
+const api = 'http://127.0.0.1:8000/market/observation'
+
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function text(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+function member(value: unknown, entries: object) {
+  return typeof value === 'string' && Object.hasOwn(entries, value)
+}
+
+function webUrl(value: unknown): value is string {
+  if (!text(value)) return false
+  try {
+    return ['http:', 'https:'].includes(new URL(value).protocol)
+  } catch {
+    return false
+  }
+}
+
+function day(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
+}
+
+function observationWindow(value: unknown) {
+  return record(value) && day(value.start_on) && day(value.end_before) && typeof value.complete === 'boolean'
+}
+
+function workplace(value: unknown) {
+  return value === null || (record(value) && text(value.label) && member(value.precision, precisionLabels) && webUrl(value.source_url) &&
+    typeof value.latitude === 'number' && Math.abs(value.latitude) <= 90 &&
+    typeof value.longitude === 'number' && Math.abs(value.longitude) <= 180)
+}
+
+function observedJob(value: unknown) {
+  return record(value) && text(value.source_posting_id) && text(value.title) && text(value.role) && webUrl(value.source_url) &&
+    (value.employer === null || text(value.employer)) && (value.industry === null || text(value.industry)) &&
+    (value.published_on === null || day(value.published_on)) && (value.region === null || member(value.region, regions)) &&
+    (value.work_mode === null || member(value.work_mode, workModes)) && workplace(value.workplace) &&
+    (value.card_key === null || (text(value.card_key) && /^[\da-f-]{36}$/i.test(value.card_key))) &&
+    ['previous', 'current', 'outside', 'unknown'].some(period => period === value.period)
+}
+
+function isObservation(value: unknown): value is MarketObservation {
+  return record(value) && value.schema_version === 1 && text(value.file_sha256) && /^[a-f0-9]{64}$/.test(value.file_sha256) &&
+    text(value.imported_at) && Number.isFinite(Date.parse(value.imported_at)) && day(value.observed_on) &&
+    record(value.source) && text(value.source.name) && webUrl(value.source.url) &&
+    (value.source.reuse_basis === 'licensed' || value.source.reuse_basis === 'user-provided') &&
+    (value.source.license_url === null || webUrl(value.source.license_url)) &&
+    (value.source.attribution === null || text(value.source.attribution)) &&
+    record(value.cohort) && text(value.cohort.label) && text(value.cohort.method_version) && value.cohort.country_code === 'DE' &&
+    observationWindow(value.previous) && observationWindow(value.current) && typeof value.comparable === 'boolean' &&
+    Array.isArray(value.jobs) && value.jobs.every(observedJob) &&
+    new Set(value.jobs.map(job => job.source_posting_id)).size === value.jobs.length
+}
+
+async function readResponse(response: Response, acceptsEmpty: boolean) {
+  if (response.status === 422) {
+    const body: unknown = await response.json().catch(() => null)
+    const issue = record(body) && record(body.detail) && Array.isArray(body.detail.issues) ? body.detail.issues[0] : null
+    const path = record(issue) && Array.isArray(issue.path) ? issue.path.filter(segment =>
+      (typeof segment === 'number' && Number.isInteger(segment)) || (typeof segment === 'string' && /^[a-z_]+$/.test(segment))).join('.') : ''
+    throw new Error(path ? `Correct the observation file at ${path}.` : 'The observation file does not match the required format.')
+  }
+  if (response.status === 413) throw new Error('Choose an observation file of 1 MB or less.')
+  if (!response.ok) throw new Error('The observation batch could not be read. Try again.')
+  const body: unknown = await response.json()
+  if (acceptsEmpty && body === null) return null
+  if (!isObservation(body)) throw new Error('The saved observation could not be verified.')
+  return body
+}
+
+export async function getMarketObservation(signal: AbortSignal) {
+  return readResponse(await fetch(api, { signal, cache: 'no-store' }), true)
+}
+
+export async function importMarketObservation(file: File, signal: AbortSignal) {
+  if (file.size > 1024 * 1024) throw new Error('Choose an observation file of 1 MB or less.')
+  const observation = await readResponse(await fetch(api, {
+    method: 'PUT', signal, body: file, headers: { 'Content-Type': 'application/json' },
+  }), false)
+  if (!observation) throw new Error('The saved observation could not be verified.')
+  return observation
+}
+
+const displayDay = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+
+export function formatDay(day: string) {
+  return displayDay.format(new Date(day))
+}
+
+export function formatWindow(window: ObservationWindow) {
+  const end = new Date(window.end_before)
+  end.setUTCDate(end.getUTCDate() - 1)
+  return `${formatDay(window.start_on)} – ${displayDay.format(end)}`
+}
+
+export function mappedWorkplace(job: ObservedJob) {
+  return job.work_mode === 'remote' ? null : job.workplace
+}

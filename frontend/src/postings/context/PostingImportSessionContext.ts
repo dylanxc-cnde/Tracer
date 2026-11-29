@@ -20,6 +20,7 @@ export type PostingImportSession = {
   isDeletingCreatedCard: boolean
   selectPostingSource: (kind: PostingImportSource['kind']) => void
   updatePostingSource: (value: string) => void
+  loadPostingLink: (value: string) => void
   selectPostingCandidate: (postingIndex: number) => void
   analyzePosting: () => Promise<void>
   createCardFromSelectedPosting: () => Promise<void>

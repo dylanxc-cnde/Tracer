@@ -90,6 +90,13 @@ export function PostingImportSessionProvider({
     invalidateSourceReview()
   }
 
+  function loadPostingLink(value: string) {
+    if (sourceKind === 'url' && value === sourceValue) return
+    setSourceKind('url')
+    setSourceValues(values => ({ ...values, url: value }))
+    invalidateSourceReview()
+  }
+
   function selectPostingCandidate(postingIndex: number) {
     if (importActionPending.current || createdCard !== null) return
     setSelectedPostingIndex(postingIndex)
@@ -238,6 +245,7 @@ export function PostingImportSessionProvider({
     isDeletingCreatedCard,
     selectPostingSource,
     updatePostingSource,
+    loadPostingLink,
     selectPostingCandidate,
     analyzePosting,
     createCardFromSelectedPosting,

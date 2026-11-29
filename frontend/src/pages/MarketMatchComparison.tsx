@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import type { Ref } from 'react'
 import { PostingCardMatchEvidence } from '../components/posting-card/details/components/PostingCardMatchEvidence'
 import { getPostingCard, MissingPostingCardError } from '../postings/api/postings'
 import type { PostingCard } from '../postings/types/postingCard'
@@ -9,14 +10,19 @@ import { savedJobCompany, savedJobTitle } from './marketJobs'
 import './MarketMatchComparison.css'
 
 type Side = 'reference' | 'related'
-type MatchRead = { status: 'loading' | 'failed' | 'missing' } | { status: 'ready'; view: MatchView }
-type PlanRead = 'loading' | 'failed' | 'missing'
+type MatchRead = { status: 'loading' | 'failed' } | { status: 'ready'; view: MatchView }
+type PlanRead = 'loading' | 'failed'
+export type MarketMatchComparisonHandle = { cancelPlan: () => void; focus: () => void }
 type Props = {
+  ref?: Ref<MarketMatchComparisonHandle>
   reference: PostingCard
   related: PostingCard
   referenceDistinction?: string
   relatedDistinction?: string
+  missingCardKeys: ReadonlySet<string>
   onClose: () => void
+  onCardMissing: (cardKey: string) => void
+  onPlanStart: () => void
   onPlanFollowUp: (card: PostingCard) => void
   onOpenMatchInLibrary: (cardKey: string) => void
 }
@@ -32,18 +38,25 @@ function confirmedBasis(read: MatchRead) {
   return { profile: match.profile_snapshot, goal: match.goal_snapshot, rules: current_inputs.rule_revision }
 }
 
-function MarketMatchColumn({ card, side, distinction, read, plan, planning, onRetry, onPlan, onOpenMatchInLibrary }: {
+function MarketMatchColumn({ card, side, distinction, read, plan, planning, missing, onRetry, onPlan, onOpenMatchInLibrary }: {
   card: PostingCard
   side: Side
   distinction?: string
   read: MatchRead
   plan?: PlanRead
   planning: boolean
+  missing: boolean
   onRetry: () => void
   onPlan: () => void
   onOpenMatchInLibrary: () => void
 }) {
   const heading = useRef<HTMLHeadingElement>(null)
+  const bindLibraryAction = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return
+    return () => {
+      if (document.activeElement === button) heading.current?.focus({ preventScroll: true })
+    }
+  }, [])
   const view = read.status === 'ready' ? read.view : null
   const match = view?.match
   const coverage = match?.summary.evidence_coverage
@@ -54,19 +67,19 @@ function MarketMatchColumn({ card, side, distinction, read, plan, planning, onRe
     <p className="market-comparison__label">{side === 'reference' ? 'Reference job' : 'Related job'}</p>
     <h4 id={`market-comparison-${side}`} ref={heading} tabIndex={-1}>{savedJobTitle(card)}</h4>
     <p>{[savedJobCompany(card), distinction].filter(Boolean).join(' · ')}</p>
-    {read.status === 'loading' && <p role="status">Loading saved match…</p>}
-    {read.status === 'failed' && <div>
+    {!missing && read.status === 'loading' && <p role="status">Loading saved match…</p>}
+    {!missing && read.status === 'failed' && <div>
       <p role="alert" className="posting-match__error">Could not load this saved match.</p>
       <button className="market-page__action" type="button" onClick={event => {
         if (document.activeElement === event.currentTarget) heading.current?.focus({ preventScroll: true })
         onRetry()
       }}>Retry saved match</button>
     </div>}
-    {read.status === 'missing' && <p role="status">This saved job is no longer available.</p>}
-    {view && !match && <p>No saved match review for this job.</p>}
+    {missing && <p role="status">This saved job is no longer available.</p>}
+    {!missing && view && !match && <p>No saved match review for this job.</p>}
     {match && <>
       <p className="posting-match__versions">Review {match.version}, saved revision {match.revision} · Profile {match.inputs.profile_revision} · Goal {match.inputs.goal_revision} · Rules {match.inputs.rule_revision}</p>
-      {view.stale && <p className="posting-match__stale">Saved review needs re-evaluation{view.stale_reasons.length > 0 ? `: ${view.stale_reasons.map(reason => staleReasons[reason]).join(', ')}` : ''}.</p>}
+      {!missing && view.stale && <p className="posting-match__stale">Saved review needs re-evaluation{view.stale_reasons.length > 0 ? `: ${view.stale_reasons.map(reason => staleReasons[reason]).join(', ')}` : ''}.</p>}
       {coverage && <p>{coverage.unknown} still unknown · {coverage.linked} of {coverage.total} judgments linked to confirmed evidence</p>}
       {gaps && gaps.length > 0 && <ul className="market-comparison__gaps" aria-label="Gaps and conflicts">
         {gaps.map(group => <li key={group.group_id}>
@@ -78,25 +91,26 @@ function MarketMatchColumn({ card, side, distinction, read, plan, planning, onRe
         <PostingCardMatchEvidence match={match} />
       </details>
     </>}
-    {view && plan !== 'missing' && (!match || view.stale) && <button className="market-page__action" type="button"
+    {view && !missing && (!match || view.stale) && <button className="market-page__action" type="button" ref={bindLibraryAction}
       onClick={onOpenMatchInLibrary}>Open match in Card library</button>}
     {view && <button className="market-page__action" type="button"
-      aria-disabled={planning || plan === 'missing'} onClick={onPlan}>Plan follow-up</button>}
+      aria-disabled={planning || missing} onClick={onPlan}>Plan follow-up</button>}
     {plan === 'loading' && <p role="status">Reading current Card…</p>}
     {plan === 'failed' && <p role="alert" className="posting-match__error">Could not read the current Card. Try planning again.</p>}
-    {plan === 'missing' && <p role="alert" className="posting-match__error">This saved job is no longer available for follow-up.</p>}
   </article>
 }
 
-export function MarketMatchComparison({ reference, related, referenceDistinction, relatedDistinction,
-  onClose, onPlanFollowUp, onOpenMatchInLibrary }: Props) {
+export function MarketMatchComparison({ ref, reference, related, referenceDistinction, relatedDistinction, missingCardKeys,
+  onClose, onCardMissing, onPlanStart, onPlanFollowUp, onOpenMatchInLibrary }: Props) {
   const [reads, setReads] = useState<Record<Side, MatchRead>>({ reference: { status: 'loading' }, related: { status: 'loading' } })
   const [plan, setPlan] = useState<Partial<Record<Side, PlanRead>>>({})
   const heading = useRef<HTMLHeadingElement>(null)
   const matchRequests = useRef(new Map<Side, AbortController>())
-  const planRequest = useRef<AbortController>(null)
+  const planRequest = useRef<{ side: Side; controller: AbortController }>(null)
   const referenceKey = reference.card_key
   const relatedKey = related.card_key
+  const referenceMissing = missingCardKeys.has(referenceKey)
+  const relatedMissing = missingCardKeys.has(relatedKey)
 
   useLayoutEffect(() => {
     heading.current?.focus()
@@ -104,9 +118,24 @@ export function MarketMatchComparison({ reference, related, referenceDistinction
     return () => {
       requests.forEach(request => request.abort())
       requests.clear()
-      planRequest.current?.abort()
+      planRequest.current?.controller.abort()
     }
   }, [])
+
+  const cancelPlan = useCallback(() => {
+    const current = planRequest.current
+    if (!current) return
+    current.controller.abort()
+    planRequest.current = null
+    setPlan(plan => ({ ...plan, [current.side]: undefined }))
+  }, [])
+
+  useImperativeHandle(ref, () => ({ cancelPlan, focus: () => heading.current?.focus() }), [cancelPlan])
+
+  useLayoutEffect(() => {
+    if (referenceMissing) matchRequests.current.get('reference')?.abort()
+    if (relatedMissing) matchRequests.current.get('related')?.abort()
+  }, [referenceMissing, relatedMissing])
 
   const loadMatch = useCallback(async (side: Side, key: string) => {
     if (matchRequests.current.has(side)) return
@@ -117,13 +146,13 @@ export function MarketMatchComparison({ reference, related, referenceDistinction
       const view = await getPostingMatch(key, controller.signal)
       if (!controller.signal.aborted) setReads(current => ({ ...current, [side]: { status: 'ready', view } }))
     } catch (error) {
-      if (!controller.signal.aborted) setReads(current => ({
-        ...current, [side]: { status: error instanceof MissingPostingMatchCardError ? 'missing' : 'failed' },
-      }))
+      if (controller.signal.aborted) return
+      if (error instanceof MissingPostingMatchCardError) onCardMissing(key)
+      else setReads(current => ({ ...current, [side]: { status: 'failed' } }))
     } finally {
-      if (!controller.signal.aborted) matchRequests.current.delete(side)
+      if (matchRequests.current.get(side) === controller) matchRequests.current.delete(side)
     }
-  }, [])
+  }, [onCardMissing])
 
   useEffect(() => {
     let active = true
@@ -136,49 +165,55 @@ export function MarketMatchComparison({ reference, related, referenceDistinction
   }, [loadMatch, referenceKey, relatedKey])
 
   async function handlePlan(side: Side, cardKey: string) {
-    if (planRequest.current || plan[side] === 'missing') return
-    const controller = new AbortController()
-    planRequest.current = controller
+    if (planRequest.current || missingCardKeys.has(cardKey)) return
+    onPlanStart()
+    const request = { side, controller: new AbortController() }
+    planRequest.current = request
     setPlan(current => ({ ...current, [side]: 'loading' }))
     try {
-      const card = await getPostingCard(cardKey, controller.signal)
-      if (!controller.signal.aborted) onPlanFollowUp(card)
+      const card = await getPostingCard(cardKey, request.controller.signal)
+      if (planRequest.current === request && !request.controller.signal.aborted) onPlanFollowUp(card)
     } catch (error) {
-      if (!controller.signal.aborted) setPlan(current => ({
-        ...current, [side]: error instanceof MissingPostingCardError ? 'missing' : 'failed',
-      }))
+      if (planRequest.current !== request || request.controller.signal.aborted) return
+      if (error instanceof MissingPostingCardError) {
+        onCardMissing(cardKey)
+        setPlan(current => ({ ...current, [side]: undefined }))
+      } else setPlan(current => ({ ...current, [side]: 'failed' }))
     } finally {
-      if (planRequest.current === controller) planRequest.current = null
+      if (planRequest.current === request) planRequest.current = null
     }
   }
 
   const leftBasis = confirmedBasis(reads.reference)
   const rightBasis = confirmedBasis(reads.related)
-  const comparable = plan.reference !== 'missing' && plan.related !== 'missing' && leftBasis && rightBasis &&
+  const comparable = !referenceMissing && !relatedMissing && leftBasis && rightBasis &&
     leftBasis.profile.profile_id === rightBasis.profile.profile_id &&
     leftBasis.profile.revision === rightBasis.profile.revision && leftBasis.goal.goal_id === rightBasis.goal.goal_id &&
     leftBasis.goal.revision === rightBasis.goal.revision && leftBasis.rules === rightBasis.rules
-  const available = [reads.reference.status, reads.related.status].every(status => status === 'ready' || status === 'missing')
+  const available = (referenceMissing || reads.reference.status === 'ready') && (relatedMissing || reads.related.status === 'ready')
   const planning = plan.reference === 'loading' || plan.related === 'loading'
+
+  function handleOpenInLibrary(cardKey: string) {
+    cancelPlan()
+    onPlanStart()
+    onOpenMatchInLibrary(cardKey)
+  }
 
   return <section id="market-match-comparison" className="market-comparison posting-match" aria-labelledby="market-match-comparison-title">
     <div className="posting-match__heading">
       <h3 id="market-match-comparison-title" ref={heading} tabIndex={-1}>Saved match comparison</h3>
-      <button type="button" className="market-page__action" onClick={() => {
-        planRequest.current?.abort()
-        onClose()
-      }}>Close comparison</button>
+      <button type="button" className="market-page__action" onClick={onClose}>Close comparison</button>
     </div>
     {available && <p role="status" className="market-comparison__basis">{comparable
       ? 'Both saved matches use the same confirmed Profile, Goal and rules.'
       : 'These saved matches cannot be compared on the same confirmed inputs.'}</p>}
     <div className="market-comparison__columns">
-      <MarketMatchColumn card={reference} side="reference" distinction={referenceDistinction} read={reads.reference} plan={plan.reference} planning={planning}
+      <MarketMatchColumn card={reference} side="reference" distinction={referenceDistinction} read={reads.reference} plan={plan.reference} planning={planning} missing={referenceMissing}
         onRetry={() => void loadMatch('reference', referenceKey)} onPlan={() => void handlePlan('reference', referenceKey)}
-        onOpenMatchInLibrary={() => onOpenMatchInLibrary(referenceKey)} />
-      <MarketMatchColumn card={related} side="related" distinction={relatedDistinction} read={reads.related} plan={plan.related} planning={planning}
+        onOpenMatchInLibrary={() => handleOpenInLibrary(referenceKey)} />
+      <MarketMatchColumn card={related} side="related" distinction={relatedDistinction} read={reads.related} plan={plan.related} planning={planning} missing={relatedMissing}
         onRetry={() => void loadMatch('related', relatedKey)} onPlan={() => void handlePlan('related', relatedKey)}
-        onOpenMatchInLibrary={() => onOpenMatchInLibrary(relatedKey)} />
+        onOpenMatchInLibrary={() => handleOpenInLibrary(relatedKey)} />
     </div>
   </section>
 }

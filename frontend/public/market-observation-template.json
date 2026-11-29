@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "observed_on": "2026-11-29",
+  "source": {
+    "name": "Replace with the original source name",
+    "url": "https://example.org/replace-with-original-source",
+    "reuse_basis": "user-provided",
+    "license_url": null,
+    "attribution": null
+  },
+  "cohort": {
+    "label": "Replace with the exact job scope",
+    "method_version": "Replace with the capture method and version",
+    "country_code": "DE"
+  },
+  "previous": { "start_on": "2026-11-15", "end_before": "2026-11-22", "complete": false },
+  "current": { "start_on": "2026-11-22", "end_before": "2026-11-29", "complete": false },
+  "jobs": []
+}

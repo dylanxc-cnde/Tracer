@@ -1,0 +1,97 @@
+.market-observation-map {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.market-observation-map__header,
+.market-observation-map__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.market-observation-map__header h3 {
+  margin: 0;
+  font-size: var(--font-size-page-section-title);
+}
+
+.market-observation-map__instructions,
+.market-observation-map__footer {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+}
+
+.market-observation-map__footer p { margin: 0; }
+
+.market-observation-map__controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.market-observation-map__controls button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 6px 10px;
+  color: var(--color-action-primary);
+}
+
+.market-observation-map__footer a {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  color: var(--color-action-primary);
+}
+
+.market-observation-map__viewport.leaflet-container {
+  z-index: 0;
+  width: 100%;
+  height: clamp(300px, 44vh, 440px);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 12px;
+  background: var(--color-surface-muted);
+  font: inherit;
+}
+
+.market-observation-map__boundary {
+  fill: var(--color-surface);
+  stroke: var(--color-border-strong);
+}
+
+.market-observation-map__marker {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+
+.market-observation-map__marker::before {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--color-action-primary);
+  border-radius: 50%;
+  background: var(--color-action-primary);
+  box-shadow: 0 0 0 2px var(--color-surface);
+  content: '';
+}
+
+.market-observation-map__marker:not([data-precision='worksite'])::before {
+  border-style: dashed;
+  background: var(--color-surface);
+}
+
+.market-observation-map__marker[aria-pressed='true']::before {
+  box-shadow: 0 0 0 4px var(--color-highlight-warm), 0 0 0 6px var(--color-action-primary);
+}
+
+.market-observation-map__viewport:focus-visible,
+.market-observation-map__marker:focus-visible,
+.market-observation-map__footer a:focus-visible {
+  outline: 2px solid var(--color-action-primary);
+  outline-offset: 2px;
+}
+
+.market-observation-map__marker:focus-visible { z-index: 20000 !important; }

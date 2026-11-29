@@ -1,11 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
+import { MarketEvidenceExplorer } from '../market/MarketEvidenceExplorer'
 import { getPostingCard, listPostingCards, MissingPostingCardError } from '../postings/api/postings'
 import type { PostingCard } from '../postings/types/postingCard'
 import { savedCardsWithRoleDomains, savedJobCompany, savedJobDistinctions, savedJobTitle } from './marketJobs'
 import type { MarketJobRead } from './marketJobs'
 import { MarketRoleDomains } from './MarketRoleDomains'
 import { MarketMatchComparison } from './MarketMatchComparison'
+import type { MarketMatchComparisonHandle } from './MarketMatchComparison'
 import { MarketWatchlist } from './MarketWatchlist'
 import type { MarketWatchlistHandle } from './MarketWatchlist'
 import './MarketPage.css'
@@ -14,8 +16,9 @@ type SavedJobs =
   | { status: 'loading' | 'failed' }
   | { status: 'ready'; cards: PostingCard[] }
 
-type DetailScope = 'related' | 'watchlist' | 'role-domains'
+type DetailScope = 'related' | 'watchlist' | 'role-domains' | 'observation'
 type FocusTargets = (HTMLElement | null)[]
+type Comparison = { reference: PostingCard; related: PostingCard; referenceDistinction?: string; relatedDistinction?: string }
 type Detail = (
   | (MarketJobRead & { missing?: boolean; focusTargets?: FocusTargets })
   | { status: 'opened'; card: PostingCard; focusTargets: FocusTargets }
@@ -33,17 +36,21 @@ function restoreJobFocus(targets: FocusTargets) {
 
 const emptyCards: PostingCard[] = []
 
-export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary }: {
+export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary, onReviewObservedSource }: {
   onPlanFollowUp: (card: PostingCard) => void
   onRecordApplication: (card: PostingCard) => void
   onOpenMatchInLibrary: (cardKey: string) => void
+  onReviewObservedSource: (url: string) => void
 }) {
   const [savedJobs, setSavedJobs] = useState<SavedJobs>({ status: 'loading' })
   const [listAttempt, setListAttempt] = useState(0)
   const [referenceKey, setReferenceKey] = useState('')
   const [detail, setDetail] = useState<Detail | null>(null)
-  const [comparisonKey, setComparisonKey] = useState<string | null>(null)
+  const [comparison, setComparison] = useState<Comparison | null>(null)
+  const [missingCardKeys, setMissingCardKeys] = useState<ReadonlySet<string>>(() => new Set())
+  const confirmedMissingCards = useRef<ReadonlySet<string>>(new Set())
   const comparisonTrigger = useRef<HTMLButtonElement>(null)
+  const comparisonActions = useRef<MarketMatchComparisonHandle>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const referenceSelect = useRef<HTMLSelectElement>(null)
   const watchlist = useRef<MarketWatchlistHandle>(null)
@@ -59,7 +66,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
 
       try {
         const cards = await listPostingCards()
-        if (active) setSavedJobs({ status: 'ready', cards })
+        if (active) setSavedJobs({ status: 'ready', cards: cards.filter(card => !confirmedMissingCards.current.has(card.card_key)) })
       } catch {
         if (active) setSavedJobs({ status: 'failed' })
       }
@@ -96,16 +103,18 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
 
   function handleReferenceChange(cardKey: string) {
     dismissDetails('related')
-    setComparisonKey(null)
+    comparisonActions.current?.cancelPlan()
+    setComparison(null)
     setReferenceKey(cardKey)
   }
 
   function handleCloseComparison() {
-    setComparisonKey(null)
+    comparisonActions.current?.cancelPlan()
+    setComparison(null)
     restoreJobFocus([comparisonTrigger.current, referenceSelect.current, heading.current])
   }
 
-  function reconcileSavedJob(cardKey: string, updated?: PostingCard) {
+  const reconcileSavedJob = useCallback((cardKey: string, updated?: PostingCard) => {
     setSavedJobs((current) => {
       if (current.status !== 'ready') return current
       const index = current.cards.findIndex((card) => card.card_key === cardKey)
@@ -115,6 +124,22 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
       else cards.splice(index, 1)
       return { status: 'ready', cards }
     })
+  }, [])
+
+  const handleMissingCard = useCallback((cardKey: string) => {
+    reconcileSavedJob(cardKey)
+    watchlist.current?.observeCardIdentity(cardKey, null)
+    const next = new Set(confirmedMissingCards.current).add(cardKey)
+    confirmedMissingCards.current = next
+    setMissingCardKeys(next)
+    setReferenceKey(current => current === cardKey ? '' : current)
+  }, [reconcileSavedJob])
+
+  function discardPendingDetail() {
+    if (!detailRequest.current) return
+    detailRequest.current.controller.abort()
+    detailRequest.current = null
+    setDetail(current => current?.status === 'loading' ? null : current)
   }
 
   async function handleOpenJob(
@@ -124,7 +149,8 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     groupTrigger: HTMLButtonElement | null = null,
   ) {
     if (detailRequest.current?.cardKey === cardKey && detailRequest.current.scope === scope) return
-    detailRequest.current?.controller.abort()
+    comparisonActions.current?.cancelPlan()
+    discardPendingDetail()
     const request = { cardKey, scope, controller: new AbortController() }
     detailRequest.current = request
     setDetail({ status: 'loading', cardKey, scope })
@@ -139,7 +165,8 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
 
     function isCurrent() {
       return detailRequest.current === request && !request.controller.signal.aborted && opener.isConnected &&
-        (scope === 'related' || opener.closest('details')?.open)
+        (scope === 'related' || opener.closest('details')?.open) &&
+        (scope !== 'observation' || opener.dataset.cardKey === cardKey)
     }
 
     try {
@@ -152,12 +179,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     } catch (error) {
       if (isCurrent()) {
         const missing = error instanceof MissingPostingCardError
-        if (missing) {
-          reconcileSavedJob(cardKey)
-          watchlist.current?.observeCardIdentity(cardKey, null)
-          setReferenceKey((current) => current === cardKey ? '' : current)
-          setComparisonKey((current) => current === cardKey ? null : current)
-        }
+        if (missing) handleMissingCard(cardKey)
         setDetail({
           status: 'failed',
           cardKey,
@@ -199,7 +221,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     return sharedDomains.length ? [{ card, sharedDomains }] : []
   }) : []
   const resultDistinctions = savedJobDistinctions(relatedJobs.map(({ card }) => card))
-  const comparedJob = relatedJobs.find(({ card }) => card.card_key === comparisonKey)?.card
+  const comparedKey = comparison?.related.card_key
   const missingNotice = detail?.status === 'failed' && detail.missing ? detail.message : null
 
   let resultStatus: string | undefined
@@ -213,6 +235,14 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   return (
     <div className="market-page">
       <h1 className="page-title">Market</h1>
+      <MarketEvidenceExplorer onReviewSource={url => {
+        comparisonActions.current?.cancelPlan()
+        discardPendingDetail()
+        onReviewObservedSource(url)
+      }}
+        onOpenCard={(cardKey, opener) => void handleOpenJob(cardKey, opener, 'observation')}
+        missingCardKeys={missingCardKeys}
+        cardRead={detail?.scope === 'observation' && detail.status !== 'opened' ? detail : null} />
       <MarketWatchlist
         ref={watchlist}
         cards={cards}
@@ -268,21 +298,25 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
                 aria-disabled={isOpening}
                 onClick={(event) => void handleOpenJob(card.card_key, event.currentTarget, 'related')}
               >{isOpening ? 'Opening…' : 'View saved job'}</button>
-              <button className="market-page__action" type="button" aria-expanded={comparedJob?.card_key === card.card_key}
-                aria-controls={comparedJob?.card_key === card.card_key ? 'market-match-comparison' : undefined}
+              <button className="market-page__action" type="button" aria-expanded={comparedKey === card.card_key}
+                aria-controls={comparedKey === card.card_key ? 'market-match-comparison' : undefined}
                 aria-describedby={`market-related-${card.card_key}${distinction ? ` market-related-context-${card.card_key}` : ''}`}
-                ref={comparedJob?.card_key === card.card_key ? comparisonTrigger : undefined}
+                ref={comparedKey === card.card_key ? comparisonTrigger : undefined}
                 onClick={() => {
-                  if (comparisonKey === card.card_key) document.getElementById('market-match-comparison-title')?.focus()
-                  else setComparisonKey(card.card_key)
+                  if (!reference) return
+                  discardPendingDetail()
+                  comparisonActions.current?.cancelPlan()
+                  if (comparedKey === card.card_key) comparisonActions.current?.focus()
+                  else setComparison({ reference: reference.card, related: card,
+                    referenceDistinction: optionDistinctions.get(referenceKey), relatedDistinction: optionDistinctions.get(card.card_key) })
                 }}>Compare saved matches</button>
               {status?.status === 'failed' && <p className="market-page__error" role="alert">{status.message}</p>}
             </li>
           })}
         </ul>}
-        {reference && comparedJob && <MarketMatchComparison key={`${referenceKey}:${comparedJob.card_key}`}
-          reference={reference.card} related={comparedJob} referenceDistinction={optionDistinctions.get(referenceKey)}
-          relatedDistinction={optionDistinctions.get(comparedJob.card_key)} onClose={handleCloseComparison}
+        {comparison && <MarketMatchComparison key={`${comparison.reference.card_key}:${comparison.related.card_key}`}
+          ref={comparisonActions} {...comparison} missingCardKeys={missingCardKeys} onClose={handleCloseComparison}
+          onPlanStart={discardPendingDetail} onCardMissing={handleMissingCard}
           onPlanFollowUp={onPlanFollowUp} onOpenMatchInLibrary={onOpenMatchInLibrary} />}
       </section>
       {savedJobs.status === 'ready' && <MarketRoleDomains

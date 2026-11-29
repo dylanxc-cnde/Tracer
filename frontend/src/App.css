@@ -1488,3 +1488,28 @@ button:disabled {
     transition: none;
   }
 }
+.market-source-handoff {
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--color-information-soft);
+  overflow-wrap: anywhere;
+}
+
+.market-source-handoff button {
+  min-height: 44px;
+  min-width: 44px;
+  margin-right: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-action-primary);
+  cursor: pointer;
+}
+
+.market-source-handoff button:focus-visible {
+  outline: 2px solid var(--color-action-primary);
+  outline-offset: 3px;
+}

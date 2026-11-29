@@ -1,0 +1,307 @@
+import { expect, test } from '@playwright/test'
+import { answerAppSettings } from './fixtures/app-settings.mjs'
+import { postingFixture } from './fixtures/posting.mjs'
+
+const API = 'http://127.0.0.1:8000'
+const OBSERVATION = '/market/observation'
+const LIST = '/posting/card'
+const READ = `GET ${OBSERVATION}`
+const WRITE = `PUT ${OBSERVATION}`
+const CARD_KEY = 'a0000000-0000-4000-8000-000000000041'
+const CARD_READ = `GET ${LIST}/${CARD_KEY}`
+const SOURCE = 'https://observations.example.test'
+const COHORT = 'Beobachtete studentische Verkehrs- und Mobilitätsstellen (DEMO)'
+const INDUSTRY = 'Verkehrsforschung und nachhaltige Schienenverkehrsentwicklung'
+const BERLIN = 'Werkstudent für barrierefreie Fahrgastinformation und kommunale Verkehrsplanung in Berlin (DEMO)'
+const HAMBURG = 'Praktikum zur regionalen Infrastrukturentwicklung in Hamburg (DEMO)'
+const REMOTE = 'Werkstudent für digitale Fahrgastbefragung im Homeoffice (DEMO)'
+const HYBRID = 'Werkstudentin für hybride Verkehrsplanung mit noch unbekanntem Arbeitsort (DEMO)'
+const UNKNOWN = 'Werkstudent für Erreichbarkeitsanalysen mit unbekanntem Veröffentlichungsdatum (DEMO)'
+const OUTSIDE = 'Werkstudentin für Projektberichte nach dem Beobachtungsfenster (DEMO)'
+const SAVED_TITLE = `${BERLIN} – aktuelle gespeicherte Fassung`
+const fixture = postingFixture('a0000000-0000-4000-8000-000000000042', SAVED_TITLE, { kind: 'text', text: SAVED_TITLE, source_url: null })
+const saved = { card_key: CARD_KEY, import_key: fixture.importKey, schema_version: 1, created_at: '2026-11-28T10:00:00Z',
+  posting: fixture.details, posting_alias: null, user_notes: null, tags: [] }
+
+function observedJob(id, title, period, facts = {}) {
+  return { source_posting_id: id, title, period, employer: null, role: 'Werkstudent', industry: null,
+    source_url: `${SOURCE}/jobs/${id}`, published_on: null, region: null, work_mode: null, workplace: null, card_key: null, ...facts }
+}
+
+const berlinSite = { latitude: 52.5186, longitude: 13.4081, label: 'Arbeitsstätte Berlin-Mitte (DEMO)', precision: 'worksite',
+  source_url: `${SOURCE}/workplaces/berlin` }
+const batch = {
+  schema_version: 1, observed_on: '2026-11-29', file_sha256: 'a'.repeat(64), imported_at: '2026-11-29T10:10:00Z', comparable: true,
+  source: { name: 'Synthetic licensed bulletin', url: `${SOURCE}/bulletin`, reuse_basis: 'licensed',
+    license_url: `${SOURCE}/license`, attribution: 'Synthetic publisher (DEMO)' },
+  cohort: { label: COHORT, method_version: 'Method-2026-11', country_code: 'DE' },
+  previous: { start_on: '2026-11-15', end_before: '2026-11-22', complete: true },
+  current: { start_on: '2026-11-22', end_before: '2026-11-29', complete: true },
+  jobs: [
+    observedJob('older-berlin', 'Werkstudent für ältere Verkehrsdaten in Berlin (DEMO)', 'previous', {
+      published_on: '2026-11-15', region: 'DE-BE', industry: INDUSTRY }),
+    observedJob('older-hamburg', 'Praktikum für ältere Verkehrsdaten in Hamburg (DEMO)', 'previous', {
+      published_on: '2026-11-21', role: 'Praktikum', region: 'DE-HH' }),
+    observedJob('berlin', BERLIN, 'current', { published_on: '2026-11-22', region: 'DE-BE', industry: INDUSTRY,
+      employer: 'Verkehrsplanungsgesellschaft im öffentlichen Nahverkehr (DEMO)', work_mode: 'onsite', workplace: berlinSite, card_key: CARD_KEY }),
+    observedJob('hamburg', HAMBURG, 'current', { published_on: '2026-11-24', role: 'Praktikum', region: 'DE-HH', industry: INDUSTRY,
+      work_mode: 'hybrid', workplace: { latitude: 53.5511, longitude: 9.9937, label: 'Hamburg (DEMO)', precision: 'city',
+        source_url: `${SOURCE}/workplaces/hamburg` } }),
+    observedJob('remote', REMOTE, 'current', { published_on: '2026-11-27', region: 'DE-BE', work_mode: 'remote', workplace: berlinSite }),
+    observedJob('hybrid', HYBRID, 'current', { published_on: '2026-11-28', region: 'DE-BE', work_mode: 'hybrid' }),
+    observedJob('unknown', UNKNOWN, 'unknown', { region: 'DE-BE' }),
+    observedJob('outside', OUTSIDE, 'outside', { published_on: '2026-11-29', region: 'DE-BE' }),
+  ],
+}
+
+function observationFile() {
+  const raw = structuredClone(batch)
+  delete raw.file_sha256
+  delete raw.imported_at
+  delete raw.comparable
+  for (const job of raw.jobs) delete job.period
+  return raw
+}
+
+async function openMarket({ page, context, baseURL }, handlers) {
+  const requests = []
+  const unexpected = []
+  const diagnostics = []
+  page.on('pageerror', error => diagnostics.push({ type: 'pageerror', text: error.message }))
+  page.on('console', message => {
+    if (['error', 'warning'].includes(message.type())) diagnostics.push({ type: message.type(), url: message.location().url, text: message.text() })
+  })
+  const routes = { [`GET ${LIST}`]: route => route.fulfill({ json: [saved] }), ...handlers }
+  await context.route('**/*', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const key = `${request.method()} ${url.pathname}${url.search}`
+    if (url.origin === API && Object.hasOwn(routes, key)) {
+      requests.push(key)
+      return routes[key](route, request)
+    }
+    if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) return route.continue()
+    unexpected.push(`${request.method()} ${request.url()}`)
+    return route.abort('blockedbyclient')
+  })
+  await context.routeWebSocket('**/*', socket => {
+    const url = new URL(socket.url())
+    if (url.origin === baseURL.replace('http:', 'ws:') && url.pathname === '/') socket.connectToServer()
+    else { unexpected.push(`WebSocket ${socket.url()}`); socket.close() }
+  })
+  await answerAppSettings(context)
+  await page.goto('/')
+  const nav = page.getByRole('navigation', { name: 'Main navigation' })
+  const marketNav = nav.getByRole('button', { name: 'Market', exact: true })
+  await marketNav.press('Enter')
+  const main = page.getByRole('main')
+  const explorer = main.locator('details').filter({ has: page.getByText('Explore observed jobs', { exact: true }) })
+  return { nav, marketNav, main, explorer, requests, unexpected, diagnostics }
+}
+
+const resultsIn = explorer => explorer.getByRole('list', { name: 'Observed job results', exact: true })
+const postingIn = (container, name) => container.getByRole('article', { name, exact: true })
+
+test('Market observation drills into dates and shows only eligible workplaces at 1440×1000', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const { main, explorer, requests, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+    [READ]: route => route.fulfill({ json: batch }),
+    [CARD_READ]: route => route.fulfill({ json: saved }),
+  })
+  const summary = explorer.getByText('Explore observed jobs', { exact: true })
+  await expect(summary).toBeVisible()
+  await expect.poll(() => requests).toEqual([`GET ${LIST}`])
+  await summary.press('Enter')
+  const trends = explorer.getByRole('region', { name: 'New postings by period', exact: true })
+  const previous = trends.getByRole('button', { name: /^Previous period 2 15 Nov 2026/ })
+  const current = trends.getByRole('button', { name: /^Current period 4 22 Nov 2026/ })
+  const period = explorer.getByRole('combobox', { name: 'Publication period', exact: true })
+  const heading = explorer.getByRole('heading', { name: 'Observed postings', exact: true })
+  const results = resultsIn(explorer)
+  await expect(trends.getByText('2 more new postings in the current period.', { exact: true })).toBeVisible()
+  await expect(trends.getByRole('link', { name: 'Synthetic licensed bulletin', exact: true })).toHaveAttribute('href', `${SOURCE}/bulletin`)
+  await expect(trends.getByRole('link', { name: 'Source license', exact: true })).toHaveAttribute('href', `${SOURCE}/license`)
+  await expect(results.getByRole('article')).toHaveCount(4)
+  await expect(previous).toBeVisible()
+  await expect(current).toBeVisible()
+  await trends.getByRole('button', { name: 'Publication date unknown (1)', exact: true }).press('Enter')
+  await expect(period).toHaveValue('unknown')
+  await expect(heading).toBeFocused()
+  await expect(results.getByRole('article')).toHaveCount(1)
+  await expect(postingIn(results, UNKNOWN)).toBeVisible()
+  await trends.getByRole('button', { name: 'Outside these periods (1)', exact: true }).press('Enter')
+  await expect(period).toHaveValue('outside')
+  await expect(postingIn(results, OUTSIDE)).toBeVisible()
+  await previous.press('Enter')
+  await expect(period).toHaveValue('previous')
+  await expect(results.getByRole('article')).toHaveCount(2)
+  await current.press('Enter')
+  await expect(period).toHaveValue('current')
+  await expect(results.getByRole('article')).toHaveCount(4)
+  await trends.getByRole('button', { name: `${INDUSTRY} 2`, exact: true }).press('Enter')
+  await expect(results.getByRole('article')).toHaveCount(2)
+  await expect(postingIn(results, BERLIN)).toBeVisible()
+  await expect(postingIn(results, HAMBURG)).toBeVisible()
+  await explorer.getByRole('button', { name: `Clear industry filter ${INDUSTRY}`, exact: true }).press('Enter')
+
+  const berlin = postingIn(results, BERLIN)
+  await expect(berlin.getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', `${SOURCE}/jobs/berlin`)
+  await expect(berlin.getByRole('link', { name: berlinSite.label, exact: true })).toHaveAttribute('href', berlinSite.source_url)
+  await expect(postingIn(results, REMOTE).getByText('Remote work', { exact: true })).toBeVisible()
+  await expect(postingIn(results, HYBRID).getByText('Coordinates unavailable', { exact: true })).toBeVisible()
+  for (const title of [REMOTE, HYBRID]) await expect(postingIn(results, title).getByRole('button', { name: 'Show on map', exact: true })).toHaveCount(0)
+
+  await berlin.getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+  const map = explorer.getByRole('region', { name: 'Map results', exact: true })
+  const viewport = map.getByRole('group', { name: 'Map viewport', exact: true })
+  const berlinMarker = viewport.getByRole('button', { name: `${BERLIN} · Worksite`, exact: true })
+  const hamburgMarker = viewport.getByRole('button', { name: `${HAMBURG} · Approximate city location`, exact: true })
+  const selection = map.getByRole('heading', { name: 'Selected workplace', exact: true })
+  await expect(map).toBeFocused()
+  await expect(viewport.getByRole('button')).toHaveCount(2)
+  await expect(berlinMarker).toHaveAttribute('aria-pressed', 'true')
+  await hamburgMarker.press('Enter')
+  await expect(selection).toBeFocused()
+  await expect(hamburgMarker).toHaveAttribute('aria-pressed', 'true')
+  await expect(postingIn(map, HAMBURG).getByRole('button', { name: 'Review source for a Card', exact: true })).toBeEnabled()
+  await expect(postingIn(map, HAMBURG).getByRole('button', { name: 'Open saved Card', exact: true })).toHaveCount(0)
+  await berlinMarker.press('Enter')
+  await expect(selection).toBeFocused()
+  const savedTrigger = postingIn(map, BERLIN).getByRole('button', { name: 'Open saved Card', exact: true })
+  expect(requests).toEqual([`GET ${LIST}`, READ])
+  await savedTrigger.press('Enter')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('heading', { name: SAVED_TITLE, exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(savedTrigger).toBeFocused()
+
+  const filters = explorer.getByRole('group', { name: 'Observation filters', exact: true })
+  await filters.getByRole('combobox', { name: 'Region', exact: true }).selectOption('DE-BE')
+  await filters.getByRole('combobox', { name: 'Role', exact: true }).selectOption('Werkstudent')
+  await expect(results.getByRole('article')).toHaveCount(3)
+  await expect(viewport.getByRole('button')).toHaveCount(1)
+  await expect(berlinMarker).toBeVisible()
+  await expect(hamburgMarker).toHaveCount(0)
+  expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+  await viewport.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath('market-observation-map-desktop.png'), animations: 'disabled' })
+  expect(requests).toEqual([`GET ${LIST}`, READ, CARD_READ])
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
+
+test('Market observation preserves the accepted batch and conditions across failed reads and uploads at 900×1000', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const validPayload = Buffer.from(JSON.stringify(observationFile(), null, 2))
+  const invalidFile = observationFile()
+  invalidFile.jobs[0].title = ''
+  const invalidPayload = Buffer.from(JSON.stringify(invalidFile, null, 2))
+  const releaseInitial = Promise.withResolvers()
+  const releaseRefresh = Promise.withResolvers()
+  const uploads = []
+  let reads = 0
+  const { nav, marketNav, main, explorer, requests, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+    [READ]: async route => {
+      const attempt = ++reads
+      if (attempt === 1) {
+        await releaseInitial.promise
+        return route.fulfill({ json: null })
+      }
+      if (attempt === 2) {
+        await releaseRefresh.promise
+        return route.fulfill({ status: 503, json: { detail: 'Synthetic observation read failure' } })
+      }
+      return route.fulfill({ json: batch })
+    },
+    [WRITE]: (route, request) => {
+      uploads.push({ contentType: request.headers()['content-type'], raw: request.postDataBuffer() })
+      if (uploads.length === 1) return route.fulfill({ json: batch })
+      return route.fulfill({ status: 422, json: { detail: { code: 'market.invalid_observation',
+        issues: [{ path: ['jobs', 0, 'title'], code: 'string_too_short' }] } } })
+    },
+  })
+  const summary = explorer.getByText('Explore observed jobs', { exact: true })
+  const importFile = explorer.getByLabel('Observation file', { exact: true })
+  const importButton = explorer.getByRole('button', { name: 'Import observations', exact: true })
+  const results = resultsIn(explorer)
+  const filters = explorer.getByRole('group', { name: 'Observation filters', exact: true })
+  const region = filters.getByRole('combobox', { name: 'Region', exact: true })
+  const role = filters.getByRole('combobox', { name: 'Role', exact: true })
+  await expect(summary).toBeVisible()
+  await expect.poll(() => requests).toEqual([`GET ${LIST}`])
+  const empty = explorer.getByText('Import a dated batch of job observations with its source and reuse terms.', { exact: true })
+  try {
+    await summary.press('Enter')
+    await expect.poll(() => requests).toEqual([`GET ${LIST}`, READ])
+    await expect(explorer.getByText('Reading saved observations…', { exact: true })).toBeVisible()
+    await expect(empty).toHaveCount(0)
+  } finally {
+    releaseInitial.resolve()
+  }
+  await expect(empty).toBeVisible()
+  await expect(explorer.getByRole('region', { name: 'New postings by period', exact: true })).toHaveCount(0)
+  await expect(importButton).toBeDisabled()
+  expect(requests).toEqual([`GET ${LIST}`, READ])
+  await importFile.setInputFiles({ name: 'observations.json', mimeType: 'application/json', buffer: validPayload })
+  await expect(importButton).toBeEnabled()
+  expect(uploads).toEqual([])
+  await importButton.press('Enter')
+  await expect(explorer.getByText('Observation imported.', { exact: true })).toBeVisible()
+  expect(uploads).toEqual([{ contentType: 'application/json', raw: validPayload }])
+
+  await region.selectOption('DE-BE')
+  await role.selectOption('Werkstudent')
+  await expect(results.getByRole('article')).toHaveCount(3)
+  await filters.getByRole('button', { name: 'Save observation conditions', exact: true }).press('Enter')
+  await expect(explorer.getByText('Observation conditions saved on this device.', { exact: true })).toBeVisible()
+  expect(requests).toEqual([`GET ${LIST}`, READ, WRITE])
+  const refresh = explorer.getByRole('button', { name: 'Refresh observations', exact: true })
+  try {
+    await refresh.press('Enter')
+    await expect(explorer.getByText('Reading saved observations…', { exact: true })).toBeVisible()
+    await expect(refresh).toBeDisabled()
+    await expect(postingIn(results, BERLIN)).toBeVisible()
+    await expect(results.getByRole('article')).toHaveCount(3)
+  } finally {
+    releaseRefresh.resolve()
+  }
+  await expect(explorer.getByRole('alert')).toHaveText('The observation batch could not be read. Try again. The last loaded batch is still available.')
+  await expect(results.getByRole('article')).toHaveCount(3)
+  await explorer.getByRole('button', { name: 'Retry observation read', exact: true }).press('Enter')
+  await expect(explorer.getByText('Saved observation loaded.', { exact: true })).toBeVisible()
+  await expect(region).toHaveValue('DE-BE')
+  await expect(role).toHaveValue('Werkstudent')
+
+  await importFile.setInputFiles({ name: 'invalid.json', mimeType: 'application/json', buffer: invalidPayload })
+  await importButton.press('Enter')
+  await expect(explorer.getByRole('alert')).toHaveText('Correct the observation file at jobs.0.title. The last loaded batch is still available.')
+  await expect(postingIn(results, BERLIN)).toBeVisible()
+  await expect(results.getByRole('article')).toHaveCount(3)
+  expect(uploads).toEqual([{ contentType: 'application/json', raw: validPayload }, { contentType: 'application/json', raw: invalidPayload }])
+
+  await nav.getByRole('button', { name: 'Import posting', exact: true }).press('Enter')
+  await marketNav.press('Enter')
+  await expect(summary).toBeVisible()
+  await expect.poll(() => requests).toEqual([`GET ${LIST}`, READ, WRITE, READ, READ, WRITE, `GET ${LIST}`])
+  await summary.press('Enter')
+  await expect(region).toHaveValue('DE-BE')
+  await expect(role).toHaveValue('Werkstudent')
+  await expect(results.getByRole('article')).toHaveCount(3)
+  await explorer.getByRole('group', { name: 'Results view', exact: true }).getByRole('button', { name: 'Map', exact: true }).press('Enter')
+  const viewport = explorer.getByRole('group', { name: 'Map viewport', exact: true })
+  await expect(viewport.getByRole('button')).toHaveCount(1)
+  await expect(viewport.getByRole('button', { name: `${BERLIN} · Worksite`, exact: true })).toBeVisible()
+  expect(await page.evaluate(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true)
+  expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+  await viewport.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath('market-observation-map-tablet.png'), animations: 'disabled' })
+  expect(requests).toEqual([`GET ${LIST}`, READ, WRITE, READ, READ, WRITE, `GET ${LIST}`, READ])
+  expect(unexpected).toEqual([])
+  expect(diagnostics.length).toBeLessThanOrEqual(2)
+  for (const diagnostic of diagnostics) {
+    expect(diagnostic).toEqual({ type: 'error', url: `${API}${OBSERVATION}`, text: expect.stringMatching(/503|422/) })
+  }
+})
