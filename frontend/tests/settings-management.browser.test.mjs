@@ -1132,7 +1132,13 @@ test('a profile conflict keeps the draft until the saved values are read explici
   await name.fill('Entwurf für die Hochschulbewerbung')
   Object.assign(user, { display_name: 'In anderem Tab gespeichert', surname: '王小明' })
   await save.press('Enter')
-  await expect(profile.getByRole('alert')).toContainText('Read the saved profile')
+  const conflict = profile.getByRole('alert')
+  await expect(conflict).toContainText('Read the saved profile')
+  expect(await conflict.evaluate(element => {
+    const alert = element.getBoundingClientRect()
+    const group = element.closest('.profile-settings__group').getBoundingClientRect()
+    return alert.left >= group.left && alert.right <= group.right
+  })).toBe(true)
   await expect(save).toBeDisabled()
   await expect(name).toHaveValue('Entwurf für die Hochschulbewerbung')
   await expect(surname).toHaveValue('Alter Nachname')
