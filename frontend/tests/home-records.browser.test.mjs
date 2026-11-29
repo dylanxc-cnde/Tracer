@@ -2968,16 +2968,22 @@ test('HF-KEYBOARD a task can be added and completed and an application recorded 
   await expect(form.getByLabel('Job')).toHaveValue(card.card_key)
   await page.keyboard.press('Tab')
   await expect(form.getByLabel('Application date')).toBeFocused()
-  // Native date segments and optional materials come before the optional assessment and submit.
-  const assessment = form.getByRole('button', { name: 'Choose saved assessment (optional)', exact: true })
-  const submit = form.getByRole('button', { name: 'Record application', exact: true })
-  for (let presses = 0; presses < 6; presses += 1) {
+  // The browser can tab through several segments inside a native date input.
+  const cvVersion = form.getByLabel('CV version used (optional)', { exact: true })
+  for (let presses = 0; presses < 4; presses += 1) {
     await page.keyboard.press('Tab')
-    if (await assessment.evaluate((node) => node === document.activeElement)) break
+    if (await cvVersion.evaluate(node => node === document.activeElement)) break
   }
-  await expect(assessment).toBeFocused()
-  await page.keyboard.press('Tab')
-  await expect(submit).toBeFocused()
+  await expect(cvVersion).toBeFocused()
+  for (const control of [
+    form.getByLabel('Cover letter version used (optional)', { exact: true }),
+    form.getByText('Add material text (optional)', { exact: true }),
+    form.getByRole('button', { name: 'Choose saved assessment (optional)', exact: true }),
+    form.getByRole('button', { name: 'Record application', exact: true }),
+  ]) {
+    await page.keyboard.press('Tab')
+    await expect(control).toBeFocused()
+  }
   await page.keyboard.press('Enter')
   await expect(form).toHaveCount(0)
   await expect(heading(page, 'Your search')).toBeFocused()
