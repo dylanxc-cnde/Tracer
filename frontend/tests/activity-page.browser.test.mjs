@@ -13,6 +13,11 @@ const SPRING_RANGE = {
   from: '2026-02-28T23:00:00.000Z', to: '2026-03-30T22:00:00.000Z',
   include_linked_jobs: 'true', include_application_statuses: 'true',
 }
+const WINTER_WEEK = { ...RANGE, from: '2026-12-25T23:00:00.000Z' }
+const WINTER_QUARTER = { ...RANGE, from: '2026-10-03T22:00:00.000Z' }
+const SPRING_WEEK = { ...SPRING_RANGE, from: '2026-03-23T23:00:00.000Z' }
+const SPRING_NEXT_RANGE = { ...SPRING_RANGE, from: '2026-03-01T23:00:00.000Z', to: '2026-03-31T22:00:00.000Z' }
+const SPRING_NEXT_WEEK = { ...SPRING_NEXT_RANGE, from: '2026-03-24T23:00:00.000Z' }
 const CARD_KEY = 'a0000000-0000-4000-8000-000000000061'
 const MISSING_CARD_KEY = 'a0000000-0000-4000-8000-000000000062'
 const JOB_TITLE = 'Werkstudent (m/w/d) für barrierefreie Fahrgastinformation und regionale Nahverkehrsplanung (DEMO)'
@@ -39,7 +44,7 @@ const OPERATIONS = [
 ]
 
 async function openWorkspace({ page, context, baseURL }, {
-  failFirstActivity = false, events = OPERATIONS, now = NOW, readLinkedJobs, applicationStatuses,
+  failFirstActivity = false, events = OPERATIONS, now = NOW, readLinkedJobs, applicationStatuses, readActivity,
   cards = [], readCard = route => route.fulfill({ json: CARD }), readOriginalCard,
 } = {}) {
   const activityReads = []
@@ -52,7 +57,12 @@ async function openWorkspace({ page, context, baseURL }, {
     const url = new URL(request.url())
     if (url.origin === API && request.method() === 'GET') {
       if (url.pathname === ACTIVITY_PATH) {
-        activityReads.push(Object.fromEntries(url.searchParams))
+        const query = Object.fromEntries(url.searchParams)
+        activityReads.push(query)
+        if (readActivity) {
+          await readActivity(route, query, activityReads.length)
+          return
+        }
         if (failFirstActivity && activityReads.length === 1) {
           await route.fulfill({ status: 503, json: { detail: 'Synthetic activity unavailable' } })
           return
@@ -107,6 +117,156 @@ async function openWorkspace({ page, context, baseURL }, {
 }
 
 const test = base.extend({ timezoneId: 'Europe/Berlin', locale: 'en-GB' })
+
+test('Activity switches local time ranges and ignores superseded reads at 1440×1000', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const title = `${JOB_TITLE} – Schwerpunkt barrierefreie Schieneninfrastruktur und kommunale Verkehrsnetze`
+  const today = operation(31, 'application_status_changed', '2026-12-31T23:10:00.000Z', CARD_KEY)
+  const quarterStart = operation(32, 'event_adjusted', WINTER_QUARTER.from)
+  const events = [
+    operation(33, 'task_completed', '2026-10-03T21:59:59.999Z'), quarterStart,
+    operation(34, 'card_saved', WINTER_WEEK.from, CARD_KEY), today,
+    operation(35, 'event_recorded', RANGE.to),
+  ]
+  const linkedJobs = [{ card_key: CARD_KEY, card_title: title, card_missing: false }]
+  const applicationStatuses = [{ event_id: today.event_id, status: 'interviewing' }]
+  const heldWeek = Promise.withResolvers()
+  const heldCard = Promise.withResolvers()
+  const weekSent = Promise.withResolvers()
+  const cardSent = Promise.withResolvers()
+  const aborted = []
+  const diagnostics = []
+  page.on('requestfailed', request => {
+    if (request.failure()?.errorText === 'net::ERR_ABORTED' && request.url().startsWith(API)) aborted.push(request.url())
+  })
+  page.on('pageerror', error => diagnostics.push(error.message))
+  page.on('console', message => { if (['error', 'warning'].includes(message.type())) diagnostics.push(message.text()) })
+  const { navigation, activityReads, cardListReads, cardReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+    readActivity: async (route, query) => {
+      const selected = events.filter(event => event.occurred_at >= query.from && event.occurred_at < query.to)
+      try {
+        if (query.from === WINTER_WEEK.from) await heldWeek.promise
+        await route.fulfill({ json: {
+          events: selected, recording_started_at: WINTER_QUARTER.from, linked_jobs: linkedJobs, application_statuses: applicationStatuses,
+        } })
+      } finally {
+        if (query.from === WINTER_WEEK.from) weekSent.resolve()
+      }
+    },
+    readCard: async route => {
+      try { await heldCard.promise; await route.fulfill({ json: CARD }) } finally { cardSent.resolve() }
+    },
+  })
+  await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+  const main = page.getByRole('main')
+  const range = main.getByRole('combobox', { name: 'Time range', exact: true })
+  const rows = main.getByRole('listitem')
+  const dialog = page.getByRole('dialog')
+  await expect(range).toHaveValue('30')
+  await expect(range.locator('option')).toHaveText(['Last 7 days', 'Last 30 days', 'Last 90 days'])
+  await expect(rows).toHaveCount(2)
+  await expect(rows.filter({ hasText: 'Application status changed · Interviewing' })).toContainText(title)
+  expect(activityReads).toEqual([RANGE])
+  expect(cardReads).toEqual([])
+  try {
+    await rows.filter({ hasText: 'Job saved' }).getByRole('button', { name: 'Open job', exact: true }).press('Enter')
+    await expect.poll(() => cardReads).toEqual([CARD_PATH])
+    await range.press('Home')
+    await expect(range).toHaveValue('7')
+    await expect.poll(() => activityReads).toEqual([RANGE, WINTER_WEEK])
+    await expect(main.getByRole('status')).toHaveText('Loading activity…')
+    await expect(rows).toHaveCount(0)
+    await expect(main.getByText(/^No activity recorded/)).toHaveCount(0)
+    await range.press('End')
+    await expect(range).toHaveValue('90')
+    await expect(main.getByRole('heading', { name: 'Sunday, 4 October 2026', exact: true })).toBeVisible()
+    await expect.poll(() => aborted).toEqual(expect.arrayContaining([
+      `${API}${CARD_PATH}`, expect.stringContaining(encodeURIComponent(WINTER_WEEK.from)),
+    ]))
+  } finally {
+    heldWeek.resolve()
+    heldCard.resolve()
+  }
+  await Promise.all([weekSent.promise, cardSent.promise])
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect(rows).toHaveCount(3)
+  await expect(rows).toContainText(['Application status changed · Interviewing', 'Job saved', 'Event adjusted'])
+  await expect(rows.getByText('00:00', { exact: true })).toHaveCount(2)
+  await expect(range).toBeFocused()
+  await expect(dialog).toHaveCount(0)
+  expect(activityReads).toEqual([RANGE, WINTER_WEEK, WINTER_QUARTER])
+  expect(cardReads).toEqual([CARD_PATH])
+  expect(cardListReads).toEqual([])
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+  await page.screenshot({ path: testInfo.outputPath('activity-90-day-range.png'), animations: 'disabled' })
+})
+
+test('Activity retains job scope when retrying a different time range at 900×1000', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const title = `${JOB_TITLE} – kommunale Verkehrsplanung und barrierefreie Stadtentwicklung`
+  const current = structuredClone(CARD)
+  current.posting.identity.position_title.value = title
+  const owned = operation(36, 'card_saved', '2026-03-12T09:00:00.000Z', CARD_KEY)
+  const other = operation(37, 'application_status_changed', '2026-03-29T22:05:00.000Z', MISSING_CARD_KEY)
+  const diagnostics = []
+  page.on('pageerror', error => diagnostics.push({ type: 'pageerror', text: error.message }))
+  page.on('console', message => {
+    if (['error', 'warning'].includes(message.type())) diagnostics.push({ type: message.type(), url: message.location().url, text: message.text() })
+  })
+  const { navigation, activityReads, cardListReads, cardReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+    now: SPRING_NOW, cards: [CARD], readCard: route => route.fulfill({ json: current }),
+    readActivity: (route, query, reads) => {
+      if (reads === 2) return route.fulfill({ status: 503, json: { detail: 'Synthetic week unavailable' } })
+      const events = [owned, other].filter(event => event.occurred_at >= query.from && event.occurred_at < query.to)
+      return route.fulfill({ json: {
+        events, recording_started_at: owned.occurred_at,
+        linked_jobs: events.map(event => ({ card_key: event.card_key, card_title: title, card_missing: false })),
+        application_statuses: [{ event_id: other.event_id, status: 'rejected' }],
+      } })
+    },
+  })
+  await navigation.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+  await page.getByRole('button', { name: `View details: ${JOB_TITLE} at Unknown company`, exact: true }).press('Enter')
+  await page.getByRole('dialog').getByRole('button', { name: 'View activity', exact: true }).press('Enter')
+  const main = page.getByRole('main')
+  const range = main.getByRole('combobox', { name: 'Time range', exact: true })
+  const scope = main.getByText(/^Activity for /)
+  const rows = main.getByRole('listitem')
+  const empty = main.getByText('No activity recorded for this job in the last 7 days.', { exact: true })
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('Job saved')
+  await expect(scope).toHaveText(`Activity for ${title}`)
+  expect(activityReads).toEqual([SPRING_RANGE])
+  await range.press('Home')
+  await expect(main.getByRole('alert')).toHaveText('Activity could not be loaded. Please retry.')
+  await expect(range).toHaveValue('7')
+  await expect(rows).toHaveCount(0)
+  await expect(empty).toHaveCount(0)
+  expect(activityReads).toEqual([SPRING_RANGE, SPRING_WEEK])
+  await main.getByRole('button', { name: 'Retry activity', exact: true }).press('Enter')
+  await expect(empty).toBeVisible()
+  await expect(scope).toHaveText(`Activity for ${title}`)
+  await expect(range).toHaveValue('7')
+  await expect(rows).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('activity-7-day-scoped-empty.png'), animations: 'disabled' })
+  await main.getByRole('button', { name: 'View all activity', exact: true }).press('Enter')
+  await expect(scope).toHaveCount(0)
+  await expect(range).toHaveValue('7')
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('Application status changed · Rejected')
+  await expect(rows).toContainText(`Current job: ${title}`)
+  expect(activityReads).toEqual([SPRING_RANGE, SPRING_WEEK, SPRING_WEEK])
+  expect(cardListReads).toEqual(['/posting/card'])
+  expect(cardReads).toEqual([CARD_PATH])
+  expect(unexpected).toEqual([])
+  expect(diagnostics.length).toBeLessThanOrEqual(1)
+  for (const diagnostic of diagnostics) {
+    expect(diagnostic).toEqual({ type: 'error', url: expect.stringContaining(`${API}${ACTIVITY_PATH}?`), text: expect.stringContaining('503') })
+  }
+  await page.screenshot({ path: testInfo.outputPath('activity-7-day-reset.png'), animations: 'disabled' })
+})
 
 for (const width of [1440, 900]) {
   test(`Card Library opens Activity filtered to the exact saved job at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
@@ -480,7 +640,12 @@ test('Activity groups recent local operations and opens linked jobs only when re
 
 test('Activity retries a failed read explicitly and then reports an empty period', async ({ page, context, baseURL }) => {
   const { navigation, activityReads, cardReads, unexpected } = await openWorkspace(
-    { page, context, baseURL }, { failFirstActivity: true, events: [], now: SPRING_NOW },
+    { page, context, baseURL }, {
+      now: SPRING_NOW,
+      readActivity: (route, query, reads) => reads === 1 || reads === 3
+        ? route.fulfill({ status: 503, json: { detail: 'Synthetic activity unavailable' } })
+        : route.fulfill({ json: { events: [], recording_started_at: null } }),
+    },
   )
   await navigation.getByRole('button', { name: 'Activity', exact: true }).click()
   const main = page.getByRole('main')
@@ -495,6 +660,18 @@ test('Activity retries a failed read explicitly and then reports an empty period
   await expect(main.getByRole('alert')).toHaveCount(0)
   await expect(retry).toHaveCount(0)
   expect(activityReads).toEqual([SPRING_RANGE, SPRING_RANGE])
+
+  await page.clock.setFixedTime(new Date('2026-03-30T22:15:00.000Z'))
+  await main.getByRole('button', { name: 'Refresh activity', exact: true }).press('Enter')
+  await expect(main.getByRole('alert')).toHaveText('Activity could not be loaded. Please retry.')
+  await expect(empty).toHaveCount(0)
+  expect(activityReads).toEqual([SPRING_RANGE, SPRING_RANGE, SPRING_NEXT_RANGE])
+  await retry.press('Enter')
+  await expect(empty).toBeVisible()
+  await main.getByRole('combobox', { name: 'Time range', exact: true }).press('Home')
+  await expect(main.getByText('No activity recorded in the last 7 days.', { exact: true })).toBeVisible()
+  await expect(empty).toHaveCount(0)
+  expect(activityReads).toEqual([SPRING_RANGE, SPRING_RANGE, SPRING_NEXT_RANGE, SPRING_NEXT_RANGE, SPRING_NEXT_WEEK])
   expect(cardReads).toEqual([])
   expect(unexpected).toEqual([])
 })

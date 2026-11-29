@@ -5,14 +5,31 @@
 .activity-page__header {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 8px 16px;
   margin-bottom: 24px;
 }
 
-.activity-page__header .page-title { margin-bottom: 6px; }
-.activity-page__header .page-description { margin: 0; color: var(--color-text-secondary); }
+.activity-page__header .page-title { margin: 0; }
+.activity-page__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.activity-page__controls label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.activity-page__controls select {
+  min-height: 44px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+  background-color: var(--color-surface);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-caption);
+}
+.activity-page__controls select:focus-visible { outline: 2px solid var(--color-action-primary); outline-offset: 3px; }
 .activity-page button[aria-disabled='true'] { opacity: 0.65; cursor: default; }
 
 .activity-page__scope {

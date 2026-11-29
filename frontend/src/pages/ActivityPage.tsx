@@ -9,6 +9,18 @@ import { getPostingCard, MissingPostingCardError } from '../postings/api/posting
 import type { PostingCard } from '../postings/types/postingCard'
 import './ActivityPage.css'
 
+const activityRanges = [7, 30, 90] as const
+type ActivityRange = typeof activityRanges[number]
+
+function activityWindow(days: ActivityRange) {
+  const now = new Date()
+  const midnight = (offset: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset)
+  return { days, from: midnight(1 - days), to: midnight(1) }
+}
+
+type ActivityWindow = ReturnType<typeof activityWindow>
+type ActivitySnapshot = { window: ActivityWindow; data: HomeActivityData }
+
 function groupActivity(events: ActivityEvent[]) {
   const days = new Map<string, ActivityEvent[]>()
   const latestFirst = [...events].sort((left, right) => Date.parse(right.occurred_at) - Date.parse(left.occurred_at))
@@ -39,16 +51,19 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
     title: visiblePostingText(initialJob.posting_alias) ?? visiblePostingText(initialJob.posting.identity.position_title?.value) ?? 'Untitled job',
     missing: false,
   })
-  const [activity, setActivity] = useState<HomeActivityData | null>(null)
+  const [requestedWindow, setRequestedWindow] = useState(() => activityWindow(30))
+  const [snapshot, setSnapshot] = useState<ActivitySnapshot | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [attempt, setAttempt] = useState(0)
   const [cardRead, setCardRead] = useState<{ eventId: string; error: string | null } | null>(null)
   const [openedCard, setOpenedCard] = useState<PostingCard | null>(null)
+  const activityRequest = useRef<AbortController | null>(null)
   const cardRequest = useRef<AbortController | null>(null)
   const opener = useRef<HTMLButtonElement | null>(null)
   const refreshButton = useRef<HTMLButtonElement | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  const activity = snapshot?.window.from.getTime() === requestedWindow.from.getTime() &&
+    snapshot.window.to.getTime() === requestedWindow.to.getTime() ? snapshot.data : null
   const events = scopedJob ? activity?.events.filter(event => event.card_key === scopedJob.cardKey) : activity?.events
   const linkedJobs = new Map(activity?.linked_jobs?.map(job => [job.card_key, job]))
   const applicationStatuses = new Map(activity?.application_statuses?.map(item => [item.event_id, item]))
@@ -59,15 +74,14 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
 
   useEffect(() => {
     const request = new AbortController()
-    const now = new Date()
-    const midnight = (offset: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset)
+    activityRequest.current = request
 
     async function loadActivity() {
       // Let Strict Mode discard the first setup before it can issue a read.
       await Promise.resolve()
       if (request.signal.aborted) return
       try {
-        const result = await getHomeActivityInWindow(midnight(-29), midnight(1), {
+        const result = await getHomeActivityInWindow(requestedWindow.from, requestedWindow.to, {
           signal: request.signal, includeLinkedJobs: true, includeApplicationStatuses: true,
         })
         if (request.signal.aborted) return
@@ -80,7 +94,7 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
             refreshButton.current?.focus({ preventScroll: true })
           }
         }
-        setActivity(result)
+        setSnapshot({ window: requestedWindow, data: result })
         setScopedJob(scope => updateScope(scope, result.linked_jobs))
       } catch {
         if (!request.signal.aborted) setError('Activity could not be loaded. Please retry.')
@@ -90,27 +104,43 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
     }
 
     void loadActivity()
-    return () => request.abort()
-  }, [attempt])
+    return () => {
+      request.abort()
+      if (activityRequest.current === request) activityRequest.current = null
+    }
+  }, [requestedWindow])
 
   useEffect(() => () => cardRequest.current?.abort(), [])
 
-  function handleClearScope() {
+  function cancelCardRead() {
     cardRequest.current?.abort()
     cardRequest.current = null
     setCardRead(null)
+  }
+
+  function handleClearScope() {
+    cancelCardRead()
     setScopedJob(undefined)
     heading.current?.focus({ preventScroll: true })
   }
 
-  function handleRefresh() {
-    if (isLoading) return
-    cardRequest.current?.abort()
-    cardRequest.current = null
-    setCardRead(null)
+  function startActivityRead(days: ActivityRange) {
+    activityRequest.current?.abort()
+    cancelCardRead()
     setError(null)
     setIsLoading(true)
-    setAttempt(value => value + 1)
+    setRequestedWindow(activityWindow(days))
+  }
+
+  function handleRefresh() {
+    if (!isLoading) startActivityRead(requestedWindow.days)
+  }
+
+  function handleRangeChange(value: string) {
+    const nextRange = activityRanges.find(days => String(days) === value)
+    if (nextRange === undefined || nextRange === requestedWindow.days) return
+    setSnapshot(null)
+    startActivityRead(nextRange)
   }
 
   function updateLinkedJob(job: ActivityLinkedJob) {
@@ -120,9 +150,12 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
     if (job.card_missing && focused instanceof HTMLButtonElement && focused.dataset.activityCardKey === job.card_key) {
       refreshButton.current?.focus({ preventScroll: true })
     }
-    setActivity(current => current?.linked_jobs ? {
+    setSnapshot(current => current?.data.linked_jobs ? {
       ...current,
-      linked_jobs: current.linked_jobs.map(value => value.card_key === job.card_key ? job : value),
+      data: {
+        ...current.data,
+        linked_jobs: current.data.linked_jobs.map(value => value.card_key === job.card_key ? job : value),
+      },
     } : current)
   }
 
@@ -166,14 +199,18 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
   return (
     <section className="activity-page" aria-labelledby="activity-page-title">
       <header className="activity-page__header">
-        <div>
-          <h1 ref={heading} tabIndex={-1} id="activity-page-title" className="page-title"
-            aria-describedby={scopedJob ? 'activity-job-scope' : undefined}>Activity</h1>
-          <p className="page-description">Recorded workspace changes over the last 30 days.</p>
+        <h1 ref={heading} tabIndex={-1} id="activity-page-title" className="page-title"
+          aria-describedby={scopedJob ? 'activity-job-scope' : undefined}>Activity</h1>
+        <div className="activity-page__controls">
+          <label>Time range
+            <select value={requestedWindow.days} onChange={event => handleRangeChange(event.target.value)}>
+              {activityRanges.map(days => <option key={days} value={days}>Last {days} days</option>)}
+            </select>
+          </label>
+          <button ref={refreshButton} type="button" aria-disabled={isLoading} onClick={handleRefresh}>
+            {error ? 'Retry activity' : 'Refresh activity'}
+          </button>
         </div>
-        <button ref={refreshButton} type="button" aria-disabled={isLoading} onClick={handleRefresh}>
-          {error ? 'Retry activity' : 'Refresh activity'}
-        </button>
       </header>
       {scopedJob && <div className="activity-page__scope">
         <p id="activity-job-scope">Activity for <strong>{scopedJob.title}</strong>{scopedJob.missing && ' · Job deleted'}</p>
@@ -182,8 +219,8 @@ export function ActivityPage({ initialJob }: { initialJob?: PostingCard }) {
       {isLoading && <p role="status">Loading activity…</p>}
       {error && <p role="alert">{error}{events && ' Showing the last loaded activity.'}</p>}
       {events?.length === 0 && <p>{scopedJob
-        ? 'No activity recorded for this job in the last 30 days.'
-        : 'No activity recorded in the last 30 days.'}</p>}
+        ? `No activity recorded for this job in the last ${requestedWindow.days} days.`
+        : `No activity recorded in the last ${requestedWindow.days} days.`}</p>}
       {events && groupActivity(events).map(day => {
         const date = new Date(day[0].occurred_at)
         const dateLabel = date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
