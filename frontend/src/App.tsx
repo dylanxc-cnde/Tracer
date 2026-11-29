@@ -11,6 +11,7 @@ import type { ActivityIntent, HomeApplicationHistoryReturn, HomeCardIntent } fro
 import type { MarketObservationReturn } from './market/observationNavigation'
 import type { PostingCard } from './postings/types/postingCard'
 import { getInitialSettings, readUserAvatar, subscribeUserAvatar } from './settings/api/settings'
+import { useProfileSettings } from './settings/useProfileSettings'
 
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(module => ({ default: module.SettingsPage })))
 const HomePage = lazy(() => import('./pages/HomePage').then(module => ({ default: module.HomePage })))
@@ -33,6 +34,7 @@ type AppLocation = {
 
 function App() {
   const [location, setLocation] = useState<AppLocation>({ page: 'posting-import' })
+  const profile = useProfileSettings()
   const avatar = useSyncExternalStore(subscribeUserAvatar, readUserAvatar)
   const currentPage = location.page
 
@@ -196,7 +198,7 @@ function App() {
           onOpenOriginalApplication={handleOpenOriginalApplication}
           onReturnToApplications={location.activityIntent?.kind === 'application' ? handleReturnToApplications : undefined} />}
         {currentPage === 'import-history' && <ImportHistoryPage />}
-        {currentPage === 'settings' && <Suspense fallback={<p role="status">Loading settings…</p>}><SettingsPage /></Suspense>}
+        {currentPage === 'settings' && <Suspense fallback={<p role="status">Loading settings…</p>}><SettingsPage profile={profile} /></Suspense>}
       </main>
     </div>
   )

@@ -58,7 +58,8 @@
   outline-offset: 2px;
 }
 
-.profile-settings__field input:disabled {
+.profile-settings__field input:disabled,
+.profile-settings__field input:read-only {
   color: var(--color-text-secondary);
   background-color: var(--color-surface-muted);
 }

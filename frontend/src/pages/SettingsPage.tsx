@@ -2,11 +2,12 @@ import { useState } from 'react'
 import { IconKey, IconUserCircle } from '@tabler/icons-react'
 import { ApiSettings } from '../components/settings/api/ApiSettings'
 import { ProfileSettings } from '../components/settings/profile/ProfileSettings'
+import type { useProfileSettings } from '../settings/useProfileSettings'
 import './SettingsPage.css'
 
 type SettingsSection = 'profile' | 'api'
 
-export function SettingsPage() {
+export function SettingsPage({ profile }: { profile: ReturnType<typeof useProfileSettings> }) {
   const [currentSection, setCurrentSection] = useState<SettingsSection>('profile')
 
   return (
@@ -44,7 +45,7 @@ export function SettingsPage() {
         aria-labelledby={`settings-${currentSection}-button`}
         tabIndex={0}
       >
-        {currentSection === 'profile' && <ProfileSettings />}
+        {currentSection === 'profile' && <ProfileSettings profile={profile} />}
         {currentSection === 'api' && <ApiSettings />}
       </div>
     </section>

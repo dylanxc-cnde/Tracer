@@ -91,11 +91,14 @@ export class UserSettingsConflictError extends Error {
   constructor() { super('The saved profile changed. Read the saved profile before saving your draft.') }
 }
 
+export class UserSettingsReceiptUncertainError extends Error {
+  constructor() { super('Could not confirm your saved profile. Read the saved profile before trying again.') }
+}
+
 export async function updateUserSettings(
   request: UpdateUserSettingsRequest,
 ): Promise<AppSettings> {
   const save = ++nextUserSettingsSave
-  const unconfirmed = 'Could not confirm your saved profile. Refresh Settings before trying again.'
   let response: Response
   try {
     response = await fetch(`${API_BASE_URL}/settings/user`, {
@@ -104,7 +107,7 @@ export async function updateUserSettings(
       body: JSON.stringify(request),
     })
   } catch {
-    throw new Error(unconfirmed)
+    throw new UserSettingsReceiptUncertainError()
   }
 
   if (response.status === 422) {
@@ -120,11 +123,15 @@ export async function updateUserSettings(
   }
 
   if (!response.ok) {
+    if (response.status === 408 || response.status >= 500) throw new UserSettingsReceiptUncertainError()
     throw new Error(`Failed to save user settings (${response.status}). Please try again.`)
   }
 
   const settings: unknown = await response.json().catch(() => null)
-  if (!isAppSettings(settings)) throw new Error(unconfirmed)
+  if (!isAppSettings(settings) || (['display_name', 'surname', 'avatar_character'] as const).some(field =>
+    request[field] !== undefined && (settings.user[field] ?? null) !== request[field])) {
+    throw new UserSettingsReceiptUncertainError()
+  }
   if (save > acceptedUserSettingsSave) {
     acceptedUserSettingsSave = save
     initialSettings = null

@@ -887,16 +887,21 @@ test('display name saves trimmed, clears to null, and cancels a draft', async ({
   expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
 
-test('a failed display name save retains the draft and shows a fixed error', async ({ page, context, baseURL }) => {
+test('an uncertain display name save retains the draft and confirms the saved result without another write', async ({ page, context, baseURL }) => {
   const secretMarker = 'FAKE_DISPLAY_NAME_FAILURE_NOT_A_CREDENTIAL'
   const unexpectedRequests = []
+  const savedUser = { display_name: null, surname: 'Vorher' }
+  const patches = []
 
   await context.route('**/*', async (route) => {
     const request = route.request()
     const url = new URL(request.url())
     if (request.method() === 'GET' && request.url() === 'http://127.0.0.1:8000/settings') {
-      await route.fulfill({ json: { user: { display_name: null }, ai: { providers: [], tasks: [] } } })
+      await route.fulfill({ json: { user: savedUser, ai: { providers: [], tasks: [] } } })
     } else if (request.method() === 'PATCH' && request.url() === 'http://127.0.0.1:8000/settings/user') {
+      const body = request.postDataJSON()
+      patches.push(body)
+      savedUser.display_name = body.display_name
       await route.fulfill({ status: 500, json: { detail: { message: secretMarker } } })
     } else if (url.origin === baseURL && request.method() === 'GET'
       && !['fetch', 'xhr'].includes(request.resourceType()) && !url.pathname.startsWith('/settings')) {
@@ -925,12 +930,23 @@ test('a failed display name save retains the draft and shows a fixed error', asy
 
   const userInformation = page.getByRole('region', { name: 'User information', exact: true })
   const nameInput = page.getByLabel('Display name', { exact: true })
+  const save = userInformation.getByRole('button', { name: 'Save changes', exact: true })
   await nameInput.fill('  Ada Lovelace  ')
-  await page.getByRole('button', { name: 'Save changes', exact: true }).click()
+  await save.press('Enter')
 
-  await expect(userInformation.getByRole('alert')).toContainText('Failed to save user settings (500). Please try again.')
+  await expect(userInformation.getByRole('alert')).toContainText('Could not confirm your saved profile.')
+  const read = userInformation.getByRole('button', { name: 'Read saved profile', exact: true })
+  await expect(read).toBeFocused()
+  await expect(save).toBeDisabled()
   await expect(nameInput).toHaveValue('  Ada Lovelace  ')
   expect(await page.locator('body').innerText()).not.toContain(secretMarker)
+  savedUser.surname = '王小明'
+  await read.press('Enter')
+  await expect(userInformation.getByRole('status')).toHaveText('Saved profile matches your changes.')
+  await expect(nameInput).toHaveValue('Ada Lovelace')
+  await expect(userInformation.getByLabel('Surname', { exact: true })).toHaveValue('王小明')
+  await expect(save).toBeDisabled()
+  expect(patches).toEqual([{ display_name: 'Ada Lovelace', expected: { display_name: null } }])
 
   expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
@@ -1228,9 +1244,12 @@ for (const { width, surname, first } of [
     failSave = true
     await avatarField.fill('中')
     await save.press('Enter')
-    await expect(section.getByRole('alert')).toContainText('Failed to save user settings (503)')
+    await expect(section.getByRole('alert')).toContainText('Could not confirm your saved profile.')
     await expect(avatarField).toHaveValue('中')
     await expect(glyph).toHaveText('👩‍💻')
+    await expect(save).toBeDisabled()
+    await section.getByRole('button', { name: 'Read saved profile', exact: true }).press('Enter')
+    await expect(section.getByRole('status')).toHaveText('Saved profile read. Your draft is ready to retry.')
     await section.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
     await expect(avatarField).toHaveValue('👩‍💻')
 

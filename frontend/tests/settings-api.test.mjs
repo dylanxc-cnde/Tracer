@@ -13,6 +13,8 @@ import {
   updateAIProvider,
   updatePostingParseSettings,
   updateUserSettings,
+  UserSettingsConflictError,
+  UserSettingsReceiptUncertainError,
 } from '../src/settings/api/settings.ts'
 
 // Run with Node 24: node --test tests/settings-api.test.mjs
@@ -125,6 +127,26 @@ test('a newer rejected save leaves an earlier valid receipt eligible', async () 
   older.resolve(Response.json({ user: oldUser, ai: { providers: [], tasks: [] } }))
   await firstSave
   assert.equal(readUserAvatar(), 'D')
+})
+
+test('profile writes distinguish a missing receipt from known rejections without resending', async () => {
+  const saved = { user: { display_name: null }, ai: { providers: [], tasks: [] } }
+  const replies = [
+    () => { throw new Error('Synthetic interruption') },
+    () => Response.json({}, { status: 503 }),
+    () => new Response('unreadable receipt', { status: 200 }),
+    () => Response.json(saved),
+    () => Response.json({ detail: { code: 'settings.user_revision_conflict' } }, { status: 409 }),
+    () => Response.json({}, { status: 422 }),
+  ]
+  const fetchMock = mock.method(globalThis, 'fetch', async () => replies.shift()())
+  const request = { display_name: 'Demo Draft', expected: { display_name: null } }
+  for (let failure = 0; failure < 4; failure += 1) {
+    await assert.rejects(updateUserSettings(request), UserSettingsReceiptUncertainError)
+  }
+  await assert.rejects(updateUserSettings(request), UserSettingsConflictError)
+  await assert.rejects(updateUserSettings(request), { message: 'Your profile details are invalid. Please check your entries.' })
+  assert.equal(fetchMock.mock.callCount(), 6)
 })
 
 function makeRequest(changes = {}) {

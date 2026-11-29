@@ -7,6 +7,7 @@ import type { Root } from 'react-dom/client'
 import { ApiSettings } from '../src/components/settings/api/ApiSettings'
 import { CreateAIProviderDialog } from '../src/components/settings/api/CreateAIProviderDialog'
 import { SettingsPage } from '../src/pages/SettingsPage'
+import { useProfileSettings } from '../src/settings/useProfileSettings'
 import type { AIProviderSettings } from '../src/settings/types/appSettings'
 import '@fontsource/inter/400.css'
 import '@fontsource/inter/600.css'
@@ -325,7 +326,10 @@ if (new URLSearchParams(location.search).has('preview')) {
   }
   summary.textContent = 'Isolated preview: changes exist only in this page’s memory.'
   host.style.height = '800px'
-  createRoot(host).render(<StrictMode><SettingsPage /></StrictMode>)
+  function SettingsTestPage() {
+    return <SettingsPage profile={useProfileSettings()} />
+  }
+  createRoot(host).render(<StrictMode><SettingsTestPage /></StrictMode>)
 } else {
   void runTests()
 }
