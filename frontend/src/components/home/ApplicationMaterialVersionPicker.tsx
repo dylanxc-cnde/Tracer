@@ -13,6 +13,7 @@ const kinds = [
 type Choice = {
   id: string
   label: string
+  labelKey: string
   kind: typeof kinds[number]
   record: ApplicationRecord
 }
@@ -36,6 +37,7 @@ function ReviewSavedMaterial({ choice, draft, onUse }: {
   const savedText = material?.[kind.text] ?? null
   const text = savedText !== null && hasVisibleApplicationMaterialText(savedText) ? savedText : null
   const hasDraft = Boolean(draft[kind.draftVersion] || draft[kind.draftText])
+  const loading = reader.state.kind === 'loading'
 
   function applyVersion() {
     if (version === null) return
@@ -45,8 +47,10 @@ function ReviewSavedMaterial({ choice, draft, onUse }: {
   return <>
     <div className="home-page__record-actions">
       <button ref={reader.opener} className="home-page__record-action" type="button" aria-expanded={reader.open}
-        aria-controls={reader.open ? reader.panelId : undefined} disabled={reader.state.kind === 'loading'}
-        onClick={() => void reader.load()}>Read saved version</button>
+        aria-controls={reader.open ? reader.panelId : undefined} aria-disabled={loading}
+        onClick={() => {
+          if (!loading) void reader.load()
+        }}>Read saved version</button>
     </div>
     {reader.open && <section id={reader.panelId} aria-labelledby={`${reader.panelId}-title`}
       className="posting-match posting-match__panel" onKeyDown={event => {
@@ -81,17 +85,19 @@ export function ApplicationMaterialVersionPicker({ sources, draft, onUse }: {
     const version = materialVersion(record[kind.version] ?? '')
     if (version === null) return []
     const applied = new Date(`${record.applied_on}T00:00:00Z`)
+    const label = `${kind.label} · ${version} · ${card_title ?? 'Saved application'} · ${Number.isNaN(applied.getTime()) ? 'Date unavailable' : date.format(applied)}`
     return [{
       id: `${record.application_id}:${kind.version}`,
-      label: `${kind.label} · ${version} · ${card_title ?? 'Saved application'} · ${Number.isNaN(applied.getTime()) ? 'Date unavailable' : date.format(applied)}`,
+      label,
+      labelKey: label.normalize('NFC').trim().replace(/\s+/g, ' '),
       kind, record,
     }]
   }))
   if (!choices.length) return null
 
   const duplicates = new Map<string, number>()
-  for (const choice of choices) duplicates.set(choice.label, (duplicates.get(choice.label) ?? 0) + 1)
-  const displayLabel = (item: Choice) => (duplicates.get(item.label) ?? 0) > 1
+  for (const choice of choices) duplicates.set(choice.labelKey, (duplicates.get(choice.labelKey) ?? 0) + 1)
+  const displayLabel = (item: Choice) => (duplicates.get(item.labelKey) ?? 0) > 1
     ? `${item.label} · Application ${item.record.application_id}`
     : item.label
   const choice = choices.find(item => item.id === selected)

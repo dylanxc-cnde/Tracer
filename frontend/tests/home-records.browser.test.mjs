@@ -4018,3 +4018,103 @@ for (const viewport of VIEWPORTS) {
     expect(state.unexpected).toEqual([])
   })
 }
+
+for (const viewport of VIEWPORTS) {
+  test(`R044 distinguishes visually identical saved material sources at ${viewport.width}×1000`, async ({ page, context, baseURL }) => {
+    const titles = viewport.width === 1440
+      ? ['Trainee Berlin', 'Trainee  Berlin']
+      : ['Trainee für Köln', 'Trainee fu\u0308r  Ko\u0308ln']
+    const first = cardOf(41, titles[0], LONG_COMPANY)
+    const second = cardOf(42, titles[1], LONG_COMPANY)
+    const target = cardOf(43, LONG_TITLE, LONG_COMPANY)
+    const bodies = ['  Erster Lebenslauf\nBetriebsplanung  ', 'Zweiter Lebenslauf\nNahverkehr 🙂\n']
+    const sources = [first, second].map((card, index) => ({
+      application_id: uuid(895 + index), card_key: card.card_key, status: 'applied',
+      applied_on: dateOf(-6), created_at: iso(-6), updated_at: iso(-6),
+      cv_version: 'Lebenslauf 3', has_cv_text: true,
+    }))
+    const state = makeState({ cards: [first, second, target], applications: sources })
+    const readIDs = []
+    await installHome({ context, baseURL, state, routes: {
+      'GET /home/applications/:id/materials': (route, request) => {
+        const id = idOf(request)
+        readIDs.push(id)
+        const index = sources.findIndex(item => item.application_id === id)
+        if (index < 0) throw Error(`Unexpected material source ${id}`)
+        return route.fulfill({ json: materialCopy({ ...sources[index], cv_text: bodies[index] }) })
+      },
+    } })
+
+    const { form, cv } = await openAssessmentDraft(page, viewport, target)
+    const version = form.getByRole('combobox', { name: 'Saved material version (optional)', exact: true })
+    const cvText = form.getByRole('textbox', { name: 'CV text (optional)', exact: true })
+    await form.getByText('Add material text (optional)', { exact: true }).press('Enter')
+
+    for (const [index, source] of sources.entries()) {
+      const option = version.locator(`option[value="${source.application_id}:cv_version"]`)
+      await expect(option).toHaveAccessibleName(new RegExp(`Application ${source.application_id}$`))
+      await version.selectOption({ label: await option.evaluate(node => node.label) })
+      await form.getByRole('button', { name: 'Read saved version', exact: true }).press('Enter')
+      const preview = form.getByRole('region', { name: 'Saved material to reuse', exact: true })
+      await expect(preview).toContainText(`Application ${source.application_id}`)
+      await preview.getByRole('button', { name: index === 0 ? 'Use saved CV version' : 'Replace draft CV', exact: true }).press('Enter')
+      await expect(cv).toHaveValue(source.cv_version)
+      await expect(cvText).toHaveValue(bodies[index])
+    }
+    expect(readIDs).toEqual(sources.map(source => source.application_id))
+    expect(state.writes).toEqual([])
+    expect(state.unexpected).toEqual([])
+  })
+}
+
+test('R044 returns focus when Escape cancels a pending saved material read', async ({ page, context, baseURL }) => {
+  const sourceCard = cardOf(44, SMALL_TITLE, LONG_COMPANY)
+  const target = cardOf(45, LONG_TITLE, LONG_COMPANY)
+  const source = {
+    application_id: uuid(897), card_key: sourceCard.card_key, status: 'applied',
+    applied_on: dateOf(-6), created_at: iso(-6), updated_at: iso(-6),
+    cv_version: 'Frühere Fassung', has_cv_text: true,
+  }
+  const state = makeState({ cards: [sourceCard, target], applications: [source] })
+  const requested = deferred()
+  const release = deferred()
+  const materials = 'GET /home/applications/:id/materials'
+  await installHome({ context, baseURL, state, routes: {
+    [materials]: async (route, request) => {
+      expect(idOf(request)).toBe(source.application_id)
+      if (count(state, materials) === 1) {
+        requested.resolve()
+        await release.promise
+      }
+      return route.fulfill({ json: materialCopy({ ...source, cv_text: 'Gespeicherter Lebenslauf' }) })
+    },
+  } })
+
+  const { form, cv } = await openAssessmentDraft(page, VIEWPORTS[0], target)
+  const read = form.getByRole('button', { name: 'Read saved version', exact: true })
+  const preview = form.getByRole('region', { name: 'Saved material to reuse', exact: true })
+  await cv.fill('Unveränderter eigener Entwurf')
+  await form.getByRole('combobox', { name: 'Saved material version (optional)', exact: true })
+    .selectOption(`${source.application_id}:cv_version`)
+  try {
+    await read.press('Enter')
+    await requested.promise
+    await expect(preview.getByRole('heading')).toBeFocused()
+    await expect(read).toBeDisabled()
+    await read.dispatchEvent('click')
+    const canceled = page.waitForEvent('requestfailed', request => (
+      new URL(request.url()).pathname === `/home/applications/${source.application_id}/materials`
+    ))
+    await page.keyboard.press('Escape')
+    await canceled
+    await expect(preview).toHaveCount(0)
+    await expect(read).toBeFocused()
+    expect(count(state, materials)).toBe(1)
+    await expect(cv).toHaveValue('Unveränderter eigener Entwurf')
+  } finally { release.resolve() }
+  await read.press('Enter')
+  await expect(preview.getByRole('button', { name: 'Replace draft CV', exact: true })).toBeVisible()
+  expect(count(state, materials)).toBe(2)
+  expect(state.writes).toEqual([])
+  expect(state.unexpected).toEqual([])
+})
