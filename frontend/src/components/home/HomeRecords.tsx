@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { FormEvent, ReactNode, RefObject } from 'react'
 import { IconBuilding, IconCalendarEvent, IconFileText, IconMail, IconPlus } from '@tabler/icons-react'
 import { PostingCardDetails } from '../posting-card/details/PostingCardDetails'
@@ -17,6 +17,11 @@ import type {
 } from '../../home/types/home'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { getPostingCard, MissingPostingCardError } from '../../postings/api/postings'
+import {
+  isCurrentPostingCardMissing, preferCurrentPostingCard, readCurrentPostingCards,
+  rememberMissingPostingCard, subscribeCurrentPostingCards,
+} from '../../postings/currentPostingCards'
+import { savedJobDistinctions, savedJobIdentity } from '../../postings/savedJobIdentity'
 import { useInformationHeight } from '../motion/useInformationHeight'
 import { EventForm } from './HomeEventForm'
 import type { EventEditor } from './HomeEventForm'
@@ -101,15 +106,17 @@ function applicationHistoryStart(today: string, range: ApplicationHistoryDateRan
   return localDate(start)
 }
 
-function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRecord, onAlreadyRecorded, materialSources }: {
-  jobs?: PostingCard[]; editor: ApplicationEditor; today: string; refresh: HomeRecordsRefresh; close: () => void
+function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRecord, onAlreadyRecorded,
+  materialSources, materialDrafts, updateMaterialDraft }: {
+  jobs?: PostingCard[]; editor: ApplicationEditor; today: string; refresh: HomeRecordsRefresh; close: (savedCardKey?: string) => void
   confirmedRecord?: ApplicationRecord; onAlreadyRecorded?: (card: PostingCard, record: ApplicationRecord) => void
   materialSources: HomeOverview['applications']
+  materialDrafts: ReadonlyMap<string, ApplicationMaterialDraft>
+  updateMaterialDraft: (cardKey: string, changes: Partial<ApplicationMaterialDraft>) => void
 }) {
   const fixedJob = editor.kind === 'fixed' ? editor.card : null
   const [key, setKey] = useState(editor.kind === 'fixed' ? editor.card.card_key : editor.cardKey)
   const [date, setDate] = useState(fixedJob ? '' : today)
-  const [materialDrafts, setMaterialDrafts] = useState(() => new Map<string, ApplicationMaterialDraft>())
   const materialDraft = materialDrafts.get(key) ?? emptyMaterialDraft
   const [validateMaterials, setValidateMaterials] = useState(false)
   const materialInputs: ApplicationMaterialInputs = {
@@ -125,7 +132,9 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   const dateInput = useRef<HTMLInputElement>(null)
   const id = useRef<{ key: string; id: string } | null>(null)
   const write = useRecordWrite(refresh)
-  const selectedJob = fixedJob ?? jobs.find(card => card.card_key === key)
+  const unavailable = key !== '' && isCurrentPostingCardMissing(key)
+  const selectedJob = unavailable ? undefined : fixedJob ?? jobs.find(card => card.card_key === key)
+  const distinctions = savedJobDistinctions(jobs)
   const workplace = visiblePostingText(selectedJob?.posting.work_conditions.primary_address?.value)
   const externalJobId = visiblePostingText(selectedJob?.posting.identity.external_job_id?.value)
   const rejectedAssessment = rejection?.date === date ? rejection.assessment : null
@@ -133,11 +142,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   const attachedTooLate = assessment !== null && !assessmentFitsApplicationDate(assessment, date)
 
   function updateMaterials(changes: Partial<ApplicationMaterialDraft>) {
-    if (!selectedJob) return
-    const cardKey = selectedJob.card_key
-    setMaterialDrafts(current => new Map(current).set(cardKey, {
-      ...(current.get(cardKey) ?? emptyMaterialDraft), ...changes,
-    }))
+    if (selectedJob) updateMaterialDraft(selectedJob.card_key, changes)
   }
 
   function changeAssessment(next: ChosenAssessment | null) {
@@ -197,7 +202,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
         }
         return receipt
       },
-      saved: close,
+      saved: () => close(body.card_key),
       onRejected: error => {
         if (error instanceof HomeAssessmentAfterApplicationError && body.assessment) {
           setRejection({ date: body.applied_on, assessment: body.assessment })
@@ -224,9 +229,11 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
         setKey(e.target.value)
         setValidateMaterials(false)
         changeAssessment(null)
-      }}><option value="">Choose a saved job</option>{jobs.map(card => <option key={card.card_key} value={card.card_key}>{jobTitle(card)}</option>)}</select></label>}
+      }}><option value="">Choose a saved job</option>{jobs.map(card => <option key={card.card_key} value={card.card_key}>
+        {[jobTitle(card), savedJobIdentity(card).company, distinctions.get(card.card_key)].filter(Boolean).join(' · ')}
+      </option>)}</select></label>}
       <label>Application date<input ref={dateInput} type="date" value={date} required
-        aria-describedby={fixedJob ? 'home-selected-job' : undefined} onChange={e => changeDate(e.target.value)} /></label>
+        aria-describedby={fixedJob && selectedJob ? 'home-selected-job' : undefined} onChange={e => changeDate(e.target.value)} /></label>
       {selectedJob && <ApplicationMaterialFields key={selectedJob.card_key} draft={materialDraft}
         errors={validateMaterials ? materials.errors : {}} inputs={materialInputs}
         onChange={(field, value) => updateMaterials({ [field]: value })} />}
@@ -236,6 +243,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
           materialInputs[field].current?.focus()
         }} />}
     </fieldset>
+    {unavailable && <p role="alert">This saved job is no longer available. Your draft is still here.</p>}
     {selectedJob && <p className="home-page__selected-job" id="home-selected-job" aria-live="polite">
       Selected job: <strong>{jobTitle(selectedJob)}</strong> · {visiblePostingText(selectedJob.posting.identity.company_name?.value) ?? 'Company not specified'}
       {' · Workplace: '}{workplace ?? 'Not specified'}{externalJobId && ` · Job ID: ${externalJobId}`}
@@ -245,7 +253,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
     {(attachedTooLate || attachedRejected) && !(attachedRejected && write.error) && <p role="alert" className="posting-match__error">
       The attached assessment was saved after the application date. Choose another assessment or remove it to continue.
     </p>}
-    <div className="home-page__record-actions"><button className="home-page__record-primary" disabled={attachedTooLate || attachedRejected || write.pending || (write.uncertain && !write.checked)}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Record application'}</button><button type="button" className="home-page__record-action" disabled={write.locked} onClick={close}>Cancel</button></div>
+    <div className="home-page__record-actions"><button className="home-page__record-primary" disabled={unavailable || attachedTooLate || attachedRejected || write.pending || (write.uncertain && !write.checked)}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Record application'}</button><button type="button" className="home-page__record-action" disabled={write.locked} onClick={() => close()}>Cancel</button></div>
     <WriteFeedback write={write} />
   </form>
 }
@@ -406,6 +414,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
   applicationHistoryReturn?: HomeApplicationHistoryReturn
 }) {
+  const currentCards = useSyncExternalStore(subscribeCurrentPostingCards, readCurrentPostingCards)
   const [eventEditor, setEventEditor] = useState<EventEditor | null>(() =>
     homeIntent?.kind === 'follow-up' ? { kind: 'create', initialJob: homeIntent.card } : null)
   const [interviewRefresh, setInterviewRefresh] = useState<Record<string, number>>({})
@@ -418,7 +427,13 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
     ? applicationJob : null)
   const [applicationEditor, setApplicationEditor] = useState<ApplicationEditor | null>(() =>
     applicationJob && !alreadyRecorded ? { kind: 'fixed', card: applicationJob } : null)
+  const [materialDrafts, setMaterialDrafts] = useState(() => new Map<string, ApplicationMaterialDraft>())
   const [jobs, setJobs] = useState<PostingCard[] | null>(null)
+  const currentJobs = jobs?.filter(card => !isCurrentPostingCardMissing(card.card_key))
+    .map(card => preferCurrentPostingCard(card, currentCards.get(card.card_key)))
+  const availableRecentJobs = data.recent_jobs
+    .filter(({ card }) => !isCurrentPostingCardMissing(card.card_key))
+    .map(({ card, application }) => ({ card: preferCurrentPostingCard(card, currentCards.get(card.card_key)), application }))
   const [jobsError, setJobsError] = useState<string | null>(null)
   const [jobsLoading, setJobsLoading] = useState(false)
   const [openedJob, setOpenedJob] = useState<OpenedJob | null>(null)
@@ -438,13 +453,17 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   const applicationStatusInput = useRef<HTMLSelectElement>(null)
   const applicationVersionFilterInput = useRef<HTMLInputElement>(null)
   const returnedApplicationAction = useRef<HTMLButtonElement>(null)
-  const pendingApplicationHistoryReturn = useRef(applicationHistoryReturn !== undefined)
+  const handledApplicationHistoryReturn = useRef<HomeApplicationHistoryReturn>(undefined)
+  const originalApplicationUnavailable = useRef<HTMLParagraphElement>(null)
   const eventHeading = useRef<HTMLHeadingElement>(null)
   const canPlanApplicationFollowUp = eventEditor === null && openedJob !== null && data.applications.some(({ record, card_missing }) =>
     !card_missing && openedJob.card.card_key === record.card_key && openedJob.opener.sourceKey === `application:${record.application_id}`)
   const confirmedApplication = applicationEditor?.kind === 'fixed'
     ? data.applications.find(({ record }) => record.card_key === applicationEditor.card.card_key)?.record
     : undefined
+  const currentApplicationEditor = applicationEditor?.kind === 'fixed'
+    ? { ...applicationEditor, card: preferCurrentPostingCard(applicationEditor.card, currentCards.get(applicationEditor.card.card_key)) }
+    : applicationEditor
   const filterValue = materialVersion(applicationVersionFilter)
   const versionQuery = filterValue ? foldMaterialVersion(filterValue) : null
   const historyStart = applicationHistoryStart(today, applicationDateRange)
@@ -465,6 +484,15 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   const filterCount = [versionQuery, historyStart, applicationStatusFilter !== 'all'].filter(Boolean).length
   const matchingApplications = filterCount ? new Set(data.applications.filter(({ record }) =>
     matchesVersion(record) && matchesDate(record) && matchesStatus(getSavedStatus(record))).map(({ record }) => record.application_id)) : null
+  const returnedApplications = applicationHistoryReturn
+    ? data.applications.filter(({ record }) => record.application_id === applicationHistoryReturn.applicationId) : []
+  const searchCardKey = applicationHistoryReturn?.expectedCardKey
+  const returnedApplication = returnedApplications.length === 1 &&
+    (!searchCardKey || returnedApplications[0].record.card_key === searchCardKey)
+    ? returnedApplications[0].record : undefined
+  const returnedApplicationId = returnedApplication?.application_id
+  const returnedApplicationFiltered = !!returnedApplicationId && !!matchingApplications && !matchingApplications.has(returnedApplicationId)
+  const unavailableSearchApplication = !!searchCardKey && !returnedApplication
   const hasApplications = data.applications.length > 0
   const noMatchingApplications = matchingApplications?.size === 0
   const emptyFilterMessage = filterCount > 1 ? 'No applications match these filters.'
@@ -491,15 +519,25 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
     if (applicationHistoryList.current) applicationHistoryList.current.hidden = noMatchingApplications
   }, [hasApplications, noMatchingApplications])
   useLayoutEffect(() => {
-    if (!pendingApplicationHistoryReturn.current) return
-    pendingApplicationHistoryReturn.current = false
+    if (!applicationHistoryReturn || handledApplicationHistoryReturn.current === applicationHistoryReturn) return
+    if (searchCardKey && returnedApplicationFiltered) {
+      setApplicationVersionFilter(applicationHistoryReturn.versionFilter)
+      setApplicationDateRange(applicationHistoryReturn.dateRange)
+      setApplicationStatusFilter(applicationHistoryReturn.statusFilter)
+      return
+    }
+    handledApplicationHistoryReturn.current = applicationHistoryReturn
+    if (unavailableSearchApplication) {
+      if (document.activeElement === document.body) originalApplicationUnavailable.current?.focus()
+      return
+    }
     const history = applicationHistory.current
     if (history) history.open = true
     if (document.activeElement !== document.body) return
     const action = returnedApplicationAction.current
     if (action && !action.disabled && action.closest('[hidden]') === null) action.focus()
     else (applicationHistorySummary.current ?? applicationHeading.current)?.focus()
-  }, [])
+  }, [applicationHistoryReturn, returnedApplicationFiltered, searchCardKey, unavailableSearchApplication])
   useLayoutEffect(() => {
     if (!alreadyRecorded) return
     const history = applicationHistory.current
@@ -516,7 +554,19 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
       if (active.current) { setJobs(null); setJobsError(e instanceof HomeApiError ? e.message : 'Saved jobs could not be loaded.') }
     } finally { jobsGuard.current = false; if (active.current) setJobsLoading(false) }
   }
-  function closeApplication() {
+  function updateMaterialDraft(cardKey: string, changes: Partial<ApplicationMaterialDraft>) {
+    setMaterialDrafts(current => new Map(current).set(cardKey, {
+      ...(current.get(cardKey) ?? emptyMaterialDraft), ...changes,
+    }))
+  }
+  function closeApplication(savedCardKey?: string) {
+    setMaterialDrafts(current => {
+      if (savedCardKey === undefined) return new Map()
+      if (!current.has(savedCardKey)) return current
+      const remaining = new Map(current)
+      remaining.delete(savedCardKey)
+      return remaining
+    })
     setApplicationEditor(null)
     requestAnimationFrame(() => applicationHeading.current?.focus({ preventScroll: true }))
   }
@@ -602,7 +652,9 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
       setLinkedJobRead(null)
     } catch (error) {
       if (request.controller.signal.aborted || !stillLinked()) return
-      setLinkedJobRead({ sourceKey, cardKey, error: error instanceof MissingPostingCardError
+      const missing = error instanceof MissingPostingCardError
+      if (missing) rememberMissingPostingCard(cardKey)
+      setLinkedJobRead({ sourceKey, cardKey, error: missing
         ? 'This linked job is no longer available.' : 'Could not open the linked job. Try again.' })
     } finally {
       if (pendingLinkedJob.current === request) {
@@ -632,11 +684,16 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   const { frameRef: todayCard, contentRef: todayCardContent, animateHeight: resizeTodayCard } = useInformationHeight(false)
   const { frameRef: todayTasks, contentRef: todayTaskContent, animateHeight: resizeTodayTasks } = useInformationHeight(false)
   const { frameRef: upcomingList, contentRef: upcomingContent, animateHeight: resizeUpcomingList } = useInformationHeight(false)
+  const { frameRef: historyFrame, contentRef: historyContent, animateHeight: resizeHistory } = useInformationHeight(false)
   const { frameRef: recentJobs, contentRef: recentJobsContent, animateHeight: resizeRecentJobs } = useInformationHeight(false)
   useLayoutEffect(resizeTodayCard, [nextEvent, resizeTodayCard])
   useLayoutEffect(resizeTodayTasks, [data.today.tasks, data.today.completed_count, data.today.completed_tasks, resizeTodayTasks])
   useLayoutEffect(resizeUpcomingList, [data.upcoming.events, data.upcoming.tasks, resizeUpcomingList])
-  useLayoutEffect(resizeRecentJobs, [data.recent_jobs, resizeRecentJobs])
+  // Measure this branch independently so the schedule and recent jobs can resize alongside it.
+  useLayoutEffect(() => {
+    if (applicationHistory.current?.open) resizeHistory()
+  }, [data.applications, resizeHistory])
+  useLayoutEffect(resizeRecentJobs, [currentCards, data.recent_jobs, resizeRecentJobs])
   return <>
     <div className="home-page__schedule-columns">
       <section className="home-page__today" aria-labelledby="home-today-title">
@@ -686,14 +743,20 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
       {alreadyRecorded && !applicationEditor && <div role="status">
         <p>An application is already recorded for this job.</p><p className="home-page__selected-job">{jobTitle(alreadyRecorded)}</p>
       </div>}
-      {applicationEditor !== null && <div className="home-page__application-editor">
-        {applicationEditor.kind === 'fixed' ? <ApplicationForm editor={applicationEditor} today={today} refresh={refresh} materialSources={data.applications}
-            close={closeApplication} confirmedRecord={confirmedApplication} onAlreadyRecorded={showRecordedApplication} />
+      {currentApplicationEditor !== null && <div className="home-page__application-editor">
+        {currentApplicationEditor.kind === 'fixed' ? <ApplicationForm editor={currentApplicationEditor} today={today} refresh={refresh} materialSources={data.applications}
+            materialDrafts={materialDrafts} updateMaterialDraft={updateMaterialDraft} close={closeApplication}
+            confirmedRecord={confirmedApplication} onAlreadyRecorded={showRecordedApplication} />
           : jobsLoading ? <p role="status">Loading saved jobs…</p>
-          : jobsError ? <div><p role="alert">{jobsError}</p><button className="home-page__record-action" type="button" onClick={() => void openApplication(applicationEditor.cardKey)}>Retry loading jobs</button><button className="home-page__record-action" type="button" onClick={closeApplication}>Cancel</button></div>
-          : jobs?.length ? <ApplicationForm jobs={jobs} editor={applicationEditor} today={today} refresh={refresh} close={closeApplication} materialSources={data.applications} />
-          : <p className="home-page__empty">Save a job in Import posting first, then return here to record an application. <button className="home-page__record-action" type="button" onClick={closeApplication}>Close</button></p>}
+          : jobsError ? <div><p role="alert">{jobsError}</p><button className="home-page__record-action" type="button" onClick={() => void openApplication(currentApplicationEditor.cardKey)}>Retry loading jobs</button><button className="home-page__record-action" type="button" onClick={() => closeApplication()}>Cancel</button></div>
+          : jobs?.length ? <ApplicationForm jobs={currentJobs} editor={currentApplicationEditor} today={today} refresh={refresh} close={closeApplication}
+            materialSources={data.applications} materialDrafts={materialDrafts} updateMaterialDraft={updateMaterialDraft} />
+          : <p className="home-page__empty">Save a job in Import posting first, then return here to record an application. <button className="home-page__record-action" type="button" onClick={() => closeApplication()}>Close</button></p>}
       </div>}
+      <div className="information-height" ref={historyFrame}><div ref={historyContent}>
+      {unavailableSearchApplication && <p className="home-page__empty" ref={originalApplicationUnavailable} role="status" tabIndex={-1}>
+        The original application is no longer available in Home.
+      </p>}
       {hasApplications && <details className="home-page__application-history" ref={applicationHistory}>
         <summary ref={applicationHistorySummary} onClick={handleApplicationHistorySummary}>Recorded applications ({data.applications.length})</summary>
         <div className="home-page__record-form home-page__application-filter" role="search" aria-label="Filter recorded applications">
@@ -736,7 +799,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
           hidden={matchingApplications !== null && !matchingApplications.has(record.application_id)}
           hiddenFocusTarget={matchesStatus(savedStatus) ? applicationDateRangeInput : applicationStatusInput}
           onStatusConfirmed={handleApplicationStatusConfirmed}
-          activityActionRef={record.application_id === applicationHistoryReturn?.applicationId ? returnedApplicationAction : undefined}
+          activityActionRef={record.application_id === returnedApplicationId ? returnedApplicationAction : undefined}
           linkedJobAction={renderLinkedJobAction(`application:${record.application_id}`, record.card_key, rowTitle, card_missing)}
           interviewRefreshToken={interviewRefresh[record.application_id] ?? 0}
           interviewNotice={changedInterviewApplication === record.application_id ? 'Interview saved. The session was changed later.' : undefined}
@@ -749,10 +812,11 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
             },
           })} />
       })}</ul></details>}
+      </div></div>
     </section>
     <section className="home-page__recent-jobs" aria-labelledby="home-recent-jobs-title"><div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-recent-jobs-title">Recent jobs</h2><span className="home-page__count">Latest saved jobs</span></div>
       <div className="information-height" ref={recentJobs}><div ref={recentJobsContent}>
-      {data.recent_jobs.length === 0 ? <p className="home-page__empty">No saved jobs yet. Use Import posting to review and save your first job.</p> : <ul className="home-page__recent-list" aria-label="Recent saved jobs">{data.recent_jobs.map(({ card, application }) => <li className="home-page__recent-row home-page__record-job" key={card.card_key} data-home-record={`card:${card.card_key}`}><span className="home-page__company-mark" aria-hidden="true"><IconBuilding /></span><div className="home-page__row-copy"><button type="button" className="home-page__job-title" onClick={(event) => {
+      {availableRecentJobs.length === 0 ? <p className="home-page__empty">No saved jobs yet. Use Import posting to review and save your first job.</p> : <ul className="home-page__recent-list" aria-label="Recent saved jobs">{availableRecentJobs.map(({ card, application }) => <li className="home-page__recent-row home-page__record-job" key={card.card_key} data-home-record={`card:${card.card_key}`}><span className="home-page__company-mark" aria-hidden="true"><IconBuilding /></span><div className="home-page__row-copy"><button type="button" className="home-page__job-title" onClick={(event) => {
         pendingLinkedJob.current?.controller.abort()
         pendingLinkedJob.current = null
         setLinkedJobRead(null)

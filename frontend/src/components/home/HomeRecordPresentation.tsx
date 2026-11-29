@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { HomeOverview } from '../../home/types/home'
-import { useInformationHeight } from '../motion/useInformationHeight'
 
 function recordIds(data: HomeOverview) {
   return new Set([
@@ -18,7 +17,7 @@ export function HomeRecordPresentation({ data, skipIntro, children }: { data: Ho
   const [motionPreference] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)'))
   const [hasEntered, setHasEntered] = useState(() => skipIntro || motionPreference.matches)
   const seenRecords = useRef<Set<string> | null>(null)
-  const { frameRef, contentRef, animateHeight } = useInformationHeight(false)
+  const contentRef = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
     function handleMotionPreference() {
@@ -30,7 +29,7 @@ export function HomeRecordPresentation({ data, skipIntro, children }: { data: Ho
     }
     motionPreference.addEventListener('change', handleMotionPreference)
     return () => motionPreference.removeEventListener('change', handleMotionPreference)
-  }, [motionPreference, contentRef])
+  }, [motionPreference])
 
   useLayoutEffect(() => {
     const ids = recordIds(data)
@@ -41,24 +40,27 @@ export function HomeRecordPresentation({ data, skipIntro, children }: { data: Ho
     const content = contentRef.current
     if (!content || !hasEntered || !newIds.size || motionPreference.matches) return
 
-    const arrivals = [...content.querySelectorAll<HTMLElement>(recordSelector)].filter(record =>
-      newIds.has(record.dataset.homeRecord ?? '') && !record.closest('details:not([open]), [hidden], [inert]') && record.getClientRects().length > 0)
+    const arrivals = [...content.querySelectorAll<HTMLElement>(recordSelector)]
+      .filter(record => newIds.has(record.dataset.homeRecord ?? '') &&
+        !record.closest('details:not([open]), [hidden], [inert]') &&
+        !record.contains(document.activeElement) && record.getClientRects().length > 0)
+      .map(record => ({ record, top: record.getBoundingClientRect().top }))
+      .sort((first, second) => first.top - second.top)
     if (!arrivals.length) return
 
     const style = getComputedStyle(content)
     const duration = Number(style.getPropertyValue('--motion-information-ms'))
     const easing = style.getPropertyValue('--motion-enter-ease').trim()
-    for (const [index, record] of arrivals.entries()) {
-      if (record.contains(document.activeElement)) continue
+    // Shorten the step for long batches so later rows have distinct starts without a long wait.
+    const step = Math.min(20, duration / Math.max(1, arrivals.length - 1))
+    for (const [index, { record }] of arrivals.entries()) {
       const animation = record.animate([{ opacity: 0, transform: 'translateY(-4px)' }, { opacity: 1, transform: 'translateY(0)' }], {
-        duration, delay: 20 * Math.min(index, 4), easing, fill: 'backwards',
+        duration, delay: index * step, easing, fill: 'backwards',
       })
       animation.id = arrivalAnimation
     }
 
-    // Schedule and recent jobs already animate their own height.
-    if (arrivals.some(record => !record.closest('.home-page__schedule-columns, .home-page__recent-jobs'))) animateHeight()
-  }, [data, hasEntered, contentRef, motionPreference, animateHeight])
+  }, [data, hasEntered, motionPreference])
 
   return <div className="home-page__records-entry" data-arriving={!hasEntered || undefined}
     onAnimationEnd={event => { if (event.target === event.currentTarget) setHasEntered(true) }}
@@ -67,7 +69,7 @@ export function HomeRecordPresentation({ data, skipIntro, children }: { data: Ho
       const record = event.target.closest(recordSelector)
       record?.getAnimations().find(animation => animation.id === arrivalAnimation)?.finish()
     }}>
-    <div className="home-page__records-frame information-height" ref={frameRef}>
+    <div className="home-page__records-frame information-height">
       <div className="home-page__records-flow" ref={contentRef}>{children}</div>
     </div>
   </div>

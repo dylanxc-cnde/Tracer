@@ -1,4 +1,4 @@
-import { cloneElement, useMemo } from 'react'
+import { cloneElement, useCallback, useMemo, useRef } from 'react'
 import { ActivityCalendar } from 'react-activity-calendar'
 import { activityLabels } from '../../home/activityLabels'
 import { localDate } from '../../home/api/home'
@@ -8,6 +8,16 @@ export function HomeActivity({ overview, activity, error, loading, year, today, 
   overview: HomeOverview | null; activity: HomeActivityData | null; error: string | null
   loading: boolean; year: number; today: string; retry: () => void
 }) {
+  const calendar = useRef<HTMLDivElement>(null)
+  const bindRetry = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return
+    return () => {
+      if (document.activeElement !== button) return
+      queueMicrotask(() => {
+        if (!button.isConnected && document.activeElement === document.body) calendar.current?.focus({ preventScroll: true })
+      })
+    }
+  }, [])
   const days = useMemo(() => {
     if (!activity) return []
     const counts = new Map<string, number>()
@@ -35,13 +45,13 @@ export function HomeActivity({ overview, activity, error, loading, year, today, 
       <div className="home-page__section-heading">
         <h2 className="home-page__section-title" id="home-activity-title">Workspace activity</h2>
         <span className="home-page__activity-period">{year}</span>
-        <span className="home-page__refresh-status" role="status">{loading && activity ? 'Refreshing activity…' : ''}</span>
+        <span className="home-page__refresh-status" role="status">{loading && (activity || error) ? 'Refreshing activity…' : ''}</span>
       </div>
       <p className="home-page__activity-note" id="home-activity-note">Recorded workspace operations, not applications or AI calls. Earlier history was not recorded. Dates use this device's local time.</p>
       <div aria-busy={loading}>
-        {error ? <div className="home-page__load-error"><p role="alert">{error}</p><button className="home-page__record-action" type="button" disabled={loading} onClick={retry}>Retry activity</button></div> : activity ? <>
+        {error ? <div className="home-page__load-error"><p role="alert">{error}</p><button ref={bindRetry} className="home-page__record-action" type="button" aria-disabled={loading} onClick={retry}>Retry activity</button></div> : activity ? <>
           {!first && <p className="home-page__empty">No activity has been recorded yet. Completing a task, recording an event or application, or saving a job starts the record.</p>}
-          <div className="home-page__activity-scroll" role="region" aria-labelledby="home-activity-title" aria-describedby="home-activity-note" tabIndex={0}>
+          <div ref={calendar} className="home-page__activity-scroll" role="region" aria-labelledby="home-activity-title" aria-describedby="home-activity-note" tabIndex={0}>
             <ActivityCalendar data={days} className="home-page__activity-calendar" colorScheme="light" blockSize={11} blockMargin={3} blockRadius={3} fontSize={14} weekStart={1} showWeekdayLabels={['mon', 'wed', 'fri', 'sun']} showTotalCount={false}
               theme={{ light: ['var(--color-surface-muted)', 'var(--color-action-primary)'] }} labels={{ legend: { less: 'Less', more: 'More' } }}
               renderBlock={(block, cell) => {

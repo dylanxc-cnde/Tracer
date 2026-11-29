@@ -85,11 +85,12 @@ function App() {
     }
   }
 
-  function handleOpenOriginalApplication(applicationId: string) {
-    setLocation({
+  function handleOpenOriginalApplication(applicationId: string, expectedCardKey?: string) {
+    setLocation(current => ({
+      ...(current.page === 'home' ? current : undefined),
       page: 'home',
-      applicationHistoryReturn: { applicationId, versionFilter: '', dateRange: 'all', statusFilter: 'all' },
-    })
+      applicationHistoryReturn: { applicationId, versionFilter: '', dateRange: 'all', statusFilter: 'all', expectedCardKey },
+    }))
   }
 
   return (
@@ -97,7 +98,7 @@ function App() {
       <header className="app-shell__topbar">
         <p className="app-shell__brand">Tracer</p>
 
-        <GlobalSearch onGoHome={() => navigate('home')} />
+        <GlobalSearch onGoHome={() => navigate('home')} onOpenApplicationInHome={handleOpenOriginalApplication} />
 
         <div className="app-shell__topbar-actions">
           <div ref={setHomeActionAnchor} className="app-shell__home-actions" />

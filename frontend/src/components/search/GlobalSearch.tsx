@@ -10,7 +10,10 @@ function resultKey(result: SearchResult) {
   return `${result.type}:${result.target.id}`
 }
 
-export function GlobalSearch({ onGoHome }: { onGoHome: () => void }) {
+export function GlobalSearch({ onGoHome, onOpenApplicationInHome }: {
+  onGoHome: () => void
+  onOpenApplicationInHome: (applicationId: string, cardKey: string) => void
+}) {
   const [query, setQuery] = useState('')
   const [isOpen, setIsOpen] = useState(false)
   const [data, setData] = useState<SearchResults | null>(null)
@@ -78,8 +81,22 @@ export function GlobalSearch({ onGoHome }: { onGoHome: () => void }) {
     setSelection(null)
   }
 
+  function handleOpenApplicationInHome(applicationId: string, cardKey: string) {
+    restoringFocus.current = true
+    returnFocus.current = false
+    if (document.activeElement instanceof HTMLElement && root.current?.contains(document.activeElement)) {
+      document.activeElement.blur()
+    }
+    setSelection(null)
+    onOpenApplicationInHome(applicationId, cardKey)
+  }
+
   useEffect(() => {
-    if (selection || !returnFocus.current) return
+    if (selection) return
+    if (!returnFocus.current) {
+      restoringFocus.current = false
+      return
+    }
     returnFocus.current = false
     // Restore focus without reopening the panel or issuing another search.
     focusInputWithoutOpening()
@@ -191,6 +208,6 @@ export function GlobalSearch({ onGoHome }: { onGoHome: () => void }) {
       </section>
     </div>
     {selection && <SearchResultViewer key={`${selection.target.kind}:${selection.target.id}`} target={selection.target} onClose={closeViewer}
-      onGoHome={() => { closeViewer(); onGoHome() }} />}
+      onGoHome={() => { closeViewer(); onGoHome() }} onOpenApplicationInHome={handleOpenApplicationInHome} />}
   </>
 }

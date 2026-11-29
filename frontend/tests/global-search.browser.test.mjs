@@ -26,6 +26,7 @@ async function openSearch({ page, context, baseURL }, {
   failFirstSearch = false, results = RESULTS, linkedCard = null, card = linkedCard, readMatch,
   eventFields = [{ label: 'Kind', value: 'Interview' }],
   eventDetail, applicationPath, reflectionPath, readApplication, readReflection,
+  readCard, readHome,
 } = {}) {
   const searches = []
   const recordReads = []
@@ -66,8 +67,12 @@ async function openSearch({ page, context, baseURL }, {
       }
       if (card && url.pathname === `/posting/card/${card.card_key}`) {
         recordReads.push(url.pathname)
-        await route.fulfill({ json: card })
+        if (readCard) await readCard(route)
+        else await route.fulfill({ json: card })
         return
+      }
+      if (readHome && url.pathname.startsWith('/home/')) {
+        if (await readHome(route, url.pathname)) return
       }
       if (card && readMatch && url.pathname === `/matching/card/${card.card_key}`) {
         matchReads.push(`${url.pathname}${url.search}`)
@@ -741,6 +746,212 @@ for (const width of [1440, 900]) {
     await expect(linkedJob).toHaveCount(0)
     expect(recordReads).toEqual(beforeReturn)
     expect(matchReads).toEqual(tablet ? [MATCH_PATH] : [])
+    expect(searches).toEqual(['gespräch'])
+    expect(unexpected).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
+  test(`Search continues into the exact Home application materials and assessment at ${width}×1000`, async ({ page, context, baseURL }) => {
+    const tablet = width === 900
+    await page.setViewportSize({ width, height: 1000 })
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.clock.setFixedTime(new Date('2026-11-29T18:00:00Z'))
+    const applicationId = 'a0000000-0000-4000-8000-000000000042'
+    const decoyId = 'a0000000-0000-4000-8000-000000000043'
+    const decoyCard = 'c0000000-0000-4000-8000-0000000000c2'
+    const applicationPath = `/search/records/application/${applicationId}`
+    const materialPath = `/home/applications/${applicationId}/materials`
+    const assessmentPath = `/home/applications/${applicationId}/assessment`
+    const cv = 'Lebenslauf für Eisenbahnentwicklung · Original (DEMO)'
+    const materialText = 'Eingereichte Fassung für die Bewerbung im Regionalverkehr (DEMO)'
+    const match = syntheticSavedMatch('Auswertung bestätigt (DEMO)', 'Beleg (DEMO)', 'Fahrplandaten prüfen (DEMO)').match
+    const record = {
+      application_id: applicationId, card_key: CARD_KEY, status: 'applied', applied_on: '2026-10-18',
+      created_at: '2026-10-20T10:00:00Z', updated_at: '2026-10-20T10:00:00Z', cv_version: cv, has_cv_text: true,
+      assessment: { match_id: match.match_id, revision: match.revision },
+    }
+    const overview = {
+      today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] },
+      upcoming: { tasks: [], events: [] },
+      your_search: { active: 2, awaiting_reply: 2, interviews: 0 },
+      applications: [
+        { record: { ...record, application_id: decoyId, card_key: decoyCard, applied_on: '2026-11-28' }, card_title: JOB_TITLE, card_missing: false },
+        { record, card_title: tablet ? null : JOB_TITLE, card_missing: tablet },
+      ],
+      recent_jobs: [], recent_activity: [],
+      ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+    }
+    let appReply = 'normal'
+    let overviewReply = 'normal'
+    const homeReads = []
+    let unblockApplication
+    let unblockHome
+    let holdApplication
+    let holdHome
+    const { input, searches, unexpected } = await openSearch({ page, context, baseURL }, {
+      results: [RESULTS[1]], linkedCard: CARD,
+      eventDetail: { interview: { application_id: applicationId, has_saved_reflection: false }, card_missing: tablet },
+      applicationPath,
+      readApplication: async route => {
+        const reply = appReply
+        if (reply === 'hold') await holdApplication
+        await route.fulfill({ json: {
+          id: reply === 'wrong' ? decoyId : applicationId, type: 'application', title: tablet ? 'Deleted job' : JOB_TITLE, source: 'Home',
+          card_key: CARD_KEY, card_missing: tablet,
+          fields: [{ label: 'Applied on', value: record.applied_on }, { label: 'Status', value: record.status }],
+        } }).catch(() => {})
+      },
+      readHome: async (route, path) => {
+        homeReads.push(path)
+        if (path === '/home/activity') await route.fulfill({ json: { events: [], recording_started_at: null } })
+        else if (path === '/home/overview') {
+          if (overviewReply === 'error') await route.fulfill({ status: 503, json: { detail: 'Temporary Home failure (DEMO)' } })
+          else {
+            if (overviewReply === 'hold') await holdHome
+            await route.fulfill({ json: overview })
+          }
+        } else if (path === materialPath) await route.fulfill({ json: {
+          application_id: applicationId, cv_version: cv, cv_text: materialText, cover_letter_version: null, cover_letter_text: null,
+        } })
+        else if (path === assessmentPath) await route.fulfill({ json: match })
+        else return false
+        return true
+      },
+    })
+    const homeButton = page.getByRole('navigation', { name: 'Main navigation', exact: true }).getByRole('button', { name: 'Home', exact: true })
+    const main = page.getByRole('main')
+    const target = main.locator(`[data-home-record="application:${applicationId}"]`)
+    const task = main.getByRole('textbox', { name: 'Task title', exact: true })
+    if (!tablet) {
+      await homeButton.press('Enter')
+      await main.getByText('Recorded applications (2)', { exact: true }).press('Enter')
+      await main.getByRole('combobox', { name: 'Application date range', exact: true }).selectOption('30')
+      await expect(target).toBeHidden()
+      await task.fill('Ungespeicherte Erinnerung (DEMO)')
+    }
+    await input.fill('gespräch')
+    await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toHaveCount(1)
+    await input.press('Enter')
+    const dialog = page.getByRole('dialog', { name: 'Search record', exact: true })
+    const original = dialog.getByRole('button', { name: 'Open original application', exact: true })
+    await original.press('Enter')
+    await expect(dialog.getByText(record.applied_on, { exact: true })).toBeVisible()
+    const openHomeApplication = dialog.getByRole('button', { name: 'Open application in Home', exact: true })
+    if (tablet) {
+      holdApplication = new Promise(resolve => { unblockApplication = resolve })
+      appReply = 'hold'
+      await openHomeApplication.press('Enter')
+      await expect(dialog.getByText('Checking original application…', { exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(original).toBeFocused()
+      appReply = 'normal'
+      unblockApplication()
+      await expect(main.getByRole('heading', { name: 'Import posting', exact: true })).toBeVisible()
+      await original.press('Enter')
+      await expect(dialog.getByText(record.applied_on, { exact: true })).toBeVisible()
+    } else {
+      appReply = 'wrong'
+      await openHomeApplication.press('Enter')
+      await expect(dialog.getByRole('alert')).toContainText('could not be verified for Home')
+      await expect(openHomeApplication).toBeFocused()
+      await expect(target).toBeHidden()
+    }
+
+    holdApplication = new Promise(resolve => { unblockApplication = resolve })
+    holdHome = new Promise(resolve => { unblockHome = resolve })
+    appReply = 'hold'
+    overviewReply = tablet ? 'error' : 'hold'
+    await openHomeApplication.press('Enter')
+    await expect(dialog.getByText('Checking original application…', { exact: true })).toBeVisible()
+    await expect(openHomeApplication).toBeFocused()
+    expect(homeReads).not.toContain(materialPath)
+    expect(homeReads).not.toContain(assessmentPath)
+    appReply = 'normal'
+    unblockApplication()
+    await expect(dialog).toHaveCount(0)
+    if (tablet) {
+      const retry = main.getByRole('button', { name: 'Retry Home', exact: true })
+      await expect(retry).toBeFocused()
+      overviewReply = 'hold'
+      await page.keyboard.press('Enter')
+      await expect(retry).toHaveAttribute('aria-disabled', 'true')
+      await homeButton.focus()
+    } else {
+      await expect(page.getByRole('button', { name: 'Refresh UI', exact: true })).toHaveAttribute('aria-disabled', 'true')
+      await expect(target).toBeHidden()
+    }
+    overviewReply = 'normal'
+    unblockHome()
+    await expect(target).toBeVisible()
+    if (tablet) await expect(homeButton).toBeFocused()
+    else {
+      await expect(target.getByRole('button', { name: 'View application activity', exact: true })).toBeFocused()
+      await expect(task).toHaveValue('Ungespeicherte Erinnerung (DEMO)')
+    }
+    await target.getByRole('button', { name: 'View material versions', exact: true }).press('Enter')
+    await expect(target.getByRole('region', { name: 'Saved material versions', exact: true })).toContainText(materialText)
+    await target.getByRole('button', { name: 'View attached assessment', exact: true }).press('Enter')
+    await expect(target.getByRole('region', { name: 'Assessment attached to this application', exact: true })).toContainText('Review 1, saved revision 2')
+    expect(homeReads.filter(path => path.endsWith('/materials') || path.endsWith('/assessment'))).toEqual([materialPath, assessmentPath])
+    expect(searches).toEqual(['gespräch'])
+    expect(unexpected).toEqual([])
+  })
+
+  test(`Search removes a confirmed missing job after Back at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const company = 'Regionalverkehrsverbund (DEMO)'
+    let missing = width === 900
+    let heldCardRead
+    let notifyCardReadStarted
+    const { input, searches, recordReads, unexpected } = await openSearch({ page, context, baseURL }, {
+      results: [RESULTS[1]], linkedCard: CARD,
+      eventFields: [{ label: 'Kind', value: 'interview' }, { label: 'Job', value: JOB_TITLE }, { label: 'Company', value: company }],
+      readCard: async route => {
+        const held = heldCardRead
+        if (held) {
+          notifyCardReadStarted()
+          await held
+        }
+        await route.fulfill({ status: missing ? 404 : 503, json: { detail: 'Synthetic linked job read' } })
+          .catch(error => { if (!held) throw error })
+      },
+    })
+    await input.fill('gespräch')
+    await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toHaveCount(1)
+    await input.press('Enter')
+    const dialog = page.getByRole('dialog', { name: 'Search record', exact: true })
+    const job = dialog.getByRole('button', { name: 'Open linked job', exact: true })
+    const event = dialog.getByRole('heading', { name: EVENT_TITLE, exact: true })
+    if (!missing) {
+      await job.press('Enter')
+      await expect(dialog.getByRole('alert')).toContainText('could not be opened')
+      await page.keyboard.press('Escape')
+      await expect(job).toBeFocused()
+      await expect(dialog.getByText(company, { exact: true })).toBeVisible()
+      missing = true
+      let releaseCardRead
+      heldCardRead = new Promise(resolve => { releaseCardRead = resolve })
+      const cardReadStarted = new Promise(resolve => { notifyCardReadStarted = resolve })
+      await job.press('Enter')
+      await cardReadStarted
+      await page.keyboard.press('Escape')
+      heldCardRead = undefined
+      releaseCardRead()
+      await expect(job).toBeFocused()
+      await expect(dialog.getByText(company, { exact: true })).toBeVisible()
+    }
+    await job.press('Enter')
+    await expect(dialog.getByRole('alert')).toContainText('no longer available')
+    const readsBeforeReturn = [...recordReads]
+    await page.keyboard.press('Escape')
+    await expect(event).toBeFocused()
+    await expect(dialog.getByText(/^Linked job deleted/)).toBeVisible()
+    await expect(job).toHaveCount(0)
+    await expect(dialog.getByText(company, { exact: true })).toHaveCount(0)
+    await expect(dialog.getByText(JOB_TITLE, { exact: true })).toHaveCount(0)
+    expect(recordReads).toEqual(readsBeforeReturn)
     expect(searches).toEqual(['gespräch'])
     expect(unexpected).toEqual([])
   })

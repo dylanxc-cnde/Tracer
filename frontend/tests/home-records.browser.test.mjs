@@ -413,8 +413,8 @@ for (const viewport of VIEWPORTS) {
       const sampled = await changes()
       expect(sampled.map(({ duration }) => duration)).toEqual([150, 150, 150, 150])
       expect(sampled.filter(entry => entry.record).map(({ record, delay }) => ({ record, delay }))).toEqual([
-        { record: `task:${newTask.task_id}`, delay: 0 },
-        { record: `event:${newEvent.event_id}`, delay: 20 },
+        { record: `event:${newEvent.event_id}`, delay: 0 },
+        { record: `task:${newTask.task_id}`, delay: 20 },
       ])
       const heights = sampled.filter(entry => !entry.record)
       expect(heights.map(entry => entry.section)).toEqual(['home-today-title', 'home-upcoming-title'])
@@ -456,6 +456,104 @@ for (const viewport of VIEWPORTS) {
     expect(state.unexpected).toEqual([])
   })
 }
+
+for (const overviewFails of [false, true]) {
+  test(`R045 Home blocks parallel manual refresh while Activity is outstanding (${overviewFails ? 'overview error' : 'overview loaded'})`, async ({ page, context, baseURL }) => {
+    const state = makeState(seededRecords())
+    let refreshGate
+    const overviewRead = 'GET /home/overview'
+    const activityRead = 'GET /home/activity'
+    await installHome({ context, baseURL, state, routes: {
+      [overviewRead]: (route, _request, ok) => overviewFails && refreshGate
+        ? route.fulfill({ status: 500, json: { detail: 'DEMO outage' } }) : ok(),
+      [activityRead]: async (_route, _request, ok) => {
+        await refreshGate?.promise
+        return ok()
+      },
+    } })
+    await openHome(page, VIEWPORTS[0])
+    const refresh = page.getByRole('button', { name: 'Refresh UI', exact: true })
+    await expect(refresh).toBeEnabled()
+    const initialReads = [count(state, overviewRead), count(state, activityRead)]
+    const title = taskForm(page).getByLabel('Task title', { exact: true })
+    await title.fill('Keep the synthetic Home draft')
+    const gate = deferred()
+    refreshGate = gate
+    try {
+      await refresh.press('Enter')
+      await expect(page.getByText('Refreshing activity…', { exact: true })).toHaveCount(1)
+      await expect.poll(() => count(state, activityRead)).toBe(initialReads[1] + 1)
+      await expect(page.locator('.home-page__record-status')).toHaveAttribute('aria-busy', 'false')
+      await expect(refresh).toBeDisabled()
+      await expect(refresh).toBeFocused()
+      await page.keyboard.press('Enter')
+      if (overviewFails) {
+        const retry = page.getByRole('button', { name: 'Retry Home', exact: true })
+        await expect(retry).toBeDisabled()
+        await retry.press('Enter')
+        await expect(retry).toBeFocused()
+      }
+    } finally {
+      refreshGate = undefined
+      gate.resolve()
+    }
+    await expect(refresh).toBeEnabled()
+    expect([count(state, overviewRead), count(state, activityRead)]).toEqual(initialReads.map(previous => previous + 1))
+    await expect(title).toHaveValue('Keep the synthetic Home draft')
+    const recover = overviewFails ? page.getByRole('button', { name: 'Retry Home', exact: true }) : refresh
+    await recover.press('Enter')
+    await expect(refresh).toBeEnabled()
+    await expect(refresh).toBeFocused()
+    await expect(page.locator('.home-page__load-error')).toHaveCount(0)
+    expect([count(state, overviewRead), count(state, activityRead)]).toEqual(initialReads.map(previous => previous + 2))
+    expect(state.writes).toEqual([])
+    expect(state.unexpected).toEqual([])
+  })
+}
+
+test('R045 Home keeps keyboard focus through a standalone Activity retry and focuses the recovered calendar', async ({ page, context, baseURL }) => {
+  const state = makeState(seededRecords())
+  const activityRead = 'GET /home/activity'
+  let retryGate
+  let fail = true
+  await installHome({ context, baseURL, state, routes: {
+    [activityRead]: async (route, _request, ok) => {
+      await retryGate?.promise
+      return fail ? route.fulfill({ status: 500, json: { detail: 'DEMO outage' } }) : ok()
+    },
+  } })
+  await openHome(page, VIEWPORTS[1])
+  const calendar = page.getByRole('region', { name: 'Workspace activity', exact: true }).locator('.home-page__activity-scroll')
+  const retry = page.getByRole('button', { name: 'Retry activity', exact: true })
+  const refresh = page.getByRole('button', { name: 'Refresh UI', exact: true })
+  await expect(retry).toBeVisible()
+  await expect(refresh).toBeEnabled()
+  const initialReads = [count(state, 'GET /home/overview'), count(state, activityRead)]
+  for (const retryFails of [true, false]) {
+    fail = retryFails
+    const gate = deferred()
+    retryGate = gate
+    try {
+      await retry.press('Enter')
+      await expect(retry).toBeDisabled()
+      await expect(retry).toBeFocused()
+      await expect(refresh).toBeDisabled()
+      await expect(page.getByText('Refreshing activity…', { exact: true })).toHaveCount(1)
+      await expect.poll(() => count(state, activityRead)).toBe(initialReads[1] + (retryFails ? 1 : 2))
+      await page.keyboard.press('Enter')
+    } finally {
+      retryGate = undefined
+      gate.resolve()
+    }
+    await expect(refresh).toBeEnabled()
+    await expect(retryFails ? retry : calendar).toBeFocused()
+  }
+  await expect(calendar).toBeVisible()
+  await expect(retry).toHaveCount(0)
+  expect([count(state, 'GET /home/overview'), count(state, activityRead)]).toEqual([initialReads[0], initialReads[1] + 2])
+  expect(state.writes).toEqual([])
+  expect(state.unexpected).toEqual([])
+})
 
 test('HF-LOAD-ERR failed overview and activity reads show errors with Retry, never an empty state, then recover', async ({ page, context, baseURL }) => {
   const state = makeState()
@@ -2542,14 +2640,16 @@ for (const viewport of VIEWPORTS) {
     const upcoming = region(page, 'Upcoming')
     const form = upcoming.getByRole('form', { name: 'Add event', exact: true })
     const title = form.getByLabel('Event title')
+    let relatedTitle = LONG_TITLE
     async function planFollowUp({ retryOverview = false } = {}) {
       const previousReads = postingReads()
       await navigation.getByRole('button', { name: 'Market', exact: true }).press('Enter')
       await page.getByRole('combobox', { name: 'Reference saved job', exact: true }).selectOption(reference.card_key)
       const related = page.getByRole('list', { name: 'Related saved jobs', exact: true })
-      await related.getByRole('button', { name: `View saved job: ${LONG_TITLE}`, exact: true }).press('Enter')
+      await related.getByRole('button', { name: `View saved job: ${relatedTitle}`, exact: true }).press('Enter')
       const dialog = page.getByRole('dialog')
       await expect(dialog.getByRole('heading', { name: currentTitle, exact: true })).toBeVisible()
+      relatedTitle = currentTitle
       await dialog.getByRole('button', { name: 'Plan follow-up', exact: true }).press('Enter')
       await expect(dialog).toHaveCount(0)
       if (retryOverview) {
@@ -2649,7 +2749,7 @@ for (const viewport of VIEWPORTS) {
     await expect(picker.locator(`option[value="${linked.card_key}"]`)).toContainText(LONG_COMPANY)
     await picker.selectOption(linked.card_key)
     await expect(picker).toHaveValue(linked.card_key)
-    await expect(picker).toHaveAccessibleDescription(`Selected job: ${LONG_TITLE} · ${LONG_COMPANY}`)
+    await expect(picker).toHaveAccessibleDescription(`Selected job: ${LONG_TITLE} · ${LONG_COMPANY} · Workplace: München`)
     expect(postingReads()).toEqual([listRead])
     expect(state.writes).toEqual([])
     await picker.scrollIntoViewIfNeeded()
@@ -3884,6 +3984,119 @@ for (const viewport of VIEWPORTS) {
   })
 }
 
+for (const viewport of VIEWPORTS) for (const reducedMotion of ['no-preference', 'reduce']) {
+  test(`R045 Home reveals an expanded application, events and recent jobs together at ${viewport.width}×1000 (${reducedMotion})`, async ({ page, context, baseURL }, testInfo) => {
+    await page.emulateMedia({ reducedMotion })
+    const saved = cardOf(1, SMALL_TITLE, 'Existing DEMO company')
+    const applications = [{ application_id: uuid(651), card_key: saved.card_key, applied_on: dateOf(-1),
+      status: 'applied', created_at: iso(-1), updated_at: iso(-1) }]
+    const state = makeState({ cards: [saved], applications,
+      tasks: Array.from({ length: 5 }, (_, index) => task(index + 1, `${LONG_TASK} ${index + 1}`)) })
+    await installHome({ context, baseURL, state })
+    await openHome(page, viewport)
+    await expect(page.locator('.home-page__records-entry')).not.toHaveAttribute('data-arriving', 'true')
+    const refresh = page.getByRole('button', { name: 'Refresh UI', exact: true })
+    await expect(refresh).toBeEnabled()
+    const history = region(page, 'Your search').locator('.home-page__application-history')
+    await history.locator(':scope > summary').press('Enter')
+    await expect(history).toHaveJSProperty('open', true)
+    await expect(history.getByText(SMALL_TITLE, { exact: true })).toBeVisible()
+    const cards = Array.from({ length: 4 }, (_, index) => cardOf(index + 2, `${LONG_TITLE} ${index + 1}`, LONG_COMPANY))
+    const ids = { application: uuid(652), today: uuid(373), upcoming: uuid(374) }
+    const probe = await page.evaluateHandle(({ scroller, ids, jobKeys }) => {
+      const scrollRoot = document.querySelector(scroller)
+      const activity = document.querySelector('.home-page__activity')
+      const records = document.querySelector('.home-page__records-entry')
+      const search = document.querySelector('.home-page__search')
+      const recent = document.querySelector('.home-page__recent-jobs')
+      const selected = new Set([`application:${ids.application}`, `event:${ids.today}`, `event:${ids.upcoming}`, ...jobKeys.map(key => `card:${key}`)])
+      const measure = () => {
+        const arrivalRows = [...records.querySelectorAll('[data-home-record]')].filter(row => selected.has(row.dataset.homeRecord))
+        return { activity: activity.getBoundingClientRect().top + scrollRoot.scrollTop,
+          search: search.getBoundingClientRect().height,
+          recent: recent.getBoundingClientRect().height,
+          rows: arrivalRows.map(row => {
+            const style = getComputedStyle(row)
+            return { opacity: Number(style.opacity), shift: style.transform === 'none' ? 0 : new DOMMatrixReadOnly(style.transform).m42 }
+          }) }
+      }
+      const arrivals = []
+      const heightChanges = []
+      const play = Element.prototype.animate
+      Element.prototype.animate = function (frames, options) {
+        if (selected.has(this.dataset?.homeRecord)) {
+          arrivals.push({ key: this.dataset.homeRecord, top: this.getBoundingClientRect().top,
+            lag: options.delay, from: frames[0], to: frames[1] })
+        }
+        if (records.contains(this) && frames[0]?.height) heightChanges.push({ from: frames[0].height, to: frames[1].height })
+        return play.call(this, frames, options)
+      }
+      const frames = [measure()]
+      let stopAt = Infinity
+      const finished = new Promise(resolve => {
+        function frame() {
+          frames.push(measure())
+          if (performance.now() < stopAt) requestAnimationFrame(frame)
+          else resolve()
+        }
+        requestAnimationFrame(frame)
+      })
+      return { arrivals, heightChanges, frames, finished, stop: () => { stopAt = performance.now() + 400 },
+        restore: () => { Element.prototype.animate = play } }
+    }, { scroller: viewport.width === 900 ? '.app-shell__content--home' : '.home-page__overview', ids, jobKeys: cards.map(card => card.card_key) })
+    try {
+      state.cards.push(...cards)
+      state.applications.push({ application_id: ids.application, card_key: cards[0].card_key, applied_on: dateOf(0),
+        status: 'interviewing', created_at: iso(0), updated_at: iso(0) })
+      state.events.push(event(73, LONG_EVENT, 'interview', iso(0, 23, 55), { card_key: cards[0].card_key }),
+        event(74, `${LONG_EVENT} – zweites Gespräch`, 'interview', iso(3, 16), { card_key: cards[0].card_key }))
+      await refresh.press('Enter')
+      await expect(history.getByText(cards[0].posting.identity.position_title.value, { exact: true })).toBeVisible()
+      await expect(refresh).toBeEnabled()
+      const { frames, arrivals, heightChanges } = await probe.evaluate(async run => {
+        run.stop()
+        await run.finished
+        return { frames: run.frames, arrivals: run.arrivals, heightChanges: run.heightChanges }
+      })
+      const frameFile = testInfo.outputPath('home-simultaneous-refresh-frames.json')
+      await writeFile(frameFile, JSON.stringify({ frames, arrivals, heightChanges }))
+      const first = frames[0]
+      const last = frames.at(-1)
+      expect(last.rows).toHaveLength(8)
+      for (const key of ['activity', 'search', 'recent']) {
+        expect(last[key] - first[key]).toBeGreaterThan(10)
+        const middle = frames.filter(frame => frame[key] > first[key] + 1 && frame[key] < last[key] - 1)
+        if (reducedMotion === 'reduce') expect.soft(middle, key).toHaveLength(0)
+        else expect.soft(middle.length, key).toBeGreaterThan(1)
+      }
+      if (reducedMotion === 'reduce') {
+        expect(arrivals).toEqual([])
+        expect(heightChanges).toEqual([])
+        expect(frames.filter(frame => frame.rows.some(row => row.shift < 0 || row.opacity < 1))).toEqual([])
+      } else {
+        expect(arrivals).toHaveLength(last.rows.length)
+        const topDown = [...arrivals].sort((first, second) => first.top - second.top)
+        expect.soft(arrivals).toEqual(topDown)
+        expect.soft(new Set(arrivals.map(row => row.lag)).size).toBe(arrivals.length)
+        expect.soft(arrivals.every(row => row.from.opacity === 0 && row.from.transform === 'translateY(-4px)'
+          && row.to.opacity === 1 && row.to.transform === 'translateY(0)')).toBe(true)
+        expect.soft(frames.some(frame => frame.rows.some(row => row.opacity > 0 && row.opacity < 1 && row.shift < 0))).toBe(true)
+      }
+      const readCount = count(state, 'GET /home/overview')
+      await refresh.press('Enter')
+      await expect.poll(() => count(state, 'GET /home/overview')).toBe(readCount + 1)
+      await expect(refresh).toBeEnabled()
+      await expect(history).toHaveJSProperty('open', true)
+      expect(await probe.evaluate(run => ({ arrivals: run.arrivals, heightChanges: run.heightChanges }))).toEqual({ arrivals, heightChanges })
+      expect(state.writes).toEqual([])
+      expect(state.unexpected).toEqual([])
+    } finally {
+      await probe.evaluate(run => run.restore())
+      await probe.dispose()
+    }
+  })
+}
+
 for (const viewport of VIEWPORTS) {
   test(`R044-01 Home keeps material drafts with the exact selected job at ${viewport.width}×1000`, async ({ page, context, baseURL }) => {
     const berlin = cardOf(31, LONG_TITLE, LONG_COMPANY)
@@ -3996,6 +4209,9 @@ for (const viewport of VIEWPORTS) {
       await read.press('Enter')
       await expect(preview.getByText(savedCV.cv_version, { exact: false })).toBeVisible()
       await expect(cv).toHaveValue('Mein lokaler Entwurf')
+      await expect.soft(preview.getByText(`Application ${savedCV.application_id}`, { exact: false })).toBeVisible()
+      await expect.soft(preview.locator('pre')).toBeVisible()
+      if (await preview.locator('pre').count()) expect(await preview.locator('pre').textContent()).toBe(body)
       await preview.getByRole('button', { name: 'Replace draft CV', exact: true }).press('Enter')
       await expect(cv).toHaveValue(savedCV.cv_version)
       await expect(cv).toBeFocused()
@@ -4012,6 +4228,8 @@ for (const viewport of VIEWPORTS) {
       await version.selectOption(`${savedLetter.application_id}:cover_letter_version`)
       await read.press('Enter')
       await expect(preview.getByText('Only the version name will be copied.', { exact: true })).toBeVisible()
+      await expect.soft(preview.getByText(`Application ${savedLetter.application_id}`, { exact: false })).toBeVisible()
+      await expect(preview.locator('pre')).toHaveCount(0)
       await preview.getByRole('button', { name: 'Use saved cover letter version', exact: true }).press('Enter')
       await expect(letter).toHaveValue(savedLetter.cover_letter_version)
       await expect(letter).toBeFocused()
@@ -4044,10 +4262,10 @@ for (const viewport of VIEWPORTS) {
 }
 
 for (const viewport of VIEWPORTS) {
-  test(`R044 distinguishes visually identical saved material sources at ${viewport.width}×1000`, async ({ page, context, baseURL }) => {
+  test(`R046-01/02 distinguishes visually identical saved material sources at ${viewport.width}×1000`, async ({ page, context, baseURL }) => {
     const titles = viewport.width === 1440
-      ? ['Trainee Berlin', 'Trainee  Berlin']
-      : ['Trainee für Köln', 'Trainee fu\u0308r  Ko\u0308ln']
+      ? ['Trainee Berlin', 'Trainee  Ber\u200Blin']
+      : ['Trainee für Köln', 'Trainee fu\u0308r  Ko\u2060\u0308ln']
     const first = cardOf(41, titles[0], LONG_COMPANY)
     const second = cardOf(42, titles[1], LONG_COMPANY)
     const target = cardOf(43, LONG_TITLE, LONG_COMPANY)
@@ -4055,7 +4273,7 @@ for (const viewport of VIEWPORTS) {
     const sources = [first, second].map((card, index) => ({
       application_id: uuid(895 + index), card_key: card.card_key, status: 'applied',
       applied_on: dateOf(-6), created_at: iso(-6), updated_at: iso(-6),
-      cv_version: 'Lebenslauf 3', has_cv_text: true,
+      cv_version: index === 0 ? 'Lebenslauf 3' : 'Lebenslauf \u200D3', has_cv_text: true,
     }))
     const state = makeState({ cards: [first, second, target], applications: sources })
     const readIDs = []
@@ -4076,17 +4294,111 @@ for (const viewport of VIEWPORTS) {
 
     for (const [index, source] of sources.entries()) {
       const option = version.locator(`option[value="${source.application_id}:cv_version"]`)
-      await expect(option).toHaveAccessibleName(new RegExp(`Application ${source.application_id}$`))
+      await expect(option).toHaveAccessibleName(new RegExp(`^Application ${source.application_id} ·`))
+      expect(await option.textContent()).toContain(titles[index])
+      expect(await option.textContent()).toContain(source.cv_version)
       await version.selectOption({ label: await option.evaluate(node => node.label) })
       await form.getByRole('button', { name: 'Read saved version', exact: true }).press('Enter')
       const preview = form.getByRole('region', { name: 'Saved material to reuse', exact: true })
       await expect(preview).toContainText(`Application ${source.application_id}`)
+      expect(await preview.textContent()).toContain(titles[index])
+      expect(await preview.locator('pre').textContent()).toBe(bodies[index])
+      await expect(cv).toHaveValue(index === 0 ? '' : sources[0].cv_version)
+      await expect(cvText).toHaveValue(index === 0 ? '' : bodies[0])
       await preview.getByRole('button', { name: index === 0 ? 'Use saved CV version' : 'Replace draft CV', exact: true }).press('Enter')
       await expect(cv).toHaveValue(source.cv_version)
       await expect(cvText).toHaveValue(bodies[index])
     }
     expect(readIDs).toEqual(sources.map(source => source.application_id))
     expect(state.writes).toEqual([])
+    expect(state.unexpected).toEqual([])
+  })
+}
+
+for (const viewport of VIEWPORTS) {
+  test(`R046-03 Home retains the exact unsent material after another job saves at ${viewport.width}×1000`, async ({ page, context, baseURL }) => {
+    const [ankara, berlin, dresden] = ['Ankara', 'Berlin', 'Dresden'].map((place, index) => {
+      const card = cardOf(47 + index, LONG_TITLE, LONG_COMPANY)
+      card.posting.work_conditions = { ...card.posting.work_conditions, primary_address: { value: place, origin: 'source' } }
+      return card
+    })
+    const state = makeState({ cards: [ankara, berlin, dresden] })
+    const create = 'POST /home/applications'
+    const read = 'GET /home/applications/:id/materials'
+    const readIDs = []
+    await installHome({ context, baseURL, state, routes: {
+      [create]: (route, request) => respond(route, recordMaterials(state, request.postDataJSON())),
+      [read]: (route, request) => {
+        readIDs.push(idOf(request))
+        const [saved] = bodiesOf(state, create).filter(body => body.application_id === readIDs.at(-1))
+        expect(saved?.card_key).toBe(berlin.card_key)
+        return route.fulfill({ json: materialCopy(saved) })
+      },
+    } })
+    const { search, form, cv, letter, submit } = await openAssessmentDraft(page, viewport, ankara)
+    const job = form.getByRole('combobox', { name: 'Job', exact: true })
+    const disclosure = form.getByText('Add material text (optional)', { exact: true })
+    const editor = [cv, letter, form.getByRole('textbox', { name: 'CV text (optional)', exact: true }),
+      form.getByRole('textbox', { name: 'Cover letter text (optional)', exact: true })]
+    const values = [
+      ['Ankara CV', 'Ankara Anschreiben', '  Erstes Dokument\nAnkara\n', 'Deutschland und Ankara 🌍'],
+      ['Berlin CV', 'Berlin Anschreiben', 'Berliner Lebenslauf\nFassung 2', '  Für Berlin\n'],
+    ]
+    async function openText() {
+      if (!(await editor[2].isVisible())) await disclosure.press('Enter')
+    }
+    async function fill(fields) {
+      await openText()
+      for (const [index, field] of editor.entries()) await field.fill(fields[index])
+    }
+    async function expectFields(fields = ['', '', '', '']) {
+      await openText()
+      for (const [index, field] of editor.entries()) await expect(field).toHaveValue(fields[index])
+    }
+    async function reopen() {
+      await search.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+    }
+
+    await fill(values[0])
+    await disclosure.press('Enter')
+    await job.selectOption(berlin.card_key)
+    await expectFields()
+    await fill(values[1])
+    await job.selectOption(dresden.card_key)
+    await expectFields()
+    await job.selectOption(ankara.card_key)
+    await expectFields(values[0])
+    await job.selectOption(berlin.card_key)
+    await expectFields(values[1])
+    expect(state.writes).toEqual([])
+    await submit.press('Enter')
+    await expect(form).toHaveCount(0)
+    const [saved] = bodiesOf(state, create)
+    expect(saved).toEqual({
+      application_id: expect.stringMatching(UUID_PATTERN), card_key: berlin.card_key, applied_on: dateOf(0),
+      cv_version: values[1][0], cover_letter_version: values[1][1], cv_text: values[1][2], cover_letter_text: values[1][3],
+    })
+    await search.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+    await search.getByRole('button', { name: 'View material versions', exact: true }).press('Enter')
+    const recorded = region(page, 'Saved material versions')
+    await expect(recorded.locator('pre')).toHaveCount(2)
+    expect(await recorded.locator('pre').allTextContents()).toEqual(values[1].slice(2))
+    await recorded.getByRole('button', { name: 'Close material versions', exact: true }).press('Enter')
+    expect(readIDs).toEqual([saved.application_id])
+
+    await reopen()
+    await job.selectOption(ankara.card_key)
+    await expectFields(values[0])
+    await job.selectOption(berlin.card_key)
+    await expectFields()
+    await job.selectOption(dresden.card_key)
+    await expectFields()
+    await job.selectOption(ankara.card_key)
+    await form.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
+    await reopen()
+    await job.selectOption(ankara.card_key)
+    await expectFields()
+    expect(state.writes).toHaveLength(1)
     expect(state.unexpected).toEqual([])
   })
 }
@@ -4142,3 +4454,152 @@ test('R044 returns focus when Escape cancels a pending saved material read', asy
   expect(state.writes).toEqual([])
   expect(state.unexpected).toEqual([])
 })
+
+function workplaceCard(card, revision, address, externalId) {
+  return {
+    ...card, revision, posting: { ...card.posting,
+      work_conditions: { ...card.posting.work_conditions, primary_address: { value: address, origin: revision ? 'user_defined' : 'source' } },
+      identity: { ...card.posting.identity, external_job_id: { value: externalId, origin: 'source' } },
+    },
+  }
+}
+
+for (const viewport of VIEWPORTS) {
+  const dimensions = `${viewport.width}×${viewport.height}`
+  const oldAddress = 'Altmarkt 12, 28195 Bremen'
+  const correctedAddress = 'Invalidenstraße 44, 10115 Berlin'
+  const newestAddress = 'Alexanderplatz 2, 10178 Berlin'
+  const peerAddress = 'Markt 1, 01067 Dresden'
+  const old = workplaceCard(cardOf(1, SMALL_TITLE, LONG_COMPANY), 0, oldAddress, 'DEMO-BE-42')
+  const corrected = workplaceCard(old, 1, correctedAddress, 'DEMO-BE-42')
+  const newest = workplaceCard(old, 2, newestAddress, 'DEMO-BE-42')
+  const peer = workplaceCard(cardOf(2, SMALL_TITLE, LONG_COMPANY), 0, peerAddress, 'DEMO-DD-73')
+  const byKey = (picker, card) => picker.locator(`option[value="${card.card_key}"]`)
+  const listPath = 'GET /posting/card'
+  const detailPath = `${listPath}/${old.card_key}`
+
+  test(`R045 current workplace survives Card correction, cancel and add at ${dimensions}`, async ({ page, context, baseURL }, testInfo) => {
+    const patch = `PATCH /posting/card/${old.card_key}`
+    const state = makeState({ cards: [old, peer] })
+    await page.setViewportSize(viewport)
+    if (viewport.width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    await installHome({ context, baseURL, state, routes: {
+      [listPath]: route => route.fulfill({ json: [old, peer] }),
+      [detailPath]: route => route.fulfill({ json: state.cards[0] }),
+      [patch]: async (route, request) => {
+        expect(request.postDataJSON()).toMatchObject({ expected_revision: 0, changed_fields: ['primary_address'], primary_address: correctedAddress })
+        state.cards[0] = corrected
+        await route.fulfill({ json: corrected })
+      },
+    } })
+    await page.goto('/')
+    await mainNavigation(page).getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+    await page.getByRole('button', { name: `View details: ${SMALL_TITLE} at ${LONG_COMPANY}`, exact: true }).first().press('Enter')
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
+    await dialog.getByRole('textbox', { name: 'Primary address', exact: true }).fill(correctedAddress)
+    await dialog.getByRole('button', { name: 'Save', exact: true }).press('Enter')
+    await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toBeVisible()
+    await dialog.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+    const search = region(page, 'Your search')
+    const form = search.getByRole('form', { name: 'Record application', exact: true })
+    const selected = form.getByText(/Selected job:/)
+    await expect(selected).toContainText(correctedAddress)
+    await form.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
+    await expect(form).toHaveCount(0)
+    await expect(heading(page, 'Your search')).toBeFocused()
+    await search.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+    const picker = form.getByRole('combobox', { name: 'Job', exact: true })
+    await picker.selectOption(old.card_key)
+    await expect(selected).toContainText(`${correctedAddress} · Job ID: DEMO-BE-42`)
+    await expect(byKey(picker, old)).toContainText(correctedAddress)
+    await expect(byKey(picker, peer)).toContainText(peerAddress)
+    await form.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('corrected-application-workplace.png'), animations: 'disabled' })
+
+    await mainNavigation(page).getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+    await page.getByRole('button', { name: `View details: ${SMALL_TITLE} at ${LONG_COMPANY}`, exact: true }).first().press('Enter')
+    await dialog.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+    const date = form.getByLabel('Application date')
+    await date.fill(dateOf(-2))
+    state.cards[0] = newest
+    await page.getByRole('button', { name: 'Refresh UI', exact: true }).press('Enter')
+    await expect(selected).toContainText(newestAddress)
+    await expect(date).toHaveValue(dateOf(-2))
+    state.cards[0] = old
+    await page.getByRole('button', { name: 'Refresh UI', exact: true }).press('Enter')
+    await expect(page.getByRole('button', { name: 'Refresh UI', exact: true })).toBeEnabled()
+    await expect(selected).toContainText(newestAddress)
+    expect(state.writes.map(write => write.key)).toEqual([patch])
+    expect(state.unexpected).toEqual([])
+  })
+
+  test(`R045 current workplace survives a held list during an open follow-up at ${dimensions}`, async ({ page, context, baseURL }, testInfo) => {
+    const application = { application_id: uuid(890), card_key: old.card_key, status: 'applied', applied_on: dateOf(-2), created_at: iso(-2), updated_at: iso(-2) }
+    const state = makeState({ cards: [old, peer], applications: [application] })
+    const requested = deferred()
+    const release = deferred()
+    let detail = corrected
+    await installHome({ context, baseURL, state, routes: {
+      [listPath]: async route => {
+        requested.resolve()
+        await release.promise
+        await route.fulfill({ json: [old, peer] })
+      },
+      [detailPath]: route => route.fulfill(detail ? { json: detail } : { status: 404, json: { detail: 'Posting card not found' } }),
+    } })
+    if (viewport.width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    await openHome(page, viewport)
+    const history = region(page, 'Your search').locator('details.home-page__application-history')
+    await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+    const view = history.getByRole('button', { name: `View linked job: ${SMALL_TITLE}`, exact: true })
+    await view.press('Enter')
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: 'Plan follow-up', exact: true }).press('Enter')
+    const upcoming = region(page, 'Upcoming')
+    const form = upcoming.getByRole('form', { name: 'Add event', exact: true })
+    const selected = form.getByText(/Selected job:/)
+    await form.getByLabel('Event title').fill(LONG_EVENT)
+    await form.getByLabel('Starts (local time)').fill(localInput(2, 11, 30))
+    await form.getByRole('button', { name: 'Change linked job', exact: true }).press('Enter')
+    try {
+      await requested.promise
+      detail = newest
+      await view.press('Enter')
+      await expect(dialog.getByText(newestAddress, { exact: true }).first()).toBeVisible()
+      await dialog.getByRole('button', { name: 'Close', exact: true }).press('Enter')
+    } finally { release.resolve() }
+    const picker = form.getByRole('combobox', { name: 'Saved job', exact: true })
+    await expect(picker).toHaveValue(old.card_key)
+    await expect(selected).toContainText(`${newestAddress} · Job ID: DEMO-BE-42`)
+    await expect(byKey(picker, old)).toContainText(newestAddress)
+    await expect(byKey(picker, peer)).toContainText(peerAddress)
+    await expect(form.getByLabel('Event title')).toHaveValue(LONG_EVENT)
+    await form.getByRole('button', { name: 'Cancel editing', exact: true }).press('Enter')
+    await expect(form).toHaveCount(0)
+    await expect(heading(page, 'Upcoming')).toBeFocused()
+    await upcoming.getByRole('button', { name: 'Add event', exact: true }).press('Enter')
+    await form.getByRole('button', { name: 'Link saved job', exact: true }).press('Enter')
+    await expect(byKey(picker, old)).toContainText(newestAddress)
+    await picker.selectOption(old.card_key)
+    await expect(selected).toContainText(newestAddress)
+    await form.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('corrected-event-workplace.png'), animations: 'disabled' })
+    detail = null
+    await view.press('Enter')
+    await expect(form.getByRole('alert')).toHaveText('This linked job is no longer available. Remove or change the link before saving.')
+    await expect(byKey(picker, old)).toHaveJSProperty('disabled', true)
+    await expect(form.getByRole('button', { name: 'Add event', exact: true })).toBeDisabled()
+    await expect(byKey(picker, old)).not.toContainText(newestAddress)
+    const recent = page.getByRole('list', { name: 'Recent saved jobs', exact: true })
+    await expect(recent.getByRole('listitem')).toHaveCount(1)
+    await expect(recent.getByRole('listitem')).toContainText('No application recorded')
+    await form.getByRole('button', { name: 'Remove link', exact: true }).press('Enter')
+    await form.getByRole('button', { name: 'Hide saved jobs', exact: true }).press('Enter')
+    await form.getByRole('button', { name: 'Link saved job', exact: true }).press('Enter')
+    await expect(byKey(picker, old)).toHaveCount(0)
+    await expect(byKey(picker, peer)).toContainText(SMALL_TITLE)
+    expect(state.writes).toEqual([])
+    expect(state.unexpected).toEqual([])
+  })
+}

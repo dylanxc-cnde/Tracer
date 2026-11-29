@@ -1,11 +1,9 @@
-import { useId, useLayoutEffect, useState } from 'react'
+import { useId } from 'react'
 import type { RefObject } from 'react'
-import { applicationMaterialsMatchRecord, hasVisibleApplicationMaterialText } from '../../home/applicationMaterials'
+import { hasVisibleApplicationMaterialText } from '../../home/applicationMaterials'
 import type { ApplicationMaterialDraft, ApplicationMaterialErrors } from '../../home/applicationMaterials'
-import { getApplicationMaterials } from '../../home/api/home'
 import type { ApplicationRecord } from '../../home/types/home'
-import { useInformationHeight } from '../motion/useInformationHeight'
-import { useHomeRecordRead } from './useHomeRecordRead'
+import { useApplicationMaterialRead } from './useApplicationMaterialRead'
 import '../posting-card/details/components/PostingCardMatch.css'
 import './HomeApplicationMaterials.css'
 
@@ -70,55 +68,23 @@ export function ApplicationMaterialFields({ draft, errors, inputs, onChange }: {
 }
 
 export function RecordedApplicationMaterials({ record, titleId }: { record: ApplicationRecord; titleId: string }) {
-  const unreadable = 'Could not read saved material versions. Try again.'
-  const reader = useHomeRecordRead(async signal => {
-    const materials = await getApplicationMaterials(record.application_id, signal)
-    if (!applicationMaterialsMatchRecord(materials, record)) throw new Error(unreadable)
-    return materials
-  }, unreadable)
-  const [leaving, setLeaving] = useState<typeof reader.state | null>(null)
-  const { frameRef, contentRef, animateHeight } = useInformationHeight()
-  const shown = reader.open ? reader.state : leaving
-
-  useLayoutEffect(() => {
-    animateHeight()
-    if (reader.open || !leaving) return
-    // Let the frame finish closing before removing the material text.
-    const transition = frameRef.current?.getAnimations()[0]
-    if (!transition) { setLeaving(null); return }
-    let active = true
-    function clear() { if (active) setLeaving(null) }
-    void transition.finished.then(clear, clear)
-    return () => { active = false }
-  }, [animateHeight, frameRef, leaving, reader.open])
-
-  function handleClose() {
-    setLeaving(reader.state)
-    reader.close()
-  }
-
-  function handleToggle() {
-    if (reader.open) handleClose()
-    else {
-      setLeaving(null)
-      void reader.load()
-    }
-  }
-
+  const reader = useApplicationMaterialRead(record, 'Could not read saved material versions. Try again.')
+  const { shown } = reader
   const materials = shown?.kind === 'ready' ? shown.value : null
 
   return <div className="home-application-materials">
     <button ref={reader.opener} className="home-page__record-action" type="button" aria-describedby={titleId}
-      aria-expanded={reader.open} aria-controls={reader.panelId} onClick={handleToggle}>View material versions</button>
-    <div ref={frameRef} id={reader.panelId} className="home-application-materials__reveal">
-      <div ref={contentRef} inert={!reader.open}>
+      aria-expanded={reader.open} aria-controls={reader.panelId}
+      onClick={() => reader.open ? reader.close() : void reader.load()}>View material versions</button>
+    <div ref={reader.frameRef} id={reader.panelId} className="home-application-materials__reveal">
+      <div ref={reader.contentRef} inert={!reader.open}>
         {shown && <section className="posting-match posting-match__panel home-application-materials__panel"
           aria-labelledby={`${reader.panelId}-title`} onKeyDown={event => {
-            if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.stopPropagation(); handleClose() }
+            if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.stopPropagation(); reader.close() }
           }}>
           <div className="posting-match__heading">
             <h3 id={`${reader.panelId}-title`} ref={reader.heading} tabIndex={-1}>Saved material versions</h3>
-            <button type="button" onClick={handleClose}>Close material versions</button>
+            <button type="button" onClick={reader.close}>Close material versions</button>
           </div>
           {shown.kind === 'loading' && <p role="status">Reading saved material versions…</p>}
           {shown.kind === 'error' && <>
@@ -132,7 +98,7 @@ export function RecordedApplicationMaterials({ record, titleId }: { record: Appl
             <h4>{label}</h4>
             <p>{version}</p>
             {text === null ? <p>No text saved for this version.</p>
-                : hasVisibleApplicationMaterialText(text) ? <pre>{text}</pre>
+                : hasVisibleApplicationMaterialText(text) ? <pre className="home-application-materials__text">{text}</pre>
                 : <p>Saved text contains only invisible characters.</p>}
           </section>)}
         </section>}

@@ -1,4 +1,6 @@
 import { listPostingCards } from '../../postings/api/postings'
+import { isPostingCardResponse } from '../../postings/api/postingCardResponse'
+import { rememberProjectedPostingCards } from '../../postings/currentPostingCards'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { isApplicationStatus } from '../applicationStatuses'
 import { isSavedMaterialText, materialVersion } from '../applicationMaterials'
@@ -127,7 +129,12 @@ async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', valida
   if (!validate(value)) throw new HomeApiError(writing ? 'Save response could not be read. Refresh to check saved records before retrying.' : 'Home returned unreadable data. Please retry.', writing)
   return value as T
 }
-export const getHomeOverview = (window: OverviewWindow) => request<HomeOverview>(`/overview?${new URLSearchParams(window)}`, 'GET', overview)
+export async function getHomeOverview(window: OverviewWindow) {
+  const data = await request<HomeOverview>(`/overview?${new URLSearchParams(window)}`, 'GET', overview, undefined, undefined, 'no-store')
+  rememberProjectedPostingCards(data.recent_jobs.map(({ card }) => card)
+    .filter(card => card.revision !== undefined && isPostingCardResponse(card, card.card_key)))
+  return data
+}
 export function getHomeActivityInWindow(start: Date, end: Date, options: {
   signal?: AbortSignal; includeLinkedJobs?: boolean; includeApplicationStatuses?: boolean
 } = {}) {
@@ -203,5 +210,11 @@ export function getApplicationMaterials(id: string, signal?: AbortSignal) {
 }
 export const changeApplication = (id: string, status: ApplicationStatus) => request<ApplicationRecord>(`/applications/${encodeURIComponent(id)}`, 'PATCH', application, { status })
 export async function getApplicationJobs(): Promise<PostingCard[]> {
-  try { return await listPostingCards() } catch { throw new HomeApiError('Saved jobs could not be loaded. Please retry.') }
+  try {
+    const cards = await listPostingCards()
+    if (!Array.isArray(cards) || !cards.every(card => isPostingCardResponse(card, card?.card_key))) {
+      throw new Error('The saved jobs response could not be read.')
+    }
+    return cards
+  } catch { throw new HomeApiError('Saved jobs could not be loaded. Please retry.') }
 }

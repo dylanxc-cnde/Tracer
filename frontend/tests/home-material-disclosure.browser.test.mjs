@@ -76,11 +76,11 @@ async function openDraft(page, fixed) {
   return form
 }
 
-async function sampleFrames(trigger, target, { key = 'Enter', followedBy, reverse, closingControl } = {}) {
+async function sampleFrames(trigger, target, { key = 'Enter', followedBy, reverse, reverseTarget, closingControl } = {}) {
   const locator = await target.elementHandle()
   const next = await followedBy?.elementHandle() ?? null
   const probe = await closingControl?.elementHandle() ?? null
-  await trigger.evaluate((control, { locator, next, key, reverse, probe }) => {
+  await trigger.evaluate((control, { locator, next, key, reverse, reverseTarget, probe }) => {
     const eventType = key === 'Escape' ? 'keydown' : 'click'
     const sample = () => {
       const bounds = locator.getBoundingClientRect()
@@ -100,9 +100,10 @@ async function sampleFrames(trigger, target, { key = 'Enter', followedBy, revers
         function frame(now) {
           if (frames.length === 1) probe?.focus({ preventScroll: true })
           frames.push({ ...sample(), closedControlFocused: probe ? document.activeElement === probe : false })
-          if (reverse && !reversed && frames.at(-1).height > frames[0].height + 8) {
+          if ((reverse || reverseTarget) && !reversed && frames.at(-1).height > frames[0].height + 8) {
             reversed = true
-            control.click()
+            if (reverseTarget) locator.querySelector(reverseTarget)?.click()
+            else control.click()
           }
           if (now - started < 245) requestAnimationFrame(frame)
           else resolve(frames)
@@ -111,7 +112,7 @@ async function sampleFrames(trigger, target, { key = 'Enter', followedBy, revers
       }
       control.addEventListener(eventType, measure, true)
     })
-  }, { locator, next, key, reverse, probe })
+  }, { locator, next, key, reverse, reverseTarget, probe })
   await trigger.press(key)
   return trigger.page().evaluate(() => window.materialFrames)
 }
@@ -120,6 +121,110 @@ function hasIntermediate(frames, entering) {
   const first = frames[0].height
   const last = frames.at(-1).height
   return frames.some(({ height }) => entering ? height > first + 6 && height < last - 6 : height < first - 6 && height > last + 6)
+}
+
+async function sampleReadResolution(target, release) {
+  await target.evaluate(locator => {
+    const sample = () => ({ height: Math.round(locator.getBoundingClientRect().height) })
+    window.materialFrames = new Promise(resolve => {
+      const samples = [sample()]
+      const observer = new MutationObserver(() => {
+        if (locator.querySelector('[role="status"]')) return
+        observer.disconnect()
+        const started = performance.now()
+        function frame(now) {
+          samples.push(sample())
+          if (now - started < 245) requestAnimationFrame(frame)
+          else resolve(samples)
+        }
+        requestAnimationFrame(frame)
+      })
+      observer.observe(locator, { childList: true, subtree: true })
+    })
+  })
+  release()
+  return target.page().evaluate(() => window.materialFrames)
+}
+
+for (const width of [1440, 900]) {
+  test(`R046-11 saved version review animates loading, resolution and closing at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    let readCount = 0
+    const releases = Array.from({ length: 4 }, () => Promise.withResolvers())
+    const { calls, failures } = await installFixture(context, baseURL, async route => {
+      const index = readCount++
+      await releases[index].promise
+      return route.fulfill({ json: { ...materials, cv_text: index === 1
+        ? 'Abgebrochene Antwort'
+        : '  Fassung für den Nahverkehr\n' + Array.from({ length: 35 }, (_, line) => `Beleg ${line + 1}\n`).join('') } })
+    })
+    const form = await openDraft(page, false)
+    const version = form.getByRole('combobox', { name: 'Saved material version (optional)', exact: true })
+    const trigger = form.getByRole('button', { name: 'Read saved version', exact: true })
+    const panel = form.getByRole('region', { name: 'Saved material to reuse', exact: true })
+    const heading = panel.getByRole('heading', { name: 'Saved material to reuse', exact: true })
+    const close = panel.getByRole('button', { name: 'Close saved version', exact: true })
+    const group = form.locator('.home-page__material-selection')
+    const submit = form.getByRole('button', { name: 'Record application', exact: true })
+    await version.selectOption(`${application.application_id}:cv_version`)
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(readCount).toBe(0)
+
+    try {
+      const enter = await sampleFrames(trigger, group, { followedBy: submit })
+      await expect(heading).toBeFocused()
+      await expect(panel.getByRole('status')).toBeVisible()
+      const ready = await sampleReadResolution(group, releases[0].resolve)
+      await expect(heading).toBeFocused()
+      await expect(panel.getByRole('button', { name: 'Use saved CV version', exact: true })).toBeVisible()
+      await page.screenshot({ path: testInfo.outputPath('reuse-preview.png') })
+      const exit = await sampleFrames(close, group, { followedBy: submit, closingControl: heading })
+      await expect(trigger).toBeFocused()
+      await expect(panel).toHaveCount(0)
+      await expect(group.locator('pre')).toHaveCount(0)
+
+      const reversed = await sampleFrames(trigger, group, { reverseTarget: 'section > .posting-match__heading > button' })
+      await expect(trigger).toBeFocused()
+      await expect(panel).toHaveCount(0)
+      releases[1].resolve()
+      await trigger.press('Enter')
+      await expect(heading).toBeFocused()
+      await expect(panel.getByRole('status')).toBeVisible()
+      await expect(panel.getByText('Abgebrochene Antwort')).toHaveCount(0)
+      releases[2].resolve()
+      await expect(panel.getByRole('button', { name: 'Use saved CV version', exact: true })).toBeVisible()
+      await heading.press('Escape')
+      await expect(trigger).toBeFocused()
+      await expect(panel).toHaveCount(0)
+
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      const reducedEnter = await sampleFrames(trigger, group)
+      await expect(heading).toBeFocused()
+      const reducedReady = await sampleReadResolution(group, releases[3].resolve)
+      const reducedExit = await sampleFrames(heading, group, { key: 'Escape' })
+      await expect(trigger).toBeFocused()
+      await expect(panel).toHaveCount(0)
+      await writeFile(testInfo.outputPath('reuse-frames.json'), JSON.stringify({
+        enter, ready, exit, reversed, reducedEnter, reducedReady, reducedExit,
+      }, null, 2))
+
+      expect.soft(hasIntermediate(enter, true), 'loading reveal opens in flow').toBe(true)
+      expect.soft(hasIntermediate(ready, true), 'verified text expands in flow').toBe(true)
+      expect.soft(hasIntermediate(exit, false), 'closing moves following content').toBe(true)
+      expect.soft(enter.some(({ nextOffset }) => nextOffset > enter[0].nextOffset + 6 && nextOffset < enter.at(-1).nextOffset - 6),
+        'form actions follow the actual height').toBe(true)
+      expect(reversed.at(-1).height).toBe(reversed[0].height)
+      expect(reversed.some(({ height }) => height > reversed[0].height + 6 && height < enter.at(-1).height - 6)).toBe(true)
+      expect(exit.some(frame => frame.closedControlFocused)).toBe(false)
+      expect(hasIntermediate(reducedEnter, true)).toBe(false)
+      expect(hasIntermediate(reducedReady, true)).toBe(false)
+      expect(hasIntermediate(reducedExit, false)).toBe(false)
+      expect(calls.filter(call => call === materialPath)).toHaveLength(4)
+      expect(failures).toEqual([])
+    } finally {
+      for (const release of releases) release.resolve()
+    }
+  })
 }
 
 for (const width of [1440, 900]) {

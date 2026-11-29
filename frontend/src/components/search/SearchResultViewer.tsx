@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { MouseEvent, ReactNode, RefObject } from 'react'
 import { getSavedInterviewReflection } from '../../home/api/interviews'
-import { getSearchCard, getSearchRecord } from '../../search/api/search'
+import { getSearchRecord } from '../../search/api/search'
 import type { SearchRecord, SearchTarget } from '../../search/types/search'
+import { getPostingCard, MissingPostingCardError } from '../../postings/api/postings'
+import { rememberMissingPostingCard } from '../../postings/currentPostingCards'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { PostingCardDetails } from '../posting-card/details/PostingCardDetails'
 import { useInformationHeight } from '../motion/useInformationHeight'
@@ -34,12 +36,14 @@ function RecordDialog({ children, initialFocusRef, closeLabel, closeActionRef, o
   </dialog>
 }
 
-export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close record', onClose, onGoHome, onMatchCardMissing }: {
+export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close record', onClose, onGoHome,
+  onOpenApplicationInHome, onMatchCardMissing }: {
   target: SearchTarget
   expectedCard?: string
   closeLabel?: string
   onClose: () => void
   onGoHome: () => void
+  onOpenApplicationInHome: (applicationId: string, cardKey: string) => void
   onMatchCardMissing?: (cardKey: string) => void
 }) {
   const [card, setCard] = useState<PostingCard | null>(null)
@@ -49,6 +53,9 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
   const [attempt, setAttempt] = useState(0)
   const [isClosing, setIsClosing] = useState(false)
   const [returningTo, setReturningTo] = useState<'card' | 'application' | null>(null)
+  const [homeRead, setHomeRead] = useState<'loading' | 'error' | null>(null)
+  const homeRequest = useRef<AbortController | null>(null)
+  const recordRequest = useRef<AbortController | null>(null)
   const linkedJobButton = useRef<HTMLButtonElement>(null)
   const originalApplicationButton = useRef<HTMLButtonElement>(null)
   const recordHeading = useRef<HTMLHeadingElement>(null)
@@ -60,13 +67,15 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
     if (!record?.interview) throw new Error(reflectionError)
     return getSavedInterviewReflection(record.interview.application_id, record.id, signal)
   }, reflectionError)
+  useEffect(() => () => homeRequest.current?.abort(), [])
   useEffect(() => {
     if (isClosing || card || record) return
     const controller = new AbortController()
+    recordRequest.current = controller
     async function load() {
       try {
         if (kind === 'card') {
-          const result = await getSearchCard(id, controller.signal)
+          const result = await getPostingCard(id, controller.signal)
           if (!controller.signal.aborted) setCard(result)
         } else {
           const result = await getSearchRecord({ kind, id }, controller.signal, expectedCard)
@@ -78,6 +87,12 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
         }
       } catch (caught) {
         if (controller.signal.aborted) return
+        if (kind === 'card' && caught instanceof MissingPostingCardError) {
+          rememberMissingPostingCard(id)
+          onMatchCardMissing?.(id)
+          setError('This record is no longer available. Search again to refresh the results.')
+          return
+        }
         const missing = caught instanceof Error && caught.message.startsWith('This record')
         if (expectedCard) setError(missing
           ? 'The original application is no longer available. Try again or return to the interview.'
@@ -87,7 +102,10 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
       }
     }
     void load()
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      if (recordRequest.current === controller) recordRequest.current = null
+    }
   }, [kind, id, expectedCard, attempt, isClosing, card, record, onMatchCardMissing])
 
   const handleLinkedCardMissing = useCallback((cardKey: string) => {
@@ -111,6 +129,25 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
     setAttempt(value => value + 1)
   }
 
+  async function handleOpenApplicationInHome(application: SearchRecord, dismiss: (finish: () => void) => void) {
+    if (application.type !== 'application' || !application.card_key || homeRequest.current) return
+    const controller = new AbortController()
+    homeRequest.current = controller
+    setHomeRead('loading')
+    try {
+      const { id: verifiedId, card_key: verifiedCardKey } = await getSearchRecord(
+        { kind: 'application', id: application.id }, controller.signal, application.card_key,
+      )
+      if (!controller.signal.aborted && verifiedCardKey) {
+        dismiss(() => onOpenApplicationInHome(verifiedId, verifiedCardKey))
+      }
+    } catch {
+      if (!controller.signal.aborted) setHomeRead('error')
+    } finally {
+      if (homeRequest.current === controller) homeRequest.current = null
+    }
+  }
+
   if (linkedTarget) {
     const originalApplication = linkedTarget.kind === 'application'
     return <SearchResultViewer key={`${linkedTarget.kind}:${linkedTarget.id}`} target={linkedTarget}
@@ -118,7 +155,7 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
       closeLabel={originalApplication ? 'Back to interview' : undefined} onClose={() => {
         setReturningTo(originalApplication ? 'application' : 'card')
         setLinkedTarget(null)
-      }} onGoHome={onGoHome} onMatchCardMissing={handleLinkedCardMissing} />
+      }} onGoHome={onGoHome} onOpenApplicationInHome={onOpenApplicationInHome} onMatchCardMissing={handleLinkedCardMissing} />
   }
   if (card && !isClosing) return <PostingCardDetails card={card} isReadOnly showSavedMatch onMatchCardMissing={onMatchCardMissing}
     onClose={onClose} onUpdate={async () => { throw new Error('Edit this job in Card library.') }} />
@@ -128,7 +165,11 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
     closeLabel={closeLabel}
     closeActionRef={closeAction}
     onClose={onClose}
-    onCloseStart={() => setIsClosing(true)}
+    onCloseStart={() => {
+      homeRequest.current?.abort()
+      recordRequest.current?.abort()
+      setIsClosing(true)
+    }}
   >
     {dismiss => {
       if (error) return <div><p role="alert">{error}</p><button type="button" onClick={handleRetry}>Retry opening record</button></div>
@@ -173,8 +214,14 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
           {!reflection.open && applicationButton}
           {cardKey && !record.card_missing && <button ref={linkedJobButton} type="button"
             onClick={() => openLinkedRecord({ kind: 'card', id: cardKey })}>Open linked job</button>}
-          <button type="button" onClick={() => dismiss(onGoHome)}>Go to Home</button>
+          {record.type === 'application' && cardKey
+            ? <button type="button" aria-disabled={homeRead === 'loading'} onClick={() => void handleOpenApplicationInHome(record, dismiss)}>
+              Open application in Home
+            </button>
+            : <button type="button" onClick={() => dismiss(onGoHome)}>Go to Home</button>}
         </div>
+        {homeRead === 'loading' && <p role="status">Checking original application…</p>}
+        {homeRead === 'error' && <p role="alert">The original application could not be verified for Home. Try opening it again.</p>}
       </>
     }}
   </RecordDialog>

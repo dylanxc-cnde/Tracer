@@ -51,6 +51,9 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   const [overviewError, setOverviewError] = useState<string | null>(null)
   const [overviewLoading, setOverviewLoading] = useState(true)
   const [overviewGeneration, setOverviewGeneration] = useState(0)
+  const searchApplicationReturn = applicationHistoryReturn?.expectedCardKey ? applicationHistoryReturn : undefined
+  const [acceptedSearchApplicationReturn, setAcceptedSearchApplicationReturn] = useState<HomeApplicationHistoryReturn>()
+  const waitingForSearchApplication = !!searchApplicationReturn && acceptedSearchApplicationReturn !== searchApplicationReturn
   const overviewRetryButton = useRef<HTMLButtonElement>(null)
   const overviewRefreshButton = useRef<HTMLButtonElement>(null)
   const bindOverviewRetry = useCallback((button: HTMLButtonElement | null) => {
@@ -70,6 +73,8 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   const active = useRef(false)
   const readGeneration = useRef(0)
   const activityGeneration = useRef(0)
+  const overviewRequestPending = useRef(true)
+  const activityRequestPending = useRef(true)
   // Use the device's local time; no profile or server timezone is needed yet.
   const [clockTimes, setClockTimes] = useState(() => {
     const currentTime = new Date()
@@ -124,6 +129,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
 
   const refreshActivity = useCallback(async (year: number) => {
     const generation = ++activityGeneration.current
+    activityRequestPending.current = true
     setActivityLoading(true)
     try {
       const result = await getHomeActivity(year)
@@ -131,45 +137,61 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
     } catch (caught) {
       if (active.current && generation === activityGeneration.current) setActivityError(caught instanceof HomeApiError ? caught.message : 'Activity could not be loaded. Please retry.')
     } finally {
-      if (active.current && generation === activityGeneration.current) setActivityLoading(false)
+      if (active.current && generation === activityGeneration.current) {
+        activityRequestPending.current = false
+        setActivityLoading(false)
+      }
     }
   }, [])
   const isCurrentOverview = useCallback((generation: number) => active.current && generation === readGeneration.current, [])
   const refreshRecords: HomeRecordsRefresh['start'] = useCallback(() => {
     const now = new Date()
     const generation = ++readGeneration.current
+    overviewRequestPending.current = true
     setOverviewGeneration(generation)
     setOverviewLoading(true)
     async function readOverview() {
       try {
         const data = await getHomeOverview(overviewWindow(localDate(now)))
-        if (isCurrentOverview(generation)) { setOverview(data); setOverviewError(null) }
+        if (isCurrentOverview(generation)) {
+          setOverview(data)
+          setOverviewError(null)
+          setAcceptedSearchApplicationReturn(searchApplicationReturn)
+        }
         return data
       } catch (caught) {
         if (isCurrentOverview(generation)) setOverviewError(caught instanceof HomeApiError ? caught.message : 'Home could not be loaded. Please retry.')
         throw caught
       } finally {
-        if (isCurrentOverview(generation)) setOverviewLoading(false)
+        if (isCurrentOverview(generation)) {
+          overviewRequestPending.current = false
+          setOverviewLoading(false)
+        }
       }
     }
     // Refresh both projections after every confirmed write; an activity failure
     // is shown independently and never turns a confirmed save into a failed one.
     const result = Promise.all([readOverview(), refreshActivity(now.getFullYear())]).then(([data]) => data)
     return { generation, result }
-  }, [refreshActivity, isCurrentOverview])
+  }, [refreshActivity, isCurrentOverview, searchApplicationReturn])
   useEffect(() => {
     // Midnight/date changes reload records; the per-second clock does not.
     void refreshRecords().result.catch(() => {})
   }, [date, refreshRecords])
 
   useLayoutEffect(() => {
-    if (applicationHistoryReturn && !overview && overviewError && !overviewLoading && document.activeElement === document.body) {
+    if (applicationHistoryReturn && (!overview || waitingForSearchApplication) && overviewError && !overviewLoading
+      && document.activeElement === document.body) {
       overviewRetryButton.current?.focus()
     }
-  }, [applicationHistoryReturn, overview, overviewError, overviewLoading])
+  }, [applicationHistoryReturn, overview, overviewError, overviewLoading, waitingForSearchApplication])
 
+  const homeLoading = overviewLoading || activityLoading
   function handleRefreshHome() {
-    if (!overviewLoading) void refreshRecords().result.catch(() => {})
+    if (!overviewRequestPending.current && !activityRequestPending.current) void refreshRecords().result.catch(() => {})
+  }
+  function handleRetryActivity() {
+    if (!activityRequestPending.current) void refreshActivity(new Date().getFullYear())
   }
 
   return (
@@ -177,7 +199,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
       {refreshAnchor && createPortal(<>
         <span className="home-page__visually-hidden" role="status">{overview && overviewLoading ? 'Refreshing records…' : ''}</span>
         <button ref={overviewRefreshButton} className="home-page__refresh" type="button" aria-label="Refresh UI" title="Refresh UI"
-          aria-disabled={overviewLoading} onClick={handleRefreshHome}><IconRefresh aria-hidden="true" focusable="false" /></button>
+          aria-disabled={homeLoading} onClick={handleRefreshHome}><IconRefresh aria-hidden="true" focusable="false" /></button>
       </>, refreshAnchor)}
       <section className="home-page__personal" aria-labelledby="home-greeting-title">
         <div className="home-page__overview home-page__scroll-region" role="region" aria-label="Personal overview" tabIndex={0}>
@@ -191,16 +213,16 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
               {overview && <p className="home-page__summary">{homeSummary(overview)}</p>}
             </header>
             <div className="home-page__record-status" aria-busy={overviewLoading}>
-              {overviewError && <div className="home-page__load-error"><p role="alert">{overviewError}</p>{overview && <p>Showing the last loaded records, not a confirmed current overview. Drafts remain here.</p>}<button ref={bindOverviewRetry} className="home-page__record-action" type="button" aria-disabled={overviewLoading} onClick={handleRefreshHome}>Retry Home</button></div>}
+              {overviewError && <div className="home-page__load-error"><p role="alert">{overviewError}</p>{overview && <p>Showing the last loaded records, not a confirmed current overview. Drafts remain here.</p>}<button ref={bindOverviewRetry} className="home-page__record-action" type="button" aria-disabled={homeLoading} onClick={handleRefreshHome}>Retry Home</button></div>}
               {overviewLoading && !overview && <p role="status">Loading Home…</p>}
             </div>
             {overview && <HomeRecordPresentation data={overview} skipIntro={!!homeIntent || !!applicationHistoryReturn}>
               <HomeRecords data={overview} today={date} homeIntent={homeIntent} onViewApplicationActivity={onViewApplicationActivity}
-                applicationHistoryReturn={applicationHistoryReturn}
+                applicationHistoryReturn={waitingForSearchApplication ? undefined : applicationHistoryReturn}
                 refresh={{ generation: overviewGeneration, isCurrent: isCurrentOverview, start: refreshRecords }} />
             </HomeRecordPresentation>}
           </div>
-          <HomeActivity overview={overviewError ? null : overview} activity={activity} error={activityError} loading={activityLoading} year={year} today={date} retry={() => void refreshActivity(new Date().getFullYear())} />
+          <HomeActivity overview={overviewError ? null : overview} activity={activity} error={activityError} loading={activityLoading} year={year} today={date} retry={handleRetryActivity} />
         </div>
       </section>
 

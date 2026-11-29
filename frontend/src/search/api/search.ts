@@ -1,4 +1,3 @@
-import { getPostingCard, MissingPostingCardError } from '../../postings/api/postings'
 import type { SearchRecord, SearchResults, SearchTarget } from '../types/search'
 
 const API_BASE_URL = 'http://127.0.0.1:8000'
@@ -43,13 +42,3 @@ export const getSearchRecord = (target: SearchTarget, signal: AbortSignal, expec
     && (expectedCard === undefined || value.card_key === expectedCard),
   'no-store',
 )
-export async function getSearchCard(id: string, signal: AbortSignal) {
-  try {
-    return await getPostingCard(id, signal)
-  } catch (error) {
-    if (error instanceof MissingPostingCardError) {
-      throw new Error('This record is no longer available. Search again to refresh the results.')
-    }
-    throw error
-  }
-}

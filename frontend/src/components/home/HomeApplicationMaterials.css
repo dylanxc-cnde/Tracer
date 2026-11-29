@@ -5,6 +5,7 @@
 .home-application-materials__reveal > div { display: flow-root; }
 .home-application-materials__reveal > [inert] { block-size: 0; }
 .home-application-materials__panel h3:focus-visible,
+.home-application-materials__text:focus-visible,
 .home-application-materials__draft :is(summary, textarea):focus-visible {
   outline: 2px solid var(--color-action-primary);
   outline-offset: 3px;
@@ -55,7 +56,7 @@
 }
 .home-application-materials__item { margin-block: 10px; }
 .home-application-materials__item :is(h4, p) { margin: 4px 0; }
-.home-application-materials__item pre {
+.home-application-materials__text {
   max-width: 100%;
   box-sizing: border-box;
   margin: 8px 0;
@@ -66,4 +67,17 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font: inherit;
+}
+
+.home-application-materials__preview-panel {
+  display: grid;
+  gap: 8px;
+  margin-block: 8px 0;
+}
+.home-application-materials__preview-panel > button { justify-self: start; }
+.home-application-materials__preview-panel .home-application-materials__text {
+  min-width: 0;
+  max-block-size: min(36vh, 20rem);
+  margin: 0;
+  overflow: auto;
 }

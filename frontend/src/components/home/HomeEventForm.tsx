@@ -3,6 +3,7 @@ import { createEvent, HomeApiError, localDateTime } from '../../home/api/home'
 import { getApplicationInterviews } from '../../home/api/interviews'
 import type { AdjustEventRequest, CreateEventRequest, ScheduleEvent } from '../../home/types/home'
 import type { PostingCard } from '../../postings/types/postingCard'
+import { isCurrentPostingCardMissing } from '../../postings/currentPostingCards'
 import { HomeEventJobField } from './HomeEventJobField'
 import { WriteFeedback } from './HomeRecordWriteFeedback'
 import { useEventAdjustment } from './useEventAdjustment'
@@ -54,7 +55,7 @@ export function EventForm({ editor, refresh, close, unavailableJobKey }: {
     ...(cardKey !== base.card_key ? { card_key: cardKey } : {}),
   } : {}
   // Keep the original payload available while verifying an uncertain save.
-  const mustChangeLink = cardKey !== null && cardKey === unavailableJobKey && !write.uncertain
+  const mustChangeLink = cardKey !== null && (cardKey === unavailableJobKey || isCurrentPostingCardMissing(cardKey)) && !write.uncertain
   useLayoutEffect(() => {
     if (interview || (initialJob && (focusTitle || document.activeElement === document.body))) titleInput.current?.focus()
   }, [initialJob, interview, focusTitle])
