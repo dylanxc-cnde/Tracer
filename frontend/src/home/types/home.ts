@@ -2,7 +2,8 @@ import type { PostingCard } from '../../postings/types/postingCard'
 
 export type HomeCardIntent = { kind: 'follow-up' | 'application'; card: PostingCard }
 
-export type HomeApplicationHistoryReturn = { applicationId: string; versionFilter: string }
+export type ApplicationHistoryDateRange = 'all' | 30 | 90
+export type HomeApplicationHistoryReturn = { applicationId: string; versionFilter: string; dateRange: ApplicationHistoryDateRange }
 export type ApplicationActivityIntent = {
   kind: 'application'; cardKey: string; title: string | null; missing: boolean; returnTo: HomeApplicationHistoryReturn
 }

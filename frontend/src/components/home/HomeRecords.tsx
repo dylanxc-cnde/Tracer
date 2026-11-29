@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode, RefObject } from 'react'
 import { IconBuilding, IconCalendarEvent, IconFileText, IconMail, IconPlus } from '@tabler/icons-react'
 import { PostingCardDetails } from '../posting-card/details/PostingCardDetails'
@@ -6,9 +6,9 @@ import { visiblePostingText } from '../posting-card/details/PostingCardFormatter
 import { applicationStatusLabels } from '../../home/applicationStatuses'
 import {
   adjustEvent, changeApplication, completeTask, createApplication, createEvent, createTask,
-  getApplicationJobs, HomeApiError, localDateTime,
+  getApplicationJobs, HomeApiError, localDate, localDateTime,
 } from '../../home/api/home'
-import type { ApplicationActivityIntent, ApplicationRecord, ApplicationStatus, CreateApplicationRequest, CreateEventRequest, CreateTaskRequest, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview, ScheduleEvent, Task } from '../../home/types/home'
+import type { ApplicationActivityIntent, ApplicationHistoryDateRange, ApplicationRecord, ApplicationStatus, CreateApplicationRequest, CreateEventRequest, CreateTaskRequest, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview, ScheduleEvent, Task } from '../../home/types/home'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { getPostingCard, MissingPostingCardError } from '../../postings/api/postings'
 import { HomeEventJobField } from './HomeEventJobField'
@@ -156,6 +156,15 @@ function foldMaterialVersion(value: string) {
   return value.normalize('NFC').toLowerCase().replaceAll('ß', 'ss')
 }
 
+const applicationHistoryRanges = [30, 90] as const
+
+function applicationHistoryStart(today: string, range: ApplicationHistoryDateRange) {
+  if (range === 'all') return null
+  const start = new Date(`${today}T12:00:00`)
+  start.setDate(start.getDate() - range + 1)
+  return localDate(start)
+}
+
 function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRecord, onAlreadyRecorded }: {
   jobs?: PostingCard[]; editor: ApplicationEditor; today: string; refresh: HomeRecordsRefresh; close: () => void
   confirmedRecord?: ApplicationRecord; onAlreadyRecorded?: (card: PostingCard, record: ApplicationRecord) => void
@@ -235,15 +244,17 @@ function canUseCardOpener({ trigger, sourceKey }: CardOpener) {
     (sourceKey === undefined || trigger.dataset.jobSource === sourceKey)
 }
 
-function ApplicationRow({ record, title, refresh, linkedJobAction, hidden, onViewActivity, activityActionRef }: {
+function ApplicationRow({ record, title, refresh, linkedJobAction, hidden, onViewActivity, activityActionRef, onHideFocusedRow }: {
   record: ApplicationRecord; title: string; refresh: HomeRecordsRefresh; linkedJobAction: ReactNode; hidden: boolean
   onViewActivity: () => void
   activityActionRef?: RefObject<HTMLButtonElement | null>
+  onHideFocusedRow: () => void
 }) {
   const [draft, setDraft] = useState<{ initial: ApplicationStatus; status: ApplicationStatus } | null>(null)
   const [receipt, setReceipt] = useState<{ previous: ApplicationRecord; status: ApplicationStatus } | null>(null)
   const latestRecord = useRef(record)
   const action = useRef<HTMLButtonElement>(null)
+  const row = useRef<HTMLLIElement>(null)
   const editor = useRef<HTMLFormElement>(null)
   const returnFocus = useRef(false)
   const titleId = useId()
@@ -255,6 +266,12 @@ function ApplicationRow({ record, title, refresh, linkedJobAction, hidden, onVie
   const coverLetterVersion = visiblePostingText(record.cover_letter_version)
 
   useEffect(() => { latestRecord.current = record }, [record])
+  useLayoutEffect(() => {
+    // Move focus before hiding the row, including when it ages out at midnight.
+    if (!row.current || row.current.hidden === hidden) return
+    if (hidden && row.current.contains(document.activeElement)) onHideFocusedRow()
+    row.current.hidden = hidden
+  }, [hidden, onHideFocusedRow])
   useEffect(() => {
     if (!isEditing && !write.pending && returnFocus.current) {
       returnFocus.current = false
@@ -308,7 +325,7 @@ function ApplicationRow({ record, title, refresh, linkedJobAction, hidden, onVie
     })
   }
 
-  return <li hidden={hidden}>
+  return <li ref={row}>
     <div className="home-page__application-row-summary">
       <span className="home-page__application-row-copy">
         <strong id={titleId}>{title}</strong> · {savedStatus} · <time dateTime={record.applied_on}>{dateFact(record.applied_on)}</time>
@@ -359,12 +376,15 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   const [openedJob, setOpenedJob] = useState<OpenedJob | null>(null)
   const [linkedJobRead, setLinkedJobRead] = useState<LinkedJobRead | null>(null)
   const [applicationVersionFilter, setApplicationVersionFilter] = useState(applicationHistoryReturn?.versionFilter ?? '')
+  const [applicationDateRange, setApplicationDateRange] = useState<ApplicationHistoryDateRange>(applicationHistoryReturn?.dateRange ?? 'all')
   const pendingLinkedJob = useRef<(LinkedJobRead & { controller: AbortController }) | null>(null)
   const active = useRef(false)
   const jobsGuard = useRef(false)
   const applicationHeading = useRef<HTMLHeadingElement>(null)
   const applicationHistory = useRef<HTMLDetailsElement>(null)
   const applicationHistorySummary = useRef<HTMLElement>(null)
+  const applicationHistoryList = useRef<HTMLUListElement>(null)
+  const applicationDateRangeInput = useRef<HTMLSelectElement>(null)
   const applicationVersionFilterInput = useRef<HTMLInputElement>(null)
   const returnedApplicationAction = useRef<HTMLButtonElement>(null)
   const pendingApplicationHistoryReturn = useRef(applicationHistoryReturn !== undefined)
@@ -376,15 +396,32 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
     : undefined
   const filterValue = materialVersion(applicationVersionFilter)
   const versionQuery = filterValue ? foldMaterialVersion(filterValue) : null
-  const matchingApplications = versionQuery ? new Set(data.applications.filter(({ record }) =>
-    [record.cv_version, record.cover_letter_version].some(version => version && foldMaterialVersion(version).includes(versionQuery)),
-  ).map(({ record }) => record.application_id)) : null
+  const historyStart = applicationHistoryStart(today, applicationDateRange)
+  function matchesVersion(record: ApplicationRecord) {
+    return !versionQuery || [record.cv_version, record.cover_letter_version].some(version => version && foldMaterialVersion(version).includes(versionQuery))
+  }
+  function matchesDate(record: ApplicationRecord) {
+    return !historyStart || (record.applied_on >= historyStart && record.applied_on <= today)
+  }
+  const matchingApplications = versionQuery || historyStart ? new Set(data.applications.filter(({ record }) =>
+    matchesVersion(record) && matchesDate(record)).map(({ record }) => record.application_id)) : null
+  const hasApplications = data.applications.length > 0
+  const noMatchingApplications = matchingApplications?.size === 0
+  const emptyFilterMessage = historyStart
+    ? (versionQuery ? 'No applications match these filters.' : 'No applications match this date range.')
+    : 'No applications match this version.'
   const showApplicationVersionFilter = applicationVersionFilter !== '' || data.applications.some(({ record }) =>
     visiblePostingText(record.cv_version) || visiblePostingText(record.cover_letter_version))
+  const handleHideFocusedApplication = useCallback(() => {
+    (applicationDateRangeInput.current ?? applicationHistorySummary.current)?.focus()
+  }, [])
   useEffect(() => {
     active.current = true
     return () => { active.current = false; pendingLinkedJob.current?.controller.abort() }
   }, [])
+  useLayoutEffect(() => {
+    if (applicationHistoryList.current) applicationHistoryList.current.hidden = noMatchingApplications
+  }, [hasApplications, noMatchingApplications])
   useLayoutEffect(() => {
     if (!pendingApplicationHistoryReturn.current) return
     pendingApplicationHistoryReturn.current = false
@@ -416,7 +453,8 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
     requestAnimationFrame(() => applicationHeading.current?.focus({ preventScroll: true }))
   }
   function showRecordedApplication(card: PostingCard, record: ApplicationRecord) {
-    if (matchingApplications && !matchingApplications.has(record.application_id)) handleApplicationVersionFilter('')
+    if (!matchesVersion(record)) handleApplicationVersionFilter('')
+    if (!matchesDate(record)) handleApplicationDateRange('all')
     setAlreadyRecorded(card)
     setApplicationEditor(null)
   }
@@ -440,6 +478,10 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   function handleApplicationVersionFilter(value: string) {
     cancelApplicationJobRead()
     setApplicationVersionFilter(value)
+  }
+  function handleApplicationDateRange(range: ApplicationHistoryDateRange) {
+    cancelApplicationJobRead()
+    setApplicationDateRange(range)
   }
   function handleClearApplicationVersionFilter() {
     handleApplicationVersionFilter('')
@@ -541,19 +583,28 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
           : jobs?.length ? <ApplicationForm jobs={jobs} editor={applicationEditor} today={today} refresh={refresh} close={closeApplication} />
           : <p className="home-page__empty">Save a job in Import posting first, then return here to record an application. <button className="home-page__record-action" type="button" onClick={closeApplication}>Close</button></p>}
       </div>}
-      {data.applications.length > 0 && <details className="home-page__application-history" ref={applicationHistory}>
+      {hasApplications && <details className="home-page__application-history" ref={applicationHistory}>
         <summary ref={applicationHistorySummary} onClick={handleApplicationHistorySummary}>Recorded applications ({data.applications.length})</summary>
-        {showApplicationVersionFilter && <div className="home-page__record-form home-page__application-filter" role="search" aria-label="Filter recorded applications">
-          <label>Filter by CV or cover letter version
-            <input ref={applicationVersionFilterInput} value={applicationVersionFilter} onChange={event => handleApplicationVersionFilter(event.target.value)} />
+        <div className="home-page__record-form home-page__application-filter" role="search" aria-label="Filter recorded applications">
+          <label>Application date range
+            <select ref={applicationDateRangeInput} value={applicationDateRange} onChange={event => {
+              const value = event.target.value
+              handleApplicationDateRange(applicationHistoryRanges.find(days => String(days) === value) ?? 'all')
+            }}>
+              <option value="all">All dates</option>
+              {applicationHistoryRanges.map(days => <option key={days} value={days}>Last {days} days</option>)}
+            </select>
           </label>
-          {applicationVersionFilter !== '' && <button type="button" className="home-page__record-action" onClick={handleClearApplicationVersionFilter}>Clear filter</button>}
-        </div>}
+          {showApplicationVersionFilter && <label>Filter by CV or cover letter version
+            <input ref={applicationVersionFilterInput} value={applicationVersionFilter} onChange={event => handleApplicationVersionFilter(event.target.value)} />
+          </label>}
+          {applicationVersionFilter !== '' && <button type="button" className="home-page__record-action" onClick={handleClearApplicationVersionFilter}>Clear version filter</button>}
+        </div>
         {matchingApplications && <p role="status" className="home-page__empty">
-          {matchingApplications.size === 0 ? 'No applications match this version.'
+          {matchingApplications.size === 0 ? emptyFilterMessage
             : `${matchingApplications.size} matching ${matchingApplications.size === 1 ? 'application' : 'applications'}`}
         </p>}
-        <ul hidden={matchingApplications?.size === 0}>{data.applications.map(({ record, card_missing, card_title }) => {
+        <ul ref={applicationHistoryList}>{data.applications.map(({ record, card_missing, card_title }) => {
         const confirmedTitle = visiblePostingText(card_title)
         const handedOffCard = applicationJob?.card_key === record.card_key ? applicationJob : undefined
         const card = confirmedTitle ? undefined : handedOffCard ??
@@ -562,11 +613,12 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
         const rowTitle = card_missing ? 'Job deleted' : title ?? 'Saved job'
         return <ApplicationRow key={record.application_id} record={record} title={rowTitle} refresh={refresh}
           hidden={matchingApplications !== null && !matchingApplications.has(record.application_id)}
+          onHideFocusedRow={handleHideFocusedApplication}
           activityActionRef={record.application_id === applicationHistoryReturn?.applicationId ? returnedApplicationAction : undefined}
           linkedJobAction={renderLinkedJobAction(`application:${record.application_id}`, record.card_key, rowTitle, card_missing)}
           onViewActivity={() => onViewApplicationActivity({
             kind: 'application', cardKey: record.card_key, title, missing: card_missing,
-            returnTo: { applicationId: record.application_id, versionFilter: applicationVersionFilter },
+            returnTo: { applicationId: record.application_id, versionFilter: applicationVersionFilter, dateRange: applicationDateRange },
           })} />
       })}</ul></details>}
     </section>
