@@ -148,15 +148,15 @@ def test_invalid_stored_settings_are_not_replaced_with_defaults(store, tmp_path,
 
 @pytest.mark.parametrize("operation", ["read", "update"])
 def test_read_failures_propagate_without_saving(store, saved_settings, monkeypatch, operation):
-    def fail_read():
+    def fail_read(connection):
         raise sqlite3.OperationalError("test_read_failure")
 
-    def fail_unexpected_save(settings):
+    def fail_unexpected_save(connection, settings):
         pytest.fail("A failed read must not save settings")
 
     with monkeypatch.context() as patch:
-        patch.setattr(store, "get", fail_read)
-        patch.setattr(store, "save", fail_unexpected_save)
+        patch.setattr(store, "_read", fail_read)
+        patch.setattr(store, "_write", fail_unexpected_save)
 
         with pytest.raises(sqlite3.OperationalError, match="test_read_failure"):
             if operation == "read":
@@ -170,10 +170,10 @@ def test_read_failures_propagate_without_saving(store, saved_settings, monkeypat
 
 
 def test_failed_save_does_not_return_success(store, saved_settings, monkeypatch):
-    def fail_save(settings):
+    def fail_save(connection, settings):
         raise sqlite3.OperationalError("test_write_failure")
 
-    monkeypatch.setattr(store, "save", fail_save)
+    monkeypatch.setattr(store, "_write", fail_save)
 
     with pytest.raises(sqlite3.OperationalError, match="test_write_failure"):
         UpdateUserSettingsService(store).update(

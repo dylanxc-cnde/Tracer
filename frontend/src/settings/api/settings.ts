@@ -87,6 +87,10 @@ export function getSettings(): Promise<AppSettings> {
   return readSettings()
 }
 
+export class UserSettingsConflictError extends Error {
+  constructor() { super('The saved profile changed. Read the saved profile before saving your draft.') }
+}
+
 export async function updateUserSettings(
   request: UpdateUserSettingsRequest,
 ): Promise<AppSettings> {
@@ -105,6 +109,14 @@ export async function updateUserSettings(
 
   if (response.status === 422) {
     throw new Error('Your profile details are invalid. Please check your entries.')
+  }
+
+  if (response.status === 409) {
+    const failure: unknown = await response.json().catch(() => null)
+    if (isRecord(failure) && isRecord(failure.detail) &&
+        ['settings.user_baseline_required', 'settings.user_revision_conflict'].includes(String(failure.detail.code))) {
+      throw new UserSettingsConflictError()
+    }
   }
 
   if (!response.ok) {

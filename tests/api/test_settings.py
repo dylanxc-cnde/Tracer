@@ -86,6 +86,60 @@ def test_first_user_update_persists_across_app_instances(tmp_path):
     assert read_response.json() == response.json()
 
 
+def test_legacy_profile_editor_cannot_replace_a_newer_display_name(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    with (
+        TestClient(create_app(database_path=database)) as old,
+        TestClient(create_app(database_path=database)) as new,
+    ):
+        assert old.patch("/settings/user", json={"display_name": "Alt"}).status_code == 200
+        old_name = old.get("/settings").json()["user"]["display_name"]
+        assert old_name == "Alt"
+        latest = new.patch("/settings/user", json={"display_name": "Neu"})
+        assert latest.status_code == 200
+        rejected = old.patch("/settings/user", json={"display_name": old_name, "surname": "王"})
+
+    with TestClient(create_app(database_path=database)) as reopened:
+        assert reopened.get("/settings").json() == latest.json()
+        assert rejected.status_code == 409
+        assert rejected.json()["detail"]["code"] == "settings.user_baseline_required"
+
+
+def test_unchanged_profile_fields_are_independent_and_conflicts_keep_values(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    with (
+        TestClient(create_app(database_path=database)) as first,
+        TestClient(create_app(database_path=database)) as second,
+    ):
+        assert first.get("/settings").json()["user"] == {"display_name": None}
+        assert second.get("/settings").json()["user"] == {"display_name": None}
+        name = first.patch(
+            "/settings/user", json={"display_name": "Neu", "expected": {"display_name": None}},
+        )
+        assert name.status_code == 200, name.text
+        surname = second.patch(
+            "/settings/user", json={"surname": "王", "expected": {"surname": None}},
+        )
+        assert surname.status_code == 200, surname.text
+        assert surname.json()["user"] == {"display_name": "Neu", "surname": "王"}
+
+        request = {
+            "display_name": "Dritter Name", "surname": None,
+            "expected": {"display_name": None, "surname": "王"},
+        }
+        stale = second.patch("/settings/user", json=request)
+        assert stale.status_code == 409
+        assert stale.json()["detail"]["code"] == "settings.user_revision_conflict"
+        assert second.get("/settings").json() == surname.json()
+
+    with TestClient(create_app(database_path=database)) as reopened:
+        assert reopened.get("/settings").json() == surname.json()
+        request["expected"]["display_name"] = "Neu"
+        saved = reopened.patch("/settings/user", json=request)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["user"] == {"display_name": "Dritter Name"}
+
+
 def test_optional_user_identity_persists_merges_legacy_updates_and_clears(
     tmp_path, saved_settings
 ):
@@ -101,7 +155,14 @@ def test_optional_user_identity_persists_merges_legacy_updates_and_clears(
         }
         saved = client.patch(
             "/settings/user",
-            json={field: f"  {value} " for field, value in identity.items()},
+            json={
+                **{field: f"  {value} " for field, value in identity.items()},
+                "expected": {
+                    "display_name": "test_first_name test_last_name",
+                    "surname": None,
+                    "avatar_character": None,
+                },
+            },
         )
         assert saved.status_code == 200
         assert saved.json() == {
@@ -141,7 +202,7 @@ def test_optional_user_identity_persists_merges_legacy_updates_and_clears(
 def test_user_update_accepts_a_single_visible_unicode_grapheme(tmp_path, avatar):
     with TestClient(create_app(database_path=tmp_path / "tracer.sqlite3")) as client:
         response = client.patch(
-            "/settings/user", json={"display_name": None, "avatar_character": avatar}
+            "/settings/user", json={"avatar_character": avatar}
         )
 
     assert response.status_code == 200
@@ -179,6 +240,12 @@ def test_user_update_preserves_ai_configuration(tmp_path, saved_settings, displa
         {"display_name": None, "avatar_character": True},
         {"display_name": None, "avatar_character": "王李"},
         {"display_name": None, "avatar_character": "e" + "\u0301" * 32},
+        {"expected": {"display_name": "Alt"}},
+        {"display_name": "Neu", "expected": None},
+        {"display_name": "Neu", "expected": {}},
+        {"display_name": "Neu", "expected": {"surname": None}},
+        {"display_name": "Neu", "expected": {"display_name": None, "surname": None}},
+        {"display_name": "Neu", "expected": {"display_name": 42}},
     ],
 )
 def test_user_update_rejects_invalid_requests_without_writing(tmp_path, saved_settings, payload):
@@ -232,10 +299,10 @@ def test_corrupt_saved_settings_return_server_error_without_overwriting(tmp_path
 def test_failed_save_returns_server_error_and_preserves_settings(tmp_path, saved_settings, monkeypatch):
     database_path = tmp_path / "tracer.sqlite3"
 
-    def fail_save(self, settings):
+    def fail_save(self, connection, settings):
         raise sqlite3.OperationalError("test_write_failure")
 
-    monkeypatch.setattr(SettingsStore, "save", fail_save)
+    monkeypatch.setattr(SettingsStore, "_write", fail_save)
 
     with TestClient(create_app(database_path=database_path), raise_server_exceptions=False) as client:
         response = client.patch("/settings/user", json={"display_name": "test_updated_name"})

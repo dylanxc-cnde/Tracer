@@ -1,8 +1,10 @@
 import sqlite3
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from uuid import UUID
 
-from .models import AIProviderSettings, AITaskSettings, AppSettings
+from .models import AIProviderSettings, AITaskSettings, AppSettings, UserSettings
 
 
 _CREATE_SETTINGS_TABLE = """
@@ -52,13 +54,11 @@ class SettingsStore:
         Invalid stored data raises a validation error rather than silently
         replacing the user's configuration with defaults.
         """
-        connection = sqlite3.connect(self._database_path)
+        with closing(sqlite3.connect(self._database_path)) as connection:
+            return self._read(connection)
 
-        try:
-            row = connection.execute(_SELECT_SETTINGS).fetchone()
-        finally:
-            connection.close()
-
+    def _read(self, connection: sqlite3.Connection) -> AppSettings | None:
+        row = connection.execute(_SELECT_SETTINGS).fetchone()
         if row is None:
             return None
 
@@ -70,14 +70,20 @@ class SettingsStore:
         This is not a partial update: callers must preserve unchanged fields
         and existing provider keys when constructing a replacement.
         """
-        payload_json = settings.model_dump_json()
-        connection = sqlite3.connect(self._database_path)
+        with closing(sqlite3.connect(self._database_path)) as connection, connection:
+            self._write(connection, settings)
 
-        try:
-            connection.execute(_SAVE_SETTINGS, (payload_json,))
-            connection.commit()
-        finally:
-            connection.close()
+    def _write(self, connection: sqlite3.Connection, settings: AppSettings) -> None:
+        connection.execute(_SAVE_SETTINGS, (settings.model_dump_json(),))
+
+    def update_user(self, update: Callable[[UserSettings], UserSettings]) -> AppSettings:
+        """Apply the identity check and edit to one committed settings snapshot."""
+        with closing(sqlite3.connect(self._database_path)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            current = self._read(connection) or AppSettings()
+            updated = current.model_copy(update={"user": update(current.user)})
+            self._write(connection, updated)
+            return updated
 
     def get_provider_by_key(self, provider_key: UUID) -> AIProviderSettings | None:
         """Return one provider configuration, or None if it is not configured."""

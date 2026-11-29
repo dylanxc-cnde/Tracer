@@ -58,6 +58,30 @@ def send_write(client, operation, name):
     return client.patch("/settings/user", json={"display_name": name})
 
 
+def test_separate_app_instances_cannot_both_replace_the_same_identity_value(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    with (
+        TestClient(create_app(database_path=database)) as first,
+        TestClient(create_app(database_path=database)) as second,
+    ):
+        def save(client, name):
+            return client.patch("/settings/user", json={
+                "display_name": name, "expected": {"display_name": None},
+            })
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            requests = (pool.submit(save, first, "Editor A"), pool.submit(save, second, "Editor B"))
+            saved, rejected = sorted(
+                (request.result(timeout=10) for request in requests),
+                key=lambda response: response.status_code,
+            )
+
+        assert saved.status_code == 200, saved.text
+        assert rejected.status_code == 409, rejected.text
+        assert rejected.json()["detail"]["code"] == "settings.user_revision_conflict"
+        assert second.get("/settings").json() == saved.json()
+
+
 @pytest.mark.parametrize(("first", "second"), [
     ("create", "update"), ("update", "create"), ("create", "create"),
 ])
@@ -69,11 +93,11 @@ def test_shared_lock_protects_the_entire_read_modify_save(
     release_read = Event()
     counter_lock = Lock()
     reads = 0
-    original_get = SettingsStore.get
+    original_read = SettingsStore._read
 
-    def pause_first_read(store):
+    def pause_first_read(store, connection):
         nonlocal reads
-        snapshot = original_get(store)
+        snapshot = original_read(store, connection)
         with counter_lock:
             reads += 1
             is_first = reads == 1
@@ -83,7 +107,7 @@ def test_shared_lock_protects_the_entire_read_modify_save(
                 raise TimeoutError("Test did not release the first settings read")
         return snapshot
 
-    monkeypatch.setattr(SettingsStore, "get", pause_first_read)
+    monkeypatch.setattr(SettingsStore, "_read", pause_first_read)
     with ThreadPoolExecutor(max_workers=3) as pool:
         first_request = pool.submit(send_write, client, first, "test_first")
         try:
@@ -122,19 +146,19 @@ def test_shared_lock_protects_the_entire_read_modify_save(
 @pytest.mark.parametrize("operation", ["create", "update"])
 def test_failed_write_releases_lock_for_the_next_request(locked_client, monkeypatch, operation):
     client, lock, key_store = locked_client
-    original_save = SettingsStore.save
+    original_write = SettingsStore._write
 
-    def fail_save(store, settings):
+    def fail_save(store, connection, settings):
         raise sqlite3.OperationalError("test_save_failure")
 
-    monkeypatch.setattr(SettingsStore, "save", fail_save)
+    monkeypatch.setattr(SettingsStore, "_write", fail_save)
     failed = send_write(client, operation, "test_failed")
     assert failed.status_code == 500
     assert not lock.mutex.locked()
     if operation == "create":
         key_store.delete.assert_called_once()
 
-    monkeypatch.setattr(SettingsStore, "save", original_save)
+    monkeypatch.setattr(SettingsStore, "_write", original_write)
     succeeded = client.patch("/settings/user", json={"display_name": "test_recovered"})
     assert succeeded.status_code == 200
     assert succeeded.json() == {
@@ -160,11 +184,11 @@ def test_provider_patch_and_user_update_share_the_lock(locked_client, monkeypatc
     release_read = Event()
     counter_lock = Lock()
     reads = 0
-    original_get = SettingsStore.get
+    original_read = SettingsStore._read
 
-    def pause_first_read(store):
+    def pause_first_read(store, connection):
         nonlocal reads
-        snapshot = original_get(store)
+        snapshot = original_read(store, connection)
         with counter_lock:
             reads += 1
             is_first = reads == 1
@@ -174,7 +198,7 @@ def test_provider_patch_and_user_update_share_the_lock(locked_client, monkeypatc
                 raise TimeoutError("Test did not release the first settings read")
         return snapshot
 
-    monkeypatch.setattr(SettingsStore, "get", pause_first_read)
+    monkeypatch.setattr(SettingsStore, "_read", pause_first_read)
     with ThreadPoolExecutor(max_workers=3) as pool:
         first_request = pool.submit(
             client.patch, f"/settings/ai/providers/{provider_key}",

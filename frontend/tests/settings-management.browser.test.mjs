@@ -870,13 +870,13 @@ test('display name saves trimmed, clears to null, and cancels a draft', async ({
   await page.getByRole('button', { name: 'Save changes', exact: true }).click()
   await expect(userInformation.getByRole('status')).toContainText('Changes saved.')
   await expect(nameInput).toHaveValue('Ada Lovelace')
-  expect(patches).toEqual([{ display_name: 'Ada Lovelace' }])
+  expect(patches).toEqual([{ display_name: 'Ada Lovelace', expected: { display_name: null } }])
 
   // Clear the name to null.
   await nameInput.fill('   ')
   await page.getByRole('button', { name: 'Save changes', exact: true }).click()
   await expect(nameInput).toHaveValue('')
-  expect(patches[1]).toEqual({ display_name: null })
+  expect(patches[1]).toEqual({ display_name: null, expected: { display_name: 'Ada Lovelace' } })
 
   // Cancel discards a draft.
   await nameInput.fill('Draft name')
@@ -1037,7 +1037,7 @@ test('a failed initial profile load offers retry, then a real save reaches Home 
   await page.getByRole('button', { name: 'Save changes', exact: true }).click()
   await expect(userInformation.getByRole('status')).toContainText('Changes saved.')
   await expect(nameInput).toHaveValue('Grace Hopper')
-  expect(patches).toEqual([{ display_name: 'Grace Hopper' }])
+  expect(patches).toEqual([{ display_name: 'Grace Hopper', expected: { display_name: null } }])
 
   // The saved name is read back from the (mutable) server fixture on both pages.
   await mainNavigation.getByRole('button', { name: 'Home', exact: true }).click()
@@ -1061,7 +1061,8 @@ test('edits in two Settings tabs preserve independently saved names', async ({ p
       'PATCH http://127.0.0.1:8000/settings/user': async (route, request) => {
         const body = request.postDataJSON()
         patches.push(body)
-        Object.assign(user, body)
+        const { expected: _expected, ...changes } = body
+        Object.assign(user, changes)
         await route.fulfill({ json: settings })
       },
     },
@@ -1097,11 +1098,61 @@ test('edits in two Settings tabs preserve independently saved names', async ({ p
   await expect(secondName).toHaveValue('Neuer Vorname')
   await expect(secondSurname).toHaveValue('')
   expect(patches).toEqual([
-    { display_name: 'Neuer Vorname' },
-    { surname: 'Neuer Nachname' },
-    { surname: null },
+    { display_name: 'Neuer Vorname', expected: { display_name: 'Vorname Alt' } },
+    { surname: 'Neuer Nachname', expected: { surname: 'Nachname Alt' } },
+    { surname: null, expected: { surname: 'Neuer Nachname' } },
   ])
   expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
+})
+
+test('a profile conflict keeps the draft until the saved values are read explicitly', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const user = { display_name: 'Alter Vorname', surname: 'Alter Nachname' }
+  const settings = { user, ai: { providers: [], tasks: [] } }
+  const patches = []
+  const unexpectedRequests = []
+  await installMocks({ context, baseURL, settings, unexpectedRequests, handlers: {
+    'PATCH http://127.0.0.1:8000/settings/user': async (route, request) => {
+      const body = request.postDataJSON()
+      patches.push(body)
+      if (body.expected?.display_name !== user.display_name) {
+        return route.fulfill({ status: 409, json: { detail: { code: 'settings.user_revision_conflict' } } })
+      }
+      user.display_name = body.display_name
+      return route.fulfill({ json: settings })
+    },
+  } })
+  await page.goto('/')
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Settings', exact: true }).press('Enter')
+  const profile = page.getByRole('region', { name: 'User information' })
+  const name = profile.getByLabel('Display name', { exact: true })
+  const surname = profile.getByLabel('Surname', { exact: true })
+  const save = profile.getByRole('button', { name: 'Save changes', exact: true })
+  await expect(name).toHaveValue('Alter Vorname')
+  await name.fill('Entwurf für die Hochschulbewerbung')
+  Object.assign(user, { display_name: 'In anderem Tab gespeichert', surname: '王小明' })
+  await save.press('Enter')
+  await expect(profile.getByRole('alert')).toContainText('Read the saved profile')
+  await expect(save).toBeDisabled()
+  await expect(name).toHaveValue('Entwurf für die Hochschulbewerbung')
+  await expect(surname).toHaveValue('Alter Nachname')
+  const read = profile.getByRole('button', { name: 'Read saved profile', exact: true })
+  await expect(read).toBeFocused()
+  await read.press('Enter')
+  await expect(profile.getByRole('status')).toContainText('Review your draft')
+  await expect(profile.getByRole('status')).toBeFocused()
+  await expect(profile.getByText('Saved display name: In anderem Tab gespeichert', { exact: true })).toBeVisible()
+  await expect(name).toHaveValue('Entwurf für die Hochschulbewerbung')
+  await expect(surname).toHaveValue('王小明')
+  expect(patches).toHaveLength(1)
+  await save.press('Enter')
+  await expect(profile.getByRole('status')).toHaveText('Changes saved.')
+  expect(patches).toEqual([
+    { display_name: 'Entwurf für die Hochschulbewerbung', expected: { display_name: 'Alter Vorname' } },
+    { display_name: 'Entwurf für die Hochschulbewerbung', expected: { display_name: 'In anderem Tab gespeichert' } },
+  ])
+  expect(user.surname).toBe('王小明')
+  expect(unexpectedRequests).toEqual([])
 })
 
 for (const { width, surname, first } of [
@@ -1129,7 +1180,8 @@ for (const { width, surname, first } of [
           const body = request.postDataJSON()
           patches.push(body)
           if (failSave) return route.fulfill({ status: 503, json: { detail: 'Synthetic save failed' } })
-          for (const [key, value] of Object.entries(body)) {
+          const { expected: _expected, ...changes } = body
+          for (const [key, value] of Object.entries(changes)) {
             if (value === null && key !== 'display_name') delete user[key]
             else user[key] = value
           }
@@ -1164,7 +1216,7 @@ for (const { width, surname, first } of [
     await save.press('Enter')
     await expect(section.getByRole('status')).toHaveText('Changes saved.')
     await expect(glyph).toHaveText('👩‍💻')
-    expect(patches).toEqual([{ avatar_character: '👩‍💻' }])
+    expect(patches).toEqual([{ avatar_character: '👩‍💻', expected: { avatar_character: null } }])
     await page.screenshot({ path: testInfo.outputPath('profile-avatar.png'), animations: 'disabled' })
 
     failSave = true
@@ -1180,7 +1232,7 @@ for (const { width, surname, first } of [
     await avatarField.fill('')
     await save.press('Enter')
     await expect(glyph).toHaveText(first)
-    expect(patches.at(-1)).toEqual({ avatar_character: null })
+    expect(patches.at(-1)).toEqual({ avatar_character: null, expected: { avatar_character: '👩‍💻' } })
 
     failRead = true
     await navigation.getByRole('button', { name: 'Import posting', exact: true }).press('Enter')
@@ -1194,7 +1246,7 @@ for (const { width, surname, first } of [
     await save.press('Enter')
     await expect(avatar.locator('svg')).toBeVisible()
     await expect(glyph).toHaveCount(0)
-    expect(patches.at(-1)).toEqual({ surname: null })
+    expect(patches.at(-1)).toEqual({ surname: null, expected: { surname } })
     expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
   })
 }

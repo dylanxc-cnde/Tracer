@@ -17,6 +17,8 @@ from tracer.errors.settings_errors import (
     AISettingsOperationError,
     AISettingsStateUncertainError,
     UnsupportedAIProviderError,
+    UserSettingsBaselineRequired,
+    UserSettingsRevisionConflict,
 )
 from tracer.settings.api_key_store import ApiKeyStore
 from tracer.settings.models import AIProviderSettings, AITaskSettings, AppSettings
@@ -101,8 +103,11 @@ def create_settings_router(
 
     @router.patch("/user")
     def update_user_settings(request: UpdateUserSettingsRequest) -> AppSettings:
-        with settings_write_lock:
-            return update_user_settings_service.update(request)
+        try:
+            with settings_write_lock:
+                return update_user_settings_service.update(request)
+        except (UserSettingsBaselineRequired, UserSettingsRevisionConflict) as error:
+            raise HTTPException(status_code=409, detail=error.as_dict()) from None
 
     @router.post("/ai/providers", status_code=201)
     def create_ai_provider(request: CreateAIProviderRequest) -> AIProviderSettings:

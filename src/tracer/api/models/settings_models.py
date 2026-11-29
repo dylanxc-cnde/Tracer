@@ -10,18 +10,24 @@ from pydantic import (
     model_validator,
 )
 
-from tracer.settings.models import AIProvider, UserIdentityPreferences
+from tracer.settings.models import AIProvider, UserIdentityPreferences, UserSettings
 
 
 class UpdateUserSettingsRequest(UserIdentityPreferences):
     """Update explicitly supplied identity fields, including clears."""
 
     display_name: str | None = Field(default=None, strict=True)
+    expected: UserSettings | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def require_changes(self) -> Self:
-        if not self.model_fields_set:
+        fields = self.model_fields_set - {"expected"}
+        if not fields:
             raise ValueError("At least one identity field must be supplied")
+        if "expected" in self.model_fields_set and (
+            self.expected is None or self.expected.model_fields_set != fields
+        ):
+            raise ValueError("Expected identity fields must match the requested changes")
         return self
 
 

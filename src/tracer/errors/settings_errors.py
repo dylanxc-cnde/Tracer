@@ -7,6 +7,14 @@ class ApiKeyStoreError(TracerError):
     code = "settings.api_key_store_error"
 
 
+class UserSettingsBaselineRequired(TracerError):
+    code = "settings.user_baseline_required"
+
+
+class UserSettingsRevisionConflict(TracerError):
+    code = "settings.user_revision_conflict"
+
+
 class AIProviderCreationError(TracerError):
     """Provider creation failed; any newly written credential was cleaned up."""
 

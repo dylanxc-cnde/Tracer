@@ -11,6 +11,15 @@ supports a model, or has billed a particular amount.
 | --- | --- | --- | --- |
 | Display name | Settings → Profile lets the user edit, clear, or cancel the greeting name. It is the existing personal preference used by Home, not a CandidateProfile or job-search fact. | `PATCH /settings/user` saves `user.display_name` in the single local `app_settings` SQLite JSON snapshot. Profile loads it with `GET /settings`; Home independently reads that saved value when Home mounts and uses it for the greeting. Empty input is saved as `null`. | Failed save retains the local draft; retry is user initiated. Leaving Profile discards an unsaved draft. Home re-entry reads settings again; there is no global Settings cache or cross-page pending-save synchronization. A save already sent is not cancelled by navigation. |
 
+An identity patch can change `display_name`, `surname`, or `avatar_character`.
+The current form sends only the edited fields and their original values under
+`expected`. A request that changes multiple fields requires this object with
+the same field names. A missing baseline produces `409 settings.user_baseline_required`.
+If a supplied value differs from the latest saved value, the request returns
+`409 settings.user_revision_conflict` without updating the profile. Use **Read
+saved profile** to see the current values and keep the draft for review. Existing
+single-field requests without a baseline still update just their supplied field.
+
 Entering **Profile** directly reads `GET /profile` and `GET /goal`, independently
 of the existing Display name request. **Background and skills** and **Job
 preferences** show saved content first, with a local Edit entry; empty
