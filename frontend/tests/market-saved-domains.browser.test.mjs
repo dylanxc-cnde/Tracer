@@ -4,6 +4,7 @@ import { postingFixture } from './fixtures/posting.mjs'
 
 const API = 'http://127.0.0.1:8000'
 const CARDS = '/posting/card'
+const WATCHLIST = '/posting/watchlist'
 const DISCLOSURE = 'Role domains in saved jobs'
 const MISSING = 'Saved Cards without recorded domains'
 const LONG_DOMAIN = 'Öffentliche Mobilitätsplanung und barrierefreie Fahrgastinformationssysteme im Schienenpersonennahverkehr'
@@ -33,10 +34,11 @@ const cards = [
 const positionTitle = card => card.posting.identity.position_title.value
 const cardPath = card => `${CARDS}/${card.card_key}`
 
-async function enterMarket({ page, context, baseURL }, savedCards, details = {}) {
+async function enterMarket({ page, context, baseURL }, savedCards, overrides = {}, { waitForChart = true } = {}) {
   const calls = []
   const unexpected = []
   const diagnostics = []
+  const routes = { [CARDS]: route => route.fulfill({ json: savedCards }), ...overrides }
   page.on('pageerror', error => diagnostics.push({ type: 'pageerror', text: error.message }))
   page.on('console', message => {
     if (['error', 'warning'].includes(message.type())) {
@@ -46,17 +48,10 @@ async function enterMarket({ page, context, baseURL }, savedCards, details = {})
   await context.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
-    if (url.origin === API && request.method() === 'GET' && !url.search) {
-      if (url.pathname === CARDS) {
-        calls.push(url.pathname)
-        await route.fulfill({ json: savedCards })
-        return
-      }
-      if (Object.hasOwn(details, url.pathname)) {
-        calls.push(url.pathname)
-        await details[url.pathname](route)
-        return
-      }
+    if (url.origin === API && request.method() === 'GET' && !url.search && Object.hasOwn(routes, url.pathname)) {
+      calls.push(url.pathname)
+      await routes[url.pathname](route)
+      return
     }
     if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) {
       await route.continue()
@@ -84,9 +79,11 @@ async function enterMarket({ page, context, baseURL }, savedCards, details = {})
   const main = page.getByRole('main')
   await expect(main.getByRole('heading', { name: 'Market', exact: true })).toBeVisible()
   const summary = main.getByText(DISCLOSURE, { exact: true })
-  await expect(summary).toBeVisible()
   const chart = summary.locator('..')
-  await expect(chart).not.toHaveAttribute('open', '')
+  if (waitForChart) {
+    await expect(summary).toBeVisible()
+    await expect(chart).not.toHaveAttribute('open', '')
+  }
   return { main, summary, chart, calls, unexpected, diagnostics }
 }
 
@@ -519,5 +516,126 @@ for (const { status, width } of [{ status: 200, width: 1440 }, { status: 404, wi
     expect(calls).toEqual([CARDS, updatedPath, deletedPath])
     expect(unexpected).toEqual([])
     expectOnlyDetailDiagnostic(diagnostics, deletedPath, 503)
+  })
+}
+
+const WATCHED_TITLE = 'Werkstudentin für barrierefreie Fahrgastinformation und regionale Nahverkehrsentwicklung (DEMO)'
+const WATCHED_COMPANY = 'Verbund für Schienenpersonennahverkehr (DEMO)'
+const OLD_ADDRESS = 'Am Wall 32, 28195 Bremen'
+const NEW_ADDRESS = 'Invalidenstraße 1, 10115 Berlin'
+const PEER_ADDRESS = 'Wiener Platz 4, 01069 Dresden'
+const STALE_DOMAIN = 'Personalplanung'
+
+function watchedLocationCard(id, address, domain) {
+  const card = savedCard(id, WATCHED_TITLE, [domain])
+  card.posting.identity.company_name = { value: WATCHED_COMPANY, origin: 'source' }
+  card.posting.work_conditions.primary_address = { value: address, origin: 'source' }
+  return card
+}
+
+for (const { width, status, inInitialList, retry } of [
+  { width: 1440, status: 200, inInitialList: true },
+  { width: 900, status: 200, inInitialList: true },
+  { width: 1440, status: 404, inInitialList: true },
+  { width: 900, status: 404, inInitialList: true },
+  { width: 900, status: 200, inInitialList: false },
+  { width: 900, status: 200, inInitialList: true, retry: true },
+]) {
+  const scenario = inInitialList ? `keeps Watchlist detail ${status} after a stale ${retry ? 'retried' : 'initial'} list` : 'adds a current watched Card missing from the loaded list'
+  test(`R014 Market ${scenario} at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const stale = watchedLocationCard(7, OLD_ADDRESS, STALE_DOMAIN)
+    const fresh = watchedLocationCard(7, NEW_ADDRESS, 'Datenanalyse')
+    const peer = watchedLocationCard(8, PEER_ADDRESS, 'Datenanalyse')
+    const path = cardPath(stale)
+    const initial = inInitialList ? [cards[0], peer, stale] : [cards[0], peer]
+    const gate = Promise.withResolvers()
+    let listReads = 0
+    const { main, summary, chart, calls, unexpected, diagnostics } = await enterMarket({ page, context, baseURL }, initial, {
+      [CARDS]: async route => {
+        if (++listReads === 1 && retry) {
+          await route.fulfill({ status: 503, json: { detail: 'Synthetic saved jobs failure' } })
+          return
+        }
+        if (inInitialList) await gate.promise
+        await route.fulfill({ json: initial })
+      },
+      [WATCHLIST]: route => route.fulfill({ json: [{
+        card_key: stale.card_key,
+        watch_id: 'a0000000-0000-4000-8000-000000000017',
+        watched_at: '2026-11-27T12:00:00Z',
+        card_identity: { posting_alias: null, position_title: WATCHED_TITLE, company_name: WATCHED_COMPANY },
+      }] }),
+      [path]: route => route.fulfill({ status, json: status === 200 ? fresh : { detail: 'Posting card not found' } }),
+    }, { waitForChart: !inInitialList })
+    const watched = main.getByRole('list', { name: 'Watched jobs', exact: true })
+    const opener = watched.getByRole('button', { name: `View saved job: ${WATCHED_TITLE} at ${WATCHED_COMPANY}`, exact: true })
+    const unavailable = watched.getByRole('button', { name: 'View saved job: Saved job details unavailable', exact: true })
+    const dialog = page.getByRole('dialog')
+    const listCalls = retry ? [CARDS, CARDS] : [CARDS]
+    try {
+      if (retry) await main.getByRole('button', { name: 'Retry loading saved jobs', exact: true }).press('Enter')
+      if (inInitialList) await expect(main.getByText('Loading saved jobs…', { exact: true })).toBeVisible()
+      await expect.poll(() => calls).toEqual(listCalls)
+      await main.getByText('Watchlist', { exact: true }).press('Enter')
+      await expect(opener).toBeVisible()
+      expect(calls).toEqual([...listCalls, WATCHLIST])
+      await opener.press('Enter')
+      if (status === 200) {
+        await expect(dialog.getByRole('heading', { name: WATCHED_TITLE, exact: true })).toBeVisible()
+        await expect(dialog.locator('header').getByText(NEW_ADDRESS, { exact: true })).toBeVisible()
+        await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toHaveCount(0)
+        await page.keyboard.press('Escape')
+        await expect(dialog).toHaveCount(0)
+        await expect(opener).toBeFocused()
+      } else {
+        await expect(watched.getByRole('alert')).toHaveText('This saved job is no longer available.')
+        await expect(dialog).toHaveCount(0)
+        await expect(unavailable).toBeFocused()
+      }
+      if (inInitialList) await expect(summary).toHaveCount(0)
+      expect(calls).toEqual([...listCalls, WATCHLIST, path])
+    } finally {
+      gate.resolve()
+    }
+
+    const reference = main.getByRole('combobox', { name: 'Reference saved job', exact: true })
+    const watchedOption = reference.locator(`option[value="${fresh.card_key}"]`)
+    await expect(summary).toBeVisible()
+    await expect(status === 200 ? opener : unavailable).toBeFocused()
+    expect(await watchedOption.allTextContents()).toEqual(status === 200
+      ? [expect.stringContaining(`${NEW_ADDRESS} · ${WATCHED_TITLE} · ${WATCHED_COMPANY}`)]
+      : [])
+    await reference.press('Home')
+    await page.keyboard.press('ArrowDown')
+    await expect(reference).toHaveValue(cards[0].card_key)
+    const related = main.getByRole('list', { name: 'Related saved jobs', exact: true })
+    const resultCount = status === 200 ? 2 : 1
+    await expect(related.getByRole('listitem')).toHaveCount(resultCount)
+    await expect(related.getByRole('button', {
+      name: `View saved job: ${WATCHED_TITLE}${status === 200 ? ` · ${PEER_ADDRESS}` : ''}`, exact: true,
+    })).toBeVisible()
+    if (status === 200) {
+      await expect(related.getByRole('button', { name: `View saved job: ${WATCHED_TITLE} · ${NEW_ADDRESS}`, exact: true })).toBeVisible()
+    }
+    await expect(related.getByText(OLD_ADDRESS, { exact: true })).toHaveCount(0)
+    await related.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('related-after-detail.png'), animations: 'disabled' })
+
+    await summary.press('Enter')
+    await expect(summary).toBeFocused()
+    const total = resultCount + 1
+    await expect(chart.getByText(`Based on ${total} saved Cards.`, { exact: true })).toBeVisible()
+    await expect(domainControl(chart, 'Datenanalyse', total, total)).toBeVisible()
+    await expect(chart.getByText(STALE_DOMAIN, { exact: true })).toHaveCount(0)
+    expect(await chart.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await chart.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('reconciled-market.png'), animations: 'disabled' })
+    expect(calls).toEqual([...listCalls, WATCHLIST, path])
+    expect(unexpected).toEqual([])
+    if (retry) expectOnlyDetailDiagnostic(diagnostics, CARDS, 503)
+    else if (status === 200) expect(diagnostics).toEqual([])
+    else expectOnlyDetailDiagnostic(diagnostics, path, 404)
   })
 }

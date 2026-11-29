@@ -51,6 +51,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   const [comparison, setComparison] = useState<Comparison | null>(null)
   const [missingCardKeys, setMissingCardKeys] = useState<ReadonlySet<string>>(() => returnTo?.missingCardKeys ?? new Set())
   const confirmedMissingCards = useRef(missingCardKeys)
+  const pendingListDetails = useRef<Map<string, PostingCard> | null>(null)
   const comparisonTrigger = useRef<HTMLButtonElement>(null)
   const comparisonActions = useRef<MarketMatchComparisonHandle>(null)
   const heading = useRef<HTMLHeadingElement>(null)
@@ -66,11 +67,20 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
       await Promise.resolve()
       if (!active) return
 
+      const confirmedDuringList = new Map<string, PostingCard>()
+      pendingListDetails.current = confirmedDuringList
       try {
         const cards = await listPostingCards()
-        if (active) setSavedJobs({ status: 'ready', cards: cards.filter(card => !confirmedMissingCards.current.has(card.card_key)) })
+        if (!active) return
+        // A pending list can predate a detail read accepted while it was loading.
+        const reconciled = new Map(cards.map(card => [card.card_key, card]))
+        for (const [key, card] of confirmedDuringList) reconciled.set(key, card)
+        for (const key of confirmedMissingCards.current) reconciled.delete(key)
+        setSavedJobs({ status: 'ready', cards: [...reconciled.values()] })
       } catch {
         if (active) setSavedJobs({ status: 'failed' })
+      } finally {
+        if (pendingListDetails.current === confirmedDuringList) pendingListDetails.current = null
       }
     }
 
@@ -117,10 +127,12 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   }
 
   const reconcileSavedJob = useCallback((cardKey: string, updated?: PostingCard) => {
+    if (updated) pendingListDetails.current?.set(cardKey, updated)
+    else pendingListDetails.current?.delete(cardKey)
     setSavedJobs((current) => {
       if (current.status !== 'ready') return current
       const index = current.cards.findIndex((card) => card.card_key === cardKey)
-      if (index === -1) return current
+      if (index === -1) return updated ? { status: 'ready', cards: [...current.cards, updated] } : current
       const cards = current.cards.slice()
       if (updated) cards[index] = updated
       else cards.splice(index, 1)
