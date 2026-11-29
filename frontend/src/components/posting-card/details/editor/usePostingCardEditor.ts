@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import type { PostingCard, UpdatePostingCardRequest } from '../../../../postings/types/postingCard'
+import { getSavedPostingCardFields } from '../../../../postings/postingCardFieldComparisons'
 import type {
   ApplicationChannel,
   CompensationType,
@@ -25,11 +26,13 @@ import {
   isValidIsoDate,
 } from './PostingCardDraftValidators'
 import { createPostingCardUpdateRequest } from './PostingCardDraftRequest'
-import { getPostingCardChangedFields } from './PostingCardDraftRebase'
+import { getPostingCardIntentFields } from './PostingCardDraftRebase'
 import { createCardUserDraft } from './PostingCardDraftCreator'
 import { visiblePostingText } from '../PostingCardFormatters'
 import { getSafeHttpUrl } from '../PostingCardSanitizers'
 import { usePostingCardSave } from './usePostingCardSave'
+
+type EditorBaseline = { card: PostingCard; retained: UpdatePostingCardRequest['changed_fields'] }
 
 // Editor which serves card detail component.
 export function usePostingCardEditor(
@@ -40,16 +43,20 @@ export function usePostingCardEditor(
 ) {
   const [isEditing, setIsEditing] = useState(false)
   const [draft, setDraft] = useState<PostingCardUserDraft>(() => createCardUserDraft(card))
-  const [editBaseline, setEditBaseline] = useState<PostingCard | null>(null)
-  const baseline = editBaseline ?? card
+  const [editBaseline, setEditBaseline] = useState<EditorBaseline | null>(null)
+  const baseline = editBaseline?.card ?? card
   const save = usePostingCardSave({
     card: baseline, updateCard, onSavedVersion, onComplete: finishEditing, onRebase: updateEditBaseline,
   })
   const isSavingCardChanges = save.isSaving || save.isRecoveryLocked
   const { setSaveError } = save
   const updateRequest = createPostingCardUpdateRequest(draft)
-  const baselineFields = useMemo(() => createPostingCardUpdateRequest(createCardUserDraft(baseline)), [baseline])
-  const changedFields = getPostingCardChangedFields(baselineFields, updateRequest)
+  const originalDraft = useMemo(() => createPostingCardUpdateRequest(createCardUserDraft(baseline), 'raw'), [baseline])
+  const savedFields = useMemo(() => getSavedPostingCardFields(baseline), [baseline])
+  const changedFields = getPostingCardIntentFields({
+    baseline: savedFields, originalDraft, draft: createPostingCardUpdateRequest(draft, 'raw'),
+    submitted: updateRequest, retained: editBaseline?.retained ?? [],
+  })
   // This is the saved position title, not the creation-time original snapshot.
   const positionTitle = card.posting.identity.position_title?.value ?? null
   const displayedAlias = visiblePostingText(isEditing
@@ -65,8 +72,8 @@ export function usePostingCardEditor(
     setIsEditing(false)
   }
 
-  function updateEditBaseline(savedCard: PostingCard, currentDraft: PostingCardUserDraft) {
-    setEditBaseline(savedCard)
+  function updateEditBaseline(savedCard: PostingCard, currentDraft: PostingCardUserDraft, retained: EditorBaseline['retained']) {
+    setEditBaseline({ card: savedCard, retained })
     setDraft(currentDraft)
   }
 
@@ -74,7 +81,7 @@ export function usePostingCardEditor(
     if (isReadOnly) {
       return
     }
-    setEditBaseline(card)
+    setEditBaseline({ card, retained: [] })
     setDraft(createCardUserDraft(card))
     save.resetFeedback()
     setIsEditing(true)

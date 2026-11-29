@@ -76,14 +76,30 @@ const fields = {
 
 const editKeys = Object.keys(fields) as FieldKey[]
 
-export function getPostingCardChangedFields(baseline: UpdatePostingCardFields, draft: UpdatePostingCardFields) {
+function collectEditedFields(includes: (key: FieldKey) => boolean) {
   const changed: Array<keyof UpdatePostingCardFields> = []
   for (const key of editKeys) {
-    if (samePostingCardField(key, baseline, draft)) continue
+    if (!includes(key)) continue
     changed.push(key)
     if (key === 'weekly_hours_minimum') changed.push('weekly_hours_maximum')
   }
   return changed
+}
+
+export function getPostingCardChangedFields(baseline: UpdatePostingCardFields, draft: UpdatePostingCardFields) {
+  return collectEditedFields(key => !samePostingCardField(key, baseline, draft))
+}
+
+export function getPostingCardIntentFields({ baseline, originalDraft, draft, submitted, retained }: {
+  baseline: UpdatePostingCardFields
+  originalDraft: UpdatePostingCardFields
+  draft: UpdatePostingCardFields
+  submitted: UpdatePostingCardFields
+  retained: ReadonlyArray<keyof UpdatePostingCardFields>
+}) {
+  // Normalization alone does not express intent. An explicit conflict choice can.
+  return collectEditedFields(key => (retained.includes(key) || !samePostingCardField(key, originalDraft, draft)) &&
+    !samePostingCardField(key, baseline, submitted))
 }
 
 function fieldValue(edits: UpdatePostingCardFields, key: FieldKey): ConflictValue | (number | null)[] {
@@ -100,9 +116,10 @@ export type PostingCardConflict = {
 
 export type PostingCardConflictChoices = Partial<Record<FieldKey, 'mine' | 'saved'>>
 
-export function preparePostingCardRebase(baseline: PostingCard, latest: PostingCard, draft: Draft) {
+export function preparePostingCardRebase(
+  baseline: PostingCard, latest: PostingCard, draft: Draft, changedFields: ReadonlyArray<keyof UpdatePostingCardFields>,
+) {
   const baseFields = getSavedPostingCardFields(baseline)
-  const baseDraftFields = createPostingCardUpdateRequest(createCardUserDraft(baseline))
   const myFields = createPostingCardUpdateRequest(draft)
   const savedFields = getSavedPostingCardFields(latest)
   let merged = createCardUserDraft(latest)
@@ -110,7 +127,7 @@ export function preparePostingCardRebase(baseline: PostingCard, latest: PostingC
   let hasPendingEdits = false
 
   for (const key of editKeys) {
-    if (samePostingCardField(key, baseDraftFields, myFields) || samePostingCardField(key, myFields, savedFields)) continue
+    if (!changedFields.includes(key) || samePostingCardField(key, myFields, savedFields)) continue
     hasPendingEdits = true
 
     if (samePostingCardField(key, baseFields, savedFields)) {

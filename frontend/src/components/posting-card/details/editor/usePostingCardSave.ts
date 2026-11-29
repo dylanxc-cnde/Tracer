@@ -7,10 +7,13 @@ import { getSavedPostingCardFields } from '../../../../postings/postingCardField
 import type { PostingCardUserDraft } from './PostingCardDraft'
 import { createCardUserDraft } from './PostingCardDraftCreator'
 import { createPostingCardUpdateRequest } from './PostingCardDraftRequest'
-import { applyPostingCardConflictChoices, getPostingCardChangedFields, preparePostingCardRebase } from './PostingCardDraftRebase'
+import {
+  applyPostingCardConflictChoices, getPostingCardChangedFields, getPostingCardIntentFields, preparePostingCardRebase,
+} from './PostingCardDraftRebase'
 import type { PostingCardConflictChoices } from './PostingCardDraftRebase'
 
-type SaveAttempt = { baseline: PostingCard; draft: PostingCardUserDraft }
+type ChangedFields = UpdatePostingCardRequest['changed_fields']
+type SaveAttempt = { baseline: PostingCard; draft: PostingCardUserDraft; changedFields: ChangedFields }
 type Reason = 'uncertain' | 'changed' | 'unversioned'
 type Rebase = ReturnType<typeof preparePostingCardRebase>
 
@@ -26,7 +29,7 @@ type SaveOptions = {
   updateCard: (cardKey: string, request: UpdatePostingCardRequest) => Promise<PostingCard>
   onSavedVersion?: (card: PostingCard) => void
   onComplete: (card: PostingCard) => void
-  onRebase: (card: PostingCard, draft: PostingCardUserDraft) => void
+  onRebase: (card: PostingCard, draft: PostingCardUserDraft, retained: ChangedFields) => void
 }
 
 export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplete, onRebase }: SaveOptions) {
@@ -56,10 +59,10 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     setRecovery({ state: 'needs-read', reason, attempt, readIssue: null })
   }
 
-  async function save(submitted: UpdatePostingCardFields, changedFields: UpdatePostingCardRequest['changed_fields'], draft: PostingCardUserDraft) {
+  async function save(submitted: UpdatePostingCardFields, changedFields: ChangedFields, draft: PostingCardUserDraft) {
     if (inFlight.current || isRecoveryLocked) return
 
-    const attempt = { baseline: card, draft }
+    const attempt = { baseline: card, draft, changedFields }
     resetFeedback()
     if (card.revision === undefined) {
       askForRead('unversioned', attempt)
@@ -89,22 +92,25 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     }
   }
 
-  function applyRebase(saved: PostingCard, draft: PostingCardUserDraft) {
-    onRebase(saved, draft)
-    onSavedVersion?.(saved)
-    setRecovery({
-      state: 'draft-ready',
-      hasChanges: getPostingCardChangedFields(
-        createPostingCardUpdateRequest(createCardUserDraft(saved)), createPostingCardUpdateRequest(draft),
-      ).length > 0,
+  function rebaseDraft(saved: PostingCard, draft: PostingCardUserDraft, retained: ChangedFields) {
+    const originalDraft = createPostingCardUpdateRequest(createCardUserDraft(saved), 'raw')
+    const rawDraft = createPostingCardUpdateRequest(draft, 'raw')
+    const pending = getPostingCardIntentFields({
+      baseline: getSavedPostingCardFields(saved), originalDraft, draft: rawDraft,
+      submitted: createPostingCardUpdateRequest(draft), retained,
     })
+    const edited = getPostingCardChangedFields(originalDraft, rawDraft)
+    onRebase(saved, draft, pending.filter(key => !edited.includes(key)))
+    onSavedVersion?.(saved)
+    return pending.length > 0
   }
 
   function reviewChanges(saved: PostingCard, attempt: SaveAttempt, rebase: Rebase) {
     if (rebase.conflicts.length > 0) {
       setRecovery({ state: 'choose', card: saved, attempt, rebase })
     } else {
-      applyRebase(saved, rebase.merged)
+      const hasChanges = rebaseDraft(saved, rebase.merged, attempt.changedFields)
+      setRecovery({ state: 'draft-ready', hasChanges })
     }
   }
 
@@ -117,7 +123,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     setIsReading(true)
     setRecovery({ ...recovery, readIssue: null })
     try {
-      const { baseline, draft } = recovery.attempt
+      const { baseline, draft, changedFields } = recovery.attempt
       const saved = await getPostingCard(baseline.card_key, controller.signal)
       if (controller.signal.aborted) return
       if (saved.revision === undefined) {
@@ -130,7 +136,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
         return
       }
 
-      const rebase = preparePostingCardRebase(baseline, saved, draft)
+      const rebase = preparePostingCardRebase(baseline, saved, draft, changedFields)
       if (recovery.reason !== 'uncertain') {
         reviewChanges(saved, recovery.attempt, rebase)
         return
@@ -140,8 +146,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
       const matchesBaseline = saved.revision === baseline.revision &&
         getPostingCardChangedFields(getSavedPostingCardFields(baseline), getSavedPostingCardFields(saved)).length === 0
       if (!matchesSubmission && matchesBaseline) {
-        onRebase(saved, draft)
-        onSavedVersion?.(saved)
+        rebaseDraft(saved, draft, changedFields)
         setRecovery({ state: 'retry-available' })
       } else {
         setRecovery({ state: 'saved-version', card: saved, attempt: recovery.attempt, rebase, matchesSubmission })
@@ -165,7 +170,13 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
       !recovery.rebase.conflicts.every(({ key }) => choices[key] !== undefined)) return
 
     const { card, attempt, rebase } = recovery
-    applyRebase(card, applyPostingCardConflictChoices(rebase.merged, attempt.draft, rebase.conflicts, choices))
+    const retained = attempt.changedFields.filter(key => {
+      const conflictKey = key === 'weekly_hours_maximum' ? 'weekly_hours_minimum' : key
+      return choices[conflictKey] !== 'saved'
+    })
+    const draft = applyPostingCardConflictChoices(rebase.merged, attempt.draft, rebase.conflicts, choices)
+    const hasChanges = rebaseDraft(card, draft, retained)
+    setRecovery({ state: 'draft-ready', hasChanges })
   }
 
   function useSavedVersion() {
