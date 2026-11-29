@@ -79,10 +79,11 @@ function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing }: {
   </li>
 }
 
-export function MarketTrackingPanel({ observation, conditions, onOpenCard, cardRead, missingCardKeys }: {
+export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDismissCard, cardRead, missingCardKeys }: {
   observation: MarketObservation | null
   conditions: TrackingConditions
   onOpenCard: (key: string, trigger: HTMLButtonElement) => void
+  onDismissCard: (disclosure: HTMLDetailsElement) => void
   cardRead: MarketJobRead | null
   missingCardKeys: ReadonlySet<string>
 }) {
@@ -198,6 +199,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, cardR
   return <details ref={disclosure} className="market-tracking" onToggle={event => {
     if (event.currentTarget !== event.target) return
     const expanded = event.currentTarget.open
+    if (!expanded || event.oldState === 'open') onDismissCard(event.currentTarget)
     if (!expanded) {
       readRequest.current?.abort()
       readRequest.current = null
@@ -205,7 +207,10 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, cardR
     }
     setOpen(expanded)
   }}>
-    <summary ref={summary}>Observation tracking</summary>
+    <summary ref={summary} onClick={() => {
+      const panel = disclosure.current
+      if (panel?.open) onDismissCard(panel)
+    }}>Observation tracking</summary>
     <div className="market-tracking__body">
       {!tracking && !readFailed && <p role="status">Reading saved tracking…</p>}
       {tracking && loading && <p role="status">Reading saved tracking…</p>}

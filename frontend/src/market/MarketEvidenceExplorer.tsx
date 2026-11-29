@@ -41,9 +41,10 @@ function roleChoices(jobs: ObservedJob[], active: string) {
   return [...choices].sort((a, b) => a.localeCompare(b, 'de'))
 }
 
-export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onReviewSource, returnTo, cardRead, missingCardKeys }: {
+export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTrackingCard, onReviewSource, returnTo, cardRead, missingCardKeys }: {
   onOpenCard: (key: string, trigger: HTMLButtonElement) => void
   onDismissCard: () => void
+  onDismissTrackingCard: (disclosure: HTMLDetailsElement) => void
   onReviewSource: (url: string, returnTo: MarketObservationReturn) => void
   returnTo?: MarketObservationReturn
   cardRead: MarketJobRead | null
@@ -224,7 +225,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onReviewSour
         </div>
       </>}
       <MarketTrackingPanel observation={observation} conditions={{ region: trackingRegion, role: conditions.role || null }}
-        onOpenCard={onOpenCard} cardRead={cardRead} missingCardKeys={missingCardKeys} />
+        onOpenCard={onOpenCard} onDismissCard={onDismissTrackingCard} cardRead={cardRead} missingCardKeys={missingCardKeys} />
       {cardRead?.status === 'failed' && <p role="alert" className="market-evidence__error">{cardRead.message}</p>}
       {observation && <>
         <MarketObservationTrends observation={observation} jobs={scopedJobs} onPeriod={handleDrilldown}

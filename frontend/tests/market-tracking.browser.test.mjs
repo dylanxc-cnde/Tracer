@@ -101,6 +101,111 @@ async function submitFile(explorer) {
 }
 
 for (const width of [1440, 900]) {
+  test(`R042-05 Market cancels an inner tracking Card on close and reopen at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const release = Promise.withResolvers()
+    let cardReads = 0
+    const { reads, writes, unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, {
+      observation: update, tracking: { settings: settings(1, 'active'), latest, comparison },
+      async readCard(route) {
+        if (++cardReads === 1) await release.promise
+        await route.fulfill({ json: card })
+      },
+    })
+    await page.goto('/')
+    const { explorer, panel } = await openTracking(page)
+    const summary = panel.getByText('Observation tracking', { exact: true })
+    const opener = panel.getByRole('article', { name: title, exact: true }).getByRole('button', { name: 'Open saved Card', exact: true })
+    const dialog = page.getByRole('dialog')
+    const readStarted = page.waitForRequest(request => request.url() === `${api}${cardPath}`)
+    try {
+      await opener.press('Enter')
+      const pending = await readStarted
+      await expect(opener).toBeDisabled()
+      if (width === 1440) await summary.click()
+      else await summary.press('Enter')
+      await expect(explorer).toHaveAttribute('open', '')
+      await expect(panel).not.toHaveAttribute('open', '')
+      await expect(summary).toBeFocused()
+      await summary.press('Enter')
+      await expect(panel).toHaveAttribute('open', '')
+      release.resolve()
+      const response = await pending.response()
+      if (response) await response.finished()
+      await expect(opener).toBeEnabled()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await page.screenshot({ path: testInfo.outputPath('reopened-inner-tracking.png'), animations: 'disabled' })
+      await expect(dialog).toHaveCount(0)
+      await expect(summary).toBeFocused()
+      expect(pending.failure()?.errorText).toBe('net::ERR_ABORTED')
+    } finally {
+      release.resolve()
+    }
+    await opener.press('Enter')
+    await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(opener).toBeFocused()
+    expect(reads.filter(path => path === cardPath)).toEqual([cardPath, cardPath])
+    expect(writes).toEqual([])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+
+  test(`R042-05 closing tracking preserves a pending ${width === 1440 ? 'list' : 'map'} Card at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const release = Promise.withResolvers()
+    const workplace = { latitude: 52.52, longitude: 13.41, label: 'Arbeitsstätte Berlin (DEMO)', precision: 'worksite', source_url: `${source}/workplace` }
+    const observation = { ...update, jobs: [{ ...update.jobs[0], workplace }, ...update.jobs.slice(1)] }
+    const { reads, writes, unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, {
+      observation, tracking: { settings: settings(1, 'active'), latest, comparison },
+      async readCard(route) {
+        await release.promise
+        await route.fulfill({ json: card })
+      },
+    })
+    await page.goto('/')
+    const { explorer, panel } = await openTracking(page)
+    const summary = panel.getByText('Observation tracking', { exact: true })
+    const list = explorer.getByRole('list', { name: 'Observed job results', exact: true })
+    const listJob = list.getByRole('article', { name: title, exact: true })
+    let origin = listJob
+    if (width === 900) {
+      await listJob.getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+      const map = explorer.getByRole('region', { name: 'Map results', exact: true })
+      await expect(map).toBeFocused()
+      origin = map.getByRole('article', { name: title, exact: true })
+    }
+    const opener = origin.getByRole('button', { name: 'Open saved Card', exact: true })
+    const dialog = page.getByRole('dialog')
+    const readStarted = page.waitForRequest(request => request.url() === `${api}${cardPath}`)
+    try {
+      await opener.press('Enter')
+      const pending = await readStarted
+      await expect(opener).toBeDisabled()
+      await summary.press('Enter')
+      await expect(panel).not.toHaveAttribute('open', '')
+      await expect(explorer).toHaveAttribute('open', '')
+      await expect(opener).toBeDisabled()
+      release.resolve()
+      await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+      expect((await pending.response())?.status()).toBe(200)
+    } finally {
+      release.resolve()
+    }
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(opener).toBeFocused()
+    expect(reads.filter(path => path === cardPath)).toEqual([cardPath])
+    expect(writes).toEqual([])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
   test(`R042-05 Market cancels a nested tracking Card read when Observation closes at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })

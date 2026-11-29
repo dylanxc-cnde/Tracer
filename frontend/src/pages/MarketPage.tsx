@@ -57,7 +57,9 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   const heading = useRef<HTMLHeadingElement>(null)
   const referenceSelect = useRef<HTMLSelectElement>(null)
   const watchlist = useRef<MarketWatchlistHandle>(null)
-  const detailRequest = useRef<{ cardKey: string; scope: DetailScope; controller: AbortController }>(null)
+  const detailRequest = useRef<{
+    cardKey: string; scope: DetailScope; controller: AbortController; disclosure: HTMLDetailsElement | null
+  }>(null)
 
   useEffect(() => {
     let active = true
@@ -149,9 +151,10 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     setReferenceKey(current => current === cardKey ? '' : current)
   }, [reconcileSavedJob])
 
-  function discardPendingDetail() {
-    if (!detailRequest.current) return
-    detailRequest.current.controller.abort()
+  function discardPendingDetail(disclosure?: HTMLDetailsElement) {
+    const current = detailRequest.current
+    if (!current || (disclosure && current.disclosure !== disclosure)) return
+    current.controller.abort()
     detailRequest.current = null
     setDetail(current => current?.status === 'loading' ? null : current)
   }
@@ -165,10 +168,10 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     if (detailRequest.current?.cardKey === cardKey && detailRequest.current.scope === scope) return
     comparisonActions.current?.cancelAction()
     discardPendingDetail()
-    const request = { cardKey, scope, controller: new AbortController() }
+    const disclosure = opener.closest('details')
+    const request = { cardKey, scope, controller: new AbortController(), disclosure }
     detailRequest.current = request
     setDetail({ status: 'loading', cardKey, scope })
-    const disclosure = opener.closest('details')
     const focusTargets = [
       opener,
       groupTrigger,
@@ -256,6 +259,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
       }}
         onOpenCard={(cardKey, opener) => void handleOpenJob(cardKey, opener, 'observation')}
         onDismissCard={() => dismissDetails('observation')}
+        onDismissTrackingCard={discardPendingDetail}
         missingCardKeys={missingCardKeys}
         cardRead={detail?.scope === 'observation' && detail.status !== 'opened' ? detail : null} />
       <MarketWatchlist
