@@ -36,7 +36,8 @@ class CreatePostingCardService:
             The stored posting card.
         """
         require_ascending_compensation(
-            (entry.minimum_amount, entry.maximum_amount) for entry in posting.compensation.entries
+            (entry.minimum_amount, entry.maximum_amount)
+            for entry in posting.compensation.entries
         )
         card = PostingCard(
             import_key=import_key,
