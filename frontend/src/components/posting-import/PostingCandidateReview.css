@@ -51,6 +51,48 @@
   background: var(--color-surface);
 }
 
+.posting-candidate-review__compensation {
+  min-inline-size: 0;
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-control);
+}
+
+.posting-candidate-review__compensation legend { font-weight: 600; }
+
+.posting-candidate-review__amounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.posting-candidate-review__amounts label {
+  display: grid;
+  flex: 1 1 10rem;
+  gap: 4px;
+}
+
+.posting-candidate-review__amounts input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding-inline: 8px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+}
+
+.posting-candidate-review__amounts input:focus-visible {
+  outline: 2px solid var(--color-action-primary);
+  outline-offset: 2px;
+}
+
+.posting-candidate-review__range-error { color: var(--color-attention); }
+
 @media (prefers-reduced-motion: no-preference) {
   .posting-candidate-review[open] > .posting-candidate-review__content {
     animation: posting-candidate-review-expand 160ms ease-out;

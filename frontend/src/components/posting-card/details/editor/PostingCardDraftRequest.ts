@@ -4,6 +4,7 @@ import type {
   UpdatePostingCardFields,
   UpdateRequirementGroupRequest,
 } from '../../../../postings/types/postingCard'
+import { parseCompensationAmount } from '../../../../postings/compensationAmounts'
 import type {
   CompensationEntryFields,
   PostingCardUserDraft,
@@ -81,15 +82,8 @@ function projectRequirementGroups(
   return groups
 }
 
-function normalizeCompensationAmount(value: string): number | null {
-  const amount = value.trim().replace(',', '.')
-  if (amount.length === 0) {
-    return null
-  }
-  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(amount)) {
-    return Number.NaN
-  }
-  return Number(amount)
+function preserveCompensationText(value: string, saved: string | null | undefined, text: DraftText) {
+  return saved !== undefined && value === (saved ?? '') ? saved : text(value)
 }
 
 function projectCompensationEntries(
@@ -97,13 +91,16 @@ function projectCompensationEntries(
 ): UpdateCompensationEntryRequest[] {
   return entries.map((entry) => ({
     compensation_type: entry.compensationType,
-    minimum_amount: normalizeCompensationAmount(entry.minimumAmount),
-    maximum_amount: normalizeCompensationAmount(entry.maximumAmount),
-    currency: text(entry.currency),
+    minimum_amount: parseCompensationAmount(entry.minimumAmount, entry.saved?.minimum_amount),
+    maximum_amount: parseCompensationAmount(entry.maximumAmount, entry.saved?.maximum_amount),
+    currency: preserveCompensationText(entry.currency, entry.saved?.currency, text),
     period: entry.period,
     pay_basis: entry.payBasis,
-    applicable_groups: projectTextItems(entry.applicableGroups, text),
-    payment_conditions: text(entry.paymentConditions),
+    applicable_groups: entry.applicableGroups.flatMap(({ value, saved }) => {
+      const projected = preserveCompensationText(value, saved, text)
+      return projected === null ? [] : [projected]
+    }),
+    payment_conditions: preserveCompensationText(entry.paymentConditions, entry.saved?.payment_conditions, text),
   }))
 }
 

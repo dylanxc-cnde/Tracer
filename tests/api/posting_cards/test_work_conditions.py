@@ -154,3 +154,46 @@ def test_http_rejects_invalid_work_conditions_without_changing_storage(tmp_path,
         assert response.status_code == 422
     assert store.get_by_card_key(card.card_key) == card
     assert store.get_original_by_card_key(card.card_key) == card
+
+
+@pytest.mark.parametrize("changed_fields", [None, ["user_notes"]])
+def test_notes_save_preserves_inverted_legacy_weekly_hours(tmp_path, changed_fields):
+    database_path = tmp_path / "tracer.db"
+    posting = make_posting_details().model_dump(mode="json")
+    conditions = posting["work_conditions"]
+    conditions["weekly_hours"] = {"minimum": 30, "maximum": 15, "origin": "source"}
+    conditions["source"]["excerpts"] = ["Original weekly hours were ambiguous."]
+    card = PostingCard(import_key=uuid4(), posting=PostingDetails.model_validate(posting))
+    PostingCardStore(database_path).add(card)
+    path = f"/posting/card/{card.card_key}"
+    notes = "Check the schedule with the employer."
+    update = make_card_update_request(
+        expected_revision=0, changed_fields=changed_fields,
+        weekly_hours_minimum=30, weekly_hours_maximum=15, user_notes=notes,
+    )
+
+    with TestClient(create_app(database_path=database_path)) as client:
+        saved = client.patch(path, json=update)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["revision"] == 1
+        assert saved.json()["user_notes"] == notes
+        assert saved.json()["posting"]["work_conditions"] == conditions
+
+        hours_edit = {
+            **update, "changed_fields": ["weekly_hours_minimum", "weekly_hours_maximum"],
+            "expected_revision": 1, "weekly_hours_maximum": 20,
+        }
+        before = database_path.read_bytes()
+        invalid = client.patch(path, json=hours_edit)
+        assert (invalid.status_code, invalid.json()) == (422, {"detail": "posting.weekly_hours_range_invalid"})
+        stale = client.patch(path, json={**hours_edit, "expected_revision": 0})
+        assert (stale.status_code, stale.json()) == (409, {"detail": "posting.card_revision_conflict"})
+        assert database_path.read_bytes() == before
+
+        corrected = client.patch(path, json={**hours_edit, "weekly_hours_maximum": 35})
+        assert corrected.status_code == 200, corrected.text
+        assert corrected.json()["posting"]["work_conditions"] == {
+            **conditions, "weekly_hours": {"minimum": 30, "maximum": 35, "origin": "user_defined"},
+        }
+        assert client.get(path).json() == corrected.json()
+        assert client.get(f"{path}/original").json() == card.model_dump(mode="json")

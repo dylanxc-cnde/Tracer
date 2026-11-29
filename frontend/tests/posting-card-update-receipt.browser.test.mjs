@@ -264,6 +264,54 @@ const responsibilityFacts = [
 ]
 const correctedResponsibility = 'Barrierefreie Verkehrsberichte erarbeiten'
 
+test('R045-04 editing a bonus preserves the other compensation entry exactly', async ({ page, context, baseURL }) => {
+  const { details } = postingFixture(IMPORT_KEY, TITLE, { kind: 'text', text: TITLE, source_url: null })
+  const salary = {
+    compensation_type: 'base_salary', minimum_amount: 18, maximum_amount: 24, currency: '  EUR  ',
+    period: 'hour', pay_basis: 'gross', applicable_groups: ['  Tarif A  ', ''], payment_conditions: '  Bei Teilzeit\n  ',
+  }
+  const bonus = { ...salary, compensation_type: 'bonus', minimum_amount: null, maximum_amount: 100, applicable_groups: [], payment_conditions: '' }
+  const corrected = { ...bonus, maximum_amount: 150 }
+  details.compensation = {
+    ...details.compensation, source: { excerpts: ['Tarif plus Bonus'], source_urls: [] },
+    entries: [{ ...salary, origin: 'source' }, { ...bonus, origin: 'source' }],
+  }
+  const original = {
+    card_key: CARD_KEY, import_key: IMPORT_KEY, schema_version: 1, revision: 3,
+    created_at: '2026-11-29T10:00:00Z', posting: details, posting_alias: null, user_notes: null, tags: [],
+  }
+  const submissions = []
+  await context.route('**/*', route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) return route.continue()
+    if (url.origin === API && request.method() === 'GET' && [LIST, CARD].includes(url.pathname)) {
+      return route.fulfill({ json: url.pathname === LIST ? [original] : original })
+    }
+    if (url.origin === API && request.method() === 'PATCH' && url.pathname === CARD) {
+      submissions.push(request.postDataJSON())
+      return route.fulfill({ json: { ...original, revision: 4, posting: { ...details, compensation: {
+        ...details.compensation, entries: [details.compensation.entries[0], { ...corrected, origin: 'user_defined' }],
+      } } } })
+    }
+    return route.abort('blockedbyclient')
+  })
+  await answerAppSettings(context)
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+  await page.getByRole('button', { name: `View details: ${TITLE} at Unknown company`, exact: true }).press('Enter')
+  const dialog = page.getByRole('dialog')
+  const edit = dialog.getByRole('button', { name: 'Edit card', exact: true })
+  await edit.press('Enter')
+  const save = dialog.getByRole('button', { name: 'Save', exact: true })
+  await expect(save).toBeDisabled()
+  await dialog.getByRole('textbox', { name: 'Salary entry 2 maximum amount', exact: true }).fill('150')
+  await save.press('Enter')
+  await expect(edit).toBeVisible()
+  expect(submissions).toHaveLength(1)
+  expect(submissions[0]).toMatchObject({ changed_fields: ['compensation_entries'], compensation_entries: [salary, corrected] })
+})
+
 for (const width of [1440, 900]) {
   for (const outcome of ['wrong receipt', 'lost receipt']) {
     test(`R043 provenance detects ${outcome} for an opposite duplicate deletion at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
@@ -323,7 +371,7 @@ for (const width of [1440, 900]) {
       const conflict = dialog.getByRole('group', { name: 'Responsibilities', exact: true })
       const keepWording = conflict.getByRole('radio', { name: /^Keep my draft with missing sources as user-entered/ })
       const keepSaved = conflict.getByRole('radio', { name: /^Keep the saved value/ })
-      await expect(keepWording).toHaveAccessibleName(`Keep my draft with missing sources as user-entered ${text} · From source`)
+      await expect(keepWording).toHaveAccessibleName(`Keep my draft with missing sources as user-entered ${text} · User-entered`)
       await expect(keepSaved).toHaveAccessibleName(`Keep the saved value ${text} · User-entered`)
       await expect(conflict.getByText('Keeping your draft marks entries whose source is unavailable as user-entered.', { exact: true })).toBeVisible()
       await conflict.scrollIntoViewIfNeeded()

@@ -1,10 +1,8 @@
 import { createContext } from 'react'
+import type { CompensationCorrections, CompensationRangeDraft } from '../postingCompensationCorrection'
 import type { PostingCard } from '../types/postingCard'
 import type { PostingImportSource } from '../types/postingImport'
-import type {
-  ParsedPosting,
-  PostingParseResult,
-} from '../types/postingParse'
+import type { PostingParseResult } from '../types/postingParse'
 
 export type PostingImportSession = {
   sourceKind: PostingImportSource['kind']
@@ -14,7 +12,8 @@ export type PostingImportSession = {
   parseResult: PostingParseResult | null
   importSessionError: string | null
   selectedPostingIndex: number | null
-  selectedPosting: ParsedPosting | null
+  compensationCorrections: Partial<Record<number, CompensationCorrections>>
+  canCreateCard: boolean
   isCreatingCard: boolean
   createdCard: PostingCard | null
   isDeletingCreatedCard: boolean
@@ -22,6 +21,7 @@ export type PostingImportSession = {
   updatePostingSource: (value: string) => void
   loadPostingLink: (value: string) => void
   selectPostingCandidate: (postingIndex: number) => void
+  correctCandidateCompensation: (postingIndex: number, entryIndex: number, range: CompensationRangeDraft) => void
   analyzePosting: () => Promise<void>
   createCardFromSelectedPosting: () => Promise<void>
   deleteCreatedCard: (cardKey: string) => Promise<void>

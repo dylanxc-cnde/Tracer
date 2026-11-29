@@ -133,16 +133,18 @@ export function usePostingCardEditor(
 
     const minimumHours = updateRequest.weekly_hours_minimum
     const maximumHours = updateRequest.weekly_hours_maximum
-    if (
-      (minimumHours !== null && (!Number.isFinite(minimumHours) || minimumHours < 0)) ||
-      (maximumHours !== null && (!Number.isFinite(maximumHours) || maximumHours < 0))
-    ) {
-      setSaveError('Weekly hours must be non-negative numbers, or empty.')
-      return
-    }
-    if (minimumHours !== null && maximumHours !== null && minimumHours > maximumHours) {
-      setSaveError('Weekly hours minimum must not exceed maximum.')
-      return
+    if (changedFields.includes('weekly_hours_minimum')) {
+      if (
+        (minimumHours !== null && (!Number.isFinite(minimumHours) || minimumHours < 0)) ||
+        (maximumHours !== null && (!Number.isFinite(maximumHours) || maximumHours < 0))
+      ) {
+        setSaveError('Weekly hours must be non-negative numbers, or empty.')
+        return
+      }
+      if (minimumHours !== null && maximumHours !== null && minimumHours > maximumHours) {
+        setSaveError('Weekly hours minimum must not exceed maximum.')
+        return
+      }
     }
 
     if (updateRequest.start_on !== null && !isValidIsoDate(updateRequest.start_on)) {

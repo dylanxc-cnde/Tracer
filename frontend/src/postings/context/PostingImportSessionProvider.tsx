@@ -9,6 +9,8 @@ import {
 import type { PostingCard } from '../types/postingCard'
 import type { PostingImportSource } from '../types/postingImport'
 import type { PostingParseResult } from '../types/postingParse'
+import { correctPostingCompensation } from '../postingCompensationCorrection'
+import type { CompensationRangeDraft } from '../postingCompensationCorrection'
 import {
   PostingImportSessionContext,
   type PostingImportSession,
@@ -51,6 +53,7 @@ export function PostingImportSessionProvider({
   const [review, setReview] = useState<PostingImportReview | null>(null)
   const [importSessionError, setImportSessionError] = useState<string | null>(null)
   const [selectedPostingIndex, setSelectedPostingIndex] = useState<number | null>(null)
+  const [compensationCorrections, setCompensationCorrections] = useState<PostingImportSession['compensationCorrections']>({})
   const [isCreatingCard, setIsCreatingCard] = useState(false)
   const [createdCard, setCreatedCard] = useState<PostingCard | null>(null)
   const [isDeletingCreatedCard, setIsDeletingCreatedCard] = useState(false)
@@ -61,14 +64,15 @@ export function PostingImportSessionProvider({
   const sourceValue = sourceValues[sourceKind]
   const importSource = getImportSource(sourceKind, sourceValue)
   const parseResult = review?.result ?? null
-  const selectedPosting =
-    parseResult !== null && selectedPostingIndex !== null
-      ? parseResult.postings[selectedPostingIndex] ?? null
-      : null
+  const selectedPosting = selectedPostingIndex === null ? undefined : parseResult?.postings[selectedPostingIndex]
+  const postingToSave = selectedPosting && selectedPostingIndex !== null
+    ? correctPostingCompensation(selectedPosting.details, compensationCorrections[selectedPostingIndex] ?? {})
+    : null
 
   function clearReview() {
     setReview(null)
     setSelectedPostingIndex(null)
+    setCompensationCorrections({})
   }
 
   function invalidateSourceReview() {
@@ -100,6 +104,14 @@ export function PostingImportSessionProvider({
   function selectPostingCandidate(postingIndex: number) {
     if (importActionPending.current || createdCard !== null) return
     setSelectedPostingIndex(postingIndex)
+  }
+
+  function correctCandidateCompensation(postingIndex: number, entryIndex: number, range: CompensationRangeDraft) {
+    if (importActionPending.current || createdCard !== null) return
+    setCompensationCorrections(corrections => ({
+      ...corrections,
+      [postingIndex]: { ...corrections[postingIndex], [entryIndex]: range },
+    }))
   }
 
   async function analyzePosting() {
@@ -153,7 +165,7 @@ export function PostingImportSessionProvider({
       importActionPending.current ||
       review === null ||
       review.sourceRevision !== sourceRevision.current ||
-      selectedPosting === null ||
+      postingToSave === null ||
       createdCard !== null
     ) return
 
@@ -164,7 +176,7 @@ export function PostingImportSessionProvider({
     try {
       const card = await createPostingCard({
         import_key: review.importKey,
-        posting: selectedPosting.details,
+        posting: postingToSave,
         posting_alias: null,
         user_notes: null,
         tags: [],
@@ -239,7 +251,8 @@ export function PostingImportSessionProvider({
     parseResult,
     importSessionError,
     selectedPostingIndex,
-    selectedPosting,
+    compensationCorrections,
+    canCreateCard: postingToSave !== null && !isCreatingCard && createdCard === null,
     isCreatingCard,
     createdCard,
     isDeletingCreatedCard,
@@ -247,6 +260,7 @@ export function PostingImportSessionProvider({
     updatePostingSource,
     loadPostingLink,
     selectPostingCandidate,
+    correctCandidateCompensation,
     analyzePosting,
     createCardFromSelectedPosting,
     deleteCreatedCard,

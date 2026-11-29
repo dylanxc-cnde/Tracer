@@ -33,6 +33,7 @@ export function createCompensationEntryFields(
 ): CompensationEntryFields {
   return {
     id,
+    saved: entry,
     compensationType: entry.compensation_type,
     minimumAmount: entry.minimum_amount?.toString() ?? '',
     maximumAmount: entry.maximum_amount?.toString() ?? '',
@@ -42,6 +43,7 @@ export function createCompensationEntryFields(
     applicableGroups: entry.applicable_groups.map((value, index) => ({
       id: `${id}-group-${index}`,
       value,
+      saved: value,
     })),
     paymentConditions: entry.payment_conditions ?? '',
   }

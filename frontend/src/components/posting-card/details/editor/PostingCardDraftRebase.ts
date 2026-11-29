@@ -181,7 +181,7 @@ export function preparePostingCardRebase(
       if (isResponsibilities && expectedResponsibilities) {
         const remapped = projectResponsibilityEdits(currentDraft.responsibilities)
         conflict.responsibilityFacts = {
-          mine: expectedResponsibilities,
+          mine: remapped,
           saved: latest.posting.role_content.responsibilities,
           sourceUnavailable: expectedResponsibilities.some((fact, index) => fact.origin === 'source' && remapped[index]?.origin !== 'source'),
         }

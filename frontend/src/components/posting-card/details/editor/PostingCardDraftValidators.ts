@@ -3,6 +3,7 @@ import type {
   UpdateRequirementGroupRequest,
 } from '../../../../postings/types/postingCard'
 import type { Requirement } from '../../../../postings/types/postingDetails'
+import { isCompensationAmountValid, isInvertedCompensationRange } from '../../../../postings/compensationAmounts'
 import { formatRequirementItemRuleLabel } from '../PostingCardFormatters'
 import type { RequirementSectionDraft } from './PostingCardDraft'
 
@@ -65,13 +66,10 @@ export function getCompensationValidationError(
     const maximum = entry.maximum_amount
     const label = `Salary entry ${index + 1}`
 
-    if (
-      (minimum !== null && (!Number.isFinite(minimum) || minimum < 0)) ||
-      (maximum !== null && (!Number.isFinite(maximum) || maximum < 0))
-    ) {
+    if (!isCompensationAmountValid(minimum) || !isCompensationAmountValid(maximum)) {
       return `${label}: amounts must be non-negative decimal numbers, or empty.`
     }
-    if (minimum !== null && maximum !== null && minimum > maximum) {
+    if (isInvertedCompensationRange(minimum, maximum)) {
       return `${label}: minimum amount must not exceed maximum amount.`
     }
   }

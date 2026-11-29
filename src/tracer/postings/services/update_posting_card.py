@@ -279,27 +279,28 @@ class UpdatePostingCardService:
         saved_hours = saved_work_conditions.weekly_hours
         saved_minimum = saved_hours.minimum if saved_hours is not None else None
         saved_maximum = saved_hours.maximum if saved_hours is not None else None
-        if request.changes("weekly_hours_minimum") and (
-            request.weekly_hours_minimum != saved_minimum
-            or request.weekly_hours_maximum != saved_maximum
+        minimum, maximum = request.weekly_hours_minimum, request.weekly_hours_maximum
+        hours_changed = (minimum, maximum) != (saved_minimum, saved_maximum)
+        if (
+            request.changes("weekly_hours_minimum")
+            and (request.changed_fields is not None or hours_changed)
+            and minimum is not None and maximum is not None and minimum > maximum
         ):
-            if (
-                request.weekly_hours_minimum is None
-                and request.weekly_hours_maximum is None
-            ):
+            raise InvalidPostingCardContent("posting.weekly_hours_range_invalid")
+        if request.changes("weekly_hours_minimum") and hours_changed:
+            if minimum is None and maximum is None:
                 payload["posting"]["work_conditions"]["weekly_hours"] = None
             else:
                 original_hours = original_work_conditions.weekly_hours
                 origin = FactOrigin.USER_DEFINED
                 if (
                     original_hours is not None
-                    and request.weekly_hours_minimum == original_hours.minimum
-                    and request.weekly_hours_maximum == original_hours.maximum
+                    and (minimum, maximum) == (original_hours.minimum, original_hours.maximum)
                 ):
                     origin = original_hours.origin
                 payload["posting"]["work_conditions"]["weekly_hours"] = {
-                    "minimum": request.weekly_hours_minimum,
-                    "maximum": request.weekly_hours_maximum,
+                    "minimum": minimum,
+                    "maximum": maximum,
                     "origin": origin,
                 }
 
@@ -320,8 +321,18 @@ class UpdatePostingCardService:
         if request.changes("compensation_entries") and compensation_changed:
             updated_entries = []
             original_entries = original_card.posting.compensation.entries
+            current_entries = list(zip(saved_entries, card.posting.compensation.entries, strict=True))
 
             for entry in requested_entries:
+                current_index = next(
+                    (index for index, (value, _) in enumerate(current_entries) if entry == value),
+                    None,
+                )
+                if current_index is not None:
+                    _, current_entry = current_entries.pop(current_index)
+                    updated_entries.append(current_entry.model_dump())
+                    continue
+
                 origin = FactOrigin.USER_DEFINED
                 for original_entry in original_entries:
                     if entry == original_entry.model_dump(exclude={"origin"}):

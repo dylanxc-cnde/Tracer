@@ -42,7 +42,8 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
     parseResult,
     importSessionError,
     selectedPostingIndex,
-    selectedPosting,
+    compensationCorrections,
+    canCreateCard,
     isCreatingCard,
     createdCard,
     isDeletingCreatedCard,
@@ -50,6 +51,7 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
     updatePostingSource,
     loadPostingLink,
     selectPostingCandidate,
+    correctCandidateCompensation,
     analyzePosting,
     createCardFromSelectedPosting,
     deleteCreatedCard,
@@ -190,6 +192,8 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
               isSelected={selectedPostingIndex === index}
               isSelectionDisabled={isCreatingCard || createdCard !== null}
               onSelect={() => selectPostingCandidate(index)}
+              compensationCorrections={compensationCorrections[index]}
+              onCompensationCorrection={(entryIndex, range) => correctCandidateCompensation(index, entryIndex, range)}
             />
           ))}
 
@@ -197,11 +201,7 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
             className="button--primary posting-import-page__save-button"
             type="button"
             onClick={createCardFromSelectedPosting}
-            disabled={
-              selectedPosting === null ||
-              isCreatingCard ||
-              createdCard !== null
-            }
+            disabled={!canCreateCard}
           >
             {getSaveButtonLabel()}
           </button>

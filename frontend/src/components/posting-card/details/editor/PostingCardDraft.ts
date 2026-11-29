@@ -1,5 +1,6 @@
 import type {
   ApplicationChannel,
+  CompensationEntry,
   CompensationPeriod,
   CompensationType,
   ContractType,
@@ -76,13 +77,14 @@ export type WorkConditionTextField = Exclude<WorkConditionField, 'weeklyHours'>
 
 export type CompensationEntryFields = {
   id: string
+  saved?: CompensationEntry
   compensationType: CompensationType
   minimumAmount: string
   maximumAmount: string
   currency: string
   period: CompensationPeriod | null
   payBasis: PayBasis
-  applicableGroups: TextItemDraft[]
+  applicableGroups: (TextItemDraft & { saved?: string })[]
   paymentConditions: string
 }
 

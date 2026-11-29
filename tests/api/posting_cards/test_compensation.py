@@ -178,6 +178,36 @@ def test_http_requires_compensation_entries_in_update(tmp_path):
     assert store.get_by_card_key(card.card_key) == card
 
 
+def test_bonus_update_keeps_current_compensation_occurrences_and_source(tmp_path):
+    database_path = tmp_path / "tracer.db"
+    posting = make_posting_details().model_dump(mode="json")
+    compensation = posting["compensation"]
+    compensation["source"]["excerpts"] = ["18.50 to 20 per hour, plus a bonus."]
+    salary = make_compensation_entry(currency="  EUR  ", applicable_groups=[" Ausbildung ", ""])
+    bonus = make_compensation_entry(compensation_type="bonus", period="one_time", payment_conditions="")
+    compensation["entries"] = [
+        {**salary, "origin": "source"}, {**salary, "origin": "user_defined"}, {**bonus, "origin": "source"},
+    ]
+    card = PostingCard(import_key=uuid4(), posting=PostingDetails.model_validate(posting))
+    PostingCardStore(database_path).add(card)
+    path = f"/posting/card/{card.card_key}"
+    corrected = {**bonus, "maximum_amount": 25}
+    update = make_card_update_request(
+        expected_revision=0, changed_fields=["compensation_entries"],
+        compensation_entries=[salary, salary, corrected],
+    )
+
+    with TestClient(create_app(database_path=database_path)) as client:
+        response = client.patch(path, json=update)
+        assert response.status_code == 200, response.text
+        assert response.json()["posting"]["compensation"] == {
+            **compensation,
+            "entries": [*compensation["entries"][:2], {**corrected, "origin": "user_defined"}],
+        }
+        assert client.get(path).json() == response.json()
+        assert client.get(f"{path}/original").json() == card.model_dump(mode="json")
+
+
 @pytest.mark.parametrize("changed_fields", [None, ["user_notes"]])
 def test_notes_save_preserves_an_older_inverted_compensation_range(tmp_path, changed_fields):
     database_path = tmp_path / "tracer.db"

@@ -1,4 +1,8 @@
-import type { Requirement, RequirementImportance } from '../../postings/types/postingDetails'
+import {
+  checkCompensationCorrection, createCompensationRangeDraft, needsCompensationCorrection,
+} from '../../postings/postingCompensationCorrection'
+import type { CompensationCorrections, CompensationRangeDraft } from '../../postings/postingCompensationCorrection'
+import type { CompensationType, Requirement, RequirementImportance } from '../../postings/types/postingDetails'
 import type { ParsedPosting } from '../../postings/types/postingParse'
 import { formatRequirementItemRuleLabel } from '../posting-card/details/PostingCardFormatters'
 import { PostingCardSourceEvidence } from '../posting-card/details/components/PostingCardSourceEvidence'
@@ -9,6 +13,10 @@ const importanceLabels: Record<RequirementImportance, string> = {
   required: 'Required',
   preferred: 'Nice to have',
   unknown: 'Importance unknown',
+}
+
+const compensationLabels: Record<CompensationType, string> = {
+  base_salary: 'Base salary', bonus: 'Bonus', allowance: 'Allowance', other: 'Other',
 }
 
 function RequirementGroup({ group }: { group: Requirement }) {
@@ -30,18 +38,40 @@ function RequirementGroup({ group }: { group: Requirement }) {
   )
 }
 
-export function PostingCandidateReview({ posting, titleId }: { posting: ParsedPosting; titleId: string }) {
+type PostingCandidateReviewProps = {
+  posting: ParsedPosting
+  titleId: string
+  compensationCorrections?: CompensationCorrections
+  onCompensationCorrection: (entryIndex: number, range: CompensationRangeDraft) => void
+  isCorrectionDisabled: boolean
+}
+
+export function PostingCandidateReview({
+  posting, titleId, compensationCorrections, onCompensationCorrection, isCorrectionDisabled,
+}: PostingCandidateReviewProps) {
   const { details, parse_ambiguities: ambiguities } = posting
-  const { role_content: role, requirements, classification } = details
+  const { role_content: role, requirements, classification, compensation } = details
   const hasLocationAmbiguity = ambiguities.some(ambiguity => getAmbiguityFieldLabel(ambiguity.field_path) === 'Location')
   const hasRoleDetails = role.role_summary !== null || role.responsibilities.length > 0
   const notice = hasLocationAmbiguity ? 'Location needs review' : 'Extraction needs review'
   const noticeId = `${titleId}-review-notice`
+  const correctionNoticeId = `${titleId}-compensation-notice`
+  const corrections = compensation.entries.flatMap((entry, index) => {
+    if (!needsCompensationCorrection(entry)) return []
+    const range = compensationCorrections?.[index] ?? createCompensationRangeDraft(entry)
+    return [{ entry, index, range, error: checkCompensationCorrection(range, entry).error }]
+  })
+  const requiresCorrection = corrections.some(({ error }) => error !== null)
+  const description = [titleId, ambiguities.length > 0 ? noticeId : null, requiresCorrection ? correctionNoticeId : null]
+    .filter(Boolean).join(' ')
 
   return <>
     {ambiguities.length > 0 && <p id={noticeId} className="posting-candidate-review__notice">{notice}</p>}
+    {requiresCorrection && <p id={correctionNoticeId} className="posting-candidate-review__notice">
+      Correct the compensation range before saving.
+    </p>}
     <details className="posting-candidate-review">
-      <summary aria-describedby={ambiguities.length > 0 ? `${titleId} ${noticeId}` : titleId}>Review proposal</summary>
+      <summary aria-describedby={description}>Review proposal</summary>
       <div className="posting-candidate-review__content">
         {ambiguities.length > 0 && (
           <section>
@@ -70,6 +100,36 @@ export function PostingCandidateReview({ posting, titleId }: { posting: ParsedPo
             </ul>
           </section>
         )}
+
+        {corrections.length > 0 && <section>
+          <h4>Compensation</h4>
+          {corrections.map(({ entry, index, range, error }) => {
+            const errorId = `${titleId}-compensation-${index}-error`
+            return <fieldset className="posting-candidate-review__compensation" key={index} disabled={isCorrectionDisabled}>
+              <legend>Salary entry {index + 1} · {compensationLabels[entry.compensation_type]}</legend>
+              <div className="posting-candidate-review__amounts">
+                {(['minimum', 'maximum'] as const).map(bound => <label key={bound}>
+                  {bound === 'minimum' ? 'Minimum amount' : 'Maximum amount'}
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={range[bound]}
+                    aria-invalid={error !== null || undefined}
+                    aria-describedby={error === null ? undefined : errorId}
+                    onChange={event => onCompensationCorrection(index, { ...range, [bound]: event.target.value })}
+                  />
+                </label>)}
+              </div>
+              <p id={errorId} aria-live="polite" className="posting-candidate-review__range-error">{error}</p>
+            </fieldset>
+          })}
+          <PostingCardSourceEvidence
+            source={compensation.source}
+            areSourcesVisible
+            isModified={corrections.some(({ error }) => error === null)}
+            summaryLabel="View compensation source"
+          />
+        </section>}
 
         <section>
           <h4>Role and responsibilities</h4>

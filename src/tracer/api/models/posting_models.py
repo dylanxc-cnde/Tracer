@@ -1,5 +1,5 @@
 from datetime import date
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -10,7 +10,6 @@ from pydantic import (
     Field,
     ValidationInfo,
     field_validator,
-    model_validator,
 )
 
 from tracer.postings import PostingDetails
@@ -210,14 +209,3 @@ class UpdatePostingCardRequest(BaseModel):
         if len(set(values)) != len(values):
             raise ValueError("Job detail selections must be unique")
         return values
-
-    @model_validator(mode="after")
-    def validate_weekly_hours_range(self) -> Self:
-        """Keep user-entered weekly hours in ascending order."""
-        if (
-            self.weekly_hours_minimum is not None
-            and self.weekly_hours_maximum is not None
-            and self.weekly_hours_minimum > self.weekly_hours_maximum
-        ):
-            raise ValueError("Weekly hours minimum must not exceed maximum")
-        return self

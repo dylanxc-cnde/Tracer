@@ -453,6 +453,48 @@ test('Posting import labels only supported ambiguity paths and identifies compen
   expect(unexpected).toEqual([])
 })
 
+test('R045-05 corrects an inverted salary on the current proposal before confirming', async ({ page, context, baseURL }) => {
+  const details = structuredClone(A.details)
+  const source = { excerpts: ['Zwischen 18 und 25 Euro je Stunde.'], source_urls: [] }
+  const salary = {
+    origin: 'source', compensation_type: 'base_salary', minimum_amount: 25, maximum_amount: 18,
+    currency: ' EUR ', period: 'hour', pay_basis: 'gross', applicable_groups: ['Tarif A'], payment_conditions: null,
+  }
+  const bonus = { ...salary, compensation_type: 'bonus', minimum_amount: null, maximum_amount: 300, period: 'one_time' }
+  details.compensation = { ...details.compensation, source, entries: [salary, bonus] }
+  const resultA = {
+    status: 'complete', postings: [{ details, parse_ambiguities: [] }],
+    refinement_reason: null, refinement_suggestions: [],
+  }
+  const { input, analyze, confirm, imports, parses, cards, unexpected } = await openImport({ page, context, baseURL }, { resultA })
+  await input.fill(A.importSource.text)
+  await analyze.click()
+  const candidate = page.getByRole('article', { name: A.title, exact: true })
+  await candidate.getByRole('button', { name: 'Select', exact: true }).click()
+  await expect(confirm).toBeDisabled()
+  await candidate.getByText('Review proposal', { exact: true }).press('Enter')
+  const range = candidate.getByRole('group', { name: 'Salary entry 1 · Base salary', exact: true })
+  const maximum = range.getByRole('textbox', { name: 'Maximum amount', exact: true })
+  await expect(maximum).toHaveValue('18')
+  await expect(maximum).toHaveAccessibleDescription('Minimum amount must not exceed maximum amount.')
+  await candidate.getByText('View compensation source', { exact: true }).press('Enter')
+  await expect(candidate.getByText(source.excerpts[0], { exact: true })).toBeVisible()
+  await maximum.fill('23')
+  await expect(confirm).toBeDisabled()
+  await maximum.fill('30,5')
+  await expect(maximum).toBeFocused()
+  await confirm.click()
+  await expect(page.getByRole('button', { name: 'Saved', exact: true })).toBeVisible()
+  expect(cards).toHaveLength(1)
+  expect(cards[0].posting.compensation).toEqual({
+    ...details.compensation,
+    entries: [{ ...salary, maximum_amount: 30.5, origin: 'user_defined' }, bonus],
+  })
+  expect(imports).toEqual([A.importSource])
+  expect(parses).toEqual([A.importKey])
+  expect(unexpected).toEqual([])
+})
+
 test('Posting import validates a link and saves the link proposal only after review', async ({ page, context, baseURL }) => {
   const { input, analyze, confirm, imports, parses, cards, unexpected } = await openImport({ page, context, baseURL })
   const source = page.getByRole('group', { name: 'Posting source' })

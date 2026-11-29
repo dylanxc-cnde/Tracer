@@ -1,4 +1,5 @@
 import { useId } from 'react'
+import type { CompensationCorrections, CompensationRangeDraft } from '../../postings/postingCompensationCorrection'
 import type { ParsedPosting } from '../../postings/types/postingParse'
 import { formatAddressPreview } from '../posting-card/details/PostingCardFormatters'
 import { PostingCandidateReview } from './PostingCandidateReview'
@@ -8,6 +9,8 @@ type PostingCandidateCardProps = {
   isSelected: boolean
   isSelectionDisabled: boolean
   onSelect: () => void
+  compensationCorrections?: CompensationCorrections
+  onCompensationCorrection: (entryIndex: number, range: CompensationRangeDraft) => void
 }
 
 export function PostingCandidateCard({
@@ -15,6 +18,8 @@ export function PostingCandidateCard({
   isSelected,
   isSelectionDisabled,
   onSelect,
+  compensationCorrections,
+  onCompensationCorrection,
 }: PostingCandidateCardProps) {
   const titleId = useId()
   const title =
@@ -46,7 +51,13 @@ export function PostingCandidateCard({
       <p className="posting-candidate__metadata">{location}</p>
       <p className="posting-candidate__metadata">{workModes}</p>
 
-      <PostingCandidateReview posting={posting} titleId={titleId} />
+      <PostingCandidateReview
+        posting={posting}
+        titleId={titleId}
+        compensationCorrections={compensationCorrections}
+        onCompensationCorrection={onCompensationCorrection}
+        isCorrectionDisabled={isSelectionDisabled}
+      />
 
       <button
         className="button--primary posting-candidate__select-button"
