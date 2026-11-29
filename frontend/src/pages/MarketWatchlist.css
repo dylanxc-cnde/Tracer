@@ -46,6 +46,13 @@
 
 .market-watchlist__controls .market-page__reference {
   min-width: 0;
+  width: min(100%, 680px);
+}
+
+.market-watchlist__controls select,
+.market-watchlist__controls > button,
+.market-watchlist__row-actions > button {
+  min-height: 44px;
 }
 
 .market-watchlist__controls .market-page__reference-title {

@@ -4,7 +4,7 @@ import { visiblePostingText } from '../components/posting-card/details/PostingCa
 import { changePostingWatch, getPostingWatchlist, MissingPostingCardError, PostingWatchlistChangedError, PostingWatchlistUncertainError } from '../postings/api/postings'
 import { postingSourceCheckLabels } from '../postings/sourceCheckLabels'
 import type { PostingCard, PostingSourceObservation, PostingWatchChange, WatchedPostingCard, WatchedPostingCardIdentity } from '../postings/types/postingCard'
-import { savedJobCompany, savedJobTitle } from './marketJobs'
+import { jobIdentityDistinctions, savedJobCompany, savedJobIdentity, savedJobTitle } from './marketJobs'
 import type { MarketJobRead } from './marketJobs'
 import './MarketWatchlist.css'
 
@@ -59,12 +59,21 @@ function cardIdentity(card: PostingCard): WatchedPostingCardIdentity {
 
 function watchJobPresentation(row: WatchedPostingCard | undefined, cachedCard: PostingCard | undefined) {
   // An explicit null from the Watchlist is authoritative even if the library has an older Card.
-  const identity = row?.card_identity !== undefined ? row.card_identity : cachedCard && cardIdentity(cachedCard)
+  const cachedIdentity = cachedCard && cardIdentity(cachedCard)
+  const identity = row?.card_identity !== undefined ? row.card_identity : cachedIdentity
   const title = identity
     ? visiblePostingText(identity.posting_alias) ?? visiblePostingText(identity.position_title) ?? 'Unknown position'
     : 'Saved job details unavailable'
   const company = visiblePostingText(identity?.company_name)
-  return { title, company, actionName: company ? `${title} at ${company}` : title, available: Boolean(identity) }
+  const matchingCard = cachedCard && cachedIdentity && identity &&
+    visiblePostingText(cachedIdentity.posting_alias) === visiblePostingText(identity.posting_alias) &&
+    visiblePostingText(cachedIdentity.position_title) === visiblePostingText(identity.position_title) &&
+    visiblePostingText(cachedIdentity.company_name) === company
+  const saved = matchingCard ? savedJobIdentity(cachedCard) : null
+  return {
+    title, company, actionName: company ? `${title} at ${company}` : title, available: Boolean(identity),
+    address: saved?.address ?? null, jobId: saved?.jobId ?? null,
+  }
 }
 
 export function MarketWatchlist({ ref, cards, detailRead, onOpenJob, onDismiss }: WatchlistProps) {
@@ -215,12 +224,21 @@ export function MarketWatchlist({ ref, cards, detailRead, onOpenJob, onDismiss }
   const editLocked = !canChange || recovery !== null
   const watchedKeys = new Set(watched?.map((row) => row.card_key))
   const cardsByKey = new Map(cards.map((card) => [card.card_key, card]))
+  const watchedJobs = (watched ?? []).map(row => ({ row, presentation: watchJobPresentation(row, cardsByKey.get(row.card_key)) }))
   const availableJobs = cards.filter((card) => !watchedKeys.has(card.card_key) || card.card_key === selection)
+  const distinctions = jobIdentityDistinctions([
+    ...cards.filter(card => !watchedKeys.has(card.card_key)).map(savedJobIdentity),
+    ...watchedJobs.flatMap(({ row, presentation: { available, title, company, address, jobId } }) =>
+      available ? [{ cardKey: row.card_key, title, company: company ?? 'Unknown company', address, jobId }] : []),
+  ])
   const selectedCard = cardsByKey.get(selection)
   const canWatch = !editLocked && selectedCard !== undefined && !watchedKeys.has(selection)
   const pendingCard = recovery ? cardsByKey.get(recovery.change.cardKey) : undefined
   const pendingRow = recovery ? watched?.find((row) => row.card_key === recovery.change.cardKey) : undefined
-  const pendingLabel = pendingRow || pendingCard ? watchJobPresentation(pendingRow, pendingCard).actionName : 'saved job'
+  const pendingDistinction = recovery && distinctions.get(recovery.change.cardKey)
+  const pendingLabel = pendingRow || pendingCard
+    ? [watchJobPresentation(pendingRow, pendingCard).actionName, pendingDistinction].filter(Boolean).join(' · ')
+    : 'saved job'
 
   function handleDismissChange(trigger: HTMLButtonElement) {
     if (recovery?.status !== 'retry' || !canChange || readRequest.current || writing.current ||
@@ -320,18 +338,21 @@ export function MarketWatchlist({ ref, cards, detailRead, onOpenJob, onDismiss }
               onChange={(event) => setSelection(event.target.value)}>
               <option value="">Choose a saved job</option>
               {availableJobs.map((card) => <option key={card.card_key} value={card.card_key} disabled={watchedKeys.has(card.card_key)}>
-                {savedJobTitle(card)} · {savedJobCompany(card)}
+                {[savedJobTitle(card), distinctions.get(card.card_key), savedJobCompany(card)].filter(Boolean).join(' · ')}
               </option>)}
             </select>
           </div>
           <button className="market-page__action" type="button" aria-disabled={!canWatch} onClick={(event) => {
             if (canWatch) void writeChange({ cardKey: selection, watching: true }, event.currentTarget)
           }}>Watch job</button>
-          {selectedCard && <p className="market-page__reference-title" aria-hidden="true">{savedJobTitle(selectedCard)}</p>}
+          {selectedCard && <p className="market-page__reference-title" aria-hidden="true">
+            {[savedJobTitle(selectedCard), distinctions.get(selectedCard.card_key)].filter(Boolean).join(' · ')}
+          </p>}
         </div>}
-        {watched && watched.length > 0 && <ul aria-label="Watched jobs" className="market-page__jobs">
-          {watched.map((row) => {
-            const { title, company, actionName, available } = watchJobPresentation(row, cardsByKey.get(row.card_key))
+        {watchedJobs.length > 0 && <ul aria-label="Watched jobs" className="market-page__jobs">
+          {watchedJobs.map(({ row, presentation: { title, company, actionName, available } }) => {
+            const distinction = distinctions.get(row.card_key)
+            const actionLabel = [actionName, distinction].filter(Boolean).join(' · ')
             const detail = detailRead?.cardKey === row.card_key ? detailRead : null
             const isOpening = detail?.status === 'loading'
             const canStop = available && !editLocked
@@ -339,6 +360,7 @@ export function MarketWatchlist({ ref, cards, detailRead, onOpenJob, onDismiss }
               <div className="market-page__job-copy">
                 <h3>{title}</h3>
                 {available && <p className="market-page__company">{company ?? 'Unknown company'}</p>}
+                {distinction && <p className="market-page__job-distinction">{distinction}</p>}
                 <time dateTime={row.watched_at}>{new Date(row.watched_at).toLocaleString('en-GB', {
                   dateStyle: 'medium', timeStyle: 'short',
                 })}</time>
@@ -356,13 +378,13 @@ export function MarketWatchlist({ ref, cards, detailRead, onOpenJob, onDismiss }
                 </dl>}
               </div>
               <div className="market-watchlist__row-actions">
-                <button className="market-page__action" type="button" aria-label={`View saved job: ${actionName}`}
+                <button className="market-page__action" type="button" aria-label={`View saved job: ${actionLabel}`}
                   aria-haspopup="dialog" aria-disabled={isOpening}
                   onClick={(event) => onOpenJob(row.card_key, event.currentTarget)}>
                   {isOpening ? 'Opening…' : 'View saved job'}
                 </button>
                 <button id={`market-watch-stop-${row.watch_id}`} className="market-page__action" type="button"
-                  aria-label={`Stop watching: ${actionName}`}
+                  aria-label={`Stop watching: ${actionLabel}`}
                   aria-disabled={!canStop} onClick={(event) => {
                     if (canStop) void writeChange({ cardKey: row.card_key, watching: false, watchId: row.watch_id }, event.currentTarget)
                   }}>Stop watching</button>

@@ -114,6 +114,112 @@ const watchedCardOptions = {
 }
 
 for (const width of [1440, 900]) {
+  for (const sameLocation of [false, true]) {
+    test(`R009-01 Watchlist distinguishes ${sameLocation ? 'same-address IDs' : 'different confirmed addresses'} at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+      await page.setViewportSize({ width, height: 1000 })
+      if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+      const company = 'Verkehrsverbund für nachhaltige Schienenverkehrsentwicklung (DEMO)'
+      const berlin = 'Invalidenstraße 1, 10115 Berlin, Deutschland'
+      const targetAddress = sameLocation ? berlin : 'Wiener Platz 4, 01069 Dresden, Deutschland'
+      const otherKey = 'a0000000-0000-4000-8000-000000000063'
+      const targetDetails = sameLocation ? `${targetAddress} · Job ID: DE-22` : targetAddress
+      const otherDetails = sameLocation ? `${berlin} · Job ID: DE-11` : berlin
+      const confirmed = (key, alias, address, jobId) => {
+        const posting = structuredClone(card.posting)
+        posting.identity.company_name = { origin: 'source', value: company }
+        posting.identity.external_job_id = { origin: 'source', value: jobId }
+        posting.work_conditions.primary_address = { origin: 'source', value: address }
+        posting.work_conditions.address_candidates = ['Hypothetischer Standort (DEMO)']
+        return { ...card, posting, card_key: key, posting_alias: alias }
+      }
+      const firstCard = confirmed(otherKey, '  ', berlin, 'DE-11')
+      const chosen = confirmed(KEY, '\u200b', targetAddress, 'DE-22')
+      const otherTarget = `${WATCHLIST}/${otherKey}`
+      const receipts = new Map([firstCard, chosen].map(saved => [saved.card_key, {
+        card_key: saved.card_key, watch_id: saved.card_key === KEY ? WATCH_ID : NEW_WATCH_ID, watched_at: WATCHED_AT,
+        card_identity: { posting_alias: saved.posting_alias, position_title: TITLE, company_name: company },
+      }]))
+      const watched = new Map()
+      const diagnostics = []
+      page.on('pageerror', error => diagnostics.push(error.message))
+      page.on('console', msg => { if (['warning', 'error'].includes(msg.type())) diagnostics.push(msg.text()) })
+      const { section, summary, calls, unexpected } = await openWatchlist({ page, context, baseURL }, async (route, request) => {
+        if (request.method() === 'GET') return route.fulfill({ json: [...watched.values()] })
+        const url = new URL(request.url())
+        const key = url.pathname.split('/').at(-1)
+        const receipt = receipts.get(key)
+        expect(receipt).toBeDefined()
+        if (request.method() === 'PUT') {
+          watched.set(key, receipt)
+          return route.fulfill({ json: receipt })
+        }
+        expect(request.method()).toBe('DELETE')
+        expect(url.searchParams.get('expected_watch_id')).toBe(receipt.watch_id)
+        expect(watched.delete(key)).toBe(true)
+        return route.fulfill({ status: 204 })
+      }, { savedCards: [firstCard, chosen], onCardRead: route => route.fulfill({ json: chosen }),
+        watchTargets: [TARGET, otherTarget] })
+      const picker = section.getByRole('combobox', { name: 'Saved job to watch', exact: true })
+      await expect(picker).toBeEnabled()
+      await picker.focus()
+      for (const key of ['w', 'e', 'r', 'k']) await page.keyboard.press(key)
+      await expect(picker).toHaveValue(otherKey)
+      await page.keyboard.press('ArrowDown')
+      await expect(picker).toHaveValue(KEY)
+      await page.screenshot({ path: testInfo.outputPath('watchlist-selected-job.png'), animations: 'disabled' })
+      await expect(picker.getByRole('option', { name: `${TITLE} · ${targetDetails} · ${company}`, exact: true })).toHaveCount(1)
+      await expect(picker.getByRole('option', { name: `${TITLE} · ${otherDetails} · ${company}`, exact: true })).toHaveCount(1)
+      await expect(section.locator('.market-page__reference-title')).toContainText(targetDetails)
+      await expect(picker).toBeFocused()
+      const watch = section.getByRole('button', { name: 'Watch job', exact: true })
+      await page.keyboard.press('Tab')
+      await expect(watch).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(picker).toHaveValue('')
+      await picker.press('Home')
+      await page.keyboard.press('ArrowDown')
+      await expect(picker).toHaveValue(otherKey)
+      await watch.press('Enter')
+      const rows = section.getByRole('list', { name: 'Watched jobs', exact: true })
+      await expect(rows.getByRole('listitem')).toHaveCount(2)
+      await summary.press('Enter')
+      await expect(rows).toBeHidden()
+      await summary.press('Enter')
+      await expect(rows.getByRole('listitem')).toHaveCount(2)
+
+      const targetName = `${TITLE} at ${company} · ${targetDetails}`
+      const earlierName = `${TITLE} at ${company} · ${otherDetails}`
+      const opener = rows.getByRole('button', { name: `View saved job: ${targetName}`, exact: true })
+      const stop = rows.getByRole('button', { name: `Stop watching: ${targetName}`, exact: true })
+      await expect(rows.getByRole('button', { name: `View saved job: ${earlierName}`, exact: true })).toBeVisible()
+      await expect(rows.getByText(targetDetails, { exact: true })).toBeVisible()
+      await expect(rows.getByText(otherDetails, { exact: true })).toBeVisible()
+      await expect(rows.getByText('Hypothetischer Standort (DEMO)', { exact: true })).toHaveCount(0)
+      await opener.press('Enter')
+      const dialog = page.getByRole('dialog')
+      await expect(dialog.getByRole('heading', { name: TITLE, exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(dialog).toHaveCount(0)
+      await expect(opener).toBeFocused()
+      await opener.scrollIntoViewIfNeeded()
+      expect(await section.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+      await page.screenshot({ path: testInfo.outputPath('distinct-watched-rows.png'), animations: 'disabled' })
+      await page.keyboard.press('Tab')
+      await expect(stop).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(rows.getByRole('listitem')).toHaveCount(1)
+      await expect(rows.getByRole('button', { name: `View saved job: ${earlierName}`, exact: true })).toBeVisible()
+      await expect(summary).toBeFocused()
+      expect([...watched.keys()]).toEqual([otherKey])
+      expect(calls).toEqual([`GET ${CARDS}`, `GET ${WATCHLIST}`, `PUT ${TARGET}`, `PUT ${otherTarget}`,
+        `GET ${WATCHLIST}`, `GET ${CARD}`, `DELETE ${stopTarget(WATCH_ID)}`])
+      expect(unexpected).toEqual([])
+      expect(diagnostics).toEqual([])
+    })
+  }
+}
+
+for (const width of [1440, 900]) {
   test(`Market keeps the newest observed source check on the watched Card at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
