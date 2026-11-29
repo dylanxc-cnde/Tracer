@@ -82,6 +82,19 @@
 .market-tracking__previous-evidence dd { margin: 0; }
 .market-tracking__previous-evidence a { display: inline-flex; align-items: center; }
 .market-tracking__previous-evidence:not([open]) .information-reveal > * { animation-name: none; }
+.market-tracking__previous-evidence[open]:has(> summary:focus)::details-content { overflow: clip; }
+
+.market-tracking__evidence-workplaces {
+  display: grid;
+  gap: 8px;
+  margin: 6px 0;
+  padding-inline-start: 20px;
+}
+
+.market-tracking__evidence-workplaces li > span {
+  display: block;
+  color: var(--color-text-secondary);
+}
 
 @media (prefers-reduced-motion: reduce) {
   .market-tracking button { transition: none; }

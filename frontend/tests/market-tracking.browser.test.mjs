@@ -452,3 +452,72 @@ test('tracking refreshes when a batch browsed during pause is imported again aft
   expect(unexpected).toEqual([])
   expect(diagnostics).toEqual([])
 })
+
+for (const width of [1440, 900]) {
+  test(`R044-04 Market distinguishes captured prior workplaces with the same name at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const placeLabel = 'Zentrum für kommunale Schienenverkehrsentwicklung und barrierefreie Fahrgastinformation (DEMO)'
+    const firstSite = {
+      label: placeLabel, latitude: 52.52017, longitude: 13.40513, precision: 'worksite',
+      region: 'DE-BE', source_url: `${source}/locations/earlier-first`,
+    }
+    const secondSite = {
+      label: placeLabel, latitude: 52.53723, longitude: 13.42731, precision: 'city',
+      source_url: `${source}/locations/earlier-second`,
+    }
+    const latestSite = { ...firstSite, latitude: 53.55, longitude: 9.99, source_url: `${source}/locations/latest` }
+    const job = aJob('moved', title, { workplace: latestSite })
+    const legacy = aJob('legacy', 'Ältere Beobachtung ohne Standortbeleg (DEMO)')
+    const changed = {
+      kind: 'changed', job, changed_fields: ['workplaces'], prior_observation: baseline, previous_published_on: null,
+      previous_evidence: {
+        workplaces: { value: [firstSite, secondSite], source_url: `${source}/jobs/moved?edition=old`, observation: baseline },
+      },
+    }
+    const oldResponse = { kind: 'changed', job: legacy, changed_fields: ['workplaces'], prior_observation: baseline, previous_published_on: null }
+    const { writes, unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, {
+      observation: batch(latest, [job, legacy]),
+      tracking: { settings: settings(1, 'active'), latest, comparison: { previous: baseline, current: latest, changes: [changed, oldResponse] } },
+    })
+    await page.goto('/')
+    const { panel } = await openTracking(page)
+    const row = panel.getByRole('article', { name: title, exact: true })
+    const summary = row.getByText('Previous field evidence', { exact: true })
+    await summary.press('Enter')
+    await expect(summary).toBeFocused()
+    const evidenceOverflow = await summary.evaluate(element => getComputedStyle(element.parentElement, '::details-content').overflow)
+    expect(evidenceOverflow).toBe('clip')
+    const places = row.getByRole('list', { name: 'Prior workplaces', exact: true })
+    const entries = places.getByRole('listitem')
+    await expect(entries).toHaveCount(2)
+    const first = entries.nth(0)
+    const second = entries.nth(1)
+    for (const [entry, site] of [[first, firstSite], [second, secondSite]]) {
+      await expect(entry).toContainText(placeLabel)
+      await expect(entry).toContainText(String(site.latitude))
+      await expect(entry).toContainText(String(site.longitude))
+      const link = entry.getByRole('link', { name: /^Prior workplace source for / })
+      await expect(link).toHaveAttribute('href', site.source_url)
+      expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+      await page.keyboard.press('Tab')
+      await expect(link).toBeFocused()
+    }
+    await expect(first).toContainText('Berlin')
+    await expect(second).toContainText('Approximate city')
+    await expect(second).not.toContainText('Berlin')
+    const posting = row.getByRole('link', { name: 'Prior source posting for Workplaces', exact: true })
+    await expect(posting).toHaveAttribute('href', changed.previous_evidence.workplaces.source_url)
+    await page.keyboard.press('Tab')
+    await expect(posting).toBeFocused()
+    await expect(posting.locator('..').locator('time')).toHaveAttribute('datetime', baseline.observed_on)
+    await expect(panel.getByRole('article', { name: legacy.title, exact: true }).getByText('Previous field evidence')).toHaveCount(0)
+    await summary.press('Enter')
+    await expect(places).toBeHidden()
+    await expect(summary).toBeFocused()
+    expect(await row.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    expect(writes).toEqual([])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}

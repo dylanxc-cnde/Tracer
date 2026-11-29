@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { formatDay, regions, workModes } from './observations'
+import { formatDay, precisionLabels, regions, workModes } from './observations'
 import type { MarketObservation } from './observations'
 import { changedFieldLabels, getMarketTracking, MarketTrackingError, sameTrackingConditions, sameTrackingScope, saveMarketTracking } from './marketTracking'
 import type {
@@ -33,7 +33,18 @@ function matchesChoice(tracking: MarketTracking, draft: Draft) {
 
 function EvidenceValue({ field, evidence }: { field: ObservationChange['changed_fields'][number]; evidence: PreviousFieldEvidence }) {
   const { value } = evidence
-  if (Array.isArray(value)) return value.map(place => place.label).join(', ')
+  if (Array.isArray(value)) return <ul className="market-tracking__evidence-workplaces" aria-label="Prior workplaces">
+    {value.map(place => {
+      const coordinates = `${place.latitude}°, ${place.longitude}°`
+      const location = [precisionLabels[place.precision], place.region && regions[place.region], coordinates].filter(Boolean).join(' · ')
+      return <li key={JSON.stringify([place.label, location, place.source_url])}>
+        <strong>{place.label}</strong>
+        <span>{location}</span>
+        <a href={place.source_url} target="_blank" rel="noreferrer"
+          aria-label={`Prior workplace source for ${place.label} (${location})`}>Prior workplace source</a>
+      </li>
+    })}
+  </ul>
   if (field === 'published_on') return <time dateTime={value}>{formatDay(value)}</time>
   if (field === 'region') return regions[value as keyof typeof regions]
   if (field === 'work_mode') return workModes[value as keyof typeof workModes]
@@ -63,7 +74,7 @@ function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing }: {
         <summary>Previous field evidence</summary>
         <dl className="information-reveal">{previousFields.map(({ field, evidence }) => <div key={field}>
           <dt>{changedFieldLabels[field]}</dt>
-          <dd><EvidenceValue field={field} evidence={evidence} /> · Observed{' '}
+          <dd><EvidenceValue field={field} evidence={evidence} />{field === 'workplaces' ? 'Observed ' : ' · Observed '}
             <time dateTime={evidence.observation.observed_on}>{formatDay(evidence.observation.observed_on)}</time>{' '}
             <a href={evidence.source_url} target="_blank" rel="noreferrer"
               aria-label={`Prior source posting for ${changedFieldLabels[field]}`}>Prior source posting</a>
