@@ -1,6 +1,9 @@
 .home-application-materials { min-width: 0; margin-block: 8px; overflow-wrap: anywhere; }
 .home-application-materials button { min-width: 44px; min-height: 44px; }
 .home-application-materials__panel { margin-block-start: 8px; }
+.home-application-materials__reveal { overflow: clip; overflow-clip-margin: 5px; }
+.home-application-materials__reveal > div { display: flow-root; }
+.home-application-materials__reveal > [inert] { block-size: 0; }
 .home-application-materials__panel h3:focus-visible,
 .home-application-materials__draft :is(summary, textarea):focus-visible {
   outline: 2px solid var(--color-action-primary);
@@ -17,6 +20,19 @@
   font-size: var(--font-size-caption);
   cursor: pointer;
 }
+.home-application-materials__draft[open]:focus-within::details-content {
+  overflow: clip;
+  overflow-clip-margin: 5px;
+}
+
+@supports (interactivity: inert) {
+  .home-application-materials__draft:not([open]) .home-application-materials__fields { interactivity: inert; }
+}
+
+@supports not (interactivity: inert) {
+  .home-application-materials__draft::details-content { transition: none; }
+}
+
 .home-application-materials__fields { display: grid; gap: 10px; }
 .home-application-materials__fields > p { margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .home-application-materials__fields textarea {

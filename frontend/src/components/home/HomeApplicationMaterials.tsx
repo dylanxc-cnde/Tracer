@@ -1,9 +1,10 @@
-import { useId } from 'react'
+import { useId, useLayoutEffect, useState } from 'react'
 import type { RefObject } from 'react'
-import { applicationMaterialsMatchRecord } from '../../home/applicationMaterials'
+import { applicationMaterialsMatchRecord, hasVisibleApplicationMaterialText } from '../../home/applicationMaterials'
 import type { ApplicationMaterialDraft, ApplicationMaterialErrors } from '../../home/applicationMaterials'
 import { getApplicationMaterials } from '../../home/api/home'
 import type { ApplicationRecord } from '../../home/types/home'
+import { useInformationHeight } from '../motion/useInformationHeight'
 import { useHomeRecordRead } from './useHomeRecordRead'
 import '../posting-card/details/components/PostingCardMatch.css'
 import './HomeApplicationMaterials.css'
@@ -47,8 +48,12 @@ export function ApplicationMaterialFields({ draft, errors, inputs, onChange }: {
         {feedback.error}
       </div>
     })}
-    <details ref={inputs.disclosure} className="home-page__application-material-field home-application-materials__draft">
-      <summary>Add material text (optional)</summary>
+    <details ref={inputs.disclosure} className="home-page__application-material-field home-application-materials__draft information-details">
+      <summary onClick={event => {
+        if (inputs.disclosure.current?.open && inputs.disclosure.current.contains(document.activeElement)) {
+          event.currentTarget.focus({ preventScroll: true })
+        }
+      }}>Add material text (optional)</summary>
       <div className="home-application-materials__fields">
         <p>Keep a plain-text copy with this application. Use up to 20,000 characters per material.</p>
         {textFields.map(([field, label]) => {
@@ -71,33 +76,67 @@ export function RecordedApplicationMaterials({ record, titleId }: { record: Appl
     if (!applicationMaterialsMatchRecord(materials, record)) throw new Error(unreadable)
     return materials
   }, unreadable)
-  const materials = reader.state.kind === 'ready' ? reader.state.value : null
+  const [leaving, setLeaving] = useState<typeof reader.state | null>(null)
+  const { frameRef, contentRef, animateHeight } = useInformationHeight()
+  const shown = reader.open ? reader.state : leaving
+
+  useLayoutEffect(() => {
+    animateHeight()
+    if (reader.open || !leaving) return
+    // Let the frame finish closing before removing the material text.
+    const transition = frameRef.current?.getAnimations()[0]
+    if (!transition) { setLeaving(null); return }
+    let active = true
+    function clear() { if (active) setLeaving(null) }
+    void transition.finished.then(clear, clear)
+    return () => { active = false }
+  }, [animateHeight, frameRef, leaving, reader.open])
+
+  function handleClose() {
+    setLeaving(reader.state)
+    reader.close()
+  }
+
+  function handleToggle() {
+    if (reader.open) handleClose()
+    else {
+      setLeaving(null)
+      void reader.load()
+    }
+  }
+
+  const materials = shown?.kind === 'ready' ? shown.value : null
 
   return <div className="home-application-materials">
     <button ref={reader.opener} className="home-page__record-action" type="button" aria-describedby={titleId}
-      aria-expanded={reader.open} aria-controls={reader.open ? reader.panelId : undefined}
-      onClick={() => reader.open ? reader.close() : void reader.load()}>View material versions</button>
-    {reader.open && <section id={reader.panelId} className="posting-match posting-match__panel home-application-materials__panel"
-      aria-labelledby={`${reader.panelId}-title`} onKeyDown={event => {
-        if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.stopPropagation(); reader.close() }
-      }}>
-      <div className="posting-match__heading">
-        <h3 id={`${reader.panelId}-title`} ref={reader.heading} tabIndex={-1}>Saved material versions</h3>
-        <button type="button" onClick={reader.close}>Close material versions</button>
+      aria-expanded={reader.open} aria-controls={reader.panelId} onClick={handleToggle}>View material versions</button>
+    <div ref={frameRef} id={reader.panelId} className="home-application-materials__reveal">
+      <div ref={contentRef} inert={!reader.open}>
+        {shown && <section className="posting-match posting-match__panel home-application-materials__panel"
+          aria-labelledby={`${reader.panelId}-title`} onKeyDown={event => {
+            if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.stopPropagation(); handleClose() }
+          }}>
+          <div className="posting-match__heading">
+            <h3 id={`${reader.panelId}-title`} ref={reader.heading} tabIndex={-1}>Saved material versions</h3>
+            <button type="button" onClick={handleClose}>Close material versions</button>
+          </div>
+          {shown.kind === 'loading' && <p role="status">Reading saved material versions…</p>}
+          {shown.kind === 'error' && <>
+            <p role="alert" className="posting-match__error">{shown.message}</p>
+            <button type="button" onClick={() => void reader.load()}>Retry material versions</button>
+          </>}
+          {materials && [
+            { label: 'CV', version: materials.cv_version, text: materials.cv_text },
+            { label: 'Cover letter', version: materials.cover_letter_version, text: materials.cover_letter_text },
+          ].map(({ label, version, text }) => version !== null && <section key={label} className="home-application-materials__item">
+            <h4>{label}</h4>
+            <p>{version}</p>
+            {text === null ? <p>No text saved for this version.</p>
+                : hasVisibleApplicationMaterialText(text) ? <pre>{text}</pre>
+                : <p>Saved text contains only invisible characters.</p>}
+          </section>)}
+        </section>}
       </div>
-      {reader.state.kind === 'loading' && <p role="status">Reading saved material versions…</p>}
-      {reader.state.kind === 'error' && <>
-        <p role="alert" className="posting-match__error">{reader.state.message}</p>
-        <button type="button" onClick={() => void reader.load()}>Retry material versions</button>
-      </>}
-      {materials && [
-        { label: 'CV', version: materials.cv_version, text: materials.cv_text },
-        { label: 'Cover letter', version: materials.cover_letter_version, text: materials.cover_letter_text },
-      ].map(({ label, version, text }) => version !== null && <section key={label} className="home-application-materials__item">
-        <h4>{label}</h4>
-        <p>{version}</p>
-        {text !== null ? <pre>{text}</pre> : <p>No text saved for this version.</p>}
-      </section>)}
-    </section>}
+    </div>
   </div>
 }
