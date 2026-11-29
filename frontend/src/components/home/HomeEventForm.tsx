@@ -15,6 +15,7 @@ export type EventEditor =
   | { kind: 'adjust'; event: ScheduleEvent }
 
 const eventTime = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
+const eventKinds = { interview: 'Interview', deadline: 'Deadline', other: 'Other' } satisfies Record<ScheduleEvent['kind'], string>
 
 function eventTimestamp(value: string) {
   const date = new Date(value)
@@ -135,7 +136,9 @@ export function EventForm({ editor, refresh, close, unavailableJobKey }: {
       <label className={applicationId ? 'home-page__interview-origin' : undefined}>Event title<input ref={titleInput} value={title} maxLength={200} required
         onChange={e => setTitle(e.target.value)} autoFocus={!initialJob} /></label>
       {applicationId ? <p className="home-page__interview-origin">Interview · Original application{interview ? ` · ${interview.title}` : ''}</p>
-        : <label>Event type<select value={kind} onChange={e => setKind(e.target.value as ScheduleEvent['kind'])}><option value="interview">Interview</option><option value="deadline">Deadline</option><option value="other">Other</option></select></label>}
+        : <label>Event type<select value={kind} onChange={e => setKind(e.target.value as ScheduleEvent['kind'])}>
+          {Object.entries(eventKinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select></label>}
       <label className="home-page__event-time-field">Starts (local time)<input type="datetime-local" value={start} required onChange={e => setStart(e.target.value)} /></label>
       <label className="home-page__event-time-field">Ends (optional)<input type="datetime-local" value={end} onChange={e => setEnd(e.target.value)} /></label>
       {event && <label className="home-page__check-label"><input type="checkbox" checked={cancelled} onChange={e => setCancelled(e.target.checked)} />Cancel this event</label>}
@@ -152,6 +155,8 @@ export function EventForm({ editor, refresh, close, unavailableJobKey }: {
           <p>{saved.title} · <time dateTime={saved.starts_at}>{eventTime.format(new Date(saved.starts_at))}</time>
             {saved.ends_at && <> to <time dateTime={saved.ends_at}>{eventTime.format(new Date(saved.ends_at))}</time></>}
             {' · '}{saved.cancelled ? 'Cancelled' : 'Scheduled'}</p>
+          <p>Event type: {eventKinds[saved.kind]}</p>
+          <p>{saved.card_key ? `Linked job key: ${saved.card_key}` : 'No linked job'}</p>
         </div>}
       </div>
       <div className="home-page__record-actions">

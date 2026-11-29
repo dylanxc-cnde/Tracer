@@ -2731,6 +2731,38 @@ test('Home confirms an event title save when another client changed its untouche
   expect(state.unexpected).toEqual([])
 })
 
+test('Home exposes the saved type and link before replacing the same fields after a conflict', async ({ page, context, baseURL }) => {
+  const [original, replacement, draft] = [1, 2, 3].map(id => cardOf(id, `Verkehrsplanung ${id} (DEMO)`, LONG_COMPANY))
+  const saved = event(1, LONG_EVENT, 'interview', iso(2, 11), { card_key: original.card_key })
+  const state = makeState({ cards: [original, replacement, draft], events: [saved] })
+  await installHome({ context, baseURL, state })
+  await openHome(page, VIEWPORTS[0])
+  await region(page, 'Upcoming').getByRole('button', { name: 'Adjust', exact: true }).press('Enter')
+  const form = page.getByRole('form', { name: 'Adjust event', exact: true })
+  const type = form.getByRole('combobox', { name: 'Event type' })
+  await type.selectOption('other')
+  await form.getByRole('button', { name: 'Change linked job' }).press('Enter')
+  const picker = form.getByRole('combobox', { name: 'Saved job', exact: true })
+  await picker.selectOption(draft.card_key)
+
+  Object.assign(state.events[0], { kind: 'deadline', card_key: replacement.card_key, revision: 1 })
+  const save = form.getByRole('button', { name: 'Save event', exact: true })
+  await save.press('Enter')
+  await form.getByRole('button', { name: 'Read saved event', exact: true }).press('Enter')
+  const savedComparison = form.getByLabel('Saved event', { exact: true })
+  await expect(savedComparison.getByText('Event type: Deadline', { exact: true })).toBeVisible()
+  await expect(savedComparison.getByText(`Linked job key: ${replacement.card_key}`, { exact: true })).toBeVisible()
+  await expect(type).toHaveValue('other')
+  await expect(picker).toHaveValue(draft.card_key)
+  expect(state.events[0].card_key).toBe(replacement.card_key)
+  await form.getByRole('button', { name: 'Use saved event as base', exact: true }).press('Enter')
+  await expect(picker).toHaveValue(draft.card_key)
+  await save.press('Enter')
+  await expect(form).toHaveCount(0)
+  expect(state.events[0]).toMatchObject({ kind: 'other', card_key: draft.card_key, revision: 2 })
+  expect(state.unexpected).toEqual([])
+})
+
 test('HF-EVENT-ADJ adjusting an event validates first, then moves Today, Upcoming, the interview count and activity together', async ({ page, context, baseURL }) => {
   const FAR = 'Spätere Frist (DEMO)'
   // The adjusted event is NOT seeded: it is first created through Upcoming > Add event, so the
