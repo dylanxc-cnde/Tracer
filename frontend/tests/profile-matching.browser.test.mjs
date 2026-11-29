@@ -1198,10 +1198,13 @@ test('a review saved against older inputs is marked stale and read-only until ex
 test('a failed match review never blocks the Card: close, edit, save and Show original keep working', async ({ page, context, baseURL }) => {
   const NEW_TITLE = `${LONG_TITLE} – korrigiert`
   const patches = []
-  const edited = structuredClone(CARD)
+  const current = { ...CARD, revision: 0 }
+  const edited = structuredClone(current)
+  edited.revision = 1
   edited.posting.identity.position_title = fact(NEW_TITLE)
   const { calls, unexpected } = await installBackend({
     context, baseURL, routes: {
+      [`GET /posting/card/${CARD_KEY}`]: (route) => route.fulfill({ json: current }),
       [`GET ${matchPath()}`]: (route) => route.fulfill({ status: 500, json: { detail: 'PRIVATE-STORAGE-DETAIL' } }),
       [`PATCH /posting/card/${CARD_KEY}`]: (route, request) => {
         patches.push(request.postDataJSON())
@@ -1225,7 +1228,9 @@ test('a failed match review never blocks the Card: close, edit, save and Show or
   await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toBeVisible()
   await expect(dialog.getByRole('heading', { name: NEW_TITLE })).toBeVisible()
   expect(patches).toHaveLength(1)
-  expect(patches[0].position_title).toBe(NEW_TITLE)
+  expect(patches[0]).toMatchObject({
+    position_title: NEW_TITLE, expected_revision: 0, changed_fields: ['position_title'],
+  })
   await expect(dialog.getByRole('button', { name: 'Review match', exact: true })).toBeVisible()
   expect(count(calls, `GET ${matchPath()}`)).toBe(1)
 
