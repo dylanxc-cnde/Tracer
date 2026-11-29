@@ -2,16 +2,51 @@ from enum import StrEnum
 from typing import Self
 from uuid import UUID
 
+import regex
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 POSTING_PARSE_TASK = "posting_parse"
 
+_VISIBLE_IDENTITY_TEXT = regex.compile(
+    r"(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}\p{P}\p{S}]"
+)
+_AVATAR_GRAPHEME = regex.compile(r"\X")
 
-class UserSettings(BaseModel):
-    """User-facing preferences, not account credentials or candidate facts."""
+
+class UserIdentityPreferences(BaseModel):
+    """Optional local identity values shared by the request and saved settings."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+    surname: str | None = Field(
+        default=None,
+        strict=True,
+        max_length=100,
+        exclude_if=lambda value: value is None,
+    )
+    avatar_character: str | None = Field(
+        default=None, strict=True, max_length=32, exclude_if=lambda value: value is None
+    )
+
+    @field_validator("surname", "avatar_character", mode="before")
+    @classmethod
+    def normalize_optional_identity(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        text = value.strip()
+        return text if _VISIBLE_IDENTITY_TEXT.search(text) else None
+
+    @field_validator("avatar_character")
+    @classmethod
+    def validate_avatar_grapheme(cls, value: str | None) -> str | None:
+        if value is not None and _AVATAR_GRAPHEME.fullmatch(value) is None:
+            raise ValueError("Avatar character must be one visible character")
+        return value
+
+
+class UserSettings(UserIdentityPreferences):
+    """User-facing preferences, not account credentials or candidate facts."""
 
     display_name: str | None = Field(default=None, strict=True)
 

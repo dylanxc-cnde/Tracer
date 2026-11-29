@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { answerAppSettings } from './fixtures/app-settings.mjs'
 import { postingFixture } from './fixtures/posting.mjs'
 
 const API = 'http://127.0.0.1:8000'
@@ -59,6 +60,7 @@ async function mockCardReads({ page, context, baseURL }, replyWithOriginal) {
       await route.abort('blockedbyclient')
     }
   })
+  await answerAppSettings(context)
   await context.routeWebSocket('**/*', socket => {
     const url = new URL(socket.url())
     if (url.origin === baseURL.replace('http:', 'ws:') && url.pathname === '/') socket.connectToServer()

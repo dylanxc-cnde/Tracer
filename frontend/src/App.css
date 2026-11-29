@@ -84,27 +84,9 @@
   white-space: nowrap;
 }
 
-.app-shell__topbar-meta {
-  display: flex;
-  align-items: center;
-  justify-self: end;
-  gap: 16px;
-}
-
-.app-shell__preview-badge {
-  padding: 4px 8px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: 6px;
-  color: var(--color-text-inverse-secondary);
-  font-size: 0.6875rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
 .app-shell__avatar {
   display: grid;
+  justify-self: end;
   place-items: center;
   width: 34px;
   height: 34px;
@@ -113,6 +95,11 @@
   background-color: var(--color-action-soft);
   font-size: var(--font-size-caption);
   font-weight: 600;
+}
+
+.app-shell__avatar > svg {
+  width: 18px;
+  height: 18px;
 }
 
 .app-shell__navigation {
@@ -1408,10 +1395,6 @@ button:disabled {
     grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 16px;
     padding-inline: 16px;
-  }
-
-  .app-shell__preview-badge {
-    display: none;
   }
 
   .app-shell__content {

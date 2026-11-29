@@ -45,11 +45,8 @@ export function PostingCardPostingInfo({
   }
 
   return (
-    <div
-      id="posting-card-details-posting-info"
-      className="posting-card-posting-info"
-    >
-      <dl className="posting-card-posting-info__list">
+    <div className="posting-card-posting-info">
+      <dl className="posting-card-posting-info__list information-reveal">
         {fields.map((field) => (
           <div key={field.key} className={`posting-card-posting-info__field--${field.key}`}>
             <dt>{field.label}</dt>

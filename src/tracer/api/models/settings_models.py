@@ -2,13 +2,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
-from tracer.settings.models import AIProvider
+from tracer.settings.models import AIProvider, UserIdentityPreferences
 
 
-class UpdateUserSettingsRequest(BaseModel):
-    """Editable User settings submitted together; null clears the display name."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
+class UpdateUserSettingsRequest(UserIdentityPreferences):
+    """Update the display name and any explicitly supplied optional identity fields."""
 
     display_name: str | None = Field(..., strict=True)
 

@@ -4,6 +4,8 @@ import { getSearchCard, getSearchRecord } from '../../search/api/search'
 import type { SearchRecord, SearchTarget } from '../../search/types/search'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { PostingCardDetails } from '../posting-card/details/PostingCardDetails'
+import { useInformationHeight } from '../motion/useInformationHeight'
+import { useModalSurface } from '../motion/useModalSurface'
 
 type RecordDialogProps = {
   children: (dismiss: (finish: () => void) => void) => ReactNode
@@ -13,38 +15,18 @@ type RecordDialogProps = {
 }
 
 function RecordDialog({ children, initialFocusRef, onClose, onCloseStart }: RecordDialogProps) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const element = dialog.current
-    element?.showModal()
-    // Native autofocus runs on every showModal, including StrictMode's effect replay.
-    initialFocusRef?.current?.focus({ preventScroll: true })
-    return () => element?.close()
-  }, [initialFocusRef])
+  const { dialog, close } = useModalSurface(initialFocusRef)
+  const { frameRef, contentRef } = useInformationHeight()
   function handleClose(finish = onClose) {
-    const element = dialog.current
-    if (!element || element.hasAttribute('inert')) return
-
-    element.setAttribute('inert', '')
-    onCloseStart()
-    const animations = element.getAnimations?.() ?? []
-    if (animations.length === 0) {
-      finish()
-      return
-    }
-
-    // Keep the native modal in the top layer until its exit has settled.
-    void Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
-      if (dialog.current === element) finish()
-    })
+    close(finish, onCloseStart)
   }
 
-  return <dialog ref={dialog} className="search-record" aria-label="Search record" onCancel={event => {
+  return <dialog ref={dialog} className="search-record app-modal" aria-label="Search record" onCancel={event => {
     event.preventDefault()
     handleClose()
   }}>
     <div className="search-record__header"><span>Saved local record</span><button type="button" onClick={() => handleClose()}>Close record</button></div>
-    {children(handleClose)}
+    <div className="information-height" ref={frameRef}><div ref={contentRef}>{children(handleClose)}</div></div>
   </dialog>
 }
 
@@ -65,7 +47,7 @@ export function SearchResultViewer({ target, onClose, onGoHome, onMatchCardMissi
   const recordHeading = useRef<HTMLHeadingElement>(null)
   const { kind, id } = target
   useEffect(() => {
-    if (isClosing) return
+    if (isClosing || card || record) return
     const controller = new AbortController()
     async function load() {
       try {
@@ -83,7 +65,7 @@ export function SearchResultViewer({ target, onClose, onGoHome, onMatchCardMissi
     }
     void load()
     return () => controller.abort()
-  }, [kind, id, attempt, isClosing])
+  }, [kind, id, attempt, isClosing, card, record])
 
   function handleLinkedCardMissing(cardKey: string) {
     setRecord(current => {
@@ -115,10 +97,13 @@ export function SearchResultViewer({ target, onClose, onGoHome, onMatchCardMissi
         : <>
           <p className="global-search__meta">{record.type} · {record.source}</p>
           <h2 ref={recordHeading} tabIndex={-1}>{record.title}</h2>
-          <dl>{record.fields.map(field => <div key={field.label}><dt>{field.label}</dt><dd>{field.value}</dd></div>)}</dl>
+          <dl className={focusLinkedJobOnOpen ? undefined : 'information-reveal'}>{record.fields.map(field => <div key={field.label}><dt>{field.label}</dt><dd>{field.value}</dd></div>)}</dl>
           {record.card_missing && <p>Linked job deleted. This saved record is retained; it does not recreate the job.</p>}
           <div className="search-record__actions">
-            {record.card_key && !record.card_missing && <button ref={linkedJobButton} type="button" onClick={() => setLinkedCard(record.card_key)}>Open linked job</button>}
+            {record.card_key && !record.card_missing && <button ref={linkedJobButton} type="button" onClick={() => dismiss(() => {
+              setLinkedCard(record.card_key)
+              setIsClosing(false)
+            })}>Open linked job</button>}
             <button type="button" onClick={() => dismiss(onGoHome)}>Go to Home</button>
           </div>
         </>}

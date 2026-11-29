@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { postingFixture } from './fixtures/posting.mjs'
+import { answerAppSettings } from './fixtures/app-settings.mjs'
 
 const API = 'http://127.0.0.1:8000'
 const TASK_ID = 'a0000000-0000-4000-8000-000000000001'
@@ -78,6 +79,7 @@ async function openSearch({ page, context, baseURL }, {
     unexpected.push(`WebSocket ${socket.url()}`)
     socket.close()
   })
+  await answerAppSettings(context)
 
   await page.goto('/')
   const input = page.getByRole('combobox', { name: 'Search your workspace' })
@@ -265,6 +267,84 @@ test('Workspace search record dialog opens and closes without transitions with r
   expect(searches).toEqual(['gespräch'])
   expect(unexpected).toEqual([])
 })
+
+for (const width of [1440, 900]) {
+  test(`Workspace search Card and posting info share interruptible motion at ${width}×1000`, async ({ page, context, baseURL }) => {
+    const reduced = width === 900
+    await page.setViewportSize({ width, height: 1000 })
+    if (reduced) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const result = { type: 'job', source: 'Card library', title: JOB_TITLE, snippet: 'Datenanalyse',
+      target: { kind: 'card', id: CARD_KEY }, card_missing: false }
+    const { input, searches, recordReads, unexpected } = await openSearch({ page, context, baseURL }, { card: CARD, results: [result] })
+    await page.evaluate(() => {
+      window.cardMotionEvents = []
+      document.addEventListener('transitionrun', event => {
+        if (event.target instanceof HTMLDialogElement && event.target.matches('.posting-card-details') && event.propertyName === 'opacity') {
+          window.cardMotionEvents.push(event.pseudoElement || 'surface')
+        }
+        if (event.target.id === 'posting-card-details-posting-info' && event.propertyName === 'grid-template-rows') {
+          window.cardMotionEvents.push('height')
+        }
+      })
+      document.addEventListener('animationstart', event => {
+        if (event.animationName === 'information-enter' && event.target.closest('#posting-card-details-posting-info')) {
+          window.cardMotionEvents.push('field')
+        }
+      })
+    })
+    const readMotion = () => page.evaluate(() => [...window.cardMotionEvents])
+    const card = page.locator('dialog.posting-card-details')
+    const info = card.getByRole('button', { name: 'Posting info', exact: true })
+    const fields = card.locator('#posting-card-details-posting-info')
+    const list = page.getByRole('listbox', { name: 'Search results' })
+    await page.keyboard.type('werkstudent')
+    await expect(list.getByRole('option')).toHaveCount(1)
+    await expect(list).toHaveClass('information-reveal')
+    await page.keyboard.press('Enter')
+    await expect(card).toBeFocused()
+    await expect(card).toHaveCSS('opacity', '1')
+    if (reduced) await expect(card).toHaveCSS('transition-property', 'none')
+    else await expect.poll(readMotion).toEqual(expect.arrayContaining(['surface', '::backdrop']))
+    const entered = (await readMotion()).filter(event => event === 'surface').length
+
+    await info.press('Enter')
+    await expect(info).toHaveAttribute('aria-expanded', 'true')
+    await expect(fields).not.toHaveAttribute('inert', '')
+    const readHeight = () => fields.evaluate(element => element.getBoundingClientRect().height)
+    await expect.poll(readHeight).toBeGreaterThan(100)
+    if (!reduced) await expect.poll(async () => (await readMotion()).filter(event => event === 'field')).toHaveLength(4)
+    await info.press('Enter')
+    await expect(fields).toHaveAttribute('inert', '')
+    await info.press('Enter')
+    await expect(info).toHaveAttribute('aria-expanded', 'true')
+    await expect.poll(readHeight).toBeGreaterThan(100)
+    await info.press('Enter')
+    await expect.poll(readHeight).toBe(0)
+    if (reduced) expect(await readMotion()).toEqual([])
+    else {
+      expect(await readMotion()).toContain('height')
+      expect((await readMotion()).filter(event => event === 'field')).toHaveLength(4)
+    }
+
+    await page.keyboard.press('Escape')
+    await expect(card).toHaveCount(0)
+    await expect(input).toBeFocused()
+    if (!reduced) await expect.poll(async () => (await readMotion()).filter(event => event === 'surface').length).toBeGreaterThan(entered)
+    await page.keyboard.press('ArrowDown')
+    await expect(list.getByRole('option')).toHaveCount(1)
+    await expect(list).not.toHaveClass('information-reveal')
+    await page.keyboard.press('Enter')
+    await expect(card).toBeFocused()
+    await expect(card).toHaveCSS('opacity', '1')
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
+    await expect(card).toHaveCount(0)
+    await expect(input).toBeFocused()
+    expect(searches).toEqual(['werkstudent', 'werkstudent'])
+    expect([...new Set(recordReads)]).toEqual([CARD_PATH])
+    expect(unexpected).toEqual([])
+  })
+}
 
 test('Workspace search returns focus through the linked job and record dialogs', async ({ page, context, baseURL }) => {
   const { input, searches, recordReads, unexpected } = await openSearch(

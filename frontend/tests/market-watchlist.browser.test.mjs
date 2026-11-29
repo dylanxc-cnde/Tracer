@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { answerAppSettings } from './fixtures/app-settings.mjs'
 import { postingFixture } from './fixtures/posting.mjs'
 
 const API = 'http://127.0.0.1:8000'
@@ -66,6 +67,7 @@ async function openWatchlist(
       socket.close()
     }
   })
+  await answerAppSettings(context)
   await page.goto('/')
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
   await nav.getByRole('button', { name: 'Market', exact: true }).press('Enter')

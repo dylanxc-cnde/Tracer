@@ -7,6 +7,7 @@ import '@fontsource/inter/700.css'
 import '@fontsource/inter/400-italic.css'
 import '@fontsource/inter/700-italic.css'
 import './index.css'
+import './components/motion/motion.css'
 import App from './App.tsx'
 import { PostingImportSessionProvider } from './postings/context/PostingImportSessionProvider.tsx'
 

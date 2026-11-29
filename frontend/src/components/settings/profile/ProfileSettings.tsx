@@ -1,12 +1,23 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { getSettings, updateUserSettings } from '../../../settings/api/settings'
 import type { AppSettings, UserSettings } from '../../../settings/types/appSettings'
+import { isAvatarCharacter, normalizeVisibleText } from '../../../settings/userAvatar'
 import './ProfileSettings.css'
 import { CandidateWorkspace } from '../../profile/CandidateWorkspace'
 
+const userFields = [
+  { name: 'display_name', label: 'Display name', autoComplete: 'nickname', help: 'Used in your greeting. Leave blank to clear it.' },
+  { name: 'surname', label: 'Surname', autoComplete: 'family-name', help: 'Your profile avatar uses the first visible character of your surname.' },
+  { name: 'avatar_character', label: 'Avatar character', autoComplete: 'off', help: 'Choose one character, such as 王 or É. Leave blank to use your surname.' },
+] as const
+
+function userDraft(user: UserSettings | null = null) {
+  return { display_name: user?.display_name ?? '', surname: user?.surname ?? '', avatar_character: user?.avatar_character ?? '' }
+}
+
 export function ProfileSettings() {
   const [userSettings, setUserSettings] = useState<UserSettings | null>(null)
-  const [displayName, setDisplayName] = useState('')
+  const [draft, setDraft] = useState(userDraft)
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -14,9 +25,13 @@ export function ProfileSettings() {
   const [loadAttempt, setLoadAttempt] = useState(0)
   const settingsRequest = useRef<Promise<AppSettings> | null>(null)
 
-  const normalizedDisplayName = displayName.trim() || null
-  const hasChanges = userSettings !== null
-    && normalizedDisplayName !== userSettings.display_name
+  const displayName = draft.display_name.trim() || null
+  const surname = normalizeVisibleText(draft.surname)
+  const avatar = normalizeVisibleText(draft.avatar_character)
+  const hasSurnameChange = surname !== (userSettings?.surname ?? null)
+  const hasAvatarChange = avatar !== (userSettings?.avatar_character ?? null)
+  const hasChanges = userSettings !== null &&
+    (displayName !== userSettings.display_name || hasSurnameChange || hasAvatarChange)
 
   useEffect(() => {
     let isActive = true
@@ -28,7 +43,7 @@ export function ProfileSettings() {
         const settings = await request
         if (isActive) {
           setUserSettings(settings.user)
-          setDisplayName(settings.user.display_name ?? '')
+          setDraft(userDraft(settings.user))
         }
       } catch (caughtError: unknown) {
         if (isActive) {
@@ -61,27 +76,39 @@ export function ProfileSettings() {
     if (!hasChanges || isSaving) {
       return
     }
+    if (surname && [...surname].length > 100) {
+      setError('Enter a surname with at most 100 characters.')
+      return
+    }
+    if (avatar && !isAvatarCharacter(avatar)) {
+      setError('Enter one visible avatar character or leave the field blank.')
+      return
+    }
 
     setIsSaving(true)
     setError(null)
     setHasSaved(false)
     try {
-      const settings = await updateUserSettings({ display_name: normalizedDisplayName })
+      const settings = await updateUserSettings({
+        display_name: displayName,
+        ...(hasSurnameChange ? { surname } : {}),
+        ...(hasAvatarChange ? { avatar_character: avatar } : {}),
+      })
       // Use the saved response as the next baseline, including server normalization.
       setUserSettings(settings.user)
-      setDisplayName(settings.user.display_name ?? '')
+      setDraft(userDraft(settings.user))
       setHasSaved(true)
     } catch (caughtError: unknown) {
       setError(caughtError instanceof Error
         ? caughtError.message
-        : 'Something went wrong while saving your name. Please try again.')
+        : 'Something went wrong while saving your profile. Please try again.')
     } finally {
       setIsSaving(false)
     }
   }
 
   function handleCancel() {
-    setDisplayName(userSettings?.display_name ?? '')
+    setDraft(userDraft(userSettings))
     setError(null)
     setHasSaved(false)
   }
@@ -102,28 +129,32 @@ export function ProfileSettings() {
             </div>
           ) : (
             <form onSubmit={handleSave}>
-              <div className="profile-settings__field">
-                <div>
-                  <label htmlFor="settings-display-name">Display name</label>
-                  <p id="settings-display-name-help">
-                    Used in your greeting. Leave blank to clear it.
-                  </p>
-                </div>
-                <input
-                  id="settings-display-name"
-                  name="display_name"
-                  type="text"
-                  autoComplete="nickname"
-                  aria-describedby="settings-display-name-help"
-                  value={displayName}
-                  disabled={isSaving}
-                  onChange={(event) => {
-                    setDisplayName(event.target.value)
-                    setError(null)
-                    setHasSaved(false)
-                  }}
-                />
-              </div>
+              {userFields.map(({ name, label, autoComplete, help }) => {
+                const inputId = `settings-${name.replaceAll('_', '-')}`
+                return (
+                  <div className="profile-settings__field" key={name}>
+                    <div>
+                      <label htmlFor={inputId}>{label}</label>
+                      <p id={`${inputId}-help`}>{help}</p>
+                    </div>
+                    <input
+                      id={inputId}
+                      name={name}
+                      type="text"
+                      autoComplete={autoComplete}
+                      aria-describedby={`${inputId}-help`}
+                      dir="auto"
+                      value={draft[name]}
+                      disabled={isSaving}
+                      onChange={(event) => {
+                        setDraft({ ...draft, [name]: event.target.value })
+                        setError(null)
+                        setHasSaved(false)
+                      }}
+                    />
+                  </div>
+                )
+              })}
               {error && <p className="profile-settings__error" role="alert">{error}</p>}
               <div className="profile-settings__footer">
                 <p className="profile-settings__status" role="status">

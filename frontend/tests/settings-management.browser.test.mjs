@@ -982,12 +982,16 @@ test('a failed initial profile load offers retry, then a real save reaches Home 
   const patches = []
   const unexpectedRequests = []
   let failingLoads = 1
+  const profileRead = Promise.withResolvers()
+  const failRead = Promise.withResolvers()
 
   await installMocks({
     context, baseURL, unexpectedRequests,
     settings: async (route) => {
       if (failingLoads > 0) {
         failingLoads -= 1
+        profileRead.resolve()
+        await failRead.promise
         await route.fulfill({ status: 500, json: { detail: secretMarker } })
       } else {
         await route.fulfill({ json: { user: savedUser, ai: { providers: [], tasks: [] } } })
@@ -1006,12 +1010,17 @@ test('a failed initial profile load offers retry, then a real save reaches Home 
   const mainNavigation = page.getByRole('navigation', { name: 'Main navigation' })
   const settingsSections = page.getByRole('navigation', { name: 'Settings sections' })
   await page.goto('/')
-  await mainNavigation.getByRole('button', { name: 'Settings', exact: true }).click()
-  await settingsSections.getByRole('button', { name: 'Profile', exact: true }).click()
-
-  // A failed read never shows an editable, empty-looking form. Only the display-name region is
-  // under test here; the personal domain regions below it have their own messages.
   const userInformation = page.getByRole('region', { name: 'User information', exact: true })
+  try {
+    await profileRead.promise
+    await mainNavigation.getByRole('button', { name: 'Settings', exact: true }).click()
+    await settingsSections.getByRole('button', { name: 'Profile', exact: true }).click()
+    await expect(userInformation.getByRole('status')).toHaveText('Loading your settings…')
+  } finally {
+    failRead.resolve()
+  }
+
+  // A failed shared read never shows an editable, empty-looking form.
   await expect(userInformation.getByRole('alert')).toContainText('Could not load valid settings. Please try again.')
   await expect(page.getByLabel('Display name', { exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Save changes', exact: true })).toHaveCount(0)
@@ -1040,6 +1049,101 @@ test('a failed initial profile load offers retry, then a real save reaches Home 
   expect(patches).toHaveLength(1)
   expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
+
+for (const { width, surname, first } of [
+  { width: 1440, surname: '王小明', first: '王' },
+  { width: 900, surname: 'E\u0301berhardt', first: 'E\u0301' },
+]) {
+  test(`top bar shows confirmed profile identity at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const unexpectedRequests = []
+    const user = { display_name: 'Demo Student', surname }
+    const settings = { user, ai: { providers: [], tasks: [] } }
+    const patches = []
+    let reads = 0
+    let failRead = false
+    let failSave = false
+
+    await installMocks({
+      context, baseURL, unexpectedRequests,
+      settings: async route => {
+        reads += 1
+        return failRead ? route.fulfill({ status: 503, json: { detail: 'Synthetic read failed' } }) : route.fulfill({ json: settings })
+      },
+      handlers: {
+        'PATCH http://127.0.0.1:8000/settings/user': async (route, request) => {
+          const body = request.postDataJSON()
+          patches.push(body)
+          if (failSave) return route.fulfill({ status: 503, json: { detail: 'Synthetic save failed' } })
+          for (const [key, value] of Object.entries(body)) {
+            if (value === null && key !== 'display_name') delete user[key]
+            else user[key] = value
+          }
+          return route.fulfill({ json: settings })
+        },
+      },
+    })
+
+    await page.goto('/')
+    const avatar = page.getByRole('img', { name: 'Profile avatar', exact: true })
+    const glyph = avatar.locator('bdi')
+    await expect(glyph).toHaveText(first)
+    await expect(page.getByText('UI preview', { exact: true })).toHaveCount(0)
+    expect(reads).toBe(1)
+
+    const navigation = page.getByRole('navigation', { name: 'Main navigation' })
+    const openSettings = navigation.getByRole('button', { name: 'Settings', exact: true })
+    const section = page.getByRole('region', { name: 'User information', exact: true })
+    await openSettings.press('Enter')
+    const surnameField = section.getByLabel('Surname', { exact: true })
+    const avatarField = section.getByLabel('Avatar character', { exact: true })
+    const save = section.getByRole('button', { name: 'Save changes', exact: true })
+    await expect(surnameField).toHaveValue(surname)
+
+    await avatarField.fill('王明')
+    await save.press('Enter')
+    await expect(section.getByRole('alert')).toHaveText('Enter one visible avatar character or leave the field blank.')
+    await expect(glyph).toHaveText(first)
+    expect(patches).toEqual([])
+
+    await avatarField.fill('👩‍💻')
+    await save.press('Enter')
+    await expect(section.getByRole('status')).toHaveText('Changes saved.')
+    await expect(glyph).toHaveText('👩‍💻')
+    expect(patches).toEqual([{ display_name: 'Demo Student', avatar_character: '👩‍💻' }])
+    await page.screenshot({ path: testInfo.outputPath('profile-avatar.png'), animations: 'disabled' })
+
+    failSave = true
+    await avatarField.fill('中')
+    await save.press('Enter')
+    await expect(section.getByRole('alert')).toContainText('Failed to save user settings (503)')
+    await expect(avatarField).toHaveValue('中')
+    await expect(glyph).toHaveText('👩‍💻')
+    await section.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
+    await expect(avatarField).toHaveValue('👩‍💻')
+
+    failSave = false
+    await avatarField.fill('')
+    await save.press('Enter')
+    await expect(glyph).toHaveText(first)
+    expect(patches.at(-1)).toEqual({ display_name: 'Demo Student', avatar_character: null })
+
+    failRead = true
+    await navigation.getByRole('button', { name: 'Import posting', exact: true }).press('Enter')
+    await openSettings.press('Enter')
+    await expect(section.getByRole('alert')).toContainText('Could not load valid settings.')
+    await expect(glyph).toHaveText(first)
+    failRead = false
+    await section.getByRole('button', { name: 'Try again', exact: true }).press('Enter')
+
+    await surnameField.fill('')
+    await save.press('Enter')
+    await expect(avatar.locator('svg')).toBeVisible()
+    await expect(glyph).toHaveCount(0)
+    expect(patches.at(-1)).toEqual({ display_name: 'Demo Student', surname: null })
+    expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
+  })
+}
 
 test('posting parsing validates, blocks controls while saving, retains a failed draft, and restores on re-entry', async ({ page, context, baseURL }) => {
   const settings = {

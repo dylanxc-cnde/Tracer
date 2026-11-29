@@ -78,7 +78,7 @@ function TaskForm({ today, refresh }: { today: string; refresh: HomeRecordsRefre
 
 function TaskRow({ task, refresh }: { task: Task; refresh: HomeRecordsRefresh }) {
   const write = useRecordWrite(refresh)
-  return <li className="home-page__task-row">
+  return <li className="home-page__task-row" data-home-record={`task:${task.task_id}`}>
     <div className="home-page__row-copy"><strong>{task.title}</strong><span>{task.due_on ? `Due ${dateFact(task.due_on)}` : 'No due date'}</span><WriteFeedback write={write} /></div>
     <button className="home-page__record-action" type="button" disabled={write.pending || (write.uncertain && !write.checked)} onClick={() => void write.run({
       send: () => completeTask(task.task_id), saved: () => {},
@@ -346,7 +346,7 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
     })
   }
 
-  return <li ref={row}>
+  return <li ref={row} data-home-record={`application:${record.application_id}`}>
     <div className="home-page__application-row-summary">
       <span className="home-page__application-row-copy">
         <strong id={titleId}>{title}</strong> · {savedStatus} · <time dateTime={record.applied_on}>{dateFact(record.applied_on)}</time>
@@ -588,24 +588,26 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   const nextEvent = data.today.events.find(v => new Date(v.event.ends_at ?? v.event.starts_at).getTime() >= Date.now())
   return <>
     <div className="home-page__schedule-columns">
-      <section aria-labelledby="home-today-title">
+      <section className="home-page__today" aria-labelledby="home-today-title">
         <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-today-title">Today</h2><span className="home-page__count">{data.today.tasks.length} tasks</span></div>
-        {nextEvent ? <article className="home-page__featured-event">
+        {nextEvent ? <article className="home-page__featured-event" data-home-record={`event:${nextEvent.event.event_id}`}>
           <span className="home-page__eyebrow">Next up · {nextEvent.event.kind}</span><strong>{nextEvent.event.title}</strong>
           <span>{dateTime(nextEvent.event.starts_at)}{nextEvent.card_missing ? ' · Job deleted' : ''}</span>
           <button className="home-page__record-action" type="button" disabled={eventEditor !== null} onClick={() => setEventEditor({ kind: 'adjust', event: nextEvent.event })}>Adjust event</button>
           {renderLinkedJobAction(`today:${nextEvent.event.event_id}`, nextEvent.event.card_key, nextEvent.event.title, nextEvent.card_missing)}
-        </article> : <p className="home-page__empty">No more events scheduled today. Add one in Upcoming.</p>}
+        </article> : <div className="home-page__featured-event home-page__featured-event--empty">
+          <p className="home-page__empty">No more events scheduled today. Add one in Upcoming.</p>
+        </div>}
         <TaskForm today={today} refresh={refresh} />
         <ul className="home-page__task-list home-page__stable-list" aria-label="Today's tasks">{data.today.tasks.map(t => <TaskRow key={t.task_id} task={t} refresh={refresh} />)}</ul>
         {data.today.tasks.length === 0 && <p className="home-page__empty">No pending tasks for today. Add your next step above.</p>}
-        <details className="home-page__completed"><summary>{data.today.completed_count} completed today</summary><ul>{data.today.completed_tasks.map(t => <li key={t.task_id}>{t.title}</li>)}</ul></details>
+        <details className="home-page__completed"><summary>{data.today.completed_count} completed today</summary><ul>{data.today.completed_tasks.map(t => <li key={t.task_id} data-home-record={`task:${t.task_id}`}>{t.title}</li>)}</ul></details>
       </section>
       <section className="home-page__upcoming" aria-labelledby="home-upcoming-title">
         <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-upcoming-title" ref={eventHeading} tabIndex={-1}>Upcoming</h2><span className="home-page__count">Next 14 days</span><button className="home-page__record-action" type="button" disabled={eventEditor !== null} onClick={() => setEventEditor({ kind: 'create', initialJob: null })}><IconPlus aria-hidden="true" />Add event</button></div>
         {eventEditor && <EventForm key={eventEditor.kind === 'create' ? 'new' : eventEditor.event.event_id}
           editor={eventEditor} refresh={refresh} close={closeEvent} unavailableJobKey={unavailableEventJobKey} />}
-        {upcoming.length === 0 ? <p className="home-page__empty">No recorded deadlines or events in the next 14 days.</p> : <ul className="home-page__upcoming-list" aria-label="Upcoming records">{upcoming.map(item => <li className="home-page__upcoming-row home-page__record-upcoming" key={item.key}>
+        {upcoming.length === 0 ? <p className="home-page__empty">No recorded deadlines or events in the next 14 days.</p> : <ul className="home-page__upcoming-list" aria-label="Upcoming records">{upcoming.map(item => <li className="home-page__upcoming-row home-page__record-upcoming" key={item.key} data-home-record={`${item.event ? 'event' : 'task'}:${item.key}`}>
           <div className="home-page__row-copy"><time dateTime={item.date}>{dateTime(item.date)}</time><strong>{item.title}</strong><span>{item.detail}</span></div>
           {item.event && <div className="home-page__record-actions">
             <button className="home-page__record-action" type="button" disabled={eventEditor !== null}
@@ -615,7 +617,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
         </li>)}</ul>}
       </section>
     </div>
-    <section aria-labelledby="home-search-title">
+    <section className="home-page__search" aria-labelledby="home-search-title">
       <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-search-title" ref={applicationHeading} tabIndex={-1}>Your search</h2><button className="home-page__record-action" type="button" disabled={applicationEditor !== null} onClick={() => void openApplication('')}>Record application</button></div>
       <dl className="home-page__metrics"><div className="home-page__metric"><span className="home-page__metric-icon home-page__metric-icon--applications" aria-hidden="true"><IconFileText /></span><dt>Active applications</dt><dd>{data.your_search.active}</dd></div><div className="home-page__metric"><span className="home-page__metric-icon" aria-hidden="true"><IconMail /></span><dt>Awaiting reply</dt><dd>{data.your_search.awaiting_reply}</dd></div><div className="home-page__metric"><span className="home-page__metric-icon" aria-hidden="true"><IconCalendarEvent /></span><dt>Interviews in next 7 days</dt><dd>{data.your_search.interviews}</dd></div></dl>
       {alreadyRecorded && !applicationEditor && <div role="status">
@@ -683,7 +685,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
       })}</ul></details>}
     </section>
     <section className="home-page__recent-jobs" aria-labelledby="home-recent-jobs-title"><div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-recent-jobs-title">Recent jobs</h2><span className="home-page__count">Latest saved jobs</span></div>
-      {data.recent_jobs.length === 0 ? <p className="home-page__empty">No saved jobs yet. Use Import posting to review and save your first job.</p> : <ul className="home-page__recent-list" aria-label="Recent saved jobs">{data.recent_jobs.map(({ card, application }) => <li className="home-page__recent-row home-page__record-job" key={card.card_key}><span className="home-page__company-mark" aria-hidden="true"><IconBuilding /></span><div className="home-page__row-copy"><button type="button" className="home-page__job-title" onClick={(event) => {
+      {data.recent_jobs.length === 0 ? <p className="home-page__empty">No saved jobs yet. Use Import posting to review and save your first job.</p> : <ul className="home-page__recent-list" aria-label="Recent saved jobs">{data.recent_jobs.map(({ card, application }) => <li className="home-page__recent-row home-page__record-job" key={card.card_key} data-home-record={`card:${card.card_key}`}><span className="home-page__company-mark" aria-hidden="true"><IconBuilding /></span><div className="home-page__row-copy"><button type="button" className="home-page__job-title" onClick={(event) => {
         pendingLinkedJob.current?.controller.abort()
         pendingLinkedJob.current = null
         setLinkedJobRead(null)

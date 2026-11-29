@@ -41,6 +41,7 @@ import { PostingCardImportSource } from './components/PostingCardImportSource'
 import { PostingCardSaveError } from './components/PostingCardSaveError'
 import { PostingCardSaveRecovery } from './components/PostingCardSaveRecovery'
 import { PostingCardMatch } from './components/PostingCardMatch'
+import { useModalSurface } from '../../motion/useModalSurface'
 
 type PostingCardDetailsProps = {
   card: PostingCard
@@ -82,7 +83,7 @@ export function PostingCardDetails({
   onRecordApplication,
   onViewActivity,
 }: PostingCardDetailsProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null)
+  const { dialog: dialogRef, close: closeDialog } = useModalSurface('dialog')
   // Keep focus in the dialog if a refresh removes its focused action.
   const bindLiveActionButton = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return
@@ -90,11 +91,12 @@ export function PostingCardDetails({
       const dialog = dialogRef.current
       if (dialog?.open && document.activeElement === button) dialog.focus({ preventScroll: true })
     }
-  }, [])
+  }, [dialogRef])
   const saveButton = useRef<HTMLButtonElement>(null)
   const [openMatchOnMount, setOpenMatchOnMount] = useState(openMatchInitially)
   const [sourceInspection, setSourceInspection] = useState<SourceInspection | null>(null)
-  const [isPostingInfoOpen, setIsPostingInfoOpen] = useState(false)
+  const [postingInfo, setPostingInfo] = useState<'unopened' | 'open' | 'closed'>('unopened')
+  const isPostingInfoOpen = postingInfo === 'open'
   const [sourceComparison, setSourceComparison] = useState<{
     inspection: SourceInspection
     originalPosting: PostingDetails | null
@@ -117,15 +119,6 @@ export function PostingCardDetails({
     excerpts: [...new Set(jobDetailsSources.flatMap((source) => source.excerpts))],
     source_urls: [...new Set(jobDetailsSources.flatMap((source) => source.source_urls))],
   }
-
-  useEffect(() => {
-    const dialog = dialogRef.current
-
-    if (dialog !== null && !dialog.open) {
-      dialog.showModal()
-      dialog.focus({ preventScroll: true })
-    }
-  }, [])
 
   useEffect(() => {
     if (sourceInspection?.cardKey !== card.card_key || isOriginalSnapshot) {
@@ -155,17 +148,14 @@ export function PostingCardDetails({
   }
 
   function handleClose() {
-    const dialog = dialogRef.current
-    if (!dialog?.open) return
-    dialog.close()
-    // Clear the owner's state before the browser's queued close event.
-    onClose()
+    closeDialog(onClose)
   }
 
   function handleCardAction(action: (card: PostingCard) => void) {
-    if (!dialogRef.current?.open) return
-    handleClose()
-    action(card)
+    closeDialog(() => {
+      onClose()
+      action(card)
+    })
   }
 
   function handleEdit() {
@@ -213,7 +203,7 @@ export function PostingCardDetails({
   return (
     <dialog
       ref={dialogRef}
-      className="posting-card-details"
+      className="posting-card-details app-modal"
       tabIndex={-1}
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return
@@ -279,7 +269,7 @@ export function PostingCardDetails({
             type="button"
             aria-expanded={isPostingInfoOpen}
             aria-controls="posting-card-details-posting-info"
-            onClick={() => setIsPostingInfoOpen((current) => !current)}
+            onClick={() => setPostingInfo(current => current === 'open' ? 'closed' : 'open')}
           >
             Posting info
             <span aria-hidden="true">▾</span>
@@ -310,15 +300,15 @@ export function PostingCardDetails({
           <PostingCardQuickFacts posting={posting} />
         </div>
 
-        {isPostingInfoOpen && (
-          <PostingCardPostingInfo
+        <div id="posting-card-details-posting-info" className="information-disclosure" inert={!isPostingInfoOpen}>
+          <div>{postingInfo !== 'unopened' && <PostingCardPostingInfo
             identity={posting.identity}
             draft={editor.draft.postingInfo}
             isEditing={editor.isEditing}
             isSavingCardChanges={editor.isSavingCardChanges}
             onTextChange={editor.updateDraftPostingInfo}
-          />
-        )}
+          />}</div>
+        </div>
 
         <PostingCardImportSource key={card.card_key} cardKey={card.card_key} isReadOnly={isReadOnly}
           onSourceCheckObserved={onSourceCheckObserved && ((observation) => {

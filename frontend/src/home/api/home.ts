@@ -84,7 +84,7 @@ async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', valida
     // Fixed messages only: never echo backend bodies or record contents.
     if (response.status === 422) throw new HomeApiError('Check the title, dates and selected job. Your draft is still here.')
     if (response.status === 404) throw new HomeApiError('This record or job is no longer available. Refresh to check your records.')
-    if (response.status === 409) throw new HomeApiError('This job already has an application, or the record ID is in use. Refresh Home to check; this request was rejected.')
+    if (response.status === 409) throw new HomeApiError('This job already has an application, or the record ID is in use. Use Refresh UI to check. This request was rejected.')
     if (response.status === 503) throw new HomeApiError(writing ? 'Local storage could not save this change. Your draft is still here. Please retry.' : 'Local storage is unavailable. Please retry.')
     throw new HomeApiError(writing ? 'Save could not be confirmed. Refresh to check saved records before retrying.' : 'Local storage is unavailable. Please retry.', writing)
   }

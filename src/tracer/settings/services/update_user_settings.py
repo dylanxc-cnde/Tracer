@@ -22,7 +22,9 @@ class UpdateUserSettingsService:
             settings = AppSettings()
 
         payload = settings.model_dump()
-        payload["user"]["display_name"] = request.display_name
+        payload["user"].update(
+            (field, getattr(request, field)) for field in request.model_fields_set
+        )
         updated_settings = AppSettings.model_validate(payload)
         self._settings_store.save(updated_settings)
 

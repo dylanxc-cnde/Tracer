@@ -51,7 +51,7 @@ export function useRecordWrite<Receipt = unknown>(refresh: HomeRecordsRefresh) {
       setMessage('Saved.')
       const { generation, result } = refresh.start()
       try { await result } catch {
-        if (active.current && refresh.isCurrent(generation)) setMessage('Saved, but the updated overview could not be loaded. Refresh Home; do not submit again.')
+        if (active.current && refresh.isCurrent(generation)) setMessage('Saved, but the updated overview could not be loaded. Use Refresh UI to check. Do not submit again.')
       }
     } catch (caught) {
       if (!active.current) return

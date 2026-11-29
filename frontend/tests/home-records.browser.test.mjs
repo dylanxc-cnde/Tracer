@@ -283,12 +283,145 @@ function seededRecords({ providers = [] } = {}) {
 
 // ------------------------------------------------------------------- load states
 
+for (const viewport of VIEWPORTS) {
+  test(`HF-TODAY Home reveals real records once and refreshes in place at ${viewport.width}x${viewport.height}`, async ({ page, context, baseURL }, testInfo) => {
+    const tablet = viewport.width === 900
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.addInitScript(() => {
+      window.homeArrivals = []
+      window.homeRecordChanges = []
+      const animate = Element.prototype.animate
+      Element.prototype.animate = function (frames, options) {
+        const record = this.getAttribute('data-home-record')
+        if (record || this.classList.contains('home-page__records-frame')) {
+          window.homeRecordChanges.push({ record, delay: options.delay ?? 0, duration: options.duration, from: frames[0].height, to: frames[1].height })
+        }
+        return animate.call(this, frames, options)
+      }
+      document.addEventListener('animationstart', event => {
+        if (!['home-records-expand', 'home-records-arrive'].includes(event.animationName)) return
+        window.homeArrivals.push({ name: event.animationName, section: event.target.getAttribute('aria-labelledby'),
+          height: event.target.getBoundingClientRect().height })
+      })
+    })
+    const state = makeState(seededRecords())
+    const releaseRefresh = deferred()
+    let holdRefresh = false
+    await installHome({ context, baseURL, state, routes: {
+      'GET /home/overview': async (route, request, ok) => {
+        if (holdRefresh) await releaseRefresh.promise
+        return ok()
+      },
+    } })
+    await openHome(page, viewport)
+    const today = region(page, 'Today')
+    const hero = today.locator('.home-page__featured-event')
+    const overview = page.locator('.home-page__records-entry')
+    const refresh = page.getByRole('button', { name: 'Refresh UI', exact: true })
+    const gradient = 'linear-gradient(115deg, rgb(61, 90, 133), rgb(66, 107, 152))'
+    await expect(hero).toContainText(LONG_EVENT)
+    await expect(hero).toHaveCSS('background-image', gradient)
+    await expect(overview).not.toHaveAttribute('data-arriving', 'true')
+    await expect(refresh).toBeEnabled()
+    await expect(refresh).toHaveText('')
+    expect(await refresh.evaluate(element => element.getBoundingClientRect().left > element.closest('header').getBoundingClientRect().left)).toBe(true)
+    const arrivals = await page.evaluate(() => window.homeArrivals)
+    if (tablet) expect(arrivals).toEqual([])
+    else {
+      const [heightAnimation] = arrivals.filter(entry => entry.name === 'home-records-expand')
+      expect(heightAnimation.height).toBeLessThan((await overview.boundingBox()).height)
+      expect(arrivals.filter(({ section }) => section).map(({ section }) => section)).toEqual([
+        'home-today-title', 'home-upcoming-title', 'home-search-title', 'home-recent-jobs-title',
+      ])
+    }
+    await page.screenshot({ path: testInfo.outputPath('home-today-occupied.png'), animations: 'disabled' })
+    const title = taskForm(page).getByLabel('Task title', { exact: true })
+    await title.fill('Termine für barrierefreie Verkehrsplanung abstimmen (DEMO)')
+    const initialCalls = [...state.calls]
+    holdRefresh = true
+    try {
+      await refresh.press('Enter')
+      await expect(refresh).toHaveAttribute('aria-disabled', 'true')
+      await expect(refresh).toBeFocused()
+      await expect.poll(() => count(state, 'GET /home/overview')).toBe(initialCalls.filter(call => call === 'GET /home/overview').length + 1)
+      await page.keyboard.press('Enter')
+    } finally {
+      holdRefresh = false
+      releaseRefresh.resolve()
+    }
+    await expect(refresh).toBeEnabled()
+    await expect(refresh).toBeFocused()
+    await expect(title).toHaveValue('Termine für barrierefreie Verkehrsplanung abstimmen (DEMO)')
+    await expect.poll(() => state.calls.slice(initialCalls.length).sort()).toEqual(['GET /home/activity', 'GET /home/overview'])
+    expect(await page.evaluate(() => window.homeArrivals)).toEqual(arrivals)
+    expect(await page.evaluate(() => window.homeRecordChanges)).toEqual([])
+
+    const newTask = task(9, 'Barrierefreie Nahverkehrsplanung nachbereiten (DEMO)')
+    const newEvent = event(9, 'Fahrgastinformationssysteme besprechen (DEMO)', 'other', iso(3, 11))
+    const previousRow = taskList(page).getByRole('listitem').filter({ hasText: LONG_TASK })
+    const previousNode = await previousRow.elementHandle()
+    state.tasks.push(newTask)
+    state.events.push(newEvent)
+    await page.keyboard.press('Enter')
+    await expect(taskList(page)).toContainText(newTask.title)
+    await expect(region(page, 'Upcoming')).toContainText(newEvent.title)
+    await expect(refresh).toBeFocused()
+    expect(await previousRow.evaluate((element, prior) => element === prior, previousNode)).toBe(true)
+    await expect(title).toHaveValue('Termine für barrierefreie Verkehrsplanung abstimmen (DEMO)')
+    const changes = () => page.evaluate(() => window.homeRecordChanges)
+    if (tablet) expect(await changes()).toEqual([])
+    else {
+      await expect.poll(async () => (await changes()).length).toBe(3)
+      const sampled = await changes()
+      expect(sampled.map(({ duration }) => duration)).toEqual([150, 150, 150])
+      expect(sampled.filter(entry => entry.record).map(({ record, delay }) => ({ record, delay }))).toEqual([
+        { record: `task:${newTask.task_id}`, delay: 0 },
+        { record: `event:${newEvent.event_id}`, delay: 20 },
+      ])
+      const height = sampled.find(entry => !entry.record)
+      expect(Number.parseFloat(height.from)).toBeLessThan(Number.parseFloat(height.to))
+    }
+    const recordedChanges = await changes()
+    const history = region(page, 'Your search').locator('details.home-page__application-history')
+    await history.locator('summary').press('Enter')
+    await history.getByRole('combobox', { name: 'Application status', exact: true }).selectOption('interviewing')
+    const beforeUnchangedRefresh = count(state, 'GET /home/overview')
+    await refresh.press('Enter')
+    await expect.poll(() => count(state, 'GET /home/overview')).toBe(beforeUnchangedRefresh + 1)
+    await expect(refresh).toBeEnabled()
+    await expect(history.getByRole('combobox', { name: 'Application status', exact: true })).toHaveValue('interviewing')
+    expect(await changes()).toEqual(recordedChanges)
+
+    state.load({})
+    await page.keyboard.press('Enter')
+    await expect(hero).toHaveText('No more events scheduled today. Add one in Upcoming.')
+    await expect(hero).toHaveCSS('background-image', gradient)
+    await expect(today.getByText('No pending tasks for today. Add your next step above.', { exact: true })).toBeVisible()
+    await expect(taskForm(page).getByRole('button', { name: 'Add task', exact: true })).toBeEnabled()
+    await expect(title).toHaveValue('Termine für barrierefreie Verkehrsplanung abstimmen (DEMO)')
+    await expect(refresh).toBeFocused()
+    expect(await horizontalProblems(page)).toEqual([])
+    expect(await page.evaluate(() => window.homeArrivals)).toEqual(arrivals)
+    expect(await changes()).toEqual(recordedChanges)
+    await page.screenshot({ path: testInfo.outputPath('home-today-empty.png'), animations: 'disabled' })
+    expect(state.writes).toEqual([])
+    expect(state.unexpected).toEqual([])
+  })
+}
+
 test('HF-LOAD-ERR failed overview and activity reads show errors with Retry, never an empty state, then recover', async ({ page, context, baseURL }) => {
   const state = makeState()
+  const firstRetry = deferred()
+  const secondRetry = deferred()
+  let retryGate
   let failing = true
   const outage = (route) => route.fulfill({ status: 500, json: { detail: 'DEMO outage' } })
   await installHome({ context, baseURL, state, routes: {
-    'GET /home/overview': (route, request, ok) => (failing ? outage(route) : ok()),
+    'GET /home/overview': async (route, request, ok) => {
+      if (failing) return outage(route)
+      if (retryGate) await retryGate.promise
+      return ok()
+    },
     'GET /home/activity': (route, request, ok) => (failing ? outage(route) : ok()),
   } })
   await openHome(page, VIEWPORTS[0])
@@ -307,10 +440,38 @@ test('HF-LOAD-ERR failed overview and activity reads show errors with Retry, nev
   await expect(page.locator('rect[aria-label$="recorded workspace operations"]')).toHaveCount(0)
 
   failing = false
-  await page.getByRole('button', { name: 'Retry Home', exact: true }).click()
+  retryGate = firstRetry
+  const retry = page.getByRole('button', { name: 'Retry Home', exact: true })
+  const refresh = page.getByRole('button', { name: 'Refresh UI', exact: true })
+  try {
+    await retry.press('Enter')
+    await expect(retry).toHaveAttribute('aria-disabled', 'true')
+    await expect(retry).toBeFocused()
+  } finally {
+    firstRetry.resolve()
+  }
   await expect(taskForm(page)).toBeVisible()
   await expect(page.getByText(/No pending tasks for today/)).toBeVisible()
   await expect(errors).toHaveCount(0)
+  await expect(refresh).toBeFocused()
+
+  failing = true
+  await page.keyboard.press('Enter')
+  await expect(retry).toBeEnabled()
+  failing = false
+  retryGate = secondRetry
+  const title = taskForm(page).getByLabel('Task title', { exact: true })
+  try {
+    await retry.press('Enter')
+    await expect(retry).toHaveAttribute('aria-disabled', 'true')
+    await title.fill(LONG_TASK)
+    await expect(title).toBeFocused()
+  } finally {
+    secondRetry.resolve()
+  }
+  await expect(errors).toHaveCount(0)
+  await expect(title).toBeFocused()
+  await expect(title).toHaveValue(LONG_TASK)
   expect(state.unexpected, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
 
@@ -414,30 +575,32 @@ async function enterUncertainTask(page) {
   }
 }
 
-for (const action of ['Refresh to check', 'Refresh Home']) {
+for (const action of ['Refresh to check', 'Refresh UI']) {
   test(`HF-RECOVERY a failed ${action} invalidates earlier retry permission`, async ({ page, context, baseURL }) => {
     const state = makeState()
     const readStarted = deferred()
     const release = deferred()
-    let reads = 0
+    let failRead = false
     await installHome({ context, baseURL, state, routes: {
       'POST /home/tasks': route => route.abort('failed'),
       'GET /home/overview': async (route, request, ok) => {
-        if (!state.writes.length || ++reads === 1) return ok()
+        if (!failRead) return ok()
         readStarted.resolve()
         await release.promise
         return route.fulfill({ status: 503, json: { detail: 'home.storage_unavailable' } })
       },
     } })
     const { form, title, check, retry } = await enterUncertainTask(page)
+    const reads = count(state, 'GET /home/overview')
     await check.press('Enter')
     await expect(retry).toBeEnabled()
     await expect(form.getByRole('alert')).toContainText('does not confirm')
+    failRead = true
     await page.getByRole('button', { name: action, exact: true }).press('Enter')
     await readStarted.promise
     try {
       await expect(form.getByText('does not confirm')).toHaveCount(0)
-      if (action === 'Refresh Home') await expect(retry).toBeDisabled()
+      if (action === 'Refresh UI') await expect(retry).toBeDisabled()
     } finally {
       release.resolve()
     }
@@ -445,7 +608,7 @@ for (const action of ['Refresh to check', 'Refresh Home']) {
     await expect(retry).toBeDisabled()
     await expect(check).toBeEnabled()
     await expect(title).toHaveValue(LONG_TASK)
-    expect(reads).toBe(2)
+    expect(count(state, 'GET /home/overview')).toBe(reads + 2)
     expect(state.writes).toHaveLength(1)
     expect(state.unexpected).toEqual([])
   })
@@ -522,7 +685,7 @@ test('HF-RECOVERY a newer overview revokes a readback waiting on Activity', asyn
   await check.press('Enter')
   await activityStarted.promise
   try {
-    await page.getByRole('button', { name: 'Refresh Home', exact: true }).press('Enter')
+    await page.getByRole('button', { name: 'Refresh UI', exact: true }).press('Enter')
     await expect(page.getByRole('button', { name: 'Retry Home', exact: true })).toBeEnabled()
   } finally {
     release.resolve()
@@ -985,7 +1148,7 @@ test('Home keeps the newer application status when an older save receipt arrives
     await expect(editor.getByRole('button', { name: 'Saving…', exact: true })).toBeVisible()
     await expect.poll(() => state.applications[0].updated_at).toBe(olderTimestamp)
     state.applications[0] = { ...state.applications[0], status: 'offer', updated_at: newerTimestamp }
-    await page.getByRole('button', { name: 'Refresh Home', exact: true }).press('Enter')
+    await page.getByRole('button', { name: 'Refresh UI', exact: true }).press('Enter')
     await expect(row).toHaveCount(0)
     await statusFilter.selectOption('offer')
     await expect(row).toContainText(`${LONG_TITLE} · offer`)
@@ -1270,7 +1433,7 @@ test('Home refresh replaces a Market application draft when another client recor
     created_at: iso(-1), updated_at: iso(-1), cv_version: 'Lebenslauf – Neue Fassung (DEMO)',
   })
   const overviewReads = count(state, 'GET /home/overview')
-  await page.getByRole('button', { name: 'Refresh Home', exact: true }).press('Enter')
+  await page.getByRole('button', { name: 'Refresh UI', exact: true }).press('Enter')
   await expect(search.getByText('An application is already recorded for this job.', { exact: true })).toBeVisible()
   await expect(form).toHaveCount(0)
   await expect(history).toHaveAttribute('open', '')
@@ -1464,7 +1627,7 @@ test('HF-APP-REC an application is recorded only by an explicit submit and every
   // Deleting the Card elsewhere does not cascade: the application and its activity remain,
   // and a refreshed Home names the missing job instead of dropping or inventing it.
   state.cards = state.cards.filter((card) => card.card_key !== cardA.card_key)
-  await page.getByRole('button', { name: 'Refresh Home', exact: true }).click()
+  await page.getByRole('button', { name: 'Refresh UI', exact: true }).click()
   await expect(page.locator('details.home-page__application-history li')).toContainText('Job deleted · applied')
   await expect(region(page, 'Recent activity').getByRole('listitem')).toContainText('Application recorded · Job deleted')
   await expect(metric(page, 'Active applications')).toHaveText('1')
@@ -2049,7 +2212,7 @@ for (const viewport of VIEWPORTS) {
       await page.keyboard.press('Enter')
       await expect(history.getByRole('alert')).toHaveText('This linked job is no longer available.')
       await expect(dialog).toHaveCount(0)
-      await page.getByRole('button', { name: 'Refresh Home', exact: true }).press('Enter')
+      await page.getByRole('button', { name: 'Refresh UI', exact: true }).press('Enter')
       await expect(history.getByRole('listitem').filter({ hasText: 'Job deleted · interviewing' })).toBeVisible()
       await expect(history.getByRole('button', { name: /View linked job/ })).toHaveCount(0)
       expect(postingReads()).toEqual([detailRead, detailRead, detailRead])
@@ -2562,10 +2725,20 @@ test('HF-EVENT-ADJ adjusting an event validates first, then moves Today, Upcomin
   const posts = () => bodiesOf(state, 'POST /home/events')
   const patches = () => bodiesOf(state, 'PATCH /home/events/:id')
   const upcoming = page.getByRole('list', { name: 'Upcoming records' }).getByRole('listitem')
+  const today = region(page, 'Today')
+  const featured = today.getByRole('article')
+  const adjustEvent = today.getByRole('button', { name: 'Adjust event', exact: true })
+  async function expectEmptyToday() {
+    const hero = today.locator('.home-page__featured-event')
+    await expect(hero).toHaveText('No more events scheduled today. Add one in Upcoming.')
+    await expect(hero).toHaveCSS('background-image', 'linear-gradient(115deg, rgb(61, 90, 133), rgb(66, 107, 152))')
+    await expect(featured).toHaveCount(0)
+    await expect(adjustEvent).toHaveCount(0)
+  }
 
   // Before creating: one interview inside 7 days (+3), no event today, no recorded operation today.
   await expect(metric(page, 'Interviews in next 7 days')).toHaveText('1')
-  await expect(page.locator('.home-page__featured-event')).toHaveCount(0)
+  await expectEmptyToday()
   await expect(upcoming).toContainText([FAR, 'Zweites Gespräch (DEMO)'])
   await expect(heatCell(page, dateOf(0), '0 recorded workspace operations')).toHaveCount(1)
 
@@ -2587,12 +2760,12 @@ test('HF-EVENT-ADJ adjusting an event validates first, then moves Today, Upcomin
   // Every consumer of the new fact follows: Today, Upcoming, the interview count, activity and heatmap.
   await expect(heading(page, 'Upcoming')).toBeFocused()
   await expect(metric(page, 'Interviews in next 7 days')).toHaveText('2')
-  await expect(page.locator('.home-page__featured-event')).toContainText(LONG_EVENT)
+  await expect(featured).toContainText(LONG_EVENT)
   await expect(upcoming).toContainText([LONG_EVENT, FAR, 'Zweites Gespräch (DEMO)'])
   await expect(region(page, 'Recent activity').getByRole('listitem').first()).toContainText('Event recorded')
   await expect(heatCell(page, dateOf(0), '1 recorded workspace operations')).toHaveCount(1)
 
-  await page.locator('.home-page__featured-event').getByRole('button', { name: 'Adjust event' }).click()
+  await adjustEvent.click()
   const form = page.getByRole('form', { name: 'Adjust event' })
   await expect(form.getByLabel('Event title')).toHaveValue(LONG_EVENT)
 
@@ -2612,8 +2785,7 @@ test('HF-EVENT-ADJ adjusting an event validates first, then moves Today, Upcomin
 
   // Interview count drops (outside 7 days), nothing is left to show as "Next up", Upcoming re-orders.
   await expect(metric(page, 'Interviews in next 7 days')).toHaveText('1')
-  await expect(page.locator('.home-page__featured-event')).toHaveCount(0)
-  await expect(page.getByText(/No more events scheduled today/)).toBeVisible()
+  await expectEmptyToday()
   await expect(upcoming).toContainText([FAR, 'Zweites Gespräch (DEMO)', LONG_EVENT])
   await expect(region(page, 'Recent activity').getByRole('listitem').first()).toContainText('Event adjusted')
   await expect(heatCell(page, dateOf(0), '2 recorded workspace operations')).toHaveCount(1)
@@ -2802,6 +2974,7 @@ async function captureHomeEvidence({ page, context, baseURL }, testInfo, viewpor
   // 1. Seeded first screen, straight from the real entry: greeting, summary, Today and its form.
   await openHome(page, viewport)
   await expect(region(page, 'Today')).toBeVisible()
+  await expect(page.locator('.home-page__records-entry')).not.toHaveAttribute('data-arriving', 'true')
   await capture('first-screen-seeded', [
     ['Greeting heading', page.getByRole('heading', { level: 1 })],
     ['Summary', page.locator('.home-page__summary')],
@@ -2853,7 +3026,7 @@ async function captureHomeEvidence({ page, context, baseURL }, testInfo, viewpor
 
   // 6. Load error: both reads fail, so errors and Retry replace the content (not an empty state).
   outage = true
-  await page.getByRole('button', { name: 'Refresh Home', exact: true }).click()
+  await page.getByRole('button', { name: 'Refresh UI', exact: true }).click()
   await expect(page.locator('.home-page__load-error').first()).toBeVisible()
   await overviewScroller(page).evaluate((el) => { el.scrollTop = 0 })
   await capture('load-error', [
@@ -2868,6 +3041,7 @@ async function captureHomeEvidence({ page, context, baseURL }, testInfo, viewpor
   await mainNavigation(page).getByRole('button', { name: 'Home', exact: true }).click()
   await expect(page.getByRole('heading', { level: 1 })).toContainText('Demo Student')
   await expect(page.getByText(/No pending tasks for today/)).toBeVisible()
+  await expect(page.locator('.home-page__records-entry')).not.toHaveAttribute('data-arriving', 'true')
   await capture('empty', [
     ['Summary', page.locator('.home-page__summary')],
     ['Today empty text', region(page, 'Today').getByText(/No pending tasks for today/)],

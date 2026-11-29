@@ -8,46 +8,111 @@ import type {
   UpdatePostingParseSettingsRequest,
   UpdateUserSettingsRequest,
 } from '../types/appSettings'
+import { firstVisibleGrapheme, isAvatarCharacter, normalizeVisibleText } from '../userAvatar.ts'
 
 const API_BASE_URL = 'http://127.0.0.1:8000'
 
-export async function getSettings(): Promise<AppSettings> {
+let initialSettings: { result: Promise<AppSettings>; claimed: boolean } | null = null
+let nextAvatarObservation = 0
+let acceptedAvatarObservation = 0
+let userAvatar: string | null = null
+const userAvatarListeners = new Set<() => void>()
+
+export function readUserAvatar() {
+  return userAvatar
+}
+
+export function subscribeUserAvatar(listener: () => void) {
+  userAvatarListeners.add(listener)
+  return () => { userAvatarListeners.delete(listener) }
+}
+
+function publishUserAvatar(settings: AppSettings, observation: number) {
+  if (observation < acceptedAvatarObservation) return
+  acceptedAvatarObservation = observation
+  const custom = normalizeVisibleText(settings.user.avatar_character)
+  const avatar = custom && isAvatarCharacter(custom) ? custom : firstVisibleGrapheme(settings.user.surname)
+  if (avatar === userAvatar) return
+  userAvatar = avatar
+  userAvatarListeners.forEach(listener => listener())
+}
+
+function isAppSettings(settings: unknown): settings is AppSettings {
+  if (!isRecord(settings) || !isRecord(settings.user) || !isRecord(settings.ai)) return false
+  const user = settings.user
+  return (user.display_name === null || typeof user.display_name === 'string')
+    && ['surname', 'avatar_character'].every(key => !(key in user) ||
+      user[key] === null || typeof user[key] === 'string')
+    && Array.isArray(settings.ai.providers) && settings.ai.providers.every(isProvider)
+    && Array.isArray(settings.ai.tasks) && settings.ai.tasks.every(isTask)
+}
+
+async function loadSettings(): Promise<AppSettings> {
   try {
-    const response = await fetch(`${API_BASE_URL}/settings`, { method: 'GET' })
+    const response = await fetch(`${API_BASE_URL}/settings`, { method: 'GET', cache: 'no-store' })
     if (!response.ok) throw new Error('Settings unavailable')
     const settings: unknown = await response.json()
-    if (!isRecord(settings) || !isRecord(settings.user) || !isRecord(settings.ai)
-      || !(settings.user.display_name === null || typeof settings.user.display_name === 'string')
-      || !Array.isArray(settings.ai.providers) || !settings.ai.providers.every(isProvider)
-      || !Array.isArray(settings.ai.tasks) || !settings.ai.tasks.every(isTask)) {
-      throw new Error('Invalid settings response')
-    }
-    return settings as AppSettings
+    if (!isAppSettings(settings)) throw new Error('Invalid settings response')
+    return settings
   } catch {
     throw new Error('Could not load valid settings. Please try again.')
   }
 }
 
+function readSettings(): Promise<AppSettings> {
+  const observation = ++nextAvatarObservation
+  return loadSettings().then((settings) => {
+    publishUserAvatar(settings, observation)
+    return settings
+  })
+}
+
+export function getInitialSettings(): Promise<AppSettings> {
+  if (initialSettings) return initialSettings.result
+  const result = readSettings().finally(() => {
+    if (initialSettings?.result === result) initialSettings = null
+  })
+  initialSettings = { result, claimed: false }
+  return result
+}
+
+export function getSettings(): Promise<AppSettings> {
+  // The first page can reuse a pending shell read. A different page can start its own read.
+  if (initialSettings && !initialSettings.claimed) {
+    initialSettings.claimed = true
+    return initialSettings.result
+  }
+  return readSettings()
+}
+
 export async function updateUserSettings(
   request: UpdateUserSettingsRequest,
 ): Promise<AppSettings> {
-  const response = await fetch(`${API_BASE_URL}/settings/user`, {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(request),
-  })
+  const unconfirmed = 'Could not confirm your saved profile. Refresh Settings before trying again.'
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE_URL}/settings/user`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    })
+  } catch {
+    throw new Error(unconfirmed)
+  }
 
   if (response.status === 422) {
-    throw new Error('The display name is invalid. Please check your entry.')
+    throw new Error('Your profile details are invalid. Please check your entries.')
   }
 
   if (!response.ok) {
     throw new Error(`Failed to save user settings (${response.status}). Please try again.`)
   }
 
-  return (await response.json()) as AppSettings
+  const settings: unknown = await response.json().catch(() => null)
+  if (!isAppSettings(settings)) throw new Error(unconfirmed)
+  initialSettings = null
+  publishUserAvatar(settings, ++nextAvatarObservation)
+  return settings
 }
 
 export async function createAIProvider(

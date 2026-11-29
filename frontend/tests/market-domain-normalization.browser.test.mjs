@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { answerAppSettings } from './fixtures/app-settings.mjs'
 import { postingFixture } from './fixtures/posting.mjs'
 
 function savedCard(id, title, roles) {
@@ -62,6 +63,7 @@ for (const width of [1440, 900]) {
       }
     })
 
+    await answerAppSettings(context)
     await page.goto('/')
     await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Market', exact: true }).press('Enter')
     const main = page.getByRole('main')

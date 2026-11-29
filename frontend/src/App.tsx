@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { IconClock, IconCompass, IconCopy, IconDownload, IconHistory, IconHome, IconSettings } from '@tabler/icons-react'
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react'
+import { IconClock, IconCompass, IconCopy, IconDownload, IconHistory, IconHome, IconSettings, IconUser } from '@tabler/icons-react'
 import './App.css'
 import { ActivityPage } from './pages/ActivityPage'
 import { CardLibraryPage } from './pages/CardLibraryPage'
@@ -7,10 +7,12 @@ import { HomePage } from './pages/HomePage'
 import { ImportHistoryPage } from './pages/ImportHistoryPage'
 import { MarketPage } from './pages/MarketPage'
 import { PostingImportPage } from './pages/PostingImportPage'
-import { SettingsPage } from './pages/SettingsPage'
 import { GlobalSearch } from './components/search/GlobalSearch'
 import type { ActivityIntent, HomeApplicationHistoryReturn, HomeCardIntent } from './home/types/home'
 import type { PostingCard } from './postings/types/postingCard'
+import { getInitialSettings, readUserAvatar, subscribeUserAvatar } from './settings/api/settings'
+
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then(module => ({ default: module.SettingsPage })))
 
 type AppPage =
   | 'home'
@@ -28,7 +30,12 @@ type AppLocation = {
 
 function App() {
   const [location, setLocation] = useState<AppLocation>({ page: 'posting-import' })
+  const avatar = useSyncExternalStore(subscribeUserAvatar, readUserAvatar)
   const currentPage = location.page
+
+  useEffect(() => {
+    void getInitialSettings().catch(() => {})
+  }, [])
 
   function navigate(page: AppPage) {
     setLocation((current) => current.page === page ? current : { page })
@@ -63,10 +70,9 @@ function App() {
 
         <GlobalSearch onGoHome={() => navigate('home')} />
 
-        <div className="app-shell__topbar-meta">
-          <span className="app-shell__preview-badge">UI preview</span>
-          <span className="app-shell__avatar" role="img" aria-label="Demo profile placeholder">D</span>
-        </div>
+        <span className="app-shell__avatar" role="img" aria-label="Profile avatar">
+          {avatar ? <bdi>{avatar}</bdi> : <IconUser aria-hidden="true" focusable="false" />}
+        </span>
       </header>
 
       <nav className="app-shell__navigation" aria-label="Main navigation">
@@ -159,7 +165,7 @@ function App() {
           onOpenMatchInLibrary={handleOpenMatchInLibrary}
           onReturnToApplications={location.activityIntent?.kind === 'application' ? handleReturnToApplications : undefined} />}
         {currentPage === 'import-history' && <ImportHistoryPage />}
-        {currentPage === 'settings' && <SettingsPage />}
+        {currentPage === 'settings' && <Suspense fallback={<p role="status">Loading settings…</p>}><SettingsPage /></Suspense>}
       </main>
     </div>
   )

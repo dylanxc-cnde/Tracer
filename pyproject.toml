@@ -7,6 +7,7 @@ dependencies = [
     "keyring>=25.7.0",
     "openai>=3.1.0",
     "pydantic>=2,<3",
+    "regex>=2026.11.25",
     "uvicorn>=0.52.3",
 ]
 

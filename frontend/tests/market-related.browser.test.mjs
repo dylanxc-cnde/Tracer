@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { answerAppSettings } from './fixtures/app-settings.mjs'
 import { postingFixture } from './fixtures/posting.mjs'
 
 const API = 'http://127.0.0.1:8000'
@@ -60,6 +61,7 @@ async function openMarket({ page, context, baseURL }, handlers = {}) {
       socket.close()
     }
   })
+  await answerAppSettings(context)
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Import posting', exact: true })).toBeVisible()
   expect(calls).toEqual([])

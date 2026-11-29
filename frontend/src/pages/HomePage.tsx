@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { HomeGreeting } from '../components/home/HomeGreeting'
+import { HomeRecordPresentation } from '../components/home/HomeRecordPresentation'
 import { HomeRecords } from '../components/home/HomeRecords'
 import type { HomeRecordsRefresh } from '../components/home/useRecordWrite'
 import { HomeActivity } from '../components/home/HomeActivity'
@@ -16,6 +17,7 @@ import {
   IconDots,
   IconExternalLink,
   IconFileText,
+  IconRefresh,
   IconSparkles,
 } from '@tabler/icons-react'
 
@@ -49,6 +51,18 @@ export function HomePage({ homeIntent, onViewApplicationActivity, applicationHis
   const [overviewLoading, setOverviewLoading] = useState(true)
   const [overviewGeneration, setOverviewGeneration] = useState(0)
   const overviewRetryButton = useRef<HTMLButtonElement>(null)
+  const overviewRefreshButton = useRef<HTMLButtonElement>(null)
+  const bindOverviewRetry = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return
+    overviewRetryButton.current = button
+    return () => {
+      overviewRetryButton.current = null
+      if (document.activeElement !== button) return
+      queueMicrotask(() => {
+        if (!button.isConnected && document.activeElement === document.body) overviewRefreshButton.current?.focus({ preventScroll: true })
+      })
+    }
+  }, [])
   const [activity, setActivity] = useState<HomeActivityData | null>(null)
   const [activityError, setActivityError] = useState<string | null>(null)
   const [activityLoading, setActivityLoading] = useState(true)
@@ -154,7 +168,7 @@ export function HomePage({ homeIntent, onViewApplicationActivity, applicationHis
   }, [applicationHistoryReturn, overview, overviewError, overviewLoading])
 
   function handleRefreshHome() {
-    void refreshRecords().result.catch(() => {})
+    if (!overviewLoading) void refreshRecords().result.catch(() => {})
   }
 
   return (
@@ -163,19 +177,24 @@ export function HomePage({ homeIntent, onViewApplicationActivity, applicationHis
         <div className="home-page__overview home-page__scroll-region" role="region" aria-label="Personal overview" tabIndex={0}>
           <div className="home-page__first-screen">
             <header className="home-page__intro">
-              <time className="home-page__eyebrow" dateTime={date}>{displayDate}</time>
+              <div className="home-page__intro-topline">
+                <time className="home-page__eyebrow" dateTime={date}>{displayDate}</time>
+                <button ref={overviewRefreshButton} className="home-page__refresh" type="button" aria-label="Refresh UI" title="Refresh UI"
+                  aria-disabled={overviewLoading} onClick={handleRefreshHome}><IconRefresh aria-hidden="true" focusable="false" /></button>
+              </div>
               <HomeGreeting hour={currentTime.getHours()} displayName={displayName} />
               {settingsError && <div className="home-page__settings-feedback"><p role="alert">{settingsError}</p><button className="home-page__settings-retry" type="button" onClick={handleRetrySettings} aria-label="Retry loading your display name">Retry</button></div>}
               {overview && <p className="home-page__summary">{homeSummary(overview)}</p>}
             </header>
             <div className="home-page__record-status" aria-busy={overviewLoading}>
-              {overviewError && <div className="home-page__load-error"><p role="alert">{overviewError}</p>{overview && <p>Showing the last loaded records, not a confirmed current overview. Drafts remain here.</p>}<button ref={overviewRetryButton} className="home-page__record-action" type="button" disabled={overviewLoading} onClick={handleRefreshHome}>Retry Home</button></div>}
+              {overviewError && <div className="home-page__load-error"><p role="alert">{overviewError}</p>{overview && <p>Showing the last loaded records, not a confirmed current overview. Drafts remain here.</p>}<button ref={bindOverviewRetry} className="home-page__record-action" type="button" aria-disabled={overviewLoading} onClick={handleRefreshHome}>Retry Home</button></div>}
               {overviewLoading && <p role="status">{overview ? 'Refreshing records…' : 'Loading Home…'}</p>}
-              {overview && <button className="home-page__record-action" type="button" disabled={overviewLoading} onClick={handleRefreshHome}>Refresh Home</button>}
             </div>
-            {overview && <HomeRecords data={overview} today={date} homeIntent={homeIntent} onViewApplicationActivity={onViewApplicationActivity}
-              applicationHistoryReturn={applicationHistoryReturn}
-              refresh={{ generation: overviewGeneration, isCurrent: isCurrentOverview, start: refreshRecords }} />}
+            {overview && <HomeRecordPresentation data={overview} skipIntro={!!homeIntent || !!applicationHistoryReturn}>
+              <HomeRecords data={overview} today={date} homeIntent={homeIntent} onViewApplicationActivity={onViewApplicationActivity}
+                applicationHistoryReturn={applicationHistoryReturn}
+                refresh={{ generation: overviewGeneration, isCurrent: isCurrentOverview, start: refreshRecords }} />
+            </HomeRecordPresentation>}
           </div>
           <HomeActivity overview={overviewError ? null : overview} activity={activity} error={activityError} loading={activityLoading} year={year} today={date} retry={() => void refreshActivity(new Date().getFullYear())} />
         </div>

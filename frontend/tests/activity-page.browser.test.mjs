@@ -1,4 +1,5 @@
 import { expect, test as base } from '@playwright/test'
+import { answerAppSettings } from './fixtures/app-settings.mjs'
 import { postingFixture } from './fixtures/posting.mjs'
 
 const API = 'http://127.0.0.1:8000'
@@ -122,6 +123,7 @@ async function openWorkspace({ page, context, baseURL }, {
     unexpected.push(`${request.method()} ${request.url()}`)
     await route.abort('blockedbyclient')
   })
+  await answerAppSettings(context)
   await context.routeWebSocket('**/*', (socket) => {
     const url = new URL(socket.url())
     if (url.origin === baseURL.replace('http:', 'ws:') && url.pathname === '/') {

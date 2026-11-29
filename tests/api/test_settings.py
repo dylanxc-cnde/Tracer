@@ -86,6 +86,63 @@ def test_first_user_update_persists_across_app_instances(tmp_path):
     assert read_response.json() == response.json()
 
 
+def test_optional_user_identity_persists_merges_legacy_updates_and_clears(
+    tmp_path, saved_settings
+):
+    database_path = tmp_path / "tracer.sqlite3"
+    identity = {
+        "display_name": "明",
+        "surname": "欧阳",
+        "avatar_character": "e\u0301",
+    }
+    with TestClient(create_app(database_path=database_path)) as client:
+        assert client.get("/settings").json()["user"] == {
+            "display_name": "test_first_name test_last_name"
+        }
+        saved = client.patch(
+            "/settings/user",
+            json={field: f"  {value} " for field, value in identity.items()},
+        )
+        assert saved.status_code == 200
+        assert saved.json() == {
+            "user": identity,
+            "ai": saved_settings.ai.model_dump(mode="json"),
+        }
+
+    with TestClient(create_app(database_path=database_path)) as client:
+        assert client.get("/settings").json() == saved.json()
+        old_update = client.patch("/settings/user", json={"display_name": "小明"})
+        assert old_update.status_code == 200
+        assert old_update.json()["user"] == {**identity, "display_name": "小明"}
+        clear_surname = client.patch(
+            "/settings/user", json={"display_name": "小明", "surname": None}
+        )
+        assert clear_surname.status_code == 200
+        assert clear_surname.json()["user"] == {
+            "display_name": "小明",
+            "avatar_character": "e\u0301",
+        }
+        clear_avatar = client.patch(
+            "/settings/user",
+            json={"display_name": "小明", "avatar_character": " \u200b\ufe0f "},
+        )
+        assert clear_avatar.status_code == 200
+        assert clear_avatar.json()["user"] == {"display_name": "小明"}
+        assert client.get("/settings").json() == clear_avatar.json()
+    assert SettingsStore(database_path).get().ai == saved_settings.ai
+
+
+@pytest.mark.parametrize("avatar", ["王", "e\u0301", "👩\u200d🎓", "🇩🇪"])
+def test_user_update_accepts_a_single_visible_unicode_grapheme(tmp_path, avatar):
+    with TestClient(create_app(database_path=tmp_path / "tracer.sqlite3")) as client:
+        response = client.patch(
+            "/settings/user", json={"display_name": None, "avatar_character": avatar}
+        )
+
+    assert response.status_code == 200
+    assert response.json()["user"] == {"display_name": None, "avatar_character": avatar}
+
+
 @pytest.mark.parametrize(
     ("display_name", "expected"),
     [("test_updated_name", "test_updated_name"), (None, None), (" \t ", None)],
@@ -112,6 +169,11 @@ def test_user_update_preserves_ai_configuration(tmp_path, saved_settings, displa
         {"display_name": None, "ai": {"providers": [], "tasks": []}},
         {"display_name": None, "api_key": "test_api_key"},
         {"user": {"display_name": "test_updated_name"}},
+        {"display_name": None, "surname": 42},
+        {"display_name": None, "surname": "名" * 101},
+        {"display_name": None, "avatar_character": True},
+        {"display_name": None, "avatar_character": "王李"},
+        {"display_name": None, "avatar_character": "e" + "\u0301" * 32},
     ],
 )
 def test_user_update_rejects_invalid_requests_without_writing(tmp_path, saved_settings, payload):

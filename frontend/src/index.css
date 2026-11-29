@@ -51,6 +51,13 @@
     0 8px 24px rgb(34 37 42 / 8%);
   --shadow-inset: inset 0 1px 4px rgb(34 37 42 / 5%);
   --radius-control: 8px;
+  --motion-surface-enter: 150ms;
+  --motion-surface-exit: 110ms;
+  --motion-information-ms: 150;
+  --motion-information-duration: calc(var(--motion-information-ms) * 1ms);
+  --motion-standard: cubic-bezier(0.2, 0, 0.38, 0.9);
+  --motion-enter-ease: cubic-bezier(0, 0, 0.38, 0.9);
+  --motion-exit-ease: cubic-bezier(0.2, 0, 1, 0.9);
 
   --text: var(--color-text-secondary);
   --text-h: var(--color-text-primary);

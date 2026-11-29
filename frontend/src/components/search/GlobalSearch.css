@@ -62,7 +62,7 @@
   opacity: 0;
   transform: translateY(-4px);
   pointer-events: none;
-  transition: opacity 160ms ease, transform 160ms ease, visibility 0s 160ms;
+  transition: opacity var(--motion-surface-exit) var(--motion-standard), transform var(--motion-surface-exit) var(--motion-standard), visibility 0s var(--motion-surface-exit);
 }
 
 .global-search__panel:not([inert]) {
@@ -70,6 +70,7 @@
   opacity: 1;
   transform: translateY(0);
   pointer-events: auto;
+  transition-duration: var(--motion-surface-enter), var(--motion-surface-enter), 0s;
   transition-delay: 0s;
 }
 
@@ -112,32 +113,10 @@
   background: var(--color-surface);
   box-shadow: var(--shadow-dialog);
   overflow-wrap: anywhere;
-  opacity: 1;
-  transform: translateY(0);
-  transition: opacity 160ms ease, transform 160ms ease;
 }
 
 .search-record::backdrop {
   background: var(--color-backdrop);
-  opacity: 1;
-  transition: opacity 160ms ease;
-}
-
-.search-record[inert] {
-  opacity: 0;
-  transform: translateY(4px);
-  pointer-events: none;
-}
-
-.search-record[inert]::backdrop { opacity: 0; }
-
-@starting-style {
-  .search-record[open] { opacity: 0; transform: translateY(4px); }
-  .search-record[open]::backdrop { opacity: 0; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .search-record, .search-record::backdrop { transition: none; }
 }
 
 .search-record__header, .search-record__actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

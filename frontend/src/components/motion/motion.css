@@ -1,0 +1,79 @@
+.app-modal,
+.app-modal::backdrop {
+  opacity: 1;
+  transition: opacity var(--motion-surface-enter) var(--motion-enter-ease);
+}
+
+.app-modal {
+  transform: translateY(0);
+  transition: opacity var(--motion-surface-enter) var(--motion-enter-ease), transform var(--motion-surface-enter) var(--motion-enter-ease);
+}
+
+.app-modal[inert],
+.app-modal[inert]::backdrop {
+  opacity: 0;
+  transition-duration: var(--motion-surface-exit);
+  transition-timing-function: var(--motion-exit-ease);
+}
+
+.app-modal[inert] {
+  transform: translateY(6px);
+  pointer-events: none;
+}
+
+@starting-style {
+  .app-modal[open] { opacity: 0; transform: translateY(6px); }
+  .app-modal[open]::backdrop { opacity: 0; }
+}
+
+.information-height > div { display: flow-root; }
+.information-height:focus-within { overflow: visible !important; }
+
+.information-disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--motion-information-duration) var(--motion-standard);
+}
+.information-disclosure:not([inert]) { grid-template-rows: 1fr; }
+.information-disclosure > div { min-height: 0; overflow: clip; }
+.information-disclosure:not([inert]):focus-within > div { overflow: visible; }
+
+.information-reveal > * { --information-order: 0; }
+.information-reveal > :nth-child(2) { --information-order: 1; }
+.information-reveal > :nth-child(3) { --information-order: 2; }
+.information-reveal > :nth-child(4) { --information-order: 3; }
+.information-reveal > :nth-child(n + 5) { --information-order: 4; }
+
+.information-reveal > * {
+  animation: information-enter var(--motion-information-duration) var(--motion-enter-ease) backwards;
+  animation-delay: calc(20ms * var(--information-order));
+}
+.information-reveal > :focus-within { opacity: 1 !important; transform: none !important; }
+
+@keyframes information-enter {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+  .app-modal details::details-content {
+    interpolate-size: allow-keywords;
+    block-size: 0;
+    overflow: clip;
+    transition: block-size var(--motion-information-duration) var(--motion-standard), content-visibility var(--motion-information-duration) allow-discrete;
+  }
+  .app-modal details[open]::details-content { block-size: auto; }
+  .app-modal details[open]:focus-within::details-content { overflow: visible; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-modal,
+  .app-modal::backdrop,
+  .app-modal[inert],
+  .app-modal[inert]::backdrop,
+  .information-disclosure { transition: none; }
+  .app-modal details::details-content { transition: none; }
+  .app-modal,
+  .app-modal[inert] { transform: none; }
+  .information-reveal > * { animation: none; }
+}

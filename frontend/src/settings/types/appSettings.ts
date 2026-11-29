@@ -1,5 +1,7 @@
 export type UserSettings = {
   display_name: string | null
+  surname?: string | null
+  avatar_character?: string | null
 }
 
 export type AIProvider = 'openai' | 'deepseek'
@@ -28,9 +30,7 @@ export type AppSettings = {
   ai: AISettings
 }
 
-export type UpdateUserSettingsRequest = {
-  display_name: string | null
-}
+export type UpdateUserSettingsRequest = UserSettings
 
 // Write-only input: the backend assigns the UUID and stores the secret separately.
 export type CreateAIProviderRequest = {

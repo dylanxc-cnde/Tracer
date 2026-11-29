@@ -3,6 +3,7 @@ import { IconSearch, IconX } from '@tabler/icons-react'
 import { getSearchResults } from '../../search/api/search'
 import type { SearchResult, SearchResults } from '../../search/types/search'
 import { SearchResultViewer } from './SearchResultViewer'
+import { useInformationHeight } from '../motion/useInformationHeight'
 import './GlobalSearch.css'
 
 export function GlobalSearch({ onGoHome }: { onGoHome: () => void }) {
@@ -14,6 +15,8 @@ export function GlobalSearch({ onGoHome }: { onGoHome: () => void }) {
   const [activeIndex, setActiveIndex] = useState(-1)
   const [attempt, setAttempt] = useState(0)
   const [selection, setSelection] = useState<SearchResult | null>(null)
+  const [revealResults, setRevealResults] = useState(false)
+  const lastResults = useRef<string | null>(null)
   const input = useRef<HTMLInputElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const generation = useRef(0)
@@ -21,6 +24,7 @@ export function GlobalSearch({ onGoHome }: { onGoHome: () => void }) {
   const returnFocus = useRef(false)
   const listId = useId()
   const helpId = useId()
+  const { frameRef, contentRef } = useInformationHeight()
 
   function open() {
     if (restoringFocus.current || isOpen || selection) return
@@ -84,6 +88,9 @@ export function GlobalSearch({ onGoHome }: { onGoHome: () => void }) {
     const timer = window.setTimeout(() => {
       void getSearchResults(query.trim(), controller.signal).then(result => {
         if (controller.signal.aborted || current !== generation.current) return
+        const signature = JSON.stringify(result.results)
+        setRevealResults(lastResults.current !== signature)
+        lastResults.current = signature
         setData(result)
         setActiveIndex(result.results.length ? 0 : -1)
         setIsLoading(false)
@@ -149,23 +156,27 @@ export function GlobalSearch({ onGoHome }: { onGoHome: () => void }) {
           : <kbd className="app-shell__search-shortcut" aria-hidden="true">Ctrl K</kbd>}
       </div>
       <section className="global-search__panel" aria-label="Local workspace search" inert={!isOpen}>
-        <p id={helpId} className="global-search__help">Local records only · ↑ ↓ to choose · Enter to open · Esc to close</p>
-        {!query.trim() && <p>Search saved jobs, companies, notes, tasks, events and applications.</p>}
-        {isLoading && <p role="status">Searching local records…</p>}
-        {error && <div><p role="alert">{error}</p><button type="button" onClick={handleRetrySearch}>Retry search</button></div>}
-        {data && !results.length && <p role="status">No local records match “{query.trim()}”.</p>}
-        {data && results.length > 0 && <p className="global-search__count" role="status">{results.length} results{data.has_more ? ' · More matches available; narrow your search.' : ''}</p>}
-        <ul id={listId} role="listbox" aria-label="Search results" aria-busy={isLoading}>
-          {results.map((result, index) => <li key={`${result.type}:${result.target.id}`} role="presentation">
-            <button id={`${listId}-${index}`} type="button" role="option" tabIndex={-1} aria-selected={activeIndex === index}
-              onMouseDown={event => event.preventDefault()} onMouseEnter={() => setActiveIndex(index)} onClick={() => select(result)}>
-              <span className="global-search__meta">{result.type} · {result.source}</span>
-              <strong>{result.title}</strong>
-              <span>{result.snippet}</span>
-              {result.card_missing && <span className="global-search__missing">Linked job deleted · record retained</span>}
-            </button>
-          </li>)}
-        </ul>
+        <div className="information-height" ref={frameRef}>
+          <div ref={contentRef}>
+            <p id={helpId} className="global-search__help">Local records only · ↑ ↓ to choose · Enter to open · Esc to close</p>
+            {!query.trim() && <p>Search saved jobs, companies, notes, tasks, events and applications.</p>}
+            {isLoading && <p role="status">Searching local records…</p>}
+            {error && <div><p role="alert">{error}</p><button type="button" onClick={handleRetrySearch}>Retry search</button></div>}
+            {data && !results.length && <p role="status">No local records match “{query.trim()}”.</p>}
+            {data && results.length > 0 && <p className="global-search__count" role="status">{results.length} results{data.has_more ? ' · More matches available; narrow your search.' : ''}</p>}
+            <ul id={listId} role="listbox" aria-label="Search results" aria-busy={isLoading} className={revealResults ? 'information-reveal' : undefined}>
+              {results.map((result, index) => <li key={`${result.type}:${result.target.id}`} role="presentation">
+                <button id={`${listId}-${index}`} type="button" role="option" tabIndex={-1} aria-selected={activeIndex === index}
+                  onMouseDown={event => event.preventDefault()} onMouseEnter={() => setActiveIndex(index)} onClick={() => select(result)}>
+                  <span className="global-search__meta">{result.type} · {result.source}</span>
+                  <strong>{result.title}</strong>
+                  <span>{result.snippet}</span>
+                  {result.card_missing && <span className="global-search__missing">Linked job deleted · record retained</span>}
+                </button>
+              </li>)}
+            </ul>
+          </div>
+        </div>
       </section>
     </div>
     {selection && <SearchResultViewer key={`${selection.target.kind}:${selection.target.id}`} target={selection.target} onClose={closeViewer}

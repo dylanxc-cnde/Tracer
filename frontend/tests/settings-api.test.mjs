@@ -5,14 +5,81 @@ import {
   clearPostingParseSettings,
   createAIProvider,
   deleteAIProvider,
+  getInitialSettings,
+  getSettings,
+  readUserAvatar,
   replaceAIProviderKey,
+  subscribeUserAvatar,
   updateAIProvider,
   updatePostingParseSettings,
+  updateUserSettings,
 } from '../src/settings/api/settings.ts'
 
 // Run with Node 24: node --test tests/settings-api.test.mjs
 // Fetch is mocked: no live HTTP requests or system credentials are involved.
 afterEach(() => mock.restoreAll())
+
+test('settings share a startup read and an earlier response cannot replace a confirmed avatar', async () => {
+  const firstRead = Promise.withResolvers()
+  const oldUser = { display_name: 'Demo Old', surname: '王小明' }
+  const confirmedUser = { display_name: 'Demo New', surname: 'E\u0301berhardt' }
+  const update = { display_name: 'Demo New', surname: 'E\u0301berhardt' }
+  const settings = (user) => ({ user, ai: { providers: [], tasks: [] } })
+  let nextUser = null
+  const fetchMock = mock.method(globalThis, 'fetch', async (url, options) => {
+    if (options.method === 'PATCH') {
+      assert.equal(url, 'http://127.0.0.1:8000/settings/user')
+      assert.deepEqual(JSON.parse(options.body), update)
+      return Response.json(settings(confirmedUser))
+    }
+    assert.equal(url, 'http://127.0.0.1:8000/settings')
+    if (nextUser) return Response.json(settings(nextUser))
+    return firstRead.promise
+  })
+  const avatars = []
+  const unsubscribe = subscribeUserAvatar(() => avatars.push(readUserAvatar()))
+  try {
+    const fromShell = getInitialSettings()
+    assert.strictEqual(getInitialSettings(), fromShell)
+    const fromProfile = getSettings()
+    assert.strictEqual(fromProfile, fromShell)
+    assert.equal(fetchMock.mock.callCount(), 1)
+    await updateUserSettings(update)
+    firstRead.resolve(Response.json(settings(oldUser)))
+    await fromShell
+    assert.deepEqual(avatars, ['E\u0301'])
+
+    nextUser = { display_name: 'Demo Invalid', surname: 100 }
+    await assert.rejects(getSettings(), { message: 'Could not load valid settings. Please try again.' })
+    assert.equal(readUserAvatar(), 'E\u0301')
+
+    nextUser = { display_name: 'Demo Name Only' }
+    await getSettings()
+    assert.deepEqual(avatars, ['E\u0301', null])
+  } finally {
+    unsubscribe()
+  }
+})
+
+test('a new Settings page can read independently and ignore the older avatar response', async () => {
+  const older = Promise.withResolvers()
+  let reads = 0
+  const settings = surname => Response.json({ user: { display_name: null, surname }, ai: { providers: [], tasks: [] } })
+  mock.method(globalThis, 'fetch', async () => {
+    reads += 1
+    return reads === 1 ? older.promise : settings('王小明')
+  })
+
+  const bootstrap = getInitialSettings()
+  assert.strictEqual(getSettings(), bootstrap)
+  await getSettings()
+  assert.equal(reads, 2)
+  assert.equal(readUserAvatar(), '王')
+
+  older.resolve(settings('Zander'))
+  await bootstrap
+  assert.equal(readUserAvatar(), '王')
+})
 
 function makeRequest(changes = {}) {
   return {
