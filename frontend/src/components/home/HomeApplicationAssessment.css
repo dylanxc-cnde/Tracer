@@ -1,4 +1,6 @@
 .home-application-assessment { min-width: 0; margin-block: 8px; overflow-wrap: anywhere; }
+.home-application-assessment :is(button, summary),
+.home-application-assessment .home-application-assessment__panel select { min-width: 44px; min-height: 44px; }
 .home-application-assessment__panel { margin-block: 8px 0; }
 .home-application-assessment__panel label { max-width: 32rem; margin-block: 8px; }
 .home-application-assessment__panel h3:focus-visible { outline: 2px solid var(--color-action-primary); outline-offset: 3px; }
