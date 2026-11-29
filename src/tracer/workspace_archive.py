@@ -1,0 +1,165 @@
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+from contextlib import closing, suppress
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from tracer.settings.models import AppSettings
+
+
+DATABASE_FILENAME = "tracer.sqlite3"
+MANIFEST_FILENAME = "manifest.json"
+ARCHIVE_FORMAT = "tracer-workspace"
+ARCHIVE_VERSION = 1
+MAX_DATABASE_BYTES = 2 * 1024**3
+MAX_MANIFEST_BYTES = 1024
+
+
+class WorkspaceArchiveError(ValueError):
+    pass
+
+
+def _read_database(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)
+
+
+def verify_workspace(path: Path) -> None:
+    with closing(_read_database(path)) as database:
+        database.execute("PRAGMA trusted_schema = OFF")
+        if database.execute("PRAGMA integrity_check(1)").fetchall() != [("ok",)]:
+            raise WorkspaceArchiveError(
+                "The database failed its SQLite integrity check."
+            )
+        table_types = database.execute("PRAGMA main.table_list").fetchall()
+        if (
+            any(row[2] != "table" for row in table_types)
+            or database.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type = 'trigger' LIMIT 1"
+            ).fetchone()
+        ):
+            raise WorkspaceArchiveError(
+                "The database contains unsupported schema objects."
+            )
+
+        required = {
+            "app_settings": {"settings_key", "payload_json"},
+            "posting_cards": {
+                "card_key",
+                "import_key",
+                "schema_version",
+                "created_at",
+                "company_name",
+                "position_title",
+                "original_payload_json",
+                "payload_json",
+            },
+            "posting_imports": {
+                "import_key",
+                "schema_version",
+                "submitted_at",
+                "source_kind",
+                "payload_json",
+            },
+        }
+        for name, expected in required.items():
+            rows = database.execute("SELECT name FROM pragma_table_info(?)", (name,))
+            if not expected.issubset({row[0] for row in rows}):
+                raise WorkspaceArchiveError(
+                    "The database is not a compatible Tracer workspace."
+                )
+
+        settings = database.execute(
+            "SELECT payload_json FROM app_settings WHERE settings_key='app'"
+        )
+        for (payload,) in settings:
+            try:
+                AppSettings.model_validate_json(payload)
+            except ValueError:
+                raise WorkspaceArchiveError(
+                    "The database contains incompatible settings."
+                ) from None
+
+
+def _manifest(path: Path) -> dict[str, str | int]:
+    with path.open("rb") as data:
+        digest = hashlib.file_digest(data, "sha256").hexdigest()
+    return {
+        "format": ARCHIVE_FORMAT,
+        "version": ARCHIVE_VERSION,
+        "database_sha256": digest,
+    }
+
+
+def export_workspace(source: Path, output: Path) -> None:
+    with TemporaryDirectory(prefix=".tracer-export-", dir=output.parent) as scratch:
+        directory = Path(scratch)
+        snapshot = directory / DATABASE_FILENAME
+        with (
+            closing(_read_database(source)) as original,
+            closing(sqlite3.connect(snapshot)) as copy,
+        ):
+            original.backup(copy)
+        verify_workspace(snapshot)
+        with closing(sqlite3.connect(snapshot)) as copy:
+            copy.execute("PRAGMA trusted_schema = OFF")
+            copy.execute("PRAGMA journal_mode = DELETE")
+            copy.execute("VACUUM")
+        if snapshot.stat().st_size > MAX_DATABASE_BYTES:
+            raise WorkspaceArchiveError(
+                "The workspace is larger than the supported archive size."
+            )
+
+        archive_path = directory / "archive"
+        with ZipFile(archive_path, "w", compression=ZIP_DEFLATED) as archive:
+            archive.writestr(MANIFEST_FILENAME, json.dumps(_manifest(snapshot)))
+            archive.write(snapshot, DATABASE_FILENAME)
+        archive_path.chmod(0o600)
+        os.link(archive_path, output)
+
+
+def restore_workspace(source: Path, destination: Path) -> None:
+    with TemporaryDirectory(
+        prefix=".tracer-restore-", dir=destination.parent
+    ) as scratch:
+        snapshot = Path(scratch) / DATABASE_FILENAME
+        with ZipFile(source) as archive:
+            if sorted(archive.namelist()) != sorted(
+                (MANIFEST_FILENAME, DATABASE_FILENAME)
+            ):
+                raise WorkspaceArchiveError(
+                    "The archive does not contain the expected workspace files."
+                )
+            if archive.getinfo(MANIFEST_FILENAME).file_size > MAX_MANIFEST_BYTES or (
+                archive.getinfo(DATABASE_FILENAME).file_size > MAX_DATABASE_BYTES
+            ):
+                raise WorkspaceArchiveError(
+                    "The archive exceeds the supported workspace size."
+                )
+            manifest = json.loads(archive.read(MANIFEST_FILENAME))
+            with (
+                archive.open(DATABASE_FILENAME) as data,
+                snapshot.open("wb") as restored,
+            ):
+                shutil.copyfileobj(data, restored)
+        if (
+            not isinstance(manifest, dict)
+            or type(manifest.get("version")) is not int
+            or manifest != _manifest(snapshot)
+        ):
+            raise WorkspaceArchiveError(
+                "The archive format or database checksum does not match."
+            )
+        verify_workspace(snapshot)
+
+        snapshot.chmod(0o600)
+        destination.mkdir(mode=0o700)
+        try:
+            os.link(snapshot, destination / DATABASE_FILENAME)
+        except OSError:
+            with suppress(OSError):
+                destination.rmdir()
+            raise

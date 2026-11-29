@@ -95,6 +95,28 @@ Saved records and non-secret settings live in `.local/tracer.sqlite3`; provider
 keys are held separately in the current OS user's credential store. Older database schemas need a
 manual, backed-up migration. Automatic upgrades aren't available yet.
 
+### Move a saved workspace
+
+From the repository root, export the database and restore into a new directory:
+
+```bash
+uv run --locked python -m tracer.workspace export --database .local/tracer.sqlite3 --output .local/jobs.tracer-workspace
+uv run --locked python -m tracer.workspace restore --archive .local/jobs.tracer-workspace --destination .local/restore-check
+uv run --locked python -m tracer.workspace serve --workspace .local/restore-check
+```
+
+The archive contains a consistent SQLite snapshot of saved records, including
+committed changes still in the write-ahead log. Tracer verifies the checksum and
+database before installing the copy. Archive files and restore directories must
+use new paths. The archive supports databases up to 2 GiB. Treat it as private,
+since it contains your saved workspace data. Browser drafts and credentials are
+stored separately.
+
+Stop the regular backend before opening the copy on port 8000, then use the
+usual frontend at `http://localhost:5173`. The isolated backend uses the restored
+database and disables provider credentials and AI parsing. Stop it with Ctrl+C
+and run the same `serve` command to reopen the copy.
+
 ## Development
 
 The stack is React + TypeScript + Vite, FastAPI + Pydantic, and SQLite.
