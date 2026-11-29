@@ -4,6 +4,8 @@ import subprocess
 import sys
 import textwrap
 
+import pytest
+
 
 def run_python(source, cwd):
     env = os.environ.copy()
@@ -25,7 +27,10 @@ def test_importing_app_factory_does_not_initialize_default_database(tmp_path):
     assert not (tmp_path / ".local").exists()
 
 
-def test_uvicorn_factory_starts_the_application(tmp_path):
+@pytest.mark.parametrize("use_system_timezones", [True, False])
+def test_uvicorn_factory_starts_the_application(tmp_path, monkeypatch, use_system_timezones):
+    if not use_system_timezones:
+        monkeypatch.setenv("PYTHONTZPATH", "")
     result = run_python(
         """
         from fastapi.testclient import TestClient
