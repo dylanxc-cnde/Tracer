@@ -302,7 +302,27 @@ for (const viewport of VIEWPORTS) {
     if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.addInitScript(() => {
       window.homeArrivals = []
+      window.homeExpansion = null
       window.homeRecordChanges = []
+      const observeEntry = new MutationObserver(() => {
+        const entry = document.querySelector('.home-page__records-entry')
+        if (!entry) return
+        observeEntry.disconnect()
+        const expansion = entry.getAnimations().find(animation => animation.animationName === 'home-records-expand')
+        if (!expansion) return
+        // Sample the mounted CSS effect before the first paint, independent of animationstart delivery.
+        const originalTime = expansion.currentTime
+        const { duration } = expansion.effect.getComputedTiming()
+        try {
+          expansion.currentTime = 0
+          const start = entry.getBoundingClientRect().height
+          expansion.currentTime = duration / 2
+          window.homeExpansion = { start, middle: entry.getBoundingClientRect().height }
+        } finally {
+          expansion.currentTime = originalTime
+        }
+      })
+      observeEntry.observe(document, { childList: true, subtree: true })
       const animate = Element.prototype.animate
       Element.prototype.animate = function (frames, options) {
         const record = this.getAttribute('data-home-record')
@@ -314,8 +334,7 @@ for (const viewport of VIEWPORTS) {
       }
       document.addEventListener('animationstart', event => {
         if (!['home-records-expand', 'home-records-arrive'].includes(event.animationName)) return
-        window.homeArrivals.push({ name: event.animationName, section: event.target.getAttribute('aria-labelledby'),
-          height: event.target.getBoundingClientRect().height })
+        window.homeArrivals.push({ name: event.animationName, section: event.target.getAttribute('aria-labelledby') })
       })
     })
     const state = makeState(seededRecords())
@@ -340,10 +359,15 @@ for (const viewport of VIEWPORTS) {
     await expect(refresh).toHaveText('')
     expect(await refresh.evaluate(element => element.getBoundingClientRect().left > element.closest('header').getBoundingClientRect().left)).toBe(true)
     const arrivals = await page.evaluate(() => window.homeArrivals)
-    if (tablet) expect(arrivals).toEqual([])
-    else {
-      const [heightAnimation] = arrivals.filter(entry => entry.name === 'home-records-expand')
-      expect(heightAnimation.height).toBeLessThan((await overview.boundingBox()).height)
+    const expansion = await page.evaluate(() => window.homeExpansion)
+    if (tablet) {
+      expect(arrivals).toEqual([])
+      expect(expansion).toBeNull()
+    } else {
+      expect(arrivals.filter(entry => entry.name === 'home-records-expand')).toHaveLength(1)
+      expect(expansion).not.toBeNull()
+      expect(expansion.start).toBeLessThan(expansion.middle)
+      expect(expansion.middle).toBeLessThan((await overview.boundingBox()).height)
       expect(arrivals.filter(({ section }) => section).map(({ section }) => section)).toEqual([
         'home-today-title', 'home-upcoming-title', 'home-search-title', 'home-recent-jobs-title',
       ])
