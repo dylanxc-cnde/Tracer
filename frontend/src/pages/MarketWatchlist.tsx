@@ -54,25 +54,23 @@ function cardIdentity(card: PostingCard): WatchedPostingCardIdentity {
     posting_alias: card.posting_alias,
     position_title: card.posting.identity.position_title?.value ?? null,
     company_name: card.posting.identity.company_name?.value ?? null,
+    primary_address: card.posting.work_conditions.primary_address?.value ?? null,
+    external_job_id: card.posting.identity.external_job_id?.value ?? null,
   }
 }
 
 function watchJobPresentation(row: WatchedPostingCard | undefined, cachedCard: PostingCard | undefined) {
   // An explicit null from the Watchlist is authoritative even if the library has an older Card.
-  const cachedIdentity = cachedCard && cardIdentity(cachedCard)
-  const identity = row?.card_identity !== undefined ? row.card_identity : cachedIdentity
+  const identity = row?.card_identity !== undefined ? row.card_identity : cachedCard && cardIdentity(cachedCard)
+  // Older Watchlist payloads do not verify the location or posting ID.
+  const facts = row ? row.card_identity : identity
   const title = identity
     ? visiblePostingText(identity.posting_alias) ?? visiblePostingText(identity.position_title) ?? 'Unknown position'
     : 'Saved job details unavailable'
   const company = visiblePostingText(identity?.company_name)
-  const matchingCard = cachedCard && cachedIdentity && identity &&
-    visiblePostingText(cachedIdentity.posting_alias) === visiblePostingText(identity.posting_alias) &&
-    visiblePostingText(cachedIdentity.position_title) === visiblePostingText(identity.position_title) &&
-    visiblePostingText(cachedIdentity.company_name) === company
-  const saved = matchingCard ? savedJobIdentity(cachedCard) : null
   return {
     title, company, actionName: company ? `${title} at ${company}` : title, available: Boolean(identity),
-    address: saved?.address ?? null, jobId: saved?.jobId ?? null,
+    address: visiblePostingText(facts?.primary_address), jobId: visiblePostingText(facts?.external_job_id),
   }
 }
 
@@ -179,6 +177,7 @@ export function MarketWatchlist({ ref, cards, detailRead, onOpenJob, onDismiss }
           return keepLatestProjection(accepted, knownCheck)
         })
       })
+      setSelection(current => rows.some(row => row.card_key === current) ? '' : current)
       setReadError(false)
       if (verify) {
         const { change, status } = verify
@@ -220,19 +219,20 @@ export function MarketWatchlist({ ref, cards, detailRead, onOpenJob, onDismiss }
     }
   }
 
-  const canChange = watched !== null && !readError && !isReading && !isWriting
+  const watchlistReady = watched !== null && !readError && !isWriting
+  const canChange = watchlistReady && !isReading
   const editLocked = !canChange || recovery !== null
   const watchedKeys = new Set(watched?.map((row) => row.card_key))
   const cardsByKey = new Map(cards.map((card) => [card.card_key, card]))
   const watchedJobs = (watched ?? []).map(row => ({ row, presentation: watchJobPresentation(row, cardsByKey.get(row.card_key)) }))
-  const availableJobs = cards.filter((card) => !watchedKeys.has(card.card_key) || card.card_key === selection)
+  const availableJobs = cards.filter((card) => !watchedKeys.has(card.card_key))
   const distinctions = jobIdentityDistinctions([
-    ...cards.filter(card => !watchedKeys.has(card.card_key)).map(savedJobIdentity),
+    ...availableJobs.map(savedJobIdentity),
     ...watchedJobs.flatMap(({ row, presentation: { available, title, company, address, jobId } }) =>
       available ? [{ cardKey: row.card_key, title, company: company ?? 'Unknown company', address, jobId }] : []),
   ])
-  const selectedCard = cardsByKey.get(selection)
-  const canWatch = !editLocked && selectedCard !== undefined && !watchedKeys.has(selection)
+  const selectedCard = availableJobs.find(card => card.card_key === selection)
+  const canWatch = !editLocked && selectedCard !== undefined
   const pendingCard = recovery ? cardsByKey.get(recovery.change.cardKey) : undefined
   const pendingRow = recovery ? watched?.find((row) => row.card_key === recovery.change.cardKey) : undefined
   const pendingDistinction = recovery && distinctions.get(recovery.change.cardKey)
@@ -331,13 +331,14 @@ export function MarketWatchlist({ ref, cards, detailRead, onOpenJob, onDismiss }
               onClick={(event) => void readWatchlist({ verify: recovery, trigger: event.currentTarget })}>Check watchlist</button>
           </>}
         </div>}
-        {availableJobs.length > 0 && <div className="market-watchlist__controls" role="group" aria-label="Add to watchlist">
+        {cards.length > 0 && <div className="market-watchlist__controls" role="group" aria-label="Add to watchlist">
           <div className="market-page__reference">
             <label htmlFor="market-watchlist-selection">Saved job to watch</label>
-            <select ref={selectionControl} id="market-watchlist-selection" value={selection} disabled={editLocked}
+            <select ref={selectionControl} id="market-watchlist-selection" value={selectedCard?.card_key ?? ''}
+              disabled={!watchlistReady || recovery !== null}
               onChange={(event) => setSelection(event.target.value)}>
-              <option value="">Choose a saved job</option>
-              {availableJobs.map((card) => <option key={card.card_key} value={card.card_key} disabled={watchedKeys.has(card.card_key)}>
+              <option value="">{availableJobs.length > 0 ? 'Choose a saved job' : 'No unwatched saved jobs'}</option>
+              {availableJobs.map((card) => <option key={card.card_key} value={card.card_key}>
                 {[savedJobTitle(card), distinctions.get(card.card_key), savedJobCompany(card)].filter(Boolean).join(' · ')}
               </option>)}
             </select>

@@ -113,6 +113,156 @@ const watchedCardOptions = {
   onSourceReceipt: (route) => route.fulfill({ json: null }),
 }
 
+const OTHER_KEY = 'a0000000-0000-4000-8000-000000000063'
+const SPARE_KEY = 'a0000000-0000-4000-8000-000000000064'
+const BERLIN_ADDRESS = 'Invalidenstraße 1, 10115 Berlin, Deutschland'
+const DRESDEN_ADDRESS = 'Wiener Platz 4, 01069 Dresden, Deutschland'
+const COMPANY = 'Verkehrsverbund für nachhaltige Schienenverkehrsentwicklung (DEMO)'
+
+function savedIdentityCard(key, address, { alias = null, title = TITLE, company = COMPANY } = {}) {
+  const posting = structuredClone(card.posting)
+  posting.identity.position_title = { origin: 'source', value: title }
+  posting.identity.company_name = { origin: 'source', value: company }
+  posting.work_conditions.primary_address = { origin: 'source', value: address }
+  return { ...card, card_key: key, posting, posting_alias: alias }
+}
+
+function watchedIdentity(key, watchId, address, alias = null) {
+  return { ...membership, card_key: key, watch_id: watchId,
+    card_identity: { posting_alias: alias, position_title: TITLE, company_name: COMPANY, primary_address: address, external_job_id: null },
+  }
+}
+
+for (const width of [1440, 900]) {
+  test(`R009-01 exact review Watchlist uses swapped current addresses at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    let members = [watchedIdentity(KEY, WATCH_ID, BERLIN_ADDRESS), watchedIdentity(OTHER_KEY, NEW_WATCH_ID, DRESDEN_ADDRESS)]
+    const { section, summary, calls, unexpected } = await openWatchlist({ page, context, baseURL }, async (route, request) => {
+      if (request.method() === 'GET') return route.fulfill({ json: members })
+      expect(request.method()).toBe('DELETE')
+      members = members.filter(row => row.card_key !== KEY)
+      return route.fulfill({ status: 204 })
+    }, { savedCards: [savedIdentityCard(KEY, BERLIN_ADDRESS), savedIdentityCard(OTHER_KEY, DRESDEN_ADDRESS)] })
+    const keyStop = section.locator(`#market-watch-stop-${WATCH_ID}`)
+    const otherStop = section.locator(`#market-watch-stop-${NEW_WATCH_ID}`)
+    const stopName = value => `Stop watching: ${TITLE} at ${COMPANY} · ${value}`
+    await expect(keyStop).toHaveAccessibleName(stopName(BERLIN_ADDRESS))
+    await expect(otherStop).toHaveAccessibleName(stopName(DRESDEN_ADDRESS))
+    members = [watchedIdentity(KEY, WATCH_ID, DRESDEN_ADDRESS), watchedIdentity(OTHER_KEY, NEW_WATCH_ID, BERLIN_ADDRESS)]
+    await summary.press('Enter')
+    await expect(keyStop).toHaveCount(0)
+    await summary.press('Enter')
+    await expect.poll(() => calls).toEqual([`GET ${CARDS}`, `GET ${WATCHLIST}`, `GET ${WATCHLIST}`])
+    await expect(section.getByText('Loading watchlist…', { exact: true })).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath('watchlist-after-swap.png'), animations: 'disabled' })
+    await expect(keyStop).toHaveAccessibleName(stopName(DRESDEN_ADDRESS))
+    await expect(otherStop).toHaveAccessibleName(stopName(BERLIN_ADDRESS))
+    await keyStop.press('Enter')
+    await expect(keyStop).toHaveCount(0)
+    await expect(otherStop).toBeVisible()
+    expect(calls.at(-1)).toBe(`DELETE ${stopTarget(WATCH_ID)}`)
+    expect(unexpected).toEqual([])
+  })
+
+  test(`R009-01 exact review clears a watched and renamed selection at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const staleAlias = 'Alte Auswahl für das Wintersemester (DEMO)'
+    const remoteAlias = 'Neue bestätigte Verkehrsplanung (DEMO)'
+    const retainedAlias = 'Verbleibende unabhängige Auswahl (DEMO)'
+    const otherAlias = 'Weitere Stelle im selben Unternehmen (DEMO)'
+    let rows = []
+    let readGate
+    const { section, summary, calls, unexpected } = await openWatchlist({ page, context, baseURL }, async (route, request) => {
+      expect(request.method()).toBe('GET')
+      await readGate?.promise
+      return route.fulfill({ json: rows })
+    }, { savedCards: [savedIdentityCard(KEY, BERLIN_ADDRESS, { alias: staleAlias }),
+      savedIdentityCard(OTHER_KEY, DRESDEN_ADDRESS, { alias: retainedAlias }),
+      savedIdentityCard(SPARE_KEY, DRESDEN_ADDRESS, { alias: otherAlias })] })
+    const picker = section.getByRole('combobox', { name: 'Saved job to watch', exact: true })
+    const caption = section.locator('.market-page__reference-title')
+    await picker.press('Home')
+    await page.keyboard.press('ArrowDown')
+    await expect(picker).toHaveValue(KEY)
+    await expect(caption).toContainText(staleAlias)
+    rows = [watchedIdentity(KEY, WATCH_ID, BERLIN_ADDRESS, remoteAlias)]
+    await summary.press('Enter')
+    await expect(picker).toHaveCount(0)
+    await summary.press('Enter')
+    await expect(section.getByRole('heading', { name: remoteAlias, exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('watchlist-renamed-selection.png'), animations: 'disabled' })
+    await expect(picker).toHaveValue('')
+    await expect(picker.locator('option').filter({ hasText: staleAlias })).toHaveCount(0)
+    await expect(caption).toHaveCount(0)
+    await expect(section.getByRole('button', { name: 'Watch job', exact: true })).toBeDisabled()
+
+    await picker.press('Home')
+    await page.keyboard.press('ArrowDown')
+    await expect(picker).toHaveValue(OTHER_KEY)
+    rows = [...rows, watchedIdentity(SPARE_KEY, NEW_WATCH_ID, DRESDEN_ADDRESS, otherAlias)]
+    readGate = Promise.withResolvers()
+    try {
+      await summary.press('Enter')
+      await expect(picker).toHaveCount(0)
+      await summary.press('Enter')
+      await expect(section.getByText('Loading watchlist…', { exact: true })).toBeVisible()
+      await picker.focus()
+      await expect(picker).toBeFocused()
+      await expect(picker).toHaveValue(OTHER_KEY)
+    } finally {
+      readGate.resolve()
+    }
+    await expect(section.getByRole('heading', { name: otherAlias, exact: true })).toBeVisible()
+    await expect(picker).toBeFocused()
+    await expect(picker).toHaveValue(OTHER_KEY)
+    await expect(caption).toContainText(retainedAlias)
+    expect(calls).toEqual([`GET ${CARDS}`, `GET ${WATCHLIST}`, `GET ${WATCHLIST}`, `GET ${WATCHLIST}`])
+    expect(unexpected).toEqual([])
+  })
+
+  test(`R009-01 exact review groups visible-equivalent title and company whitespace at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const padded = `  ${TITLE.replace(' für ', '  für\t  ')}  `
+    const paddedCompany = ` ${COMPANY.replace(' für ', '   für  ')} `
+    const { section } = await openWatchlist({ page, context, baseURL }, route => route.fulfill({ json: [] }), {
+      savedCards: [savedIdentityCard(KEY, BERLIN_ADDRESS, { title: padded, company: paddedCompany }),
+        savedIdentityCard(OTHER_KEY, DRESDEN_ADDRESS, { alias: '\u200b' })],
+    })
+    const picker = section.getByRole('combobox', { name: 'Saved job to watch', exact: true })
+    await expect(picker).toBeEnabled()
+    await picker.press('ArrowDown')
+    await page.screenshot({ path: testInfo.outputPath('watchlist-padded-identity.png'), animations: 'disabled' })
+    const berlinOption = picker.locator(`option[value="${KEY}"]`)
+    const dresdenOption = picker.locator(`option[value="${OTHER_KEY}"]`)
+    expect((await berlinOption.textContent()).trim()).toBe(`${padded} · ${BERLIN_ADDRESS} · ${paddedCompany}`.trim())
+    await expect(dresdenOption).toHaveText(`${TITLE} · ${DRESDEN_ADDRESS} · ${COMPANY}`)
+  })
+}
+
+test('R009-01 a legacy or null Watchlist projection cannot borrow location from the saved list', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const hiddenTitle = 'Neuerer gespeicherter Titel mit gleichem Arbeitgeber (DEMO)'
+  const cached = savedIdentityCard(KEY, BERLIN_ADDRESS, { title: hiddenTitle })
+  const legacy = watchedIdentity(KEY, WATCH_ID, null)
+  delete legacy.card_identity.primary_address
+  delete legacy.card_identity.external_job_id
+  const currentUnknown = watchedIdentity(OTHER_KEY, NEW_WATCH_ID, null)
+  const { section } = await openWatchlist({ page, context, baseURL }, route => route.fulfill({ json: [legacy, currentUnknown] }), {
+    savedCards: [cached, savedIdentityCard(OTHER_KEY, DRESDEN_ADDRESS)],
+  })
+  const list = section.getByRole('list', { name: 'Watched jobs', exact: true })
+  await expect(list.getByRole('heading', { name: TITLE, exact: true })).toHaveCount(2)
+  await expect(list.getByText(hiddenTitle, { exact: true })).toHaveCount(0)
+  await expect(list.getByText('No distinguishing details recorded', { exact: true })).toHaveCount(2)
+  for (const id of [WATCH_ID, NEW_WATCH_ID]) {
+    await expect(list.locator(`#market-watch-stop-${id}`)).toHaveAccessibleName(`Stop watching: ${TITLE} at ${COMPANY} · No distinguishing details recorded`)
+  }
+  await expect(list.getByText(BERLIN_ADDRESS, { exact: true })).toHaveCount(0)
+  await expect(list.getByText(DRESDEN_ADDRESS, { exact: true })).toHaveCount(0)
+})
+
 for (const width of [1440, 900]) {
   for (const sameLocation of [false, true]) {
     test(`R009-01 Watchlist distinguishes ${sameLocation ? 'same-address IDs' : 'different confirmed addresses'} at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
@@ -137,7 +287,8 @@ for (const width of [1440, 900]) {
       const otherTarget = `${WATCHLIST}/${otherKey}`
       const receipts = new Map([firstCard, chosen].map(saved => [saved.card_key, {
         card_key: saved.card_key, watch_id: saved.card_key === KEY ? WATCH_ID : NEW_WATCH_ID, watched_at: WATCHED_AT,
-        card_identity: { posting_alias: saved.posting_alias, position_title: TITLE, company_name: company },
+        card_identity: { posting_alias: saved.posting_alias, position_title: TITLE, company_name: company,
+          primary_address: saved.posting.work_conditions.primary_address.value, external_job_id: saved.posting.identity.external_job_id.value },
       }]))
       const watched = new Map()
       const diagnostics = []

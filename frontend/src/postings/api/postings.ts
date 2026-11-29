@@ -191,7 +191,9 @@ function isWatchedPostingCardIdentity(value: unknown): value is WatchedPostingCa
   return typeof value === 'object' && value !== null &&
     'posting_alias' in value && (value.posting_alias === null || typeof value.posting_alias === 'string') &&
     'position_title' in value && (value.position_title === null || typeof value.position_title === 'string') &&
-    'company_name' in value && (value.company_name === null || typeof value.company_name === 'string')
+    'company_name' in value && (value.company_name === null || typeof value.company_name === 'string') &&
+    (!('primary_address' in value) || value.primary_address === null || typeof value.primary_address === 'string') &&
+    (!('external_job_id' in value) || value.external_job_id === null || typeof value.external_job_id === 'string')
 }
 
 function isWatchedPostingCard(value: unknown): value is WatchedPostingCard {

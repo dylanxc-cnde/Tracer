@@ -123,6 +123,8 @@ export type WatchedPostingCardIdentity = {
   posting_alias: string | null
   position_title: string | null
   company_name: string | null
+  primary_address?: string | null
+  external_job_id?: string | null
 }
 
 export type WatchedPostingCard = {
