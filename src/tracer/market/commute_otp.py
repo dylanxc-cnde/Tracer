@@ -11,7 +11,14 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from .commute_models import (
     CommuteMode,
@@ -55,7 +62,16 @@ query TracerCommute(
       transit: {timetable: {excludeRealTimeUpdates: true, includePlannedCancellations: false}}
     }
   ) {
-    edges { node { start end legs { mode } } }
+    edges {
+      node {
+        start end
+        legs {
+          mode pickupType dropoffType
+          pickupBookingInfo { __typename }
+          dropOffBookingInfo { __typename }
+        }
+      }
+    }
     routingErrors { code }
   }
 }
@@ -80,8 +96,25 @@ class _Manifest(BaseModel):
         return value
 
 
+_PickupDropoffType = Literal["SCHEDULED", "NONE", "CALL_AGENCY", "COORDINATE_WITH_DRIVER"]
+
+
+class _BookingInfo(BaseModel):
+    type_name: Literal["BookingInfo"] = Field(alias="__typename")
+
+
 class _Leg(BaseModel):
     mode: CommuteMode
+    pickup_type: _PickupDropoffType | None = Field(alias="pickupType")
+    dropoff_type: _PickupDropoffType | None = Field(alias="dropoffType")
+    pickup_booking_info: _BookingInfo | None = Field(alias="pickupBookingInfo")
+    dropoff_booking_info: _BookingInfo | None = Field(alias="dropOffBookingInfo")
+
+    @model_validator(mode="after")
+    def require_transit_rules(self) -> "_Leg":
+        if self.mode != "WALK" and (self.pickup_type is None or self.dropoff_type is None):
+            raise ValueError("Transit legs require boarding and alighting rules")
+        return self
 
 
 class _Itinerary(BaseModel):
@@ -205,28 +238,40 @@ class _OtpCommuteProvider:
 
         requested_instant = requested_departure.astimezone(UTC)
         estimates = []
+        booking_required = False
         for edge in plan.edges:
             itinerary = edge.node
-            modes = tuple(leg.mode for leg in itinerary.legs)
-            if all(mode == "WALK" for mode in modes):
+            transit_legs = tuple(leg for leg in itinerary.legs if leg.mode != "WALK")
+            if not transit_legs:
                 continue
             start = itinerary.start.astimezone(UTC)
             end = itinerary.end.astimezone(UTC)
             if not requested_instant <= start < end:
                 raise CommuteProviderUnavailable()
+            if any("NONE" in (leg.pickup_type, leg.dropoff_type) for leg in transit_legs):
+                continue
+            if any(
+                leg.pickup_type != "SCHEDULED" or leg.dropoff_type != "SCHEDULED"
+                or leg.pickup_booking_info is not None or leg.dropoff_booking_info is not None
+                for leg in transit_legs
+            ):
+                booking_required = True
+                continue
             estimates.append(
                 CommutePlanned(
                     requested_at=requested_departure,
                     departure_at=start.astimezone(_BERLIN),
                     arrival_at=end.astimezone(_BERLIN),
                     elapsed_seconds=ceil((end - requested_instant).total_seconds()),
-                    modes=modes,
+                    modes=tuple(leg.mode for leg in itinerary.legs),
                 )
             )
         if estimates:
             return min(
                 estimates, key=lambda estimate: estimate.arrival_at.astimezone(UTC)
             )
+        if booking_required:
+            return CommuteNoPlan(status="booking_required")
         if "NO_STOPS_IN_RANGE" in codes:
             return CommuteNoPlan(status="no_stop_access")
         if "WALKING_BETTER_THAN_TRANSIT" in codes:

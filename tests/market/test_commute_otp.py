@@ -41,9 +41,17 @@ def _provider(tmp_path, monkeypatch, manifest):
 
 
 def _edge(start, end, *modes):
-    return {
-        "node": {"start": start, "end": end, "legs": [{"mode": mode} for mode in modes]}
-    }
+    legs = [
+        {
+            "mode": mode,
+            "pickupType": "SCHEDULED",
+            "dropoffType": "SCHEDULED",
+            "pickupBookingInfo": None,
+            "dropOffBookingInfo": None,
+        }
+        for mode in modes
+    ]
+    return {"node": {"start": start, "end": end, "legs": legs}}
 
 
 def _response(edges=(), errors=()):
@@ -193,6 +201,125 @@ def test_route_uses_exact_stop_and_dated_schedule_and_includes_waiting(
     assert "latitude: $latitude, longitude: $longitude" in request["query"]
     assert "excludeRealTimeUpdates: true" in request["query"]
     assert "transitOnly: true" in request["query"]
+    assert "pickupType" in request["query"]
+    assert "dropoffType" in request["query"]
+    assert "pickupBookingInfo { __typename }" in request["query"]
+    assert "dropOffBookingInfo { __typename }" in request["query"]
+
+
+def _plan_winter_commute(provider):
+    return provider.plan(
+        origin_stop_id="1:demo-origin",
+        latitude=52.54,
+        longitude=13.40,
+        departure=datetime.fromisoformat("2026-12-01T09:00:00+01:00"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "rule"),
+    [
+        ("pickupType", "CALL_AGENCY"),
+        ("pickupType", "COORDINATE_WITH_DRIVER"),
+        ("dropoffType", "CALL_AGENCY"),
+        ("dropoffType", "COORDINATE_WITH_DRIVER"),
+        ("pickupBookingInfo", {"__typename": "BookingInfo"}),
+        ("dropOffBookingInfo", {"__typename": "BookingInfo"}),
+    ],
+)
+@pytest.mark.parametrize("ordinary_available", [True, False], ids=["mixed", "booking-only"])
+def test_booking_rules_distinguish_ordinary_and_arranged_transit(
+    tmp_path, monkeypatch, otp_server, field, rule, ordinary_available
+):
+    origin, reply, _ = otp_server
+    arranged = _edge(
+        "2026-12-01T09:00:00+01:00", "2026-12-01T09:08:00+01:00", "WALK", "BUS"
+    )
+    arranged["node"]["legs"][1][field] = rule
+    walking = _edge("2026-12-01T09:00:00+01:00", "2026-12-01T09:54:00+01:00", "WALK")
+    walking["node"]["legs"][0].update(pickupType=None, dropoffType=None)
+    ordinary = _edge(
+        "2026-12-01T09:05:00+01:00", "2026-12-01T09:14:00+01:00", "RAIL", "WALK"
+    )
+    reply["document"] = _response([arranged, walking, ordinary] if ordinary_available else [arranged, walking])
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    estimate = _plan_winter_commute(provider)
+    if ordinary_available:
+        assert estimate.status == "planned"
+        assert estimate.elapsed_seconds == 840
+        assert estimate.modes == ("RAIL", "WALK")
+    else:
+        assert estimate.model_dump() == {"status": "booking_required"}
+
+
+@pytest.mark.parametrize("impermissible", ["pickupType", "dropoffType"])
+def test_no_boarding_or_alighting_cannot_count_as_a_booking_option(
+    tmp_path, monkeypatch, otp_server, impermissible
+):
+    origin, reply, _ = otp_server
+    impossible = _edge(
+        "2026-12-01T09:00:00+01:00", "2026-12-01T09:08:00+01:00", "BUS", "RAIL"
+    )
+    impossible["node"]["legs"][0][impermissible] = "NONE"
+    impossible["node"]["legs"][1]["pickupType"] = "CALL_AGENCY"
+    reply["document"] = _response([impossible])
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    assert _plan_winter_commute(provider).model_dump() == {"status": "no_transit"}
+
+
+@pytest.mark.parametrize(
+    "field", ["pickupType", "dropoffType", "pickupBookingInfo", "dropOffBookingInfo"]
+)
+def test_missing_booking_metadata_is_not_assumed_ordinary(
+    tmp_path, monkeypatch, otp_server, field
+):
+    origin, reply, _ = otp_server
+    incomplete = _edge("2026-12-01T09:00:00+01:00", "2026-12-01T09:08:00+01:00", "BUS")
+    del incomplete["node"]["legs"][0][field]
+    reply["document"] = _response([incomplete])
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    with pytest.raises(CommuteProviderUnavailable):
+        _plan_winter_commute(provider)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("pickupType", None),
+        ("dropoffType", None),
+        ("pickupType", "UNKNOWN"),
+        ("pickupBookingInfo", {}),
+        ("dropOffBookingInfo", {"__typename": "UnexpectedType"}),
+    ],
+)
+def test_invalid_boarding_metadata_cannot_certify_transit(
+    tmp_path, monkeypatch, otp_server, field, value
+):
+    origin, reply, _ = otp_server
+    incomplete = _edge("2026-12-01T09:00:00+01:00", "2026-12-01T09:08:00+01:00", "RAIL")
+    incomplete["node"]["legs"][0][field] = value
+    reply["document"] = _response([incomplete])
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    with pytest.raises(CommuteProviderUnavailable):
+        _plan_winter_commute(provider)
+
+
+def test_arranged_itinerary_must_have_valid_times_before_reporting_booking(
+    tmp_path, monkeypatch, otp_server
+):
+    origin, reply, _ = otp_server
+    impossible = _edge("2026-12-01T08:59:00+01:00", "2026-12-01T09:08:00+01:00", "BUS")
+    impossible["node"]["legs"][0]["pickupType"] = "CALL_AGENCY"
+    reply["document"] = _response([impossible])
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    with pytest.raises(CommuteProviderUnavailable):
+        _plan_winter_commute(provider)
+
+
+def test_no_reported_itineraries_still_returns_no_transit(tmp_path, monkeypatch, otp_server):
+    origin, _, _ = otp_server
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    assert _plan_winter_commute(provider).model_dump() == {"status": "no_transit"}
 
 
 @pytest.mark.parametrize(

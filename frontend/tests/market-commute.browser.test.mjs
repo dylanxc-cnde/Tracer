@@ -311,6 +311,42 @@ test('NS-11 verifies the requested time and distinguishes unavailable transit ou
   expect(errors).toEqual([])
 })
 
+for (const width of [1440, 900]) {
+  test(`R048-03 explains excluded booking journeys and keeps the departure ready at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    let next = planned
+    const { estimates, unexpected, errors, job, map } = await openObservedMarket({ page, context, baseURL }, {
+      [estimatePath]: route => route.fulfill({ json: next }),
+    })
+    await job.getByRole('button', { name: /^Show Verkehrscampus.*52\.54.*on map$/ }).press('Enter')
+    const fields = commuteFields(map)
+    await fields.disclosure.press('Enter')
+    await enterTrip(fields)
+    const result = map.getByRole('heading', { name: 'Planned commute' })
+    await fields.check.press('Enter')
+    await expect(result).toBeVisible()
+    next = { status: 'booking_required' }
+    await fields.check.press('Enter')
+    await expect(map.getByRole('status').filter({ hasText: 'The journeys found require booking or special arrangements.' })).toBeVisible()
+    await expect(result).toHaveCount(0)
+    await expect(map.getByText('14 minutes', { exact: true })).toHaveCount(0)
+    await expect(map.getByRole('link', { name: 'Synthetic timetable', exact: true })).toHaveAttribute('href', routeSource.timetable.url)
+    await expect(fields.check).toBeFocused()
+    await expect(fields.confirm).toBeChecked()
+    await expect(fields.origin).toHaveValue(routeSource.stations[0].id)
+    await expect(fields.time).toHaveValue('09:00')
+    next = planned
+    await fields.check.press('Enter')
+    await expect(result).toBeVisible()
+    expect(estimates).toHaveLength(3)
+    expect(estimates[1]).toEqual(estimates[0])
+    expect(estimates[2]).toEqual(estimates[0])
+    expect(unexpected).toEqual([])
+    expect(errors).toEqual([])
+  })
+}
+
 test('NS-11 rejects malformed source calendar days and links before rendering them', async ({ page, context, baseURL }) => {
   const replies = [
     { ...routeSource, service_start: '2026-02-30' },

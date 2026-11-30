@@ -98,6 +98,7 @@ class CommuteNoPlan(_CommuteModel):
         "outside_graph",
         "no_stop_access",
         "walking_preferred",
+        "booking_required",
         "no_transit",
     ]
 

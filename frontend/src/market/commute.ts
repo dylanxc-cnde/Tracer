@@ -19,9 +19,13 @@ export type CommuteSource = {
   street_graph: CommuteProvenance
 }
 
+const noPlanStatuses = [
+  'outside_service', 'outside_graph', 'no_stop_access', 'walking_preferred', 'no_transit', 'booking_required',
+] as const
+
 export type CommuteEstimate =
   | { status: 'planned'; requested_at: string; departure_at: string; arrival_at: string; elapsed_seconds: number; modes: CommuteMode[] }
-  | { status: 'outside_service' | 'outside_graph' | 'no_stop_access' | 'walking_preferred' | 'no_transit' }
+  | { status: typeof noPlanStatuses[number] }
 
 export type CommuteWorkplace = {
   observation_sha256: string
@@ -124,7 +128,7 @@ function localMinute(epoch: number) {
 
 function estimate(value: unknown, departureLocal: string): value is CommuteEstimate {
   if (!record(value)) return false
-  if (['outside_service', 'outside_graph', 'no_stop_access', 'walking_preferred', 'no_transit'].some(status => status === value.status)) return true
+  if (noPlanStatuses.some(status => status === value.status)) return true
   if (value.status !== 'planned' || !timestamp(value.requested_at) || !timestamp(value.departure_at) || !timestamp(value.arrival_at) ||
     !/:00(?:\.0+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value.requested_at) ||
     typeof value.elapsed_seconds !== 'number' || !Number.isSafeInteger(value.elapsed_seconds) ||

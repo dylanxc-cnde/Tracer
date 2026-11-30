@@ -24,6 +24,7 @@ const noPlan = {
   no_stop_access: 'No public transport stop is reachable for this route.',
   walking_preferred: 'The planner preferred walking for this departure.',
   no_transit: 'No planned public transport journey was found for this departure.',
+  booking_required: 'The journeys found require booking or special arrangements. Tracer excluded them from this estimate.',
 }
 
 function SourceProvenance({ label, source }: { label: string; source: CommuteProvenance }) {
