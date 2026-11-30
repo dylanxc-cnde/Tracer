@@ -55,7 +55,7 @@ async function mockMarket({ page, context, baseURL }, options) {
         reads.push(url.pathname)
         if (url.pathname === '/posting/card') return route.fulfill({ json: [card] })
         if (url.pathname === cardPath) return options.readCard ? options.readCard(route) : route.fulfill({ json: card })
-        if (url.pathname === observationsPath) return route.fulfill({ json: options.observation })
+        if (url.pathname === observationsPath) return options.readObservation ? options.readObservation(route) : route.fulfill({ json: options.observation })
         if (url.pathname === trackingPath) return route.fulfill({ json: options.tracking })
       }
       if (request.method() === 'PUT' && url.pathname === observationsPath) {
@@ -427,6 +427,7 @@ test('tracking preserves a retained condition conflict and ignores incomparable 
   await expect(panel.getByText(/The browsing batch observed.*is separate/)).toBeVisible()
   await expect(panel.getByText(/Latest tracked observation 28 Nov 2026/)).toBeVisible()
   await expect(panel.getByRole('list', { name: 'Tracked job changes' }).getByRole('listitem')).toHaveCount(3)
+  await expect(panel.getByRole('button', { name: 'Show in observed postings', exact: true })).toHaveCount(0)
   await expect(panel.getByText(/Unvergleichbare Beobachtung/)).toHaveCount(0)
   await panel.getByRole('heading', { name: 'Tracked changes', exact: true }).scrollIntoViewIfNeeded()
   expect(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
@@ -435,6 +436,162 @@ test('tracking preserves a retained condition conflict and ignores incomparable 
   expect(unexpected).toEqual([])
   expect(diagnostics.filter(message => !message.includes('status of 409'))).toEqual([])
 })
+
+for (const width of [1440, 900]) {
+  test(`opens the exact tracked posting and restores observation browsing at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const berlinSite = {
+      label: 'Arbeitsstätte Berlin (DEMO)', latitude: 52.52, longitude: 13.41, precision: 'worksite',
+      region: 'DE-BE', source_url: `${source}/locations/berlin`,
+    }
+    const hamburgSite = {
+      label: 'Arbeitsstätte Hamburg (DEMO)', latitude: 53.55, longitude: 9.99, precision: 'worksite',
+      region: 'DE-HH', source_url: `${source}/locations/hamburg`,
+    }
+    const industry = 'Verkehr (DEMO)'
+    const earlier = {
+      industry, period: 'previous', published_on: '2026-11-17',
+    }
+    const prior = aJob('prior-browsing', 'Vorherige Kartenauswahl (DEMO)', { ...earlier, workplace: berlinSite })
+    const target = aJob('tracked-exact', title, {
+      employer: 'Beobachteter Arbeitgeber (DEMO)', region: 'DE-HH', industry: 'Forschung (DEMO)', workplace: hamburgSite,
+    })
+    const sibling = { ...target, source_posting_id: 'same-title-and-url', employer: 'Anderer Arbeitgeber (DEMO)' }
+    const missing = { ...target, source_posting_id: 'not-in-batch', employer: 'Fehlender Arbeitgeber (DEMO)' }
+    const fill = (prefix, facts) => Array.from({ length: 16 }, (_, index) =>
+      aJob(`${prefix}-${index}`, `${prefix} ${index + 1} (DEMO)`, facts))
+    const current = fill('Aktuelle Beobachtung', { region: 'DE-HH', industry: target.industry })
+    const previous = fill('Frühere Beobachtung', earlier)
+    const displayedBatch = batch(latest, [sibling, ...current, target, prior, ...previous,
+      aJob('industry-hotspot', 'Aktueller Berliner Verkehr (DEMO)', { industry })])
+    const changed = { ...changes[1], job: target }
+    const delayedRead = Promise.withResolvers()
+    const options = {
+      observation: displayedBatch,
+      tracking: { settings: settings(1, 'active'), latest, comparison: { previous: baseline, current: latest,
+        changes: [changed, { ...changed, job: missing }] } },
+      readFailed: false,
+      delayRead: false,
+      async readObservation(route) {
+        if (this.readFailed) return route.fulfill({ status: 503, json: {} })
+        if (this.delayRead) await delayedRead.promise
+        return route.fulfill({ json: this.observation })
+      },
+    }
+    const { writes, unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, options)
+    const localPreference = () => page.evaluate(() => localStorage.getItem('tracer.market.filters.v1'))
+    const jumpLabel = 'Show in observed postings'
+    const backLabel = 'Back to tracked changes'
+    await page.goto('/')
+    const { explorer, panel } = await openTracking(page)
+    const list = explorer.getByRole('list', { name: 'Observed job results', exact: true })
+    const posting = (scope, job) => scope.getByRole('article', { name: job.title, exact: true })
+      .filter({ hasText: job.employer ?? job.title })
+    const targetRow = posting(list, target)
+    const targetSelection = explorer.getByRole('heading', { name: 'Selected workplace', exact: true })
+    const map = explorer.getByRole('region', { name: 'Map results', exact: true })
+    const region = explorer.getByRole('combobox', { name: 'Region', exact: true })
+    const period = explorer.getByRole('combobox', { name: 'Publication period', exact: true })
+    const roleFilter = explorer.getByRole('combobox', { name: 'Role', exact: true })
+    const industryFilter = explorer.getByRole('button', { name: `Clear industry filter ${industry}`, exact: true })
+    const back = explorer.getByRole('button', { name: backLabel, exact: true })
+    const opener = posting(panel, target).getByRole('button', { name: jumpLabel, exact: true })
+    const summary = panel.getByText('Observation tracking', { exact: true })
+    const refresh = explorer.getByRole('button', { name: 'Refresh observations', exact: true })
+    const resultsView = explorer.getByRole('group', { name: 'Results view', exact: true })
+    const save = explorer.getByRole('button', { name: 'Save observation conditions', exact: true })
+    await region.selectOption('DE-BE')
+    await roleFilter.selectOption(role)
+    await save.press('Enter')
+    await explorer.getByRole('button', { name: `${industry} 1`, exact: true }).press('Enter')
+    await expect(industryFilter).toBeVisible()
+    await period.selectOption('previous')
+    await expect(list.getByRole('listitem')).toHaveCount(15)
+    await explorer.getByRole('button', { name: 'Show more postings', exact: true }).press('Enter')
+    await expect(list.getByRole('listitem')).toHaveCount(17)
+    await posting(list, prior).getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+    await expect(posting(map, prior).getByRole('link', { name: berlinSite.label, exact: true })).toBeVisible()
+    if (width === 1440) await posting(map, prior).getByRole('button', { name: 'Show in list', exact: true }).press('Enter')
+    await expect(targetRow).toHaveCount(0)
+    await expect(posting(panel, missing).getByRole('button', { name: jumpLabel, exact: true })).toHaveCount(0)
+    await expect(panel.getByRole('button', { name: jumpLabel, exact: true })).toHaveCount(1)
+    expect((await opener.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    const stored = await localPreference()
+
+    await opener.press('Enter')
+    await expect(targetRow.locator('..')).toBeFocused()
+    await expect(posting(list, sibling).getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', target.source_url)
+    await expect(targetRow.getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', target.source_url)
+    await expect(roleFilter).toHaveValue(role)
+    await expect(save).toHaveCount(0)
+    expect((await back.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    await page.screenshot({ path: testInfo.outputPath('tracked-posting-list.png'), animations: 'disabled' })
+    await targetRow.getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+    await expect(map).toBeFocused()
+    const mapPosting = posting(map, target)
+    await expect(mapPosting.getByRole('link', { name: hamburgSite.label, exact: true })).toHaveAttribute('href', hamburgSite.source_url)
+
+    options.readFailed = true
+    await refresh.press('Enter')
+    await expect(explorer.getByRole('alert')).toContainText('The last loaded batch is still available.')
+    await expect(mapPosting).toBeVisible()
+    await expect(back).toBeVisible()
+    options.readFailed = false
+
+    if (width === 900) {
+      await mapPosting.getByRole('button', { name: 'Review source for a Card', exact: true }).press('Enter')
+      await expect(page.getByRole('region', { name: 'Market posting link', exact: true })).toBeVisible()
+      await page.getByRole('button', { name: 'Back to Market', exact: true }).press('Enter')
+      await expect(targetSelection).toBeFocused()
+      await expect(mapPosting.getByRole('link', { name: hamburgSite.label, exact: true })).toBeVisible()
+    }
+    await mapPosting.getByRole('button', { name: 'Show in list', exact: true }).press('Enter')
+    await expect(targetRow.locator('..')).toBeFocused()
+    await back.press('Enter')
+    await expect(width === 1440 ? opener : summary).toBeFocused()
+    await expect(region).toHaveValue('DE-BE')
+    await expect(roleFilter).toHaveValue(role)
+    await expect(period).toHaveValue('previous')
+    await expect(industryFilter).toBeVisible()
+    await expect(list.getByRole('listitem')).toHaveCount(17)
+    await expect(targetRow).toHaveCount(0)
+    await expect(back).toHaveCount(0)
+    if (width === 900) {
+      await expect(posting(map, prior).getByRole('link', { name: berlinSite.label, exact: true })).toBeVisible()
+    } else {
+      await expect(resultsView.getByRole('button', { name: 'List', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    }
+    expect(await localPreference()).toEqual(stored)
+
+    options.observation = { ...displayedBatch, file_sha256: 'e'.repeat(64), observed_on: '2026-11-29' }
+    options.delayRead = true
+    const readStarted = page.waitForRequest(request => request.url() === `${api}${observationsPath}`)
+    try {
+      await explorer.getByRole('button', { name: /^(Refresh observations|Retry observation read)$/ }).press('Enter')
+      await readStarted
+      await opener.press('Enter')
+      await expect(targetRow.locator('..')).toBeFocused()
+      await targetRow.getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+      await expect(mapPosting).toBeVisible()
+    } finally {
+      delayedRead.resolve()
+    }
+    await expect(back).toHaveCount(0)
+    await expect(panel.getByRole('button', { name: jumpLabel, exact: true })).toHaveCount(0)
+    await expect(region).toHaveValue('DE-BE')
+    await expect(roleFilter).toHaveValue(role)
+    await expect(period).toHaveValue('previous')
+    await expect(industryFilter).toBeVisible()
+    await expect(resultsView.getByRole('button', { name: width === 1440 ? 'List' : 'Map', exact: true }))
+      .toHaveAttribute('aria-pressed', 'true')
+    await expect(targetSelection).toHaveCount(0)
+    expect(await localPreference()).toEqual(stored)
+    expect(writes).toEqual([])
+    expect(unexpected).toEqual([])
+    expect(diagnostics.filter(message => !message.includes('status of 503'))).toEqual([])
+  })
+}
 
 test('tracking refreshes when a batch browsed during pause is imported again after resume', async ({ page, context, baseURL }) => {
   await page.setViewportSize({ width: 900, height: 1000 })

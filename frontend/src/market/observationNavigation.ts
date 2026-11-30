@@ -16,14 +16,23 @@ export type ObservationPeriodSelection = ObservedPeriod | 'all'
 
 export type ObservationReturnFocus = { target: 'selection' } | { target: 'posting'; id: string }
 
-export type MarketObservationReturn = {
-  observation: MarketObservation
+export type ObservationView = {
   conditions: { region: string; role: string }
   period: ObservationPeriodSelection
   industry: string
   view: 'list' | 'map'
   selectedId: string | null
-  focus: ObservationReturnFocus
   limit: number
+}
+
+export type TrackedPostingReturn = {
+  fileSha256: string
+  previous: ObservationView
+}
+
+export type MarketObservationReturn = ObservationView & {
+  observation: MarketObservation
+  focus: ObservationReturnFocus
   missingCardKeys: ReadonlySet<string>
+  trackedPosting?: TrackedPostingReturn
 }

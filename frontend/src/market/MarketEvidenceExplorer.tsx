@@ -4,7 +4,8 @@ import { MarketObservationTrends } from './MarketObservationTrends'
 import { MarketTrackingPanel } from './MarketTrackingPanel'
 import { formatDay, getMarketObservation, importMarketObservation, matchesObservationRegion, observedWorkplaceChoices, regions } from './observations'
 import type { MarketObservation, ObservedJob, ObservedPeriod } from './observations'
-import type { MarketObservationReturn, ObservationPeriodSelection, ObservationReturnFocus, ObservedPostingReference } from './observationNavigation'
+import type { MarketObservationReturn, ObservationPeriodSelection, ObservationReturnFocus, ObservationView,
+  ObservedPostingReference, TrackedPostingReturn } from './observationNavigation'
 import type { TrackingConditions } from './marketTracking'
 import type { MarketJobRead } from '../pages/marketJobs'
 import './MarketEvidenceExplorer.css'
@@ -18,7 +19,7 @@ const periodLabels = {
   after_observation: 'After observation date', all: 'All dates',
 } as const
 const pageSize = 15
-type FocusRequest = { target: 'map' | 'results' | 'summary' } | ObservationReturnFocus
+type FocusRequest = { target: 'map' | 'results' | 'summary' | 'tracking' } | ObservationReturnFocus
 
 function locationId(job: ObservedJob, index: number) {
   return JSON.stringify([job.source_posting_id, index])
@@ -40,6 +41,11 @@ function roleChoices(jobs: ObservedJob[], active: string) {
   const choices = new Set(jobs.map(job => job.role))
   if (active) choices.add(active)
   return [...choices].sort((a, b) => a.localeCompare(b, 'de'))
+}
+
+function matchesObservationScope(job: ObservedJob, conditions: ObservationView['conditions'], industry: string) {
+  return matchesObservationRegion(job, conditions.region) &&
+    (!conditions.role || conditions.role === job.role) && (!industry || industry === job.industry)
 }
 
 export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTrackingCard, onReviewSource, returnTo, cardRead, missingCardKeys }: {
@@ -65,6 +71,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const [view, setView] = useState<'list' | 'map'>(returnTo?.view ?? 'list')
   const [selectedId, setSelectedId] = useState<string | null>(returnTo?.selectedId ?? null)
   const [limit, setLimit] = useState(returnTo?.limit ?? pageSize)
+  const [trackedPosting, setTrackedPosting] = useState(returnTo?.trackedPosting ?? null)
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(() => returnTo?.focus ?? null)
   const fileInput = useRef<HTMLInputElement>(null)
   const refreshObservations = useRef<HTMLButtonElement>(null)
@@ -75,6 +82,10 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const mapRegion = useRef<HTMLDivElement>(null)
   const resultsTitle = useRef<HTMLHeadingElement>(null)
   const selectedTitle = useRef<HTMLHeadingElement>(null)
+  const trackingDisclosure = useRef<HTMLDetailsElement>(null)
+  const trackingOpener = useRef<HTMLButtonElement>(null)
+  const backToTracking = useRef<HTMLButtonElement>(null)
+  const activeTrackedPosting = useRef(trackedPosting)
   const postingRows = useRef(new Map<string, HTMLLIElement>())
 
   useLayoutEffect(() => () => activeRequest.current?.abort(), [])
@@ -87,7 +98,26 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     else if (focusRequest?.target === 'selection') (selectedTitle.current ?? mapRegion.current)?.focus()
     else if (focusRequest?.target === 'summary') summary.current?.focus()
     else if (focusRequest?.target === 'posting') (postingRows.current.get(focusRequest.id) ?? resultsTitle.current)?.focus()
+    else if (focusRequest?.target === 'tracking') {
+      const opener = trackingOpener.current
+      const panel = trackingDisclosure.current
+      const target = opener?.isConnected && panel?.open && !opener.closest('details:not([open])')
+        ? opener : panel?.querySelector<HTMLElement>(':scope > summary') ?? summary.current
+      target?.focus()
+      trackingOpener.current = null
+    }
   }, [focusRequest])
+
+  function restoreTrackedView(previous: ObservationView) {
+    activeTrackedPosting.current = null
+    setConditions(previous.conditions)
+    setPeriod(previous.period)
+    setIndustry(previous.industry)
+    setView(previous.view)
+    setSelectedId(previous.selectedId)
+    setLimit(previous.limit)
+    setTrackedPosting(null)
+  }
 
   async function handleObservation(nextFile?: File, manualRefresh = false) {
     if (activeRequest.current) return
@@ -101,8 +131,16 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
       if (request.signal.aborted) return
       if (observation?.file_sha256 !== batch?.file_sha256) {
         const activeElement = document.activeElement
-        if (selectedTitle.current?.parentElement?.contains(activeElement)) {
-          setFocusRequest({ target: batch ? 'map' : 'summary' })
+        // A tracked visit can start or end while the batch read is in flight.
+        const visited = activeTrackedPosting.current
+        if (visited && visited.fileSha256 !== batch?.file_sha256) {
+          trackingOpener.current = null
+          restoreTrackedView(visited.previous)
+        }
+        if (backToTracking.current && activeElement === backToTracking.current) {
+          setFocusRequest({ target: 'tracking' })
+        } else if (selectedTitle.current?.parentElement?.contains(activeElement)) {
+          setFocusRequest({ target: batch ? (visited?.previous.view === 'list' ? 'results' : 'map') : 'summary' })
         } else if ([...postingRows.current.values()].some(row => row.contains(activeElement))) {
           setFocusRequest({ target: batch ? 'results' : 'summary' })
         }
@@ -162,7 +200,42 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
       fileSha256: observation.file_sha256, postingId: job.source_posting_id, sourceUrl: job.source_url,
       evidenceUrl: job.source_record_url ?? observation.source.url, title: job.title, employer: job.employer,
       publishedOn: job.published_on, workMode: job.work_mode, postedWorkplaceAddress: job.posted_workplace_address ?? null,
-    }, { observation, conditions, period, industry, view, selectedId, focus, limit, missingCardKeys })
+    }, { observation, conditions, period, industry, view, selectedId, focus, limit, missingCardKeys,
+      ...(trackedPosting ? { trackedPosting } : {}) })
+  }
+
+  function handleShowTrackedPosting(fileSha256: string, postingId: string, opener: HTMLButtonElement) {
+    if (!observation || observation.file_sha256 !== fileSha256) return
+    const job = observation.jobs.find(item => item.source_posting_id === postingId)
+    if (!job) return
+    const previous = trackedPosting?.previous ?? { conditions, period, industry, view, selectedId, limit }
+    const target: TrackedPostingReturn = { fileSha256, previous }
+    const nextConditions = {
+      region: matchesObservationRegion(job, conditions.region) ? conditions.region : '',
+      role: conditions.role === job.role ? conditions.role : '',
+    }
+    const nextIndustry = industry === job.industry ? industry : ''
+    const nextPeriod = period === 'all' || period === job.period ? period : job.period
+    const index = observation.jobs.filter(item => matchesObservationScope(item, nextConditions, nextIndustry) &&
+      (nextPeriod === 'all' || item.period === nextPeriod)).findIndex(item => item.source_posting_id === postingId)
+    onDismissCard()
+    trackingOpener.current = opener
+    activeTrackedPosting.current = target
+    setTrackedPosting(target)
+    setConditions(nextConditions)
+    setIndustry(nextIndustry)
+    setPeriod(nextPeriod)
+    setView('list')
+    setSelectedId(null)
+    setLimit(Math.max(limit, Math.ceil((index + 1) / pageSize) * pageSize))
+    setFocusRequest({ target: 'posting', id: postingId })
+  }
+
+  function handleBackToTracking() {
+    if (!trackedPosting) return
+    onDismissCard()
+    restoreTrackedView(trackedPosting.previous)
+    setFocusRequest({ target: 'tracking' })
   }
 
   function handleDrilldown(nextPeriod: ObservedPeriod, nextIndustry = industry) {
@@ -174,8 +247,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   }
 
   const jobs = observation?.jobs ?? []
-  const scopedJobs = jobs.filter(job => matchesObservationRegion(job, conditions.region) &&
-    (!conditions.role || conditions.role === job.role) && (!industry || industry === job.industry))
+  const scopedJobs = jobs.filter(job => matchesObservationScope(job, conditions, industry))
   const visibleJobs = scopedJobs.filter(job => period === 'all' || job.period === period)
   const visiblePlaces = observedWorkplaceChoices(visibleJobs, conditions.region)
   const mapped = visiblePlaces.flatMap(({ job, places }) => places.map(place => ({
@@ -186,8 +258,9 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const selected = mapped.find(point => point.id === selectedId)
   const mappedJobs = visiblePlaces.filter(({ places }) => places.length > 0).length
   const initialReadPending = !hasRead && !error
-  const trackingRegion = conditions.region === 'unknown' || Object.hasOwn(regions, conditions.region)
-    ? conditions.region as TrackingConditions['region'] : null
+  const trackingConditions = trackedPosting?.previous.conditions ?? conditions
+  const trackingRegion = trackingConditions.region === 'unknown' || Object.hasOwn(regions, trackingConditions.region)
+    ? trackingConditions.region as TrackingConditions['region'] : null
 
   return <details className="market-evidence" open={expanded} onToggle={event => {
     if (event.target !== event.currentTarget) return
@@ -231,17 +304,21 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
           <label>Role<select value={conditions.role} onChange={event => {
             setConditions(current => ({ ...current, role: event.target.value })); setLimit(pageSize)
           }}><option value="">All roles</option>{roleChoices(jobs, conditions.role).map(role => <option key={role}>{role}</option>)}</select></label>
-          <button type="button" onClick={handleSaveConditions}>Save observation conditions</button>
+          {!trackedPosting && <button type="button" onClick={handleSaveConditions}>Save observation conditions</button>}
           {industry && <button type="button" onClick={() => { setIndustry(''); setLimit(pageSize) }}>Clear industry filter {industry}</button>}
         </div>
       </>}
-      <MarketTrackingPanel observation={observation} conditions={{ region: trackingRegion, role: conditions.role || null }}
-        onOpenCard={onOpenCard} onDismissCard={onDismissTrackingCard} cardRead={cardRead} missingCardKeys={missingCardKeys} />
+      <MarketTrackingPanel observation={observation} conditions={{ region: trackingRegion, role: trackingConditions.role || null }}
+        onOpenCard={onOpenCard} onDismissCard={onDismissTrackingCard} cardRead={cardRead} missingCardKeys={missingCardKeys}
+        disclosure={trackingDisclosure} initiallyOpen={Boolean(returnTo?.trackedPosting)} onShowCurrent={handleShowTrackedPosting} />
       {cardRead?.status === 'failed' && <p role="alert" className="market-evidence__error">{cardRead.message}</p>}
       {observation && <>
         <MarketObservationTrends observation={observation} jobs={scopedJobs} onPeriod={handleDrilldown}
           onIndustry={next => handleDrilldown('current', next)} />
         <h3 ref={resultsTitle} tabIndex={-1}>Observed postings</h3>
+        {trackedPosting && <div className="market-evidence__actions">
+          <button ref={backToTracking} type="button" onClick={handleBackToTracking}>Back to tracked changes</button>
+        </div>}
         <div className="market-evidence__view">
           <label>Publication period<select value={period} onChange={event => {
             const value = event.target.value

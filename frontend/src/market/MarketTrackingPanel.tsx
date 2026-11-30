@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import type { RefObject } from 'react'
 import { MarketJobSourceLinks } from './MarketObservedJob'
 import { formatDay, precisionLabels, regions, workModes } from './observations'
 import type { MarketObservation } from './observations'
@@ -52,9 +53,10 @@ function EvidenceValue({ field, evidence }: { field: ObservationChange['changed_
   return value
 }
 
-function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing }: {
+function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing, onShowCurrent }: {
   change: ObservationChange; observedOn: string; onOpenCard: (key: string, trigger: HTMLButtonElement) => void
   opening: boolean; cardMissing: boolean
+  onShowCurrent?: (trigger: HTMLButtonElement) => void
 }) {
   const { job } = change
   const cardKey = job.card_key
@@ -87,6 +89,7 @@ function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing }: {
       </details>}
       <div className="market-evidence__actions">
         <MarketJobSourceLinks job={job} />
+        {onShowCurrent && <button type="button" onClick={event => onShowCurrent(event.currentTarget)}>Show in observed postings</button>}
         {cardKey && !cardMissing && <button type="button" data-card-key={cardKey} aria-disabled={opening}
           onClick={event => { if (!opening) onOpenCard(cardKey, event.currentTarget) }}>Open saved Card</button>}
       </div>
@@ -94,15 +97,19 @@ function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing }: {
   </li>
 }
 
-export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDismissCard, cardRead, missingCardKeys }: {
+export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDismissCard, cardRead, missingCardKeys,
+  disclosure, initiallyOpen, onShowCurrent }: {
   observation: MarketObservation | null
   conditions: TrackingConditions
   onOpenCard: (key: string, trigger: HTMLButtonElement) => void
   onDismissCard: (disclosure: HTMLDetailsElement) => void
   cardRead: MarketJobRead | null
   missingCardKeys: ReadonlySet<string>
+  disclosure: RefObject<HTMLDetailsElement | null>
+  initiallyOpen: boolean
+  onShowCurrent: (fileSha256: string, postingId: string, trigger: HTMLButtonElement) => void
 }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(initiallyOpen)
   const [tracking, setTracking] = useState<MarketTracking | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -113,7 +120,6 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
   const readRequest = useRef<AbortController | null>(null)
   const writeRequest = useRef<AbortController | null>(null)
   const reloadAfterWrite = useRef(false)
-  const disclosure = useRef<HTMLDetailsElement>(null)
   const summary = useRef<HTMLElement>(null)
   const recoveryFocus = useRef<HTMLButtonElement | null>(null)
   const settings = tracking?.settings
@@ -205,13 +211,15 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
   const busy = loading || saving
   const canChange = !busy && !readFailed && tracking !== null
   const comparison = tracking?.comparison
+  const currentPostingIds = observation && comparison?.current.file_sha256 === observation.file_sha256
+    ? new Set(observation.jobs.map(job => job.source_posting_id)) : null
   const savedLatest = tracking?.latest
   const draft = recovery?.draft
   const canReapply = !!draft && !!recovery?.checked && canChange && (settings
     ? sameTrackingScope(settings, draft.scope)
     : !!candidate && sameTrackingScope(candidate, draft.scope))
 
-  return <details ref={disclosure} className="market-tracking" onToggle={event => {
+  return <details ref={disclosure} className="market-tracking" open={open} onToggle={event => {
     if (event.currentTarget !== event.target) return
     const expanded = event.currentTarget.open
     if (!expanded || event.oldState === 'open') onDismissCard(event.currentTarget)
@@ -291,7 +299,9 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
           {comparison.changes.slice(0, limit).map(change => <ChangeRow key={change.job.source_posting_id} change={change}
             observedOn={comparison.current.observed_on} onOpenCard={onOpenCard}
             opening={cardRead?.status === 'loading' && cardRead.cardKey === change.job.card_key}
-            cardMissing={change.job.card_key !== null && missingCardKeys.has(change.job.card_key)} />)}
+            cardMissing={change.job.card_key !== null && missingCardKeys.has(change.job.card_key)}
+            onShowCurrent={currentPostingIds?.has(change.job.source_posting_id)
+              ? trigger => onShowCurrent(comparison.current.file_sha256, change.job.source_posting_id, trigger) : undefined} />)}
         </ul>}
         {comparison.changes.length > limit && <div className="market-evidence__actions">
           <button type="button" onClick={() => setLimit(value => value + 15)}>Show more tracked changes</button></div>}
