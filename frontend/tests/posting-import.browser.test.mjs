@@ -4,6 +4,7 @@ import { postingFixture } from './fixtures/posting.mjs'
 
 const API = 'http://127.0.0.1:8000'
 const CREATED_AT = '2026-11-27T10:00:00Z'
+const creationId = () => expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
 const CARD_KEY = 'a0000000-0000-4000-8000-000000000033'
 const SAVED_TITLE = 'Gespeicherte Werkstudentenstelle für Energieversorgung und Netzinfrastruktur (DEMO)'
 const OLD_CARD_KEY = 'a0000000-0000-4000-8000-000000000036'
@@ -136,7 +137,7 @@ const parsePath = (posting) => `/posting/import/${posting.importKey}/parse-resul
 
 async function openImport(
   { page, context, baseURL },
-  { releaseA, releaseCard, releaseDelete, resultA, failFirstParse, failFirstCard = false, replaceMissingA, updateSavedCard } = {},
+  { releaseA, releaseCard, releaseDelete, resultA, failFirstParse, failFirstCard = false, uncertainFirstCard, replaceMissingA, updateSavedCard } = {},
 ) {
   const imports = []
   const parses = []
@@ -196,11 +197,17 @@ async function openImport(
           let postingAlias = SAVED_TITLE
           if (savedPosting === A || savedPosting === MULTIPLE) postingAlias = OLD_SAVED_TITLE
           if (savedPosting === REVIEW) postingAlias = REVIEW_SAVED_TITLE
-          await route.fulfill({ status: 201, json: {
+          const result = {
             card_key: cardKey, import_key: savedPosting.importKey, schema_version: 1, created_at: CREATED_AT,
             posting: savedPosting.details, posting_alias: updateSavedCard ? null : postingAlias, user_notes: null, tags: [],
             ...(updateSavedCard && { revision: 0 }),
-          } })
+          }
+          if (uncertainFirstCard && cards.length === 1) {
+            if (uncertainFirstCard === 'transport') await route.abort('failed')
+            else await route.fulfill({ status: 201, json: { ...result, import_key: REPLACEMENT_A.importKey } })
+            return
+          }
+          await route.fulfill({ status: uncertainFirstCard ? 200 : 201, json: result })
           return
         }
       }
@@ -314,6 +321,7 @@ test('Posting import discards a selected proposal after the source changes and s
   expect(imports).toEqual([A.importSource, B.importSource])
   expect(parses).toEqual([A.importKey, B.importKey])
   expect(cards).toEqual([{
+    creation_id: creationId(),
     import_key: B.importKey, posting: B.details, posting_alias: null, user_notes: null, tags: [],
   }])
   expect(unexpected).toEqual([])
@@ -411,6 +419,7 @@ test('Posting import reviews proposal uncertainties and source evidence before e
   expect(imports).toEqual([REVIEW.importSource])
   expect(parses).toEqual([REVIEW.importKey])
   expect(cards).toEqual([{
+    creation_id: creationId(),
     import_key: REVIEW.importKey, posting: REVIEW.details, posting_alias: null, user_notes: null, tags: [],
   }])
   expect(deletes).toEqual([])
@@ -553,6 +562,7 @@ test('Posting import validates a link and saves the link proposal only after rev
   await page.getByRole('button', { name: 'View details' }).click()
   await expect(page.getByRole('dialog').getByRole('heading', { name: SAVED_TITLE })).toBeVisible()
   expect(cards).toEqual([{
+    creation_id: creationId(),
     import_key: LINK.importKey, posting: LINK.details, posting_alias: null, user_notes: null, tags: [],
   }])
   expect(unexpected).toEqual([])
@@ -729,6 +739,7 @@ test('Posting import waits for the confirmed Card before analyzing edited source
   try {
     await confirm.click()
     await expect.poll(() => cards).toEqual([{
+      creation_id: creationId(),
       import_key: B.importKey, posting: B.details, posting_alias: null, user_notes: null, tags: [],
     }])
     await expect(page.getByRole('button', { name: 'Saving…' })).toBeDisabled()
@@ -769,6 +780,7 @@ test('Posting import preserves the confirmed candidate while saving and after su
   await candidateA.getByRole('button', { name: 'Select', exact: true }).click()
 
   const expectedCard = {
+    creation_id: creationId(),
     import_key: MULTIPLE.importKey, posting: A.details, posting_alias: null, user_notes: null, tags: [],
   }
   try {
@@ -816,6 +828,77 @@ test('Posting import unlocks another candidate after an explicit Card save rejec
   expect(imports).toEqual([MULTIPLE.importSource])
   expect(parses).toEqual([MULTIPLE.importKey])
   expect(cards.map(({ posting }) => posting)).toEqual([A.details])
+  expect(unexpected).toEqual([])
+})
+
+for (const [width, uncertainty] of [[1440, 'transport'], [900, 'mismatched receipt']]) {
+  test(`R047-11 Import retries the exact confirmed Card after ${uncertainty} at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const { input, analyze, confirm, imports, parses, cards, unexpected } = await openImport(
+      { page, context, baseURL }, { uncertainFirstCard: uncertainty },
+    )
+    const candidateA = page.getByRole('article', { name: A.title })
+    const candidateB = page.getByRole('article', { name: B.title })
+    await input.fill(MULTIPLE.importSource.text)
+    await analyze.press('Enter')
+    await candidateA.getByRole('button', { name: 'Select', exact: true }).press('Enter')
+    await confirm.press('Enter')
+
+    const retry = page.getByRole('button', { name: 'Retry same request', exact: true })
+    await expect(page.getByRole('main').getByRole('alert')).toContainText('Save outcome unknown')
+    await expect(retry).toBeEnabled()
+    await expect(analyze).toBeDisabled()
+    await expect(candidateA.getByRole('button', { name: 'Selected', exact: true })).toBeVisible()
+    await expect(candidateB.getByRole('button', { name: 'Select', exact: true })).toBeDisabled()
+    await expect(page.getByRole('heading', { name: OLD_SAVED_TITLE })).toHaveCount(0)
+    expect(cards).toEqual([{
+      creation_id: creationId(), import_key: MULTIPLE.importKey, posting: A.details,
+      posting_alias: null, user_notes: null, tags: [],
+    }])
+    await retry.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('card-creation-retry.png'), animations: 'disabled' })
+
+    await retry.press('Enter')
+    await expect(page.getByRole('heading', { name: OLD_SAVED_TITLE })).toBeVisible()
+    await expect(retry).toHaveCount(0)
+    expect(cards).toEqual([cards[0], cards[0]])
+    expect(imports).toEqual([MULTIPLE.importSource])
+    expect(parses).toEqual([MULTIPLE.importKey])
+    expect(unexpected).toEqual([])
+  })
+}
+
+test('R047-11 Import can recover the earlier Card without losing a newly typed source', async ({ page, context, baseURL }) => {
+  const gate = Promise.withResolvers()
+  const { input, analyze, confirm, imports, parses, cards, unexpected } = await openImport(
+    { page, context, baseURL }, { releaseCard: gate.promise, uncertainFirstCard: 'transport' },
+  )
+  try {
+    await input.fill(B.importSource.text)
+    await analyze.press('Enter')
+    await page.getByRole('button', { name: 'Select', exact: true }).press('Enter')
+    await confirm.press('Enter')
+    await expect.poll(() => cards.length).toBe(1)
+    await input.fill(A.importSource.text)
+    await expect(analyze).toBeDisabled()
+    expect(imports).toEqual([B.importSource])
+  } finally {
+    gate.resolve()
+  }
+
+  const retry = page.getByRole('button', { name: 'Retry same request', exact: true })
+  await expect(retry).toBeEnabled()
+  await expect(input).toHaveValue(A.importSource.text)
+  await retry.press('Enter')
+  await expect(page.getByRole('heading', { name: SAVED_TITLE })).toBeVisible()
+  await expect(input).toHaveValue(A.importSource.text)
+  await expect(analyze).toBeEnabled()
+  expect(cards).toEqual([{
+    creation_id: creationId(), import_key: B.importKey, posting: B.details, posting_alias: null, user_notes: null, tags: [],
+  }, cards[0]])
+  expect(imports).toEqual([B.importSource])
+  expect(parses).toEqual([B.importKey])
   expect(unexpected).toEqual([])
 })
 

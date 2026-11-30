@@ -17,6 +17,7 @@ import type {
 } from './postingDetails'
 
 export type CreatePostingCardRequest = {
+  creation_id: string
   import_key: string
   posting: PostingDetails
   posting_alias: string | null

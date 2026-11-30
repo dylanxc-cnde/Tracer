@@ -1,0 +1,202 @@
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from threading import Barrier
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from tests.api.factories import make_card_update_request, make_posting_details
+from tracer.api.app import create_app
+from tracer.workspace_archive import (
+    DATABASE_FILENAME,
+    export_workspace,
+    restore_workspace,
+)
+
+
+@pytest.fixture
+def database(tmp_path):
+    return tmp_path / "tracer.db"
+
+
+def create_request(client):
+    imported = client.post(
+        "/posting/import",
+        json={"kind": "text", "text": "Werkstudent:in Verkehr (DEMO)"},
+    )
+    assert imported.status_code == 201, imported.text
+    return {
+        "import_key": imported.json()["import_key"],
+        "posting": make_posting_details().model_dump(mode="json"),
+        "creation_id": str(uuid4()),
+    }
+
+
+def saved_activity(client):
+    response = client.get(
+        "/home/activity",
+        params={"from": "2000-01-01T00:00:00Z", "to": "2100-01-01T00:00:00Z"},
+    )
+    assert response.status_code == 200, response.text
+    return [
+        row["card_key"]
+        for row in response.json()["events"]
+        if row["kind"] == "card_saved"
+    ]
+
+
+def test_card_attempt_replays_after_restart_without_changing_current_card(database):
+    with TestClient(create_app(database_path=database)) as client:
+        request = create_request(client)
+        created = client.post("/posting/card", json=request)
+        assert created.status_code == 201, created.text
+        first = created.json()
+        route = f"/posting/card/{first['card_key']}"
+        changed = client.patch(
+            route,
+            json=make_card_update_request(
+                expected_revision=0,
+                changed_fields=["user_notes"],
+                user_notes="Beim Gespräch Arbeitszeit nachfragen.",
+            ),
+        )
+        assert changed.status_code == 200, changed.text
+        assert (
+            client.delete(f"/posting/import/{request['import_key']}").status_code == 204
+        )
+
+    with TestClient(create_app(database_path=database)) as client:
+        replay = client.post(
+            "/posting/card",
+            json={**request, "posting_alias": None, "user_notes": None, "tags": []},
+        )
+        assert replay.status_code == 200, replay.text
+        assert replay.json() == changed.json()
+        assert client.get(f"{route}/original").json() == first
+        assert saved_activity(client) == [first["card_key"]]
+        assert client.get("/posting/card").json() == [changed.json()]
+
+
+def test_attempt_mismatch_and_deleted_receipt_never_create_another_card(database):
+    with TestClient(create_app(database_path=database)) as client:
+        request = create_request(client)
+        created = client.post("/posting/card", json=request)
+        assert created.status_code == 201, created.text
+        first = created.json()
+        mismatch = client.post("/posting/card", json={**request, "tags": ["changed"]})
+        assert (mismatch.status_code, mismatch.json()) == (
+            409,
+            {"detail": "posting.card_creation_conflict"},
+        )
+        assert client.delete(f"/posting/card/{first['card_key']}").status_code == 204
+        replay = client.post("/posting/card", json=request)
+        assert (replay.status_code, replay.json()) == (
+            410,
+            {"detail": "posting.card_creation_gone"},
+        )
+        assert client.get("/posting/card").json() == []
+        assert saved_activity(client) == [first["card_key"]]
+
+        second = client.post(
+            "/posting/card", json={**request, "creation_id": str(uuid4())}
+        )
+        assert second.status_code == 201, second.text
+        assert second.json()["card_key"] != first["card_key"]
+        assert sorted(saved_activity(client)) == sorted(
+            [first["card_key"], second.json()["card_key"]]
+        )
+
+
+def test_concurrent_card_attempts_share_the_receipt_and_activity(database):
+    first_app = create_app(database_path=database)
+    second_app = create_app(database_path=database)
+    with TestClient(first_app) as first, TestClient(second_app) as second:
+        request = create_request(first)
+        start = Barrier(2)
+
+        def save(client):
+            start.wait(timeout=5)
+            return client.post("/posting/card", json=request)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            one, other = pool.map(save, (first, second))
+        assert sorted((one.status_code, other.status_code)) == [200, 201]
+        assert one.json() == other.json()
+        assert first.get("/posting/card").json() == [one.json()]
+        assert saved_activity(first) == [one.json()["card_key"]]
+
+
+def test_missing_import_and_intentional_legacy_duplicates_keep_existing_behavior(
+    database,
+):
+    with TestClient(create_app(database_path=database)) as client:
+        request = create_request(client)
+        missing = client.post(
+            "/posting/card", json={**request, "import_key": str(uuid4())}
+        )
+        assert (missing.status_code, missing.json()) == (
+            404,
+            {"detail": "Posting import not found"},
+        )
+        legacy = {key: value for key, value in request.items() if key != "creation_id"}
+        one = client.post("/posting/card", json=legacy)
+        other = client.post("/posting/card", json=legacy)
+        assert [one.status_code, other.status_code] == [201, 201]
+        assert one.json()["card_key"] != other.json()["card_key"]
+        assert client.post("/posting/card", json=request).status_code == 201
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_workspace_archive_preserves_save_receipts_and_tombstones(database, deleted):
+    with TestClient(create_app(database_path=database)) as client:
+        request = create_request(client)
+        created = client.post("/posting/card", json=request)
+        assert created.status_code == 201, created.text
+        card = created.json()
+        if deleted:
+            assert client.delete(f"/posting/card/{card['card_key']}").status_code == 204
+
+    archive = database.parent / "receipt.tracer-workspace"
+    restored = database.parent / "restored"
+    export_workspace(database, archive)
+    restore_workspace(archive, restored)
+    with TestClient(create_app(database_path=restored / DATABASE_FILENAME)) as client:
+        response = client.post("/posting/card", json=request)
+        if deleted:
+            assert (response.status_code, response.json()) == (
+                410,
+                {"detail": "posting.card_creation_gone"},
+            )
+            assert client.get("/posting/card").json() == []
+        else:
+            assert (response.status_code, response.json()) == (200, card)
+            assert client.get("/posting/card").json() == [card]
+        assert saved_activity(client) == [card["card_key"]]
+
+
+def test_failed_receipt_insert_rolls_back_the_new_card_and_can_be_retried(database):
+    app = create_app(database_path=database)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        original_request = create_request(client)
+        original = client.post("/posting/card", json=original_request)
+        assert original.status_code == 201, original.text
+        next_request = {**original_request, "creation_id": str(uuid4())}
+
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute(
+                "CREATE TRIGGER fail_test_receipt BEFORE INSERT "
+                "ON posting_card_creation_receipts BEGIN "
+                "SELECT RAISE(ABORT, 'synthetic receipt failure'); END"
+            )
+        failed = client.post("/posting/card", json=next_request)
+        assert failed.status_code == 500
+        assert client.get("/posting/card").json() == [original.json()]
+        assert saved_activity(client) == [original.json()["card_key"]]
+
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute("DROP TRIGGER fail_test_receipt")
+        retried = client.post("/posting/card", json=next_request)
+        assert retried.status_code == 201, retried.text
+        assert retried.json()["card_key"] != original.json()["card_key"]

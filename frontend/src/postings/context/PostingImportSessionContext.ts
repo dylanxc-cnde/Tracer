@@ -15,6 +15,8 @@ export type PostingImportSession = {
   compensationCorrections: Partial<Record<number, CompensationCorrections>>
   canCreateCard: boolean
   isCreatingCard: boolean
+  isCardCreationUncertain: boolean
+  cardCreationRecoveryTitle: string | null
   createdCard: PostingCard | null
   isDeletingCreatedCard: boolean
   selectPostingSource: (kind: PostingImportSource['kind']) => void

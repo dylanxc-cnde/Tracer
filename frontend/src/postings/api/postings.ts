@@ -43,6 +43,10 @@ export class PostingCardUpdateUncertainError extends Error {
   constructor() { super('Save outcome unknown. Read the saved Card before saving again.') }
 }
 
+export class PostingCardCreationUncertainError extends Error {
+  constructor() { super('Save outcome unknown. Retry the same request to recover the Card.') }
+}
+
 export class PostingSourceCheckUncertainError extends Error {
   constructor() { super('Save outcome unknown. Read source checks before trying again.') }
 }
@@ -148,26 +152,47 @@ export async function parsePostingImport(
 }
 
 export async function createPostingCard(
-    request: CreatePostingCardRequest,
+  request: CreatePostingCardRequest,
+  isRetry: boolean,
 ): Promise<PostingCard> {
-    const response = await fetch(`${API_BASE_URL}/posting/card`,
-        {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(request),
-        }
-    )
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE_URL}/posting/card`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      redirect: 'error',
+    })
+  } catch {
+    throw new PostingCardCreationUncertainError()
+  }
 
-    if (!response.ok) {
-        const errorBody = await response.text()
-
-        throw new Error(
-            `Failed to create posting card (${response.status}): ${errorBody}`,
-        )
+  const body: unknown = await response.json().catch(() => null)
+  if (response.status === 200 || response.status === 201) {
+    if (typeof body !== 'object' || body === null || !('card_key' in body)
+      || typeof body.card_key !== 'string' || !isPostingCardResponse(body, body.card_key)
+      || body.import_key !== request.import_key || !Number.isFinite(Date.parse(body.created_at))) {
+      throw new PostingCardCreationUncertainError()
     }
-    return (await response.json()) as PostingCard
+    if (isCurrentPostingCardMissing(body.card_key)) {
+      throw new Error('This Card was deleted. Confirm and save to create a new Card.')
+    }
+    return body.revision === undefined ? body : rememberCurrentPostingCard(body)
+  }
+
+  const detail = typeof body === 'object' && body !== null && 'detail' in body ? body.detail : null
+  if (response.status === 404 && detail === 'Posting import not found') throw new MissingPostingImportError()
+  if (response.status === 409 && detail === 'posting.card_creation_conflict') {
+    throw new Error('This save identifier belongs to a different request. Review the posting before saving again.')
+  }
+  if (response.status === 410 && detail === 'posting.card_creation_gone') {
+    throw new Error('This Card was deleted. Confirm and save to create a new Card.')
+  }
+  // An unrelated error on a retry cannot settle the earlier unknown outcome.
+  if (isRetry || response.status < 400 || response.status >= 500 || response.status === 408) {
+    throw new PostingCardCreationUncertainError()
+  }
+  throw new Error('Could not save the Card. Review the posting and try again.')
 }
 
 export async function listPostingCards(): Promise<PostingCard[]> {

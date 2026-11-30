@@ -33,6 +33,7 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
   const useLink = useRef<HTMLButtonElement>(null)
   const sourceInput = useRef<HTMLInputElement>(null)
   const sourceText = useRef<HTMLTextAreaElement>(null)
+  const saveButton = useRef<HTMLButtonElement>(null)
   const focusSource = useRef(false)
   const {
     sourceKind,
@@ -45,6 +46,8 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
     compensationCorrections,
     canCreateCard,
     isCreatingCard,
+    isCardCreationUncertain,
+    cardCreationRecoveryTitle,
     createdCard,
     isDeletingCreatedCard,
     selectPostingSource,
@@ -58,6 +61,7 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
     syncPostingCardUpdate,
   } = usePostingImportSession()
   const invalidLink = sourceKind === 'url' && sourceValue.trim() !== '' && !canAnalyzePosting
+  const hasCandidates = Boolean(parseResult?.postings.length)
   const suggestions = parseResult?.status === 'refinement_required'
     ? (parseResult.refinement_suggestions ?? [])
     : []
@@ -71,6 +75,10 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
     }
   }, [marketSourceUrl, sourceKind])
 
+  useLayoutEffect(() => {
+    if (isCardCreationUncertain && !isCreatingCard && document.activeElement === document.body) saveButton.current?.focus()
+  }, [isCardCreationUncertain, isCreatingCard])
+
   function handleDismissMarketSource() {
     focusSource.current = true
     onDismissMarketSource()
@@ -79,6 +87,7 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
   function getSaveButtonLabel() {
     if (createdCard) return 'Saved'
     if (isCreatingCard) return 'Saving…'
+    if (isCardCreationUncertain) return 'Retry same request'
     return 'Confirm and save'
   }
 
@@ -117,7 +126,7 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
           </>}
           <div className="market-source-handoff__actions">
             {marketSourceUrl && <>
-              <button ref={useLink} type="button" onClick={() => {
+              <button ref={useLink} type="button" disabled={isCardCreationUncertain} onClick={() => {
                 loadPostingLink(marketSourceUrl)
                 handleDismissMarketSource()
               }}>Use Market link</button>
@@ -128,9 +137,12 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
         </section>
       )}
 
-      {importSessionError && <p role="alert">{importSessionError}</p>}
+      {(importSessionError || isCardCreationUncertain) && <p role="alert">
+        {isCardCreationUncertain ? 'Save outcome unknown. Retry the same request to recover the Card.' : importSessionError}
+      </p>}
+      {cardCreationRecoveryTitle && <p>Retry applies to {cardCreationRecoveryTitle}.</p>}
 
-      <fieldset className="posting-import-page__source-options">
+      <fieldset className="posting-import-page__source-options" disabled={isCardCreationUncertain}>
         <legend>Posting source</legend>
         <label><input type="radio" name="posting-source" checked={sourceKind === 'text'} onChange={() => selectPostingSource('text')} /> Text</label>
         <label><input type="radio" name="posting-source" checked={sourceKind === 'url'} onChange={() => selectPostingSource('url')} /> Link</label>
@@ -143,6 +155,7 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
           aria-label="Posting text"
           placeholder="Paste a job posting here"
           value={sourceValue}
+          disabled={isCardCreationUncertain}
           onChange={(event) => updatePostingSource(event.target.value)}
         />
         <p className="posting-import-page__character-count">{sourceValue.length} characters</p>
@@ -154,6 +167,7 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
           type="url"
           placeholder="Paste a job posting link"
           value={sourceValue}
+          disabled={isCardCreationUncertain}
           aria-invalid={invalidLink || undefined}
           aria-describedby={invalidLink ? 'posting-import-link-error' : undefined}
           onChange={(event) => updatePostingSource(event.target.value)}
@@ -165,7 +179,7 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
         className="button--primary posting-import-page__analyze-button"
         type="button"
         onClick={analyzePosting}
-        disabled={isAnalyzingPosting || isCreatingCard || !canAnalyzePosting}
+        disabled={isAnalyzingPosting || isCreatingCard || isCardCreationUncertain || !canAnalyzePosting}
       >
         {isAnalyzingPosting ? 'Analyzing...' : 'Analyze'}
       </button>
@@ -179,7 +193,7 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
         </div>}
       </div>
 
-      {parseResult && parseResult.postings.length > 0 && (
+      {parseResult && hasCandidates && (
         <section className="posting-import-page__candidate-list">
           <h2 className="page-section-title">
             Choose a posting
@@ -190,23 +204,24 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
               key={index}
               posting={posting}
               isSelected={selectedPostingIndex === index}
-              isSelectionDisabled={isCreatingCard || createdCard !== null}
+              isSelectionDisabled={isCreatingCard || isCardCreationUncertain || createdCard !== null}
               onSelect={() => selectPostingCandidate(index)}
               compensationCorrections={compensationCorrections[index]}
               onCompensationCorrection={(entryIndex, range) => correctCandidateCompensation(index, entryIndex, range)}
             />
           ))}
-
-          <button
-            className="button--primary posting-import-page__save-button"
-            type="button"
-            onClick={createCardFromSelectedPosting}
-            disabled={!canCreateCard}
-          >
-            {getSaveButtonLabel()}
-          </button>
         </section>
       )}
+
+      {(hasCandidates || isCreatingCard || isCardCreationUncertain) && <button
+        ref={saveButton}
+        className="button--primary posting-import-page__save-button"
+        type="button"
+        onClick={createCardFromSelectedPosting}
+        disabled={!canCreateCard}
+      >
+        {getSaveButtonLabel()}
+      </button>}
 
       {createdCard && (
         <PostingCardSummary

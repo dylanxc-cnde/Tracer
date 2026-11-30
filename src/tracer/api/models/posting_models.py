@@ -41,6 +41,7 @@ class CreatePostingCardRequest(BaseModel):
     posting_alias: str | None = None
     user_notes: str | None = None
     tags: tuple[str, ...] = ()
+    creation_id: UUID | None = None
 
 
 class PostingCardSourceReceipt(BaseModel):

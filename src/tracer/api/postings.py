@@ -32,7 +32,12 @@ from tracer.postings.services.update_posting_card import (
     PostingCardRevisionConflict,
     UpdatePostingCardService,
 )
-from tracer.postings.stores.posting_card_store import PostingCardStore
+from tracer.postings.stores.posting_card_store import (
+    PostingCardCreationConflict,
+    PostingCardCreationGone,
+    PostingCardImportNotFound,
+    PostingCardStore,
+)
 from tracer.postings.stores.posting_import_request_store import (
     PostingImportRequestStore,
 )
@@ -186,23 +191,46 @@ def create_postings_router(
     @router.post(
         "/card",
         status_code=status.HTTP_201_CREATED,
+        responses={
+            status.HTTP_200_OK: {"model": PostingCard},
+            status.HTTP_409_CONFLICT: {"description": "Confirmation does not match the saved creation ID."},
+            status.HTTP_410_GONE: {"description": "The card for this creation ID was deleted."},
+        },
     )
     def create_posting_card(
         request: CreatePostingCardRequest,
+        response: Response,
     ) -> PostingCard:
-        get_posting_import(request.import_key)
+        if request.creation_id is None:
+            get_posting_import(request.import_key)
 
         try:
-            card = create_posting_card_service.create(
+            card, created = create_posting_card_service.confirm(
                 import_key=request.import_key,
                 posting=request.posting,
                 posting_alias=request.posting_alias,
                 user_notes=request.user_notes,
                 tags=request.tags,
+                creation_id=request.creation_id,
             )
         except InvalidPostingCardContent as error:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from None
-        record_activity("card_saved", card)
+        except PostingCardImportNotFound:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND, detail="Posting import not found"
+            ) from None
+        except PostingCardCreationConflict:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, detail="posting.card_creation_conflict"
+            ) from None
+        except PostingCardCreationGone:
+            raise HTTPException(
+                status.HTTP_410_GONE, detail="posting.card_creation_gone"
+            ) from None
+        if created:
+            record_activity("card_saved", card)
+        else:
+            response.status_code = status.HTTP_200_OK
         return card
 
     @router.get("/card/{card_key}")

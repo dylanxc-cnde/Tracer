@@ -1,12 +1,13 @@
 import { useRef, useState, type ReactNode } from 'react'
 import {
   MissingPostingImportError,
+  PostingCardCreationUncertainError,
   createPostingCard,
   createPostingImport,
   deletePostingCard,
   parsePostingImport,
 } from '../api/postings'
-import type { PostingCard } from '../types/postingCard'
+import type { CreatePostingCardRequest, PostingCard } from '../types/postingCard'
 import type { PostingImportSource } from '../types/postingImport'
 import type { PostingParseResult } from '../types/postingParse'
 import { correctPostingCompensation } from '../postingCompensationCorrection'
@@ -55,12 +56,15 @@ export function PostingImportSessionProvider({
   const [selectedPostingIndex, setSelectedPostingIndex] = useState<number | null>(null)
   const [compensationCorrections, setCompensationCorrections] = useState<PostingImportSession['compensationCorrections']>({})
   const [isCreatingCard, setIsCreatingCard] = useState(false)
+  const [cardCreationRecoveryTitle, setCardCreationRecoveryTitle] = useState<string | null>(null)
   const [createdCard, setCreatedCard] = useState<PostingCard | null>(null)
   const [isDeletingCreatedCard, setIsDeletingCreatedCard] = useState(false)
   const sourceRevision = useRef(0)
   const importActionPending = useRef(false)
   const importReceipt = useRef<PostingImportReceipt | null>(null)
+  const uncertainCardRequest = useRef<CreatePostingCardRequest | null>(null)
 
+  const isCardCreationUncertain = cardCreationRecoveryTitle !== null
   const sourceValue = sourceValues[sourceKind]
   const importSource = getImportSource(sourceKind, sourceValue)
   const parseResult = review?.result ?? null
@@ -83,31 +87,31 @@ export function PostingImportSessionProvider({
   }
 
   function selectPostingSource(kind: PostingImportSource['kind']) {
-    if (kind === sourceKind) return
+    if (uncertainCardRequest.current || kind === sourceKind) return
     setSourceKind(kind)
     invalidateSourceReview()
   }
 
   function updatePostingSource(value: string) {
-    if (value === sourceValue) return
+    if (uncertainCardRequest.current || value === sourceValue) return
     setSourceValues(values => ({ ...values, [sourceKind]: value }))
     invalidateSourceReview()
   }
 
   function loadPostingLink(value: string) {
-    if (sourceKind === 'url' && value === sourceValue) return
+    if (uncertainCardRequest.current || (sourceKind === 'url' && value === sourceValue)) return
     setSourceKind('url')
     setSourceValues(values => ({ ...values, url: value }))
     invalidateSourceReview()
   }
 
   function selectPostingCandidate(postingIndex: number) {
-    if (importActionPending.current || createdCard !== null) return
+    if (importActionPending.current || uncertainCardRequest.current || createdCard !== null) return
     setSelectedPostingIndex(postingIndex)
   }
 
   function correctCandidateCompensation(postingIndex: number, entryIndex: number, range: CompensationRangeDraft) {
-    if (importActionPending.current || createdCard !== null) return
+    if (importActionPending.current || uncertainCardRequest.current || createdCard !== null) return
     setCompensationCorrections(corrections => ({
       ...corrections,
       [postingIndex]: { ...corrections[postingIndex], [entryIndex]: range },
@@ -115,7 +119,7 @@ export function PostingImportSessionProvider({
   }
 
   async function analyzePosting() {
-    if (importActionPending.current || !importSource) return
+    if (importActionPending.current || uncertainCardRequest.current || !importSource) return
 
     const submittedRevision = sourceRevision.current
     importActionPending.current = true
@@ -161,29 +165,40 @@ export function PostingImportSessionProvider({
   }
 
   async function createCardFromSelectedPosting() {
-    if (
-      importActionPending.current ||
-      review === null ||
-      review.sourceRevision !== sourceRevision.current ||
-      postingToSave === null ||
-      createdCard !== null
-    ) return
+    if (importActionPending.current || createdCard !== null) return
+    const pending = uncertainCardRequest.current
+    let request = pending
+    if (request === null) {
+      if (review === null || review.sourceRevision !== sourceRevision.current || postingToSave === null) return
+      request = {
+        creation_id: crypto.randomUUID(),
+        import_key: review.importKey,
+        posting: structuredClone(postingToSave),
+        posting_alias: null,
+        user_notes: null,
+        tags: [],
+      }
+    }
 
     importActionPending.current = true
     setIsCreatingCard(true)
     setImportSessionError(null)
 
     try {
-      const card = await createPostingCard({
-        import_key: review.importKey,
-        posting: postingToSave,
-        posting_alias: null,
-        user_notes: null,
-        tags: [],
-      })
-
+      const card = await createPostingCard(request, pending !== null)
       setCreatedCard(card)
+      uncertainCardRequest.current = null
+      setCardCreationRecoveryTitle(null)
     } catch (caughtError: unknown) {
+      if (caughtError instanceof PostingCardCreationUncertainError) {
+        uncertainCardRequest.current = request
+        setCardCreationRecoveryTitle(request.posting.identity.position_title?.value.trim() || 'the previously confirmed posting')
+      } else {
+        uncertainCardRequest.current = null
+        setCardCreationRecoveryTitle(null)
+        if (caughtError instanceof MissingPostingImportError && importReceipt.current?.phase === 'parsed'
+          && importReceipt.current.importKey === request.import_key) invalidateSourceReview()
+      }
       if (caughtError instanceof Error) {
         setImportSessionError(caughtError.message)
       } else {
@@ -252,8 +267,10 @@ export function PostingImportSessionProvider({
     importSessionError,
     selectedPostingIndex,
     compensationCorrections,
-    canCreateCard: postingToSave !== null && !isCreatingCard && createdCard === null,
+    canCreateCard: (postingToSave !== null || isCardCreationUncertain) && !isCreatingCard && createdCard === null,
     isCreatingCard,
+    isCardCreationUncertain,
+    cardCreationRecoveryTitle,
     createdCard,
     isDeletingCreatedCard,
     selectPostingSource,

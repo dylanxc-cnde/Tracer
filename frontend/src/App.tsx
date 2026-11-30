@@ -5,7 +5,6 @@ import { ActivityPage } from './pages/ActivityPage'
 import { CardLibraryPage } from './pages/CardLibraryPage'
 import { ImportHistoryPage } from './pages/ImportHistoryPage'
 import { MarketPage } from './pages/MarketPage'
-import { PostingImportPage } from './pages/PostingImportPage'
 import { GlobalSearch } from './components/search/GlobalSearch'
 import type { ActivityIntent, HomeApplicationHistoryReturn, HomeCardIntent } from './home/types/home'
 import type { MarketObservationReturn } from './market/observationNavigation'
@@ -15,6 +14,7 @@ import { useProfileSettings } from './settings/useProfileSettings'
 
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(module => ({ default: module.SettingsPage })))
 const HomePage = lazy(() => import('./pages/HomePage').then(module => ({ default: module.HomePage })))
+const PostingImportPage = lazy(() => import('./pages/PostingImportPage').then(module => ({ default: module.PostingImportPage })))
 
 type AppPage =
   | 'home'
@@ -188,8 +188,10 @@ function App() {
         </Suspense>}
         {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
           returnTo={location.marketReturn} onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={handleReviewObservedSource} />}
-        {currentPage === 'posting-import' && <PostingImportPage marketSourceUrl={location.marketSourceUrl}
-          onDismissMarketSource={handleDismissMarketSource} onBackToMarket={location.marketReturn ? () => navigate('market') : undefined} />}
+        {currentPage === 'posting-import' && <Suspense fallback={<p role="status">Loading import…</p>}>
+          <PostingImportPage marketSourceUrl={location.marketSourceUrl}
+            onDismissMarketSource={handleDismissMarketSource} onBackToMarket={location.marketReturn ? () => navigate('market') : undefined} />
+        </Suspense>}
         {currentPage === 'card-library' && (
           <CardLibraryPage
             matchReviewCardKey={location.matchReviewCardKey}

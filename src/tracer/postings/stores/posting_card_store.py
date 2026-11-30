@@ -5,6 +5,7 @@ from pathlib import Path
 from uuid import UUID
 
 from ..models.posting_card import PostingCard
+from .posting_import_request_store import PostingImportRequestStore
 
 
 _CREATE_POSTING_CARD_TABLE = """
@@ -23,6 +24,21 @@ _CREATE_POSTING_CARD_TABLE = """
 _CREATE_POSTING_CARD_IMPORT_KEY_INDEX = """
     CREATE INDEX IF NOT EXISTS idx_posting_cards_import_key
     ON posting_cards(import_key)
+"""
+
+_CREATE_CARD_CREATION_RECEIPTS = """
+    CREATE TABLE IF NOT EXISTS posting_card_creation_receipts (
+        creation_id TEXT PRIMARY KEY NOT NULL,
+        request_hash TEXT NOT NULL,
+        card_key TEXT NOT NULL UNIQUE
+    )
+"""
+
+_SELECT_CARD_CREATION_RECEIPT = """
+    SELECT receipt.request_hash, card.payload_json
+    FROM posting_card_creation_receipts AS receipt
+    LEFT JOIN posting_cards AS card ON card.card_key = receipt.card_key
+    WHERE receipt.creation_id = ?
 """
 
 _INSERT_POSTING_CARD = """
@@ -95,6 +111,18 @@ _UPDATE_POSTING_CARD_BY_CARD_KEY = """
 """
 
 
+class PostingCardCreationConflict(ValueError):
+    """The saved creation ID belongs to a different confirmation."""
+
+
+class PostingCardCreationGone(ValueError):
+    """The card that consumed this creation ID has been deleted."""
+
+
+class PostingCardImportNotFound(ValueError):
+    """The import required for a new card no longer exists."""
+
+
 class PostingCardStore:
     """SQLite store for confirmed posting cards.
 
@@ -123,28 +151,61 @@ class PostingCardStore:
         Args:
             card: The posting card to store.
         """
+        with closing(sqlite3.connect(self._database_path)) as connection, connection:
+            self._insert(connection, card)
+
+    def add_with_receipt(
+        self,
+        card: PostingCard,
+        creation_id: UUID,
+        request_hash: str,
+        validate: Callable[[PostingCard], None],
+    ) -> tuple[PostingCard, bool]:
+        """Store one confirmation or replay its current card."""
+        with closing(sqlite3.connect(self._database_path)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(_CREATE_CARD_CREATION_RECEIPTS)
+            row = connection.execute(
+                _SELECT_CARD_CREATION_RECEIPT, (str(creation_id),)
+            ).fetchone()
+            if row is not None:
+                saved_hash, payload_json = row
+                if request_hash != saved_hash:
+                    raise PostingCardCreationConflict()
+                if payload_json is None:
+                    raise PostingCardCreationGone()
+                return PostingCard.model_validate_json(payload_json), False
+
+            if PostingImportRequestStore.read(connection, card.import_key) is None:
+                raise PostingCardImportNotFound()
+            validate(card)
+            self._insert(connection, card)
+            # Retain the receipt when its card is deleted so retries cannot recreate it.
+            connection.execute(
+                "INSERT INTO posting_card_creation_receipts "
+                "(creation_id, request_hash, card_key) VALUES (?, ?, ?)",
+                (str(creation_id), request_hash, str(card.card_key)),
+            )
+            return card, True
+
+    @staticmethod
+    def _insert(connection: sqlite3.Connection, card: PostingCard) -> None:
         company_name = card.posting.identity.company_name
         position_title = card.posting.identity.position_title
         payload_json = card.model_dump_json()
-        connection = sqlite3.connect(self._database_path)
-
-        try:
-            connection.execute(
-                _INSERT_POSTING_CARD,
-                (
-                    str(card.card_key),
-                    str(card.import_key),
-                    card.schema_version,
-                    card.created_at.isoformat(),
-                    company_name.value if company_name is not None else None,
-                    position_title.value if position_title is not None else None,
-                    payload_json,
-                    payload_json,
-                ),
-            )
-            connection.commit()
-        finally:
-            connection.close()
+        connection.execute(
+            _INSERT_POSTING_CARD,
+            (
+                str(card.card_key),
+                str(card.import_key),
+                card.schema_version,
+                card.created_at.isoformat(),
+                company_name.value if company_name is not None else None,
+                position_title.value if position_title is not None else None,
+                payload_json,
+                payload_json,
+            ),
+        )
 
     def get_by_card_key(
         self,
