@@ -10,6 +10,7 @@ import './MarketObservationMap.css'
 type MapPoint = {
   id: string
   title: string
+  employer: string | null
   locationLabel: string
   locationDistinction: string | null
   hasAlternatives: boolean
@@ -310,7 +311,9 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
       <ul>
         {choices.map(point => <li key={point.id}>
           <button type="button" aria-pressed={selectedId === point.id} onClick={() => onSelect(point.id)}>
-            <span>{point.title}</span><small>{point.locationLabel} · {precisionLabels[point.precision]}
+            <span>{point.title}</span>
+            <small>{point.employer ?? 'Employer unknown'}</small>
+            <small>{point.locationLabel} · {precisionLabels[point.precision]}
               {point.locationDistinction && ` · ${point.locationDistinction}`}</small>
           </button>
         </li>)}

@@ -685,6 +685,72 @@ for (const width of [1440, 900]) {
   })
 }
 
+for (const width of [1440, 900]) {
+  test(`R047-05 co-located jobs show observed employers before a Card opens at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+
+    const title = 'Werkstudent Verkehrsplanung (DEMO)'
+    const employers = ['Berliner Stadtverkehr AG (DEMO)', 'Forschungsgruppe für barrierefreie Verkehrsinfrastruktur Berlin (DEMO)']
+    const savedTitles = ['Saved tram planning Card (DEMO)', 'Saved accessibility research Card (DEMO)']
+    const otherKey = 'a0000000-0000-4000-8000-000000000043'
+    const jobs = [...employers, null].map((employer, index) => observedJob(`same-site-${index}`, title, 'current', {
+      employer, workplace: berlinSite, region: 'DE-BE', work_mode: 'onsite', published_on: '2026-11-26',
+      card_key: [CARD_KEY, otherKey, null][index],
+    }))
+    const cards = [CARD_KEY, otherKey].map((card_key, index) => ({
+      ...saved, card_key, posting: postingFixture(fixture.importKey, savedTitles[index], fixture.importSource).details,
+    }))
+    const { main, explorer, requests, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+      [READ]: route => route.fulfill({ json: { ...batch, jobs } }),
+      [`GET ${LIST}`]: route => route.fulfill({ json: cards }),
+      [CARD_READ]: route => route.fulfill({ json: cards[0] }),
+      [`GET ${LIST}/${otherKey}`]: route => route.fulfill({ json: cards[1] }),
+    })
+
+    await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+    await expect(resultsIn(explorer).getByRole('article')).toHaveCount(3)
+    await explorer.getByRole('button', { name: 'Map', exact: true }).press('Enter')
+    const map = explorer.getByRole('region', { name: 'Map results', exact: true })
+    const marker = map.getByRole('button', { name: '3 workplaces at the same location', exact: true })
+    const choices = map.getByRole('region', { name: 'Workplaces at this location', exact: true })
+    const selection = map.getByRole('heading', { name: 'Selected workplace', exact: true })
+    const options = employers.map(employer => choices.getByRole('button', { name: new RegExp(employer.replace(' (DEMO)', '')) }))
+
+    await marker.press('Enter')
+    await expect(choices.getByRole('button')).toHaveCount(3)
+    await expect(options[0]).toBeFocused()
+    await expect(options[1]).toBeVisible()
+    await expect(choices.getByRole('button', { name: /Employer unknown/ })).toBeVisible()
+    await expect(selection).toHaveCount(0)
+    expect(requests).toEqual([`GET ${LIST}`, READ])
+    await choices.screenshot({ path: testInfo.outputPath('co-located-employers.png'), animations: 'disabled' })
+    await page.keyboard.press('Escape')
+    await expect(marker).toBeFocused()
+    await expect(choices).toHaveCount(0)
+
+    const dialog = page.getByRole('dialog')
+    for (const [index, option] of options.entries()) {
+      await marker.press('Enter')
+      await option.press('Enter')
+      await expect(selection).toBeFocused()
+      const job = postingIn(selection.locator('..'), title)
+      await expect(job.getByText(employers[index], { exact: true })).toBeVisible()
+      await expect(job.getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', jobs[index].source_url)
+      const opener = job.getByRole('button', { name: 'Open saved Card', exact: true })
+      await opener.press('Enter')
+      await expect(dialog.getByRole('heading', { name: savedTitles[index], exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(dialog).toHaveCount(0)
+      await expect(opener).toBeFocused()
+    }
+    expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    expect(requests).toEqual([`GET ${LIST}`, READ, CARD_READ, `GET ${LIST}/${otherKey}`])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
 test('R041 overlapping projected centers keep their distinct observed locations selectable', async ({ page, context, baseURL }) => {
   await page.setViewportSize({ width: 900, height: 1000 })
   const jobs = ['Bahnhofsplanung (DEMO)', 'Mobilitätsdaten (DEMO)'].map((title, index) => observedJob(`projected-${index}`, title, 'current', {

@@ -170,7 +170,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const visibleJobs = scopedJobs.filter(job => period === 'all' || job.period === period)
   const visiblePlaces = observedWorkplaceChoices(visibleJobs, conditions.region)
   const mapped = visiblePlaces.flatMap(({ job, places }) => places.map(place => ({
-    id: locationId(job, place.index), job, place, title: job.title, locationLabel: place.workplace.label,
+    id: locationId(job, place.index), job, place, title: job.title, employer: job.employer, locationLabel: place.workplace.label,
     locationDistinction: place.distinction, hasAlternatives: (job.workplaces?.length ?? 0) > 1,
     latitude: place.workplace.latitude, longitude: place.workplace.longitude, precision: place.workplace.precision,
   })))
