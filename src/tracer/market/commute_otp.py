@@ -1,5 +1,6 @@
 import json
 import os
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from http.client import HTTPConnection, HTTPException
 from math import ceil
@@ -66,7 +67,7 @@ query TracerCommute(
       node {
         start end
         legs {
-          mode pickupType dropoffType
+          mode pickupType dropoffType interlineWithPreviousLeg
           pickupBookingInfo { __typename }
           dropOffBookingInfo { __typename }
         }
@@ -105,22 +106,48 @@ class _BookingInfo(BaseModel):
 
 class _Leg(BaseModel):
     mode: CommuteMode
+    interline_with_previous: bool | None = Field(alias="interlineWithPreviousLeg")
     pickup_type: _PickupDropoffType | None = Field(alias="pickupType")
     dropoff_type: _PickupDropoffType | None = Field(alias="dropoffType")
     pickup_booking_info: _BookingInfo | None = Field(alias="pickupBookingInfo")
     dropoff_booking_info: _BookingInfo | None = Field(alias="dropOffBookingInfo")
-
-    @model_validator(mode="after")
-    def require_transit_rules(self) -> "_Leg":
-        if self.mode != "WALK" and (self.pickup_type is None or self.dropoff_type is None):
-            raise ValueError("Transit legs require boarding and alighting rules")
-        return self
 
 
 class _Itinerary(BaseModel):
     start: AwareDatetime
     end: AwareDatetime
     legs: Annotated[tuple[_Leg, ...], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def require_transit_rules(self) -> "_Itinerary":
+        previous = None
+        for leg in self.legs:
+            if leg.mode != "WALK" and leg.interline_with_previous is None:
+                raise ValueError("Transit legs require a known interline flag")
+            if leg.interline_with_previous and (
+                previous is None or "WALK" in (previous.mode, leg.mode)
+            ):
+                raise ValueError("Interlining requires adjacent transit legs")
+            previous = leg
+        if any(rule is None for rule, _ in self.boarding_and_alighting_rules()):
+            raise ValueError("Transit requires known boarding and alighting rules")
+        return self
+
+    def boarding_and_alighting_rules(
+        self,
+    ) -> Iterator[tuple[_PickupDropoffType | None, _BookingInfo | None]]:
+        for index, leg in enumerate(self.legs):
+            if leg.mode == "WALK":
+                continue
+            # Staying on the same vehicle skips both sides of the leg boundary.
+            if not leg.interline_with_previous:
+                yield leg.pickup_type, leg.pickup_booking_info
+            next_index = index + 1
+            if (
+                next_index == len(self.legs)
+                or not self.legs[next_index].interline_with_previous
+            ):
+                yield leg.dropoff_type, leg.dropoff_booking_info
 
 
 class _Edge(BaseModel):
@@ -241,20 +268,16 @@ class _OtpCommuteProvider:
         booking_required = False
         for edge in plan.edges:
             itinerary = edge.node
-            transit_legs = tuple(leg for leg in itinerary.legs if leg.mode != "WALK")
-            if not transit_legs:
+            access_rules = tuple(itinerary.boarding_and_alighting_rules())
+            if not access_rules:
                 continue
             start = itinerary.start.astimezone(UTC)
             end = itinerary.end.astimezone(UTC)
             if not requested_instant <= start < end:
                 raise CommuteProviderUnavailable()
-            if any("NONE" in (leg.pickup_type, leg.dropoff_type) for leg in transit_legs):
+            if any(rule == "NONE" for rule, _ in access_rules):
                 continue
-            if any(
-                leg.pickup_type != "SCHEDULED" or leg.dropoff_type != "SCHEDULED"
-                or leg.pickup_booking_info is not None or leg.dropoff_booking_info is not None
-                for leg in transit_legs
-            ):
+            if any(rule != "SCHEDULED" or booking is not None for rule, booking in access_rules):
                 booking_required = True
                 continue
             estimates.append(
