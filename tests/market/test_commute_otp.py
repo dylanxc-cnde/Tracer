@@ -229,7 +229,9 @@ def _plan_winter_commute(provider):
         ("dropOffBookingInfo", {"__typename": "BookingInfo"}),
     ],
 )
-@pytest.mark.parametrize("ordinary_available", [True, False], ids=["mixed", "booking-only"])
+@pytest.mark.parametrize(
+    "ordinary_available", [True, False], ids=["mixed", "booking-only"]
+)
 def test_booking_rules_distinguish_ordinary_and_arranged_transit(
     tmp_path, monkeypatch, otp_server, field, rule, ordinary_available
 ):
@@ -243,7 +245,9 @@ def test_booking_rules_distinguish_ordinary_and_arranged_transit(
     ordinary = _edge(
         "2026-12-01T09:05:00+01:00", "2026-12-01T09:14:00+01:00", "RAIL", "WALK"
     )
-    reply["document"] = _response([arranged, walking, ordinary] if ordinary_available else [arranged, walking])
+    reply["document"] = _response(
+        [arranged, walking, ordinary] if ordinary_available else [arranged, walking]
+    )
     provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
     estimate = _plan_winter_commute(provider)
     if ordinary_available:
@@ -274,12 +278,19 @@ def test_interlined_through_service_ignores_intermediate_boarding_and_alighting(
 ):
     origin, reply, _ = otp_server
     through = _edge(
-        "2026-12-01T09:00:00+01:00", "2026-12-01T09:08:00+01:00",
-        "WALK", "BUS", "BUS", "BUS", "WALK",
+        "2026-12-01T09:00:00+01:00",
+        "2026-12-01T09:08:00+01:00",
+        "WALK",
+        "BUS",
+        "BUS",
+        "BUS",
+        "WALK",
     )
     legs = through["node"]["legs"]
     legs[1].update(dropoffType="NONE", dropOffBookingInfo={"__typename": "BookingInfo"})
-    legs[2].update(interlineWithPreviousLeg=True, pickupType="CALL_AGENCY", dropoffType=None)
+    legs[2].update(
+        interlineWithPreviousLeg=True, pickupType="CALL_AGENCY", dropoffType=None
+    )
     legs[3].update(interlineWithPreviousLeg=True, pickupType="NONE")
     slower = _edge("2026-12-01T09:05:00+01:00", "2026-12-01T09:14:00+01:00", "RAIL")
     reply["document"] = _response([through, slower])
@@ -306,7 +317,12 @@ def test_interlined_through_service_still_checks_first_boarding_and_final_alight
 ):
     origin, reply, _ = otp_server
     through = _edge(
-        "2026-12-01T09:00:00+01:00", "2026-12-01T09:08:00+01:00", "WALK", "RAIL", "RAIL", "WALK"
+        "2026-12-01T09:00:00+01:00",
+        "2026-12-01T09:08:00+01:00",
+        "WALK",
+        "RAIL",
+        "RAIL",
+        "WALK",
     )
     legs = through["node"]["legs"]
     legs[1]["dropoffType"] = "NONE"
@@ -317,8 +333,12 @@ def test_interlined_through_service_still_checks_first_boarding_and_final_alight
     assert _plan_winter_commute(provider).model_dump() == {"status": outcome}
 
 
-@pytest.mark.parametrize("walk_between", [False, True], ids=["direct-reboard", "walking-transfer"])
-@pytest.mark.parametrize("no_alighting", [False, True], ids=["call-agency", "no-alighting"])
+@pytest.mark.parametrize(
+    "walk_between", [False, True], ids=["direct-reboard", "walking-transfer"]
+)
+@pytest.mark.parametrize(
+    "no_alighting", [False, True], ids=["call-agency", "no-alighting"]
+)
 def test_actual_transfers_still_require_alighting_and_boarding(
     tmp_path, monkeypatch, otp_server, walk_between, no_alighting
 ):
@@ -359,7 +379,14 @@ def test_invalid_interline_metadata_cannot_certify_transit(
 
 
 @pytest.mark.parametrize(
-    "field", ["pickupType", "dropoffType", "pickupBookingInfo", "dropOffBookingInfo", "interlineWithPreviousLeg"]
+    "field",
+    [
+        "pickupType",
+        "dropoffType",
+        "pickupBookingInfo",
+        "dropOffBookingInfo",
+        "interlineWithPreviousLeg",
+    ],
 )
 def test_missing_booking_metadata_is_not_assumed_ordinary(
     tmp_path, monkeypatch, otp_server, field
@@ -407,7 +434,9 @@ def test_arranged_itinerary_must_have_valid_times_before_reporting_booking(
         _plan_winter_commute(provider)
 
 
-def test_no_reported_itineraries_still_returns_no_transit(tmp_path, monkeypatch, otp_server):
+def test_no_reported_itineraries_still_returns_no_transit(
+    tmp_path, monkeypatch, otp_server
+):
     origin, _, _ = otp_server
     provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
     assert _plan_winter_commute(provider).model_dump() == {"status": "no_transit"}

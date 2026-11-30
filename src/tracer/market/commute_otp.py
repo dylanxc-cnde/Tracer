@@ -97,7 +97,9 @@ class _Manifest(BaseModel):
         return value
 
 
-_PickupDropoffType = Literal["SCHEDULED", "NONE", "CALL_AGENCY", "COORDINATE_WITH_DRIVER"]
+_PickupDropoffType = Literal[
+    "SCHEDULED", "NONE", "CALL_AGENCY", "COORDINATE_WITH_DRIVER"
+]
 
 
 class _BookingInfo(BaseModel):
@@ -277,7 +279,10 @@ class _OtpCommuteProvider:
                 raise CommuteProviderUnavailable()
             if any(rule == "NONE" for rule, _ in access_rules):
                 continue
-            if any(rule != "SCHEDULED" or booking is not None for rule, booking in access_rules):
+            if any(
+                rule != "SCHEDULED" or booking is not None
+                for rule, booking in access_rules
+            ):
                 booking_required = True
                 continue
             estimates.append(
