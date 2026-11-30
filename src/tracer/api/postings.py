@@ -53,6 +53,10 @@ from .models.posting_models import (
 )
 
 
+CARD_CREATION_ID_HEADER = "Tracer-Card-Creation-Id"
+CARD_CREATION_KEY_HEADER = "Tracer-Card-Creation-Key"
+
+
 def create_postings_router(
     *,
     database_path: Path,
@@ -201,8 +205,11 @@ def create_postings_router(
         request: CreatePostingCardRequest,
         response: Response,
     ) -> PostingCard:
+        receipt_headers = {}
         if request.creation_id is None:
             get_posting_import(request.import_key)
+        else:
+            receipt_headers[CARD_CREATION_ID_HEADER] = str(request.creation_id)
 
         try:
             card, created = create_posting_card_service.confirm(
@@ -221,12 +228,19 @@ def create_postings_router(
             ) from None
         except PostingCardCreationConflict:
             raise HTTPException(
-                status.HTTP_409_CONFLICT, detail="posting.card_creation_conflict"
+                status.HTTP_409_CONFLICT,
+                detail="posting.card_creation_conflict",
+                headers=receipt_headers,
             ) from None
         except PostingCardCreationGone:
             raise HTTPException(
-                status.HTTP_410_GONE, detail="posting.card_creation_gone"
+                status.HTTP_410_GONE,
+                detail="posting.card_creation_gone",
+                headers=receipt_headers,
             ) from None
+        if request.creation_id is not None:
+            response.headers.update(receipt_headers)
+            response.headers[CARD_CREATION_KEY_HEADER] = str(card.card_key)
         if created:
             record_activity("card_saved", card)
         else:

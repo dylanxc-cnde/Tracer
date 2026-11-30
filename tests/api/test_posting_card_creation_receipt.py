@@ -79,6 +79,31 @@ def test_card_attempt_replays_after_restart_without_changing_current_card(databa
         assert client.get("/posting/card").json() == [changed.json()]
 
 
+def test_create_and_replay_responses_identify_their_own_attempt(database):
+    header = "Tracer-Card-Creation-Id"
+    key_header = "Tracer-Card-Creation-Key"
+    with TestClient(create_app(database_path=database)) as client:
+        first = create_request(client)
+        second = {**first, "creation_id": str(uuid4()), "tags": ["second"]}
+        origin = {"Origin": "http://127.0.0.1:5173"}
+        saved = [
+            client.post("/posting/card", json=request, headers=origin)
+            for request in (first, second)
+        ]
+        assert [response.status_code for response in saved] == [201, 201]
+        assert saved[0].json()["card_key"] != saved[1].json()["card_key"]
+        for request, response in zip((first, second), saved, strict=True):
+            assert response.headers[header] == request["creation_id"]
+            assert header in response.headers["Access-Control-Expose-Headers"]
+            assert key_header in response.headers["Access-Control-Expose-Headers"]
+            assert response.headers[key_header] == response.json()["card_key"]
+            replay = client.post("/posting/card", json=request, headers=origin)
+            assert replay.status_code == 200, replay.text
+            assert replay.headers[header] == request["creation_id"]
+            assert replay.headers[key_header] == response.json()["card_key"]
+            assert replay.json()["card_key"] == response.json()["card_key"]
+
+
 def test_attempt_mismatch_and_deleted_receipt_never_create_another_card(database):
     with TestClient(create_app(database_path=database)) as client:
         request = create_request(client)
@@ -90,12 +115,14 @@ def test_attempt_mismatch_and_deleted_receipt_never_create_another_card(database
             409,
             {"detail": "posting.card_creation_conflict"},
         )
+        assert mismatch.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
         assert client.delete(f"/posting/card/{first['card_key']}").status_code == 204
         replay = client.post("/posting/card", json=request)
         assert (replay.status_code, replay.json()) == (
             410,
             {"detail": "posting.card_creation_gone"},
         )
+        assert replay.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
         assert client.get("/posting/card").json() == []
         assert saved_activity(client) == [first["card_key"]]
 
@@ -140,10 +167,13 @@ def test_missing_import_and_intentional_legacy_duplicates_keep_existing_behavior
             404,
             {"detail": "Posting import not found"},
         )
+        assert "Tracer-Card-Creation-Id" not in missing.headers
         legacy = {key: value for key, value in request.items() if key != "creation_id"}
         one = client.post("/posting/card", json=legacy)
         other = client.post("/posting/card", json=legacy)
         assert [one.status_code, other.status_code] == [201, 201]
+        assert "Tracer-Card-Creation-Id" not in one.headers
+        assert "Tracer-Card-Creation-Key" not in one.headers
         assert one.json()["card_key"] != other.json()["card_key"]
         assert client.post("/posting/card", json=request).status_code == 201
 
@@ -192,6 +222,7 @@ def test_failed_receipt_insert_rolls_back_the_new_card_and_can_be_retried(databa
             )
         failed = client.post("/posting/card", json=next_request)
         assert failed.status_code == 500
+        assert "Tracer-Card-Creation-Id" not in failed.headers
         assert client.get("/posting/card").json() == [original.json()]
         assert saved_activity(client) == [original.json()["card_key"]]
 

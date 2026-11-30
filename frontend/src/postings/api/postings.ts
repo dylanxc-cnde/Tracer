@@ -167,10 +167,12 @@ export async function createPostingCard(
     throw new PostingCardCreationUncertainError()
   }
 
+  const matchesCreationId = response.headers.get('Tracer-Card-Creation-Id') === request.creation_id
   const body: unknown = await response.json().catch(() => null)
   if (response.status === 200 || response.status === 201) {
-    if (typeof body !== 'object' || body === null || !('card_key' in body)
+    if (!matchesCreationId || typeof body !== 'object' || body === null || !('card_key' in body)
       || typeof body.card_key !== 'string' || !isPostingCardResponse(body, body.card_key)
+      || response.headers.get('Tracer-Card-Creation-Key') !== body.card_key
       || body.import_key !== request.import_key || !Number.isFinite(Date.parse(body.created_at))) {
       throw new PostingCardCreationUncertainError()
     }
@@ -182,10 +184,13 @@ export async function createPostingCard(
 
   const detail = typeof body === 'object' && body !== null && 'detail' in body ? body.detail : null
   if (response.status === 404 && detail === 'Posting import not found') throw new MissingPostingImportError()
-  if (response.status === 409 && detail === 'posting.card_creation_conflict') {
-    throw new Error('This save identifier belongs to a different request. Review the posting before saving again.')
-  }
-  if (response.status === 410 && detail === 'posting.card_creation_gone') {
+  const conflict = response.status === 409 && detail === 'posting.card_creation_conflict'
+  const gone = response.status === 410 && detail === 'posting.card_creation_gone'
+  if (conflict || gone) {
+    if (!matchesCreationId) throw new PostingCardCreationUncertainError()
+    if (conflict) {
+      throw new Error('This save identifier belongs to a different request. Review the posting before saving again.')
+    }
     throw new Error('This Card was deleted. Confirm and save to create a new Card.')
   }
   // An unrelated error on a retry cannot settle the earlier unknown outcome.

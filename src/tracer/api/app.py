@@ -19,7 +19,7 @@ from .commute import create_market_commute_router
 from .home import create_home_router
 from .market import create_market_router
 from .matching import create_matching_router
-from .postings import create_postings_router
+from .postings import CARD_CREATION_ID_HEADER, CARD_CREATION_KEY_HEADER, create_postings_router
 from .profiles import create_profiles_router
 from .search import create_search_router
 from .settings import PROFILE_REVISION_HEADER, create_settings_router
@@ -92,7 +92,7 @@ def create_app(
         ],
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=[PROFILE_REVISION_HEADER],
+        expose_headers=[PROFILE_REVISION_HEADER, CARD_CREATION_ID_HEADER, CARD_CREATION_KEY_HEADER],
     )
 
     @app.get("/health")

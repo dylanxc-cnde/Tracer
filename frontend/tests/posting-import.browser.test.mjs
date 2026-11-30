@@ -10,6 +10,12 @@ const SAVED_TITLE = 'Gespeicherte Werkstudentenstelle für Energieversorgung und
 const OLD_CARD_KEY = 'a0000000-0000-4000-8000-000000000036'
 const OLD_SAVED_TITLE = 'Gespeichertes Praktikum in der Verkehrsplanung (DEMO)'
 const oldCardPath = `/posting/card/${OLD_CARD_KEY}`
+const OTHER_CREATION_ID = 'a0000000-0000-4000-8000-000000000041'
+const creationReceiptHeaders = (id, cardKey) => ({
+  'Tracer-Card-Creation-Id': id,
+  ...(cardKey && { 'Tracer-Card-Creation-Key': cardKey }),
+  'Access-Control-Expose-Headers': 'Tracer-Card-Creation-Id, Tracer-Card-Creation-Key',
+})
 
 const A = postingFixture(
   'a0000000-0000-4000-8000-000000000031',
@@ -137,7 +143,10 @@ const parsePath = (posting) => `/posting/import/${posting.importKey}/parse-resul
 
 async function openImport(
   { page, context, baseURL },
-  { releaseA, releaseCard, releaseDelete, resultA, failFirstParse, failFirstCard = false, uncertainFirstCard, replaceMissingA, updateSavedCard } = {},
+  {
+    releaseA, releaseCard, releaseDelete, resultA, failFirstParse, failFirstCard = false,
+    uncertainFirstCard, cardReply, replaceMissingA, updateSavedCard,
+  } = {},
 ) {
   const imports = []
   const parses = []
@@ -202,12 +211,15 @@ async function openImport(
             posting: savedPosting.details, posting_alias: updateSavedCard ? null : postingAlias, user_notes: null, tags: [],
             ...(updateSavedCard && { revision: 0 }),
           }
+          const headers = creationReceiptHeaders(body.creation_id, cardKey)
           if (uncertainFirstCard && cards.length === 1) {
             if (uncertainFirstCard === 'transport') await route.abort('failed')
-            else await route.fulfill({ status: 201, json: { ...result, import_key: REPLACEMENT_A.importKey } })
+            else await route.fulfill({ status: 201, headers, json: { ...result, import_key: REPLACEMENT_A.importKey } })
             return
           }
-          await route.fulfill({ status: uncertainFirstCard ? 200 : 201, json: result })
+          await route.fulfill(cardReply?.(cards.length, body, result) ?? {
+            status: uncertainFirstCard ? 200 : 201, headers, json: result,
+          })
           return
         }
       }
@@ -902,6 +914,99 @@ test('R047-11 Import can recover the earlier Card without losing a newly typed s
   expect(parses).toEqual([B.importKey])
   expect(unexpected).toEqual([])
 })
+
+test('R047-11 Import rejects a same-import sibling and an unbound receipt before recovering the updated Card', async ({ page, context, baseURL }) => {
+  const siblingTitle = 'Gespeicherte zweite Stelle aus derselben Anzeige (DEMO)'
+  const updatedTitle = 'Gespeicherte und später umbenannte Verkehrsplanungsstelle (DEMO)'
+  const { input, analyze, confirm, cards, unexpected } = await openImport({ page, context, baseURL }, {
+    cardReply(attempt, request, card) {
+      const sibling = { ...card, card_key: OLD_CARD_KEY, posting: B.details, posting_alias: siblingTitle, revision: 0 }
+      if (attempt === 1) return { status: 201, headers: creationReceiptHeaders(OTHER_CREATION_ID, sibling.card_key), json: sibling }
+      if (attempt === 2) {
+        return {
+          status: 200, headers: creationReceiptHeaders(request.creation_id, card.card_key), json: sibling,
+        }
+      }
+      if (attempt === 3) return { status: 200, json: { ...card, revision: 0 } }
+      return {
+        status: 200, headers: creationReceiptHeaders(request.creation_id, card.card_key),
+        json: { ...card, posting_alias: updatedTitle, revision: 1 },
+      }
+    },
+  })
+  await input.fill(MULTIPLE.importSource.text)
+  await analyze.press('Enter')
+  await page.getByRole('article', { name: A.title }).getByRole('button', { name: 'Select', exact: true }).press('Enter')
+  await confirm.press('Enter')
+
+  const retry = page.getByRole('button', { name: 'Retry same request', exact: true })
+  const alert = page.getByRole('main').getByRole('alert')
+  await expect(alert).toContainText('Save outcome unknown')
+  await expect(page.getByRole('heading', { name: siblingTitle })).toHaveCount(0)
+  for (const count of [2, 3]) {
+    await retry.press('Enter')
+    await expect.poll(() => cards.length).toBe(count)
+    await expect(retry).toBeEnabled()
+    await expect(alert).toContainText('Save outcome unknown')
+  }
+  await expect(page.getByRole('heading', { name: siblingTitle })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: OLD_SAVED_TITLE })).toHaveCount(0)
+  await retry.press('Enter')
+
+  await expect(page.getByRole('heading', { name: updatedTitle })).toBeVisible()
+  await expect(retry).toHaveCount(0)
+  expect(cards).toEqual([cards[0], cards[0], cards[0], cards[0]])
+  expect(cards[0].posting).toEqual(A.details)
+  expect(unexpected).toEqual([])
+})
+
+for (const [terminalStatus, detail, message] of [
+  [409, 'posting.card_creation_conflict', 'This save identifier belongs to a different request.'],
+  [410, 'posting.card_creation_gone', 'This Card was deleted.'],
+]) {
+  test(`R047-11 Import only releases an unknown save on a matching ${terminalStatus} receipt`, async ({ page, context, baseURL }) => {
+    const { input, analyze, confirm, cards, unexpected } = await openImport({ page, context, baseURL }, {
+      uncertainFirstCard: 'transport',
+      cardReply(attempt, request) {
+        if (attempt === 2) {
+          return { status: terminalStatus, headers: creationReceiptHeaders(OTHER_CREATION_ID), json: { detail } }
+        }
+        if (attempt === 3) return { status: terminalStatus, json: { detail } }
+        if (attempt === 4) {
+          return { status: terminalStatus, headers: creationReceiptHeaders(request.creation_id), json: { detail } }
+        }
+      },
+    })
+    const candidateA = page.getByRole('article', { name: A.title })
+    await input.fill(MULTIPLE.importSource.text)
+    await analyze.press('Enter')
+    await candidateA.getByRole('button', { name: 'Select', exact: true }).press('Enter')
+    await confirm.press('Enter')
+
+    const retry = page.getByRole('button', { name: 'Retry same request', exact: true })
+    const alert = page.getByRole('main').getByRole('alert')
+    await expect(alert).toContainText('Save outcome unknown')
+    for (const count of [2, 3]) {
+      await retry.press('Enter')
+      await expect.poll(() => cards.length).toBe(count)
+      await expect(retry).toBeEnabled()
+      await expect(alert).toContainText('Save outcome unknown')
+    }
+    await retry.press('Enter')
+    await expect(alert).toContainText(message)
+    await expect(retry).toHaveCount(0)
+    await expect(confirm).toBeEnabled()
+    await expect(candidateA.getByRole('button', { name: 'Selected', exact: true })).toBeVisible()
+    expect(cards).toEqual([cards[0], cards[0], cards[0], cards[0]])
+
+    await confirm.press('Enter')
+    await expect(page.getByRole('heading', { name: OLD_SAVED_TITLE })).toBeVisible()
+    expect(cards).toHaveLength(5)
+    expect(cards[4]).toEqual({ ...cards[0], creation_id: creationId() })
+    expect(cards[4].creation_id).not.toBe(cards[0].creation_id)
+    expect(unexpected).toEqual([])
+  })
+}
 
 test('Posting import keeps a newly saved Card when an earlier delete finishes', async ({ page, context, baseURL }) => {
   const gate = Promise.withResolvers()
