@@ -170,12 +170,21 @@ async function recordNationalGeometry(panel) {
   await panel.evaluate(element => {
     const after = element.nextElementSibling
     const frames = []
-    const run = { frames, active: true }
-    window.marketNationalGeometry = run
-    function sample() {
+    let sampling = true
+    function record() {
       const { height } = element.getBoundingClientRect()
       frames.push({ height, following: after.getBoundingClientRect().top + window.scrollY })
-      if (run.active) requestAnimationFrame(sample)
+    }
+    function sample() {
+      if (!sampling) return
+      record()
+      requestAnimationFrame(sample)
+    }
+    window.finishMarketNationalGeometry = () => {
+      sampling = false
+      // Reduced motion can settle before the next animation frame.
+      record()
+      return frames
     }
     sample()
   })
@@ -267,11 +276,7 @@ for (const width of [1440, 900]) {
         await page.screenshot({ path: testInfo.outputPath('national-in-flight.png'), animations: 'allow' })
       }
       await expect.poll(() => panel.evaluate(element => element.getAnimations({ subtree: true }).some(animation => animation.playState === 'running'))).toBe(false)
-      const frames = await panel.evaluate(() => {
-        const run = window.marketNationalGeometry
-        run.active = false
-        return run.frames
-      })
+      const frames = await panel.evaluate(() => window.finishMarketNationalGeometry())
       await writeFile(testInfo.outputPath('national-height-frames.json'), JSON.stringify(frames, null, 2))
       const start = frames[0]
       const finish = frames.at(-1)
