@@ -431,6 +431,34 @@ test('profile revisions order readings and successful receipts by saved state', 
 })
 
 
+test('a draft read from an old service must be reviewed before writing to a scoped workspace', async () => {
+  const workspace = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const user = { display_name: null, surname: '王明' }
+  const ai = { providers: [], tasks: [] }
+  const writes = []
+  let restored = false
+  mock.method(globalThis, 'fetch', async (_url, options) => {
+    const headers = restored
+      ? { 'X-Tracer-Profile-Revision': '1', 'X-Tracer-Profile-Workspace': workspace }
+      : { 'X-Tracer-Profile-Revision': '10' }
+    if (options.method === 'GET') return Response.json({ user, ai }, { headers })
+    const expected = new Headers(options.headers).get('X-Tracer-Expected-Profile-Workspace')
+    writes.push(expected)
+    return expected === workspace
+      ? Response.json({ user: { ...user, display_name: 'Ada' }, ai }, { headers })
+      : Response.json({ detail: { code: 'settings.profile_workspace_changed' } }, { status: 409 })
+  })
+  const legacy = getProfileWorkspace(await getSettings({ fresh: true }))
+  assert.equal(legacy, null)
+  restored = true
+  await assert.rejects(updateUserSettings({ display_name: 'Ada' }, legacy), UserSettingsConflictError)
+  assert.deepEqual(writes, ['legacy'])
+  const reviewed = getProfileWorkspace(await getSavedUserSettings(['display_name']))
+  const saved = await updateUserSettings({ display_name: 'Ada' }, reviewed)
+  assert.deepEqual(writes, ['legacy', workspace])
+  assert.deepEqual(saved.user, { ...user, display_name: 'Ada' })
+})
+
 test('profile workspace changes allow a lower revision but retire delayed reads and receipts', async () => {
   const before = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
   const after = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'

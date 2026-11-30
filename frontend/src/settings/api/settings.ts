@@ -173,7 +173,7 @@ export async function updateUserSettings(
     response = await fetch(`${API_BASE_URL}/settings/user${identityQuery(editedFields)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json',
-        ...(expectedWorkspace ? { [expectedProfileWorkspaceHeader]: expectedWorkspace } : {}) },
+        ...(expectedWorkspace !== undefined ? { [expectedProfileWorkspaceHeader]: expectedWorkspace ?? 'legacy' } : {}) },
       body: JSON.stringify(request),
     })
   } catch {
