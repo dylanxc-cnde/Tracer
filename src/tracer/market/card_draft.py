@@ -33,44 +33,81 @@ def create_market_card_draft(
     empty_source = PostingSource(excerpts=(), source_urls=())
     observed_source = PostingSource(
         excerpts=(),
-        source_urls=tuple(dict.fromkeys((job.source_record_url or provider_url, job.source_url))),
+        source_urls=tuple(
+            dict.fromkeys((job.source_record_url or provider_url, job.source_url))
+        ),
     )
     origin = FactOrigin.SOURCE
     work_modes = (
-        ParsedValue[tuple[WorkMode, ...]](value=(WorkMode(job.work_mode),), origin=origin)
-        if job.work_mode is not None else None
+        ParsedValue[tuple[WorkMode, ...]](
+            value=(WorkMode(job.work_mode),), origin=origin
+        )
+        if job.work_mode is not None
+        else None
     )
     details = PostingDetails(
         identity=PostingIdentity(
             source=observed_source,
             company_name=(
-                ParsedValue[str](value=job.employer, origin=origin) if job.employer is not None else None
+                ParsedValue[str](value=job.employer, origin=origin)
+                if job.employer is not None
+                else None
             ),
             position_title=ParsedValue[str](value=job.title, origin=origin),
-            canonical_posting_url=ParsedValue[AnyHttpUrl](value=job.source_url, origin=origin),
-            published_on=(
-                ParsedValue[date](value=job.published_on, origin=origin) if job.published_on is not None else None
+            canonical_posting_url=ParsedValue[AnyHttpUrl](
+                value=job.source_url, origin=origin
             ),
-            department_name=None, external_job_id=None, source_platform=None, posting_language=None,
+            published_on=(
+                ParsedValue[date](value=job.published_on, origin=origin)
+                if job.published_on is not None
+                else None
+            ),
+            department_name=None,
+            external_job_id=None,
+            source_platform=None,
+            posting_language=None,
         ),
         company=CompanyInfo(
-            source=empty_source, industry_tags=(), employee_range=None, company_summary=None,
+            source=empty_source,
+            industry_tags=(),
+            employee_range=None,
+            company_summary=None,
         ),
         classification=PostingClassification(
-            source=empty_source, role_families=None, workload_type=None, contract_type=None,
-            seniority=None, internship_requirement=None, eligibility=None,
+            source=empty_source,
+            role_families=None,
+            workload_type=None,
+            contract_type=None,
+            seniority=None,
+            internship_requirement=None,
+            eligibility=None,
         ),
         work_conditions=WorkConditions(
             source=observed_source if work_modes is not None else empty_source,
-            primary_address=None, address_candidates=(), work_modes=work_modes, weekly_hours=None,
-            schedule=None, travel_requirement=None, start_on=None, duration=None,
+            primary_address=None,
+            address_candidates=(),
+            work_modes=work_modes,
+            weekly_hours=None,
+            schedule=None,
+            travel_requirement=None,
+            start_on=None,
+            duration=None,
         ),
-        role_content=RoleDescription(source=empty_source, role_summary=None, responsibilities=(), domains=()),
+        role_content=RoleDescription(
+            source=empty_source, role_summary=None, responsibilities=(), domains=()
+        ),
         requirements=PostingRequirements(source=empty_source, groups=()),
-        compensation=Compensation(source=empty_source, entries=(), benefits=(), vacation_days=None),
+        compensation=Compensation(
+            source=empty_source, entries=(), benefits=(), vacation_days=None
+        ),
         application_instructions=ApplicationInstructions(
-            source=empty_source, channels=None, application_url=None, required_email_subject=None,
-            required_documents=(), special_instructions=(), application_deadline=None,
+            source=empty_source,
+            channels=None,
+            application_url=None,
+            required_email_subject=None,
+            required_documents=(),
+            special_instructions=(),
+            application_deadline=None,
         ),
         contact=None,
     )
