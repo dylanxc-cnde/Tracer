@@ -9,6 +9,9 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from tracer.home.models import ApplicationCreation
+from tracer.market.models import MarketObservedPostingReference
+from tracer.postings.models.posting_card import PostingCard
+from tracer.postings.services.create_posting_card import confirmation_request_hash
 from tracer.settings.models import AppSettings
 
 
@@ -126,6 +129,42 @@ def _verify_application_material_receipts(
             raise WorkspaceArchiveError(INVALID_APPLICATION_MATERIALS)
 
 
+def _verify_market_card_links(database: sqlite3.Connection) -> None:
+    try:
+        foreign_keys = database.execute(
+            'SELECT "table", "from", "to", on_delete FROM pragma_foreign_key_list(?)',
+            ("market_observation_card_links",),
+        ).fetchall()
+        card_reference = ("posting_cards", "card_key", "card_key", "CASCADE")
+        broken_links = database.execute(
+            "PRAGMA foreign_key_check(market_observation_card_links)"
+        ).fetchone()
+        if card_reference not in foreign_keys or broken_links is not None:
+            raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS)
+
+        links = database.execute(
+            """
+            SELECT link.file_sha256, link.posting_id, link.card_key,
+                   card.original_payload_json, receipt.request_hash
+            FROM market_observation_card_links AS link
+            JOIN posting_cards AS card ON card.card_key = link.card_key
+            LEFT JOIN posting_card_creation_receipts AS receipt ON receipt.card_key = link.card_key
+            """
+        )
+        for digest, posting_id, card_key, original_payload, request_hash in links:
+            card = PostingCard.model_validate_json(original_payload)
+            reference = MarketObservedPostingReference(
+                file_sha256=digest, posting_id=posting_id
+            )
+            expected_hash = confirmation_request_hash(card, reference)
+            if str(card.card_key) != card_key or request_hash != expected_hash:
+                raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS)
+    except WorkspaceArchiveError:
+        raise
+    except (sqlite3.Error, TypeError, ValueError):
+        raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS) from None
+
+
 def verify_workspace(path: Path) -> None:
     with closing(_read_database(path)) as database:
         database.execute("PRAGMA trusted_schema = OFF")
@@ -208,19 +247,7 @@ def verify_workspace(path: Path) -> None:
         if has_applications:
             _verify_application_material_receipts(database, has_materials=has_materials)
         if has_market_card_links:
-            foreign_keys = database.execute(
-                'SELECT "table", "from", "to", on_delete FROM pragma_foreign_key_list(?)',
-                (market_card_links,),
-            ).fetchall()
-            if (
-                "posting_cards",
-                "card_key",
-                "card_key",
-                "CASCADE",
-            ) not in foreign_keys or database.execute(
-                "PRAGMA foreign_key_check(market_observation_card_links)"
-            ).fetchone() is not None:
-                raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS)
+            _verify_market_card_links(database)
 
         settings = database.execute(
             "SELECT payload_json FROM app_settings WHERE settings_key='app'"

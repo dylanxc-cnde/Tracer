@@ -105,6 +105,103 @@ def test_export_rejects_an_orphaned_market_observation_card_link(tmp_path):
     assert not archive.exists()
 
 
+def test_export_rejects_swapped_links_to_two_existing_market_cards(tmp_path):
+    source = tmp_path / "source.sqlite3"
+    archive = tmp_path / "swapped.tracer-workspace"
+    original_url = "https://example.test/two-openings"
+    observation = {
+        "schema_version": 1,
+        "observed_on": "2026-11-29",
+        "source": {
+            "name": "Synthetic source",
+            "url": original_url,
+            "reuse_basis": "user-provided",
+        },
+        "cohort": {
+            "label": "Synthetic scope",
+            "method_version": "1",
+            "country_code": "DE",
+        },
+        "previous": {
+            "start_on": "2026-11-15",
+            "end_before": "2026-11-22",
+            "complete": False,
+        },
+        "current": {
+            "start_on": "2026-11-22",
+            "end_before": "2026-11-29",
+            "complete": False,
+        },
+        "jobs": [
+            {
+                "source_posting_id": label,
+                "title": f"Werkstudent {label} (DEMO)",
+                "role": "Werkstudent",
+                "source_url": original_url,
+            }
+            for label in ("one", "two")
+        ],
+    }
+    with TestClient(create_app(database_path=source)) as client:
+        accepted = client.put("/market/observation", json=observation)
+        assert accepted.status_code == 200, accepted.text
+        digest = accepted.json()["file_sha256"]
+        imported = client.post(
+            "/posting/import", json={"kind": "url", "url": original_url}
+        )
+        assert imported.status_code == 201, imported.text
+        for posting_id in ("one", "two"):
+            reference = {"file_sha256": digest, "posting_id": posting_id}
+            draft = client.get("/market/observation/card-draft", params=reference)
+            assert draft.status_code == 200, draft.text
+            saved = client.post(
+                "/posting/card",
+                json={
+                    "creation_id": str(uuid4()),
+                    "import_key": imported.json()["import_key"],
+                    "posting": draft.json()["draft"]["postings"][0]["details"],
+                    "observed_posting": reference,
+                    "user_notes": "Original note (DEMO)",
+                },
+            )
+            assert saved.status_code == 201, saved.text
+        observation["cohort"]["label"] = "Synthetic later scope"
+        later = client.put("/market/observation", json=observation)
+        assert later.status_code == 200 and later.json()["file_sha256"] != digest
+
+    with closing(sqlite3.connect(source)) as database, database:
+        database.execute(
+            "UPDATE posting_cards SET payload_json = json_set(payload_json, '$.user_notes', 'Edited note', '$.revision', 1)"
+        )
+    healthy = command(
+        tmp_path,
+        "export",
+        "--database",
+        source,
+        "--output",
+        tmp_path / "healthy.tracer-workspace",
+    )
+    assert healthy.returncode == 0, healthy.stderr
+
+    with closing(sqlite3.connect(source)) as database, database:
+        database.execute(
+            "UPDATE market_observation_card_links SET posting_id = 'before-' || posting_id"
+        )
+        database.execute(
+            "UPDATE market_observation_card_links SET posting_id = CASE posting_id WHEN 'before-one' THEN 'two' ELSE 'one' END"
+        )
+        assert database.execute("PRAGMA integrity_check(1)").fetchone() == ("ok",)
+        assert database.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    rejected = command(tmp_path, "export", "--database", source, "--output", archive)
+
+    assert rejected.returncode == 2, rejected.stdout
+    assert rejected.stderr.splitlines()[-1].endswith(
+        "error: The database contains inconsistent Market Card links."
+    )
+    assert not archive.exists()
+
+
 @pytest.mark.parametrize("occupied", [False, True])
 def test_export_interrupt_exits_while_the_database_is_still_locked(tmp_path, occupied):
     source = tmp_path / "source.sqlite3"

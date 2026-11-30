@@ -15,6 +15,19 @@ from ..models.posting_import import PostingImportRequest
 from ..stores.posting_card_store import PostingCardStore
 
 
+def confirmation_request_hash(
+    card: PostingCard, observed_posting: MarketObservedPostingReference | None
+) -> str:
+    confirmed = card.model_dump(
+        mode="json",
+        include={"import_key", "posting", "posting_alias", "user_notes", "tags"},
+    )
+    if observed_posting is not None:
+        confirmed["observed_posting"] = observed_posting.model_dump(mode="json")
+    canonical = json.dumps(confirmed, ensure_ascii=False, sort_keys=True)
+    return sha256(canonical.encode()).hexdigest()
+
+
 def _validate_new_card(card: PostingCard) -> None:
     require_ascending_compensation(
         (entry.minimum_amount, entry.maximum_amount)
@@ -87,14 +100,6 @@ class CreatePostingCardService:
             self._posting_card_store.add(card)
             return card, True
 
-        confirmed = card.model_dump(
-            mode="json",
-            include={"import_key", "posting", "posting_alias", "user_notes", "tags"},
-        )
-        if observed_posting is not None:
-            confirmed["observed_posting"] = observed_posting.model_dump(mode="json")
-        canonical = json.dumps(confirmed, ensure_ascii=False, sort_keys=True)
-
         def validate(
             connection: Connection,
             candidate: PostingCard,
@@ -110,7 +115,7 @@ class CreatePostingCardService:
         return self._posting_card_store.add_with_receipt(
             card,
             creation_id,
-            sha256(canonical.encode()).hexdigest(),
+            confirmation_request_hash(card, observed_posting),
             validate,
             observed_posting=observed_posting,
         )
