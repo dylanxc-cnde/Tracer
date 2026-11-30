@@ -140,6 +140,8 @@
 .market-evidence__jobs + button { margin-top: 8px; }
 .market-evidence__job dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .market-evidence__job dt { color: var(--color-text-secondary); font-size: var(--font-size-caption); font-weight: 600; }
+.market-evidence__posted-address { grid-column: 1 / -1; }
+.market-evidence__posted-address a { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; overflow-wrap: anywhere; }
 .market-evidence__workplaces { display: grid; gap: 8px; list-style: none; padding: 0; }
 .market-evidence__workplaces button { display: block; margin-top: 4px; }
 .market-evidence__map { display: grid; gap: 12px; min-width: 0; scroll-margin-top: 64px; }

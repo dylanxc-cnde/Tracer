@@ -532,13 +532,117 @@ def test_market_card_draft_projects_only_evidenced_facts_without_writes(
     assert details["contact"] is None
 
 
+@pytest.mark.parametrize(
+    ("work_mode", "address", "precision"),
+    [
+        ("hybrid", "  Musterstraße 24, 10115 Berlin  ", "city"),
+        (None, "Musterstraße 24, 10115 Berlin", None),
+        ("hybrid", None, "worksite"),
+        ("remote", None, "city"),
+        (None, None, "city"),
+    ],
+    ids=["mode-and-address", "address-only", "coordinates-only", "remote", "city-only"],
+)
+def test_market_card_draft_projects_only_verified_posted_address(
+    client, database_path, observation, work_mode, address, precision
+):
+    selected = observation["jobs"][1]
+    selected.update(work_mode=work_mode, posted_workplace_address=address)
+    if precision is None:
+        selected["workplace"] = None
+    else:
+        selected["workplace"]["precision"] = precision
+        selected["workplace"]["label"] = "Kartenmarkerallee 99 (synthetische Karte)"
+    imported = client.put(PATH, json=observation)
+    assert imported.status_code == 200, imported.text
+    accepted = imported.json()
+    saved_job = accepted["jobs"][1]
+    assert saved_job["workplace"] == selected["workplace"]
+    if address is not None:
+        assert saved_job["posted_workplace_address"] == address.strip()
+    else:
+        assert "posted_workplace_address" not in saved_job
+
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        assert reopened.get(PATH).json() == accepted
+        draft = reopened.get(
+            CARD_DRAFT,
+            params={
+                "file_sha256": accepted["file_sha256"],
+                "posting_id": selected["source_posting_id"],
+            },
+        )
+        assert draft.status_code == 200, draft.text
+        details = draft.json()["draft"]["postings"][0]["details"]
+        conditions = details["work_conditions"]
+        assert conditions["primary_address"] == (
+            {"value": address.strip(), "origin": "source"}
+            if address is not None
+            else None
+        )
+        assert conditions["address_candidates"] == []
+        assert conditions["work_modes"] == (
+            {"value": [work_mode], "origin": "source"}
+            if work_mode is not None
+            else None
+        )
+        if work_mode is not None:
+            source_urls = [selected["source_record_url"], selected["source_url"]]
+        else:
+            source_urls = [selected["source_url"]] if address is not None else []
+        assert conditions["source"] == {"excerpts": [], "source_urls": source_urls}
+
+
+@pytest.mark.parametrize(
+    ("address", "work_mode", "code"),
+    [
+        ("", "hybrid", "market.posted_workplace_address_invalid"),
+        (" \u200b\u2800 ", "hybrid", "market.posted_workplace_address_invalid"),
+        ("SECRET\nMusterstraße", "hybrid", "market.posted_workplace_address_invalid"),
+        (
+            "SECRET Musterstraße\u2028",
+            "hybrid",
+            "market.posted_workplace_address_invalid",
+        ),
+        (
+            "SECRET Musterstraße\x00",
+            "hybrid",
+            "market.posted_workplace_address_invalid",
+        ),
+        ("A" * 321, "hybrid", "string_too_long"),
+        (42, "hybrid", "string_type"),
+        ("SECRET Musterstraße 24", "remote", "market.remote_posted_workplace_address"),
+    ],
+)
+def test_market_observation_rejects_invalid_posted_address(
+    client, observation, address, work_mode, code
+):
+    existing = client.put(PATH, json=observation)
+    assert existing.status_code == 200, existing.text
+    observation["jobs"][1].update(posted_workplace_address=address, work_mode=work_mode)
+    rejected = client.put(PATH, json=observation)
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json() == {
+        "detail": {
+            "code": "market.invalid_observation",
+            "issues": [{"path": ["jobs", 1, "posted_workplace_address"], "code": code}],
+        }
+    }
+    assert "SECRET" not in rejected.text
+    assert client.get(PATH).json() == existing.json()
+
 
 def test_market_card_draft_reuses_explicit_keyed_card_confirmation(client, observation):
+    address = "Musterstraße 24, 10115 Berlin"
+    observation["jobs"][0]["posted_workplace_address"] = address
     accepted = client.put(PATH, json=observation)
     assert accepted.status_code == 200, accepted.text
     prepared = client.get(
         CARD_DRAFT,
-        params={"file_sha256": accepted.json()["file_sha256"], "posting_id": "previous"},
+        params={
+            "file_sha256": accepted.json()["file_sha256"],
+            "posting_id": "previous",
+        },
     )
     assert prepared.status_code == 200, prepared.text
     candidate = prepared.json()
@@ -560,6 +664,10 @@ def test_market_card_draft_reuses_explicit_keyed_card_confirmation(client, obser
     read = client.get(f"/posting/card/{card['card_key']}")
     assert read.json() == card
     assert card["posting"] == request["posting"]
+    assert card["posting"]["work_conditions"]["primary_address"] == {
+        "value": address,
+        "origin": "source",
+    }
     receipt = client.get(f"/posting/card/{card['card_key']}/source-receipt")
     assert receipt.json()["source_url"] == candidate["source_url"]
 
@@ -609,18 +717,22 @@ def test_market_card_draft_resolves_legacy_and_deduplicated_urls(
                 assert details["work_conditions"]["source"]["source_urls"] == []
 
 
-
-def test_market_card_draft_binds_each_row_even_when_the_employer_url_matches(client, observation):
+def test_market_card_draft_binds_each_row_even_when_the_employer_url_matches(
+    client, observation
+):
     first, second = observation["jobs"][:2]
     second["source_url"] = first["source_url"]
     imported = client.put(PATH, json=observation)
     assert imported.status_code == 200, imported.text
     digest = imported.json()["file_sha256"]
     for row in (first, second):
-        response = client.get(CARD_DRAFT, params={
-            "file_sha256": digest,
-            "posting_id": row["source_posting_id"],
-        })
+        response = client.get(
+            CARD_DRAFT,
+            params={
+                "file_sha256": digest,
+                "posting_id": row["source_posting_id"],
+            },
+        )
         assert response.status_code == 200, response.text
         body = response.json()
         assert body["file_sha256"] == digest

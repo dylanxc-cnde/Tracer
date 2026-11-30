@@ -39,6 +39,8 @@ function matchesObservedDetails(posting: PostingDetails, reference: ObservedPost
     requirements, compensation, application_instructions: application, ...unexpectedSections } = posting
   const unobservedSections = [company, classification, role, requirements, compensation, application]
   const hasObservedMode = reference.workMode !== null
+  const expectedAddress = reference.postedWorkplaceAddress
+  const workUrls = hasObservedMode ? observedUrls : expectedAddress !== null ? [employerUrl] : []
   const mode = work.work_modes
   const matchesMode = hasObservedMode
     ? mode?.origin === 'source' && mode.value.length === 1 && mode.value[0] === reference.workMode
@@ -52,8 +54,8 @@ function matchesObservedDetails(posting: PostingDetails, reference: ObservedPost
     && canonicalObservedLink(identity.canonical_posting_url.value) === employerUrl
     && matchesEvidence(identity.source, observedUrls)
     && hasNoOtherFacts(identity, ['position_title', 'company_name', 'published_on', 'canonical_posting_url'])
-    && matchesMode && matchesEvidence(work.source, hasObservedMode ? observedUrls : [])
-    && hasNoOtherFacts(work, ['work_modes']) && contact === null
+    && matchesMode && matchesTextFact(work.primary_address, expectedAddress) && matchesEvidence(work.source, workUrls)
+    && hasNoOtherFacts(work, ['work_modes', 'primary_address']) && contact === null
     && Object.keys(unexpectedSections).length === 0
     && unobservedSections.every(section => matchesEvidence(section.source, []) && hasNoOtherFacts(section))
 }

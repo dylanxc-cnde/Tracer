@@ -158,7 +158,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     onReviewSource({
       fileSha256: observation.file_sha256, postingId: job.source_posting_id, sourceUrl: job.source_url,
       evidenceUrl: job.source_record_url ?? observation.source.url, title: job.title, employer: job.employer,
-      publishedOn: job.published_on, workMode: job.work_mode,
+      publishedOn: job.published_on, workMode: job.work_mode, postedWorkplaceAddress: job.posted_workplace_address ?? null,
     }, { observation, conditions, period, industry, view, selectedId, focus, limit, missingCardKeys })
   }
 

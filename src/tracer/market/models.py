@@ -2,6 +2,7 @@ from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 
+import regex
 from pydantic import (
     AfterValidator,
     AnyHttpUrl,
@@ -28,6 +29,10 @@ def _without_url_credentials(url: AnyHttpUrl) -> AnyHttpUrl:
 
 WebUrl = Annotated[AnyHttpUrl, AfterValidator(_without_url_credentials)]
 Text = Annotated[str, Field(min_length=1)]
+_ADDRESS_CONTROL = regex.compile(r"[\p{Cc}\p{Zl}\p{Zp}]")
+_VISIBLE_ADDRESS_TEXT = regex.compile(
+    r"[^\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\u2800]"
+)
 GermanRegion = Literal[
     "DE-BB",
     "DE-BE",
@@ -137,11 +142,32 @@ class MarketObservationJob(_MarketModel):
     work_mode: Literal["onsite", "hybrid", "remote", "field_based", "other"] | None = (
         None
     )
+    posted_workplace_address: Annotated[Text, Field(max_length=320)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     workplace: MarketWorkplace | None = None
     workplaces: tuple[MarketWorkplace, ...] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     card_key: UUID | None = None
+
+    @field_validator("posted_workplace_address", mode="before")
+    @classmethod
+    def validate_posted_address(cls, value: object, info: ValidationInfo) -> object:
+        if not isinstance(value, str):
+            return value
+        if info.data.get("work_mode") == "remote":
+            raise PydanticCustomError(
+                "market.remote_posted_workplace_address",
+                "A remote posting cannot have a posted workplace address",
+            )
+        # Check controls before automatic trimming can remove them.
+        if _ADDRESS_CONTROL.search(value) or not _VISIBLE_ADDRESS_TEXT.search(value):
+            raise PydanticCustomError(
+                "market.posted_workplace_address_invalid",
+                "Provide one visible line for the posted workplace address",
+            )
+        return value
 
     @field_validator("workplaces")
     @classmethod

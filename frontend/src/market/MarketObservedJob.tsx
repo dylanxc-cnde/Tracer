@@ -40,6 +40,11 @@ export function MarketObservedJob({ job, places, opening, linkedCardUnavailable,
       <div><dt>Region</dt><dd>{regionLabels.join(' · ')}</dd></div>
       <div><dt>Work mode</dt><dd>{job.work_mode ? workModes[job.work_mode] : 'Unknown'}</dd></div>
       <div><dt>Published</dt><dd>{job.published_on ? <time dateTime={job.published_on}>{formatDay(job.published_on)}</time> : 'Unknown'}</dd></div>
+      {job.posted_workplace_address && <div className="market-evidence__posted-address"><dt>Employer-stated address</dt>
+        <dd><a href={job.source_url} target="_blank" rel="noreferrer" aria-label={`${job.posted_workplace_address} in the original posting`}>
+          {job.posted_workplace_address}
+        </a></dd>
+      </div>}
       <div><dt>{places.length > 1 ? 'Locations' : 'Location'}</dt><dd>{place ? <WorkplaceEvidence {...place} />
         : places.length ? <ul className="market-evidence__workplaces">{places.map(choice => <li key={choice.index}>
           <WorkplaceEvidence {...choice} />

@@ -9,6 +9,7 @@ export type ObservedPostingReference = {
   employer: string | null
   publishedOn: string | null
   workMode: ObservedJob['work_mode']
+  postedWorkplaceAddress: string | null
 }
 
 export type ObservationPeriodSelection = ObservedPeriod | 'all'

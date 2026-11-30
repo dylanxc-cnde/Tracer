@@ -45,6 +45,16 @@ def create_market_card_draft(
         if job.work_mode is not None
         else None
     )
+    primary_address = (
+        ParsedValue[str](value=job.posted_workplace_address, origin=origin)
+        if job.posted_workplace_address is not None
+        else None
+    )
+    work_source = empty_source
+    if work_modes is not None:
+        work_source = observed_source
+    elif primary_address is not None:
+        work_source = PostingSource(excerpts=(), source_urls=(job.source_url,))
     details = PostingDetails(
         identity=PostingIdentity(
             source=observed_source,
@@ -83,8 +93,8 @@ def create_market_card_draft(
             eligibility=None,
         ),
         work_conditions=WorkConditions(
-            source=observed_source if work_modes is not None else empty_source,
-            primary_address=None,
+            source=work_source,
+            primary_address=primary_address,
             address_candidates=(),
             work_modes=work_modes,
             weekly_hours=None,

@@ -25,6 +25,7 @@ export type ObservedJob = {
   industry: string | null
   source_url: string
   source_record_url?: string
+  posted_workplace_address?: string
   published_on: string | null
   region: keyof typeof regions | null
   work_mode: keyof typeof workModes | null
@@ -93,6 +94,7 @@ export function isObservationWorkplace(value: unknown): value is Workplace {
 export function isObservedJob(value: unknown): value is ObservedJob {
   return record(value) && text(value.source_posting_id) && text(value.title) && text(value.role) && webUrl(value.source_url) &&
     (value.source_record_url === undefined || webUrl(value.source_record_url)) &&
+    (value.posted_workplace_address === undefined || (value.work_mode !== 'remote' && text(value.posted_workplace_address))) &&
     (value.employer === null || text(value.employer)) && (value.industry === null || text(value.industry)) &&
     (value.published_on === null || isObservationDay(value.published_on)) && (value.region === null || member(value.region, regions)) &&
     (value.work_mode === null || member(value.work_mode, workModes)) &&

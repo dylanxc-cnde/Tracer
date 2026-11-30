@@ -95,6 +95,18 @@ Saved records and non-secret settings live in `.local/tracer.sqlite3`; provider
 keys are held separately in the current OS user's credential store. Older database schemas need a
 manual, backed-up migration. Automatic upgrades aren't available yet.
 
+### Review observed Market facts
+
+Open **Explore observed jobs** in Market and import a dated observation file.
+For a listing without a saved Card, choose **Review source for a Card**, then
+**Review observed facts**. Tracer prepares a candidate from the observation
+without an AI call. Select it and confirm separately to save it.
+
+A job in the observation file can include a single optional
+`posted_workplace_address` stated in the original job at `source_url`. Omit it
+for remote listings or when the employer's actual address for the role is
+unknown. Map coordinates still require their own location evidence.
+
 ### Optional Market commute source
 
 From Market, open **Explore observed jobs**, select a precise workplace on the

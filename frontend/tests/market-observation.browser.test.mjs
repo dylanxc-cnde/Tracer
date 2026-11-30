@@ -968,6 +968,7 @@ for (const width of [1440, 900]) {
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     const job = { ...batch.jobs.find(item => item.source_posting_id === 'hamburg'),
       employer: 'Kommunale Werkstatt für Verkehrsplanung (DEMO)', source_posting_id: 'Hamburg · row/1',
+      posted_workplace_address: 'Beispielstraße 26, Gebäude für Stadtverkehrsplanung, 20095 Hamburg (DEMO)',
       ...(width === 900 ? { source_record_url: `${SOURCE}/evidence/hamburg` }
         : { employer: null, published_on: null, work_mode: null, period: 'unknown' }) }
     const sibling = { ...job, source_posting_id: 'Hamburg · row/2', source_record_url: `${SOURCE}/evidence/sibling`,
@@ -981,8 +982,9 @@ for (const width of [1440, 900]) {
       company_name: job.employer ? fact(job.employer) : null, canonical_posting_url: fact(job.source_url),
       published_on: job.published_on ? fact(job.published_on) : null, source: { excerpts: [], source_urls: expectedSources },
     }
-    if (job.work_mode) {
-      details.work_conditions = { ...details.work_conditions, source: details.identity.source, work_modes: fact([job.work_mode]) }
+    details.work_conditions = { ...details.work_conditions,
+      primary_address: fact(job.posted_workplace_address), work_modes: job.work_mode ? fact([job.work_mode]) : null,
+      source: { excerpts: [], source_urls: job.work_mode ? expectedSources : [job.source_url] },
     }
     const siblingEvidence = { excerpts: [], source_urls: [sibling.source_record_url, sibling.source_url] }
     const withEvidence = { ...details, identity: { ...details.identity, source: siblingEvidence },
@@ -1001,7 +1003,9 @@ for (const width of [1440, 900]) {
       { json: receipt(siblingDetails), error: unverified, case: 'same URL with sibling facts and evidence' },
       { json: receipt(withEvidence), error: unverified, case: 'same URL and facts with sibling evidence' },
       { json: receipt({ ...details, work_conditions: { ...details.work_conditions, primary_address: fact('Beispielstraße 25 (DEMO)') } }),
-        error: unverified, case: 'unobserved street address' },
+        error: unverified, case: 'substituted street address' },
+      { json: receipt({ ...details, work_conditions: { ...details.work_conditions, primary_address: null } }),
+        error: unverified, case: 'omitted observed street address' },
       { json: receipt({ ...details, compensation: { ...details.compensation, entries: [{ origin: 'source',
         compensation_type: 'base_salary', minimum_amount: 30, maximum_amount: 30, currency: 'EUR', period: 'hour',
         pay_basis: 'gross', applicable_groups: [], payment_conditions: null }] } }), error: unverified, case: 'unobserved pay' },
@@ -1018,7 +1022,7 @@ for (const width of [1440, 900]) {
       { json: { ...response, file_sha256: 'b'.repeat(64) }, error: unverified, case: 'wrong receipt file digest' },
       { status: 503, json: { detail: { code: 'market.storage_unavailable' } }, error: unavailable, case: 'storage unavailable' },
     ] : [
-      ...crossedReceipts.slice(0, 2),
+      ...crossedReceipts.slice(0, 4),
       { json: receipt({ ...details, identity: { ...details.identity, company_name: fact(sibling.employer) } }),
         error: unverified, case: 'substituted unobserved employer' },
     ]
@@ -1070,6 +1074,11 @@ for (const width of [1440, 900]) {
       await listJob.getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
       origin = postingIn(selected.locator('..'), job.title)
     }
+    const workplaceAddress = origin.getByRole('link', { name: `${job.posted_workplace_address} in the original posting`, exact: true })
+    await expect(workplaceAddress).toHaveAttribute('href', job.source_url)
+    const addressBox = await workplaceAddress.boundingBox()
+    expect(addressBox?.height).toBeGreaterThanOrEqual(44)
+    expect(addressBox?.width).toBeGreaterThanOrEqual(44)
     await origin.getByRole('button', { name: 'Review source for a Card', exact: true }).press('Enter')
     const handoff = page.getByRole('region', { name: 'Market posting link', exact: true })
     const review = handoff.getByRole('button', { name: 'Review observed facts', exact: true })
@@ -1092,7 +1101,7 @@ for (const width of [1440, 900]) {
     await expect(page.getByText('Review the facts from the Market observation. Unrecorded details remain unknown.')).toBeVisible()
     await expect(page.getByRole('textbox', { name: 'Posting link', exact: true })).toHaveValue(job.source_url)
     const proposal = postingIn(page, job.title)
-    await expect(proposal.getByText('Unknown location', { exact: true })).toBeVisible()
+    await expect(proposal.getByText(job.posted_workplace_address, { exact: true }).first()).toBeVisible()
     await expect(proposal.getByText(job.work_mode ?? 'Unknown work mode', { exact: true })).toBeVisible()
     if (job.published_on) await expect(proposal.locator('time')).toHaveAttribute('datetime', job.published_on)
     else await expect(proposal.getByText('Published date unknown', { exact: true })).toBeVisible()
