@@ -58,11 +58,13 @@ def _match_legacy_lineage(
     requested: tuple[dict[str, Any], ...],
     display_indices: tuple[int | None, ...],
 ) -> tuple[int | None, ...]:
-    # Legacy display can choose a duplicate; only unique values prove its lineage.
-    indices = [
-        index if current_values.count(entry) == requested.count(entry) == 1 else None
-        for entry, index in zip(requested, display_indices, strict=True)
-    ]
+    # Equal rows keep their distinct lineage only if the entire group stays put.
+    indices = []
+    for entry, index in zip(requested, display_indices, strict=True):
+        previous = tuple(position for position, value in enumerate(current_values) if value == entry)
+        following = tuple(position for position, value in enumerate(requested) if value == entry)
+        unique = len(previous) == len(following) == 1
+        indices.append(index if unique or previous == following else None)
     unmatched = [position for position, index in enumerate(indices) if index is None]
     if len(current_values) == len(requested) and len(unmatched) == 1:
         position = unmatched[0]

@@ -604,3 +604,80 @@ def test_legacy_compensation_replacements_do_not_borrow_originals(tmp_path, repl
             {**entry, "origin": "user_defined"} for entry in originals
         ]
         assert client.get(f"{path}/original").json() == card.model_dump(mode="json")
+
+
+def test_legacy_bonus_edit_keeps_both_tracked_equal_salary_rows(tmp_path):
+    database_path = tmp_path / "tracer.db"
+    salary = make_compensation_entry(maximum_amount=20)
+    bonus = make_compensation_entry(compensation_type="bonus", maximum_amount=30)
+    original = [
+        {**salary, "origin": "source"}, {**salary, "origin": "user_defined"},
+        {**bonus, "origin": "source"},
+    ]
+    card = seed_legacy_lineage_card(database_path, original)
+    path = f"/posting/card/{card.card_key}"
+    tracked_bonus = {**bonus, "maximum_amount": 31}
+    updated_bonus = {**bonus, "maximum_amount": 32}
+
+    with TestClient(create_app(database_path=database_path)) as client:
+        tracked = client.patch(path, json=make_card_update_request(
+            expected_revision=0, changed_fields=["compensation_entries"],
+            compensation_entries=[salary, salary, tracked_bonus], compensation_indices=[0, 1, 2],
+        ))
+        assert tracked.status_code == 200, tracked.text
+        lineage = [{"key": f"row:{index}", "original": entry} for index, entry in enumerate(original)]
+        assert tracked.json()["compensation_lineage"] == lineage
+
+        legacy = client.patch(path, json=make_card_update_request(
+            expected_revision=1, compensation_entries=[salary, salary, updated_bonus],
+        ))
+        assert legacy.status_code == 200, legacy.text
+        assert legacy.json()["revision"] == 2
+        expected_entries = [*original[:2], {**updated_bonus, "origin": "user_defined"}]
+        assert legacy.json()["posting"]["compensation"]["entries"] == expected_entries
+
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        corrected = {**salary, "maximum_amount": 23}
+        edited = reopened.patch(path, json=make_card_update_request(
+            expected_revision=2, changed_fields=["compensation_entries"],
+            compensation_entries=[corrected, salary, updated_bonus], compensation_indices=[0, 1, 2],
+        ))
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["revision"] == 3
+        assert edited.json()["posting"]["compensation"]["entries"] == [
+            {**corrected, "origin": "user_defined"}, *expected_entries[1:],
+        ]
+        restored = reopened.patch(path, json=make_card_update_request(
+            expected_revision=3, changed_fields=["compensation_entries"],
+            compensation_entries=[salary, salary, updated_bonus], compensation_indices=[0, 1, 2],
+        ))
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["revision"] == 4
+        assert restored.json()["posting"]["compensation"]["entries"] == expected_entries
+        assert restored.json()["compensation_lineage"] == legacy.json()["compensation_lineage"] == lineage
+        assert reopened.get(path).json() == restored.json()
+        assert reopened.get(f"{path}/original").json() == card.model_dump(mode="json")
+
+
+def test_legacy_compensation_moved_duplicates_do_not_borrow_originals(tmp_path):
+    database_path = tmp_path / "tracer.db"
+    salary = make_compensation_entry(maximum_amount=20)
+    bonus = make_compensation_entry(compensation_type="bonus", maximum_amount=31)
+    original = [
+        {**salary, "origin": "source"}, {**salary, "origin": "user_defined"},
+        {**bonus, "origin": "source"},
+    ]
+    card = seed_legacy_lineage_card(database_path, original)
+    path = f"/posting/card/{card.card_key}"
+    with TestClient(create_app(database_path=database_path)) as client:
+        moved = client.patch(path, json=make_card_update_request(
+            expected_revision=0, compensation_entries=[salary, bonus, salary],
+        ))
+        assert moved.status_code == 200, moved.text
+        returned = moved.json()
+        assert returned["posting"]["compensation"]["entries"] == [original[0], original[2], original[1]]
+        rows = returned["compensation_lineage"]
+        assert all(rows[index]["key"].startswith("added:") and rows[index]["original"] is None for index in (0, 2))
+        assert rows[1] == {"key": "row:2", "original": original[2]}
+        assert client.get(path).json() == returned
+        assert client.get(f"{path}/original").json() == card.model_dump(mode="json")
