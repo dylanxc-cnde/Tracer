@@ -108,7 +108,7 @@ function applicationHistoryStart(today: string, range: ApplicationHistoryDateRan
 
 function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRecord, onAlreadyRecorded,
   materialSources, materialDrafts, updateMaterialDraft }: {
-  jobs?: PostingCard[]; editor: ApplicationEditor; today: string; refresh: HomeRecordsRefresh; close: (savedCardKey?: string) => void
+  jobs?: PostingCard[]; editor: ApplicationEditor; today: string; refresh: HomeRecordsRefresh; close: (draftCardKey?: string) => void
   confirmedRecord?: ApplicationRecord; onAlreadyRecorded?: (card: PostingCard, record: ApplicationRecord) => void
   materialSources: HomeOverview['applications']
   materialDrafts: ReadonlyMap<string, ApplicationMaterialDraft>
@@ -260,7 +260,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
         write.pending || (write.uncertain && !write.checked)}>
         {write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Record application'}
       </button>
-      <button type="button" className="home-page__record-action" disabled={write.locked} onClick={() => close()}>Cancel</button>
+      <button type="button" className="home-page__record-action" disabled={write.locked} onClick={() => close(selectedJob?.card_key)}>Cancel</button>
     </div>
     <WriteFeedback write={write} />
   </form>
@@ -567,14 +567,15 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
       ...(current.get(cardKey) ?? emptyMaterialDraft), ...changes,
     }))
   }
-  function closeApplication(savedCardKey?: string) {
-    setMaterialDrafts(current => {
-      if (savedCardKey === undefined) return new Map()
-      if (!current.has(savedCardKey)) return current
-      const remaining = new Map(current)
-      remaining.delete(savedCardKey)
-      return remaining
-    })
+  function closeApplication(draftCardKey?: string) {
+    if (draftCardKey !== undefined) {
+      setMaterialDrafts(current => {
+        if (!current.has(draftCardKey)) return current
+        const remaining = new Map(current)
+        remaining.delete(draftCardKey)
+        return remaining
+      })
+    }
     setApplicationEditor(null)
     requestAnimationFrame(() => applicationHeading.current?.focus({ preventScroll: true }))
   }

@@ -4404,6 +4404,96 @@ for (const viewport of VIEWPORTS) {
 }
 
 for (const viewport of VIEWPORTS) {
+  for (const exit of ['empty chooser', 'failed jobs read', 'empty jobs read', 'other job']) {
+    test(`R047-01 cancelling the ${exit} after recording another job retains the exact draft at ${viewport.width}×1000`,
+      async ({ page, context, baseURL }) => {
+        const [ankara, berlin, dresden] = ['Ankara', 'Berlin', 'Dresden'].map((place, index) => {
+          const card = cardOf(57 + index, LONG_TITLE, LONG_COMPANY)
+          card.posting.work_conditions = { ...card.posting.work_conditions, primary_address: { value: place, origin: 'source' } }
+          return card
+        })
+        const state = makeState({ cards: [ankara, berlin, dresden] })
+        const create = 'POST /home/applications'
+        let jobsResponse = 'available'
+        await installHome({ context, baseURL, state, routes: {
+          'GET /posting/card': (route, _request, ok) => {
+            if (jobsResponse === 'failed jobs read') return route.fulfill({ status: 503, json: { detail: 'DEMO job list unavailable' } })
+            if (jobsResponse === 'empty jobs read') return route.fulfill({ json: [] })
+            return ok()
+          },
+          [create]: (route, request) => respond(route, recordMaterials(state, request.postDataJSON())),
+        } })
+        const { search, form, cv, letter, submit } = await openAssessmentDraft(page, viewport, ankara)
+        const open = () => search.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+        const job = form.getByRole('combobox', { name: 'Job', exact: true })
+        const fields = [cv, letter, form.getByRole('textbox', { name: 'CV text (optional)', exact: true }),
+          form.getByRole('textbox', { name: 'Cover letter text (optional)', exact: true })]
+        const drafts = [
+          ['Ankara CV', 'Ankara Anschreiben', '  Ankara Lebenslauf\nFassung 1\n', 'Ankara 🌍\n'],
+          ['Berlin CV', 'Berlin Anschreiben', 'Berlin Lebenslauf\nFassung 2', '  Für Berlin\n'],
+          ['Dresden CV', 'Dresden Anschreiben', 'Dresdner Lebenslauf', 'Dresdner Anschreiben'],
+        ]
+        async function showTextFields() {
+          if (!(await fields[2].isVisible())) await form.getByText('Add material text (optional)', { exact: true }).press('Enter')
+        }
+        async function fillMaterials(values) {
+          await showTextFields()
+          for (const [index, field] of fields.entries()) await field.fill(values[index])
+        }
+        async function expectMaterials(values) {
+          await showTextFields()
+          for (const [index, field] of fields.entries()) await expect(field).toHaveValue(values[index])
+        }
+
+        await fillMaterials(drafts[0])
+        await job.selectOption(berlin.card_key)
+        await fillMaterials(drafts[1])
+        await submit.press('Enter')
+        await expect(form).toHaveCount(0)
+        const saved = {
+          application_id: expect.stringMatching(UUID_PATTERN), card_key: berlin.card_key, applied_on: dateOf(0),
+          cv_version: drafts[1][0], cover_letter_version: drafts[1][1], cv_text: drafts[1][2], cover_letter_text: drafts[1][3],
+        }
+        expect(bodiesOf(state, create)).toEqual([saved])
+
+        jobsResponse = exit
+        await open()
+        if (exit === 'failed jobs read') {
+          await expect(search.getByRole('alert')).toHaveText('Saved jobs could not be loaded. Please retry.')
+        } else if (exit === 'empty jobs read') {
+          await expect(search.getByText(/Save a job in Import posting first/)).toBeVisible()
+        } else {
+          await expect(job).toHaveValue('')
+          if (exit === 'other job') {
+            await job.selectOption(dresden.card_key)
+            await fillMaterials(drafts[2])
+          }
+        }
+        await search.getByRole('button', { name: exit === 'empty jobs read' ? 'Close' : 'Cancel', exact: true }).press('Enter')
+        await expect(heading(page, 'Your search')).toBeFocused()
+
+        jobsResponse = 'available'
+        await open()
+        await job.selectOption(ankara.card_key)
+        await expectMaterials(drafts[0])
+        await job.selectOption(berlin.card_key)
+        await expectMaterials(['', '', '', ''])
+        await job.selectOption(dresden.card_key)
+        await expectMaterials(['', '', '', ''])
+        await job.selectOption(ankara.card_key)
+        await form.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
+        await expect(heading(page, 'Your search')).toBeFocused()
+        await open()
+        await job.selectOption(ankara.card_key)
+        await expectMaterials(['', '', '', ''])
+        expect(bodiesOf(state, create)).toEqual([saved])
+        expect(state.writes).toHaveLength(1)
+        expect(state.unexpected).toEqual([])
+      })
+  }
+}
+
+for (const viewport of VIEWPORTS) {
   test(`R046 frozen application retry unlocks a confirmed missing Card at ${viewport.width}×1000`, async ({ page, context, baseURL }) => {
     const other = cardOf(51, 'Werkstudentin für Verkehrsplanung (DEMO)', LONG_COMPANY)
     const gone = cardOf(52, 'Koordination der regionalen Buslinien (DEMO)', LONG_COMPANY)
