@@ -12,6 +12,7 @@ from pydantic import (
     field_validator,
 )
 
+from tracer.market.models import MarketObservedPostingReference
 from tracer.postings import PostingDetails
 from tracer.postings.models.posting_details import (
     ApplicationChannel,
@@ -42,6 +43,9 @@ class CreatePostingCardRequest(BaseModel):
     user_notes: str | None = None
     tags: tuple[str, ...] = ()
     creation_id: UUID | None = None
+    observed_posting: MarketObservedPostingReference | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class PostingCardSourceReceipt(BaseModel):

@@ -4,12 +4,14 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
 
 from .models import (
     ImportedMarketObservation,
     MarketObservationComparison,
+    MarketObservedPostingReference,
     MarketTrackedPosting,
     MarketTrackingSettings,
 )
@@ -69,6 +71,45 @@ class MarketObservationStore:
             return None
         row = connection.execute(_SELECT).fetchone()
         return _decode(ImportedMarketObservation, row[0]) if row else None
+
+    @staticmethod
+    def linked_cards(connection: sqlite3.Connection, file_sha256: str) -> dict[str, UUID]:
+        if not _table_exists(connection, "market_observation_card_links"):
+            return {}
+        rows = connection.execute(
+            """
+            SELECT link.posting_id, link.card_key
+            FROM market_observation_card_links AS link
+            JOIN posting_cards AS card ON card.card_key = link.card_key
+            WHERE link.file_sha256 = ?
+            """,
+            (file_sha256,),
+        )
+        try:
+            return {posting_id: UUID(card_key) for posting_id, card_key in rows}
+        except (TypeError, ValueError):
+            raise sqlite3.DataError("Stored Market card link is invalid") from None
+
+    @staticmethod
+    def link_card(
+        connection: sqlite3.Connection,
+        observation: MarketObservedPostingReference,
+        card_key: UUID,
+    ) -> None:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS market_observation_card_links (
+                file_sha256 TEXT NOT NULL,
+                posting_id TEXT NOT NULL,
+                card_key TEXT NOT NULL UNIQUE
+                    REFERENCES posting_cards(card_key) ON DELETE CASCADE,
+                PRIMARY KEY (file_sha256, posting_id)
+            )
+        """)
+        connection.execute(
+            "INSERT INTO market_observation_card_links (file_sha256, posting_id, card_key) "
+            "VALUES (?, ?, ?)",
+            (observation.file_sha256, observation.posting_id, str(card_key)),
+        )
 
     @staticmethod
     def replace(

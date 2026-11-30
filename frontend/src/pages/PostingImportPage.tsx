@@ -224,7 +224,9 @@ export function PostingImportPage({ marketSource, onDismissMarketSource, onBackT
 
       <div role="status">
         {parseResult && <div className="posting-import-page__parse-status">
-          <p>{isObservedReview ? 'Review the facts from the Market observation. Unrecorded details remain unknown.' : getParseFeedback(parseResult)}</p>
+          <p>{isObservedReview
+            ? 'Review the facts from the Market observation. Unrecorded details remain unknown. Saving links the Card to this Market posting.'
+            : getParseFeedback(parseResult)}</p>
           {suggestions.length > 0 && (
             <ul>{suggestions.map((suggestion, index) => <li key={index}>{suggestion}</li>)}</ul>
           )}

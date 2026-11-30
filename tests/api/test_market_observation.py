@@ -821,3 +821,319 @@ def test_market_card_draft_corrupt_storage_preserves_safe_response(
         503,
         "market.storage_unavailable",
     )
+
+
+def prepare_observed_card(client, digest, posting_id):
+    observed = {"file_sha256": digest, "posting_id": posting_id}
+    prepared = client.get(CARD_DRAFT, params=observed)
+    assert prepared.status_code == 200, prepared.text
+    candidate = prepared.json()
+    imported = client.post(
+        "/posting/import", json={"kind": "url", "url": candidate["source_url"]}
+    )
+    assert imported.status_code == 201, imported.text
+    return {
+        "creation_id": str(uuid4()),
+        "import_key": imported.json()["import_key"],
+        "observed_posting": observed,
+        "posting": candidate["draft"]["postings"][0]["details"],
+    }
+
+
+def assert_observed_card_receipt(response, request, status):
+    assert response.status_code == status, response.text
+    assert response.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
+    assert response.headers["Tracer-Card-Creation-Key"] == response.json()["card_key"]
+
+
+def assert_observed_card_error(response, request, status, code):
+    assert response.status_code == status, response.text
+    assert response.json() == {"detail": code}
+    assert response.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
+
+
+def market_card_keys(batch):
+    return {row["source_posting_id"]: row["card_key"] for row in batch["jobs"]}
+
+
+def stored_market_payload(database_path):
+    with closing(sqlite3.connect(database_path)) as connection:
+        (payload,) = connection.execute(
+            "SELECT payload_json FROM market_observation WHERE singleton = 1"
+        ).fetchone()
+    return payload
+
+
+def test_observed_card_links_keep_same_url_rows_separate_and_are_snapshot_scoped(
+    client, database_path, observation
+):
+    first, second = observation["jobs"][:2]
+    first["card_key"] = second["card_key"] = None
+    second["source_url"] = first["source_url"]
+    imported = client.put(PATH, json=observation)
+    assert imported.status_code == 200, imported.text
+    initial = imported.json()
+    digest = initial["file_sha256"]
+    stored = stored_market_payload(database_path)
+    first_request = prepare_observed_card(client, digest, first["source_posting_id"])
+    second_request = prepare_observed_card(client, digest, second["source_posting_id"])
+
+    crossed = {**first_request, "posting": second_request["posting"]}
+    assert_observed_card_error(
+        client.post("/posting/card", json=crossed),
+        crossed,
+        422,
+        "market.observed_posting_mismatch",
+    )
+    assert client.get(PATH).json() == initial
+    assert client.get("/posting/card").json() == []
+
+    created_first = client.post("/posting/card", json=first_request)
+    assert_observed_card_receipt(created_first, first_request, 201)
+    first_key = created_first.json()["card_key"]
+    visible_first = market_card_keys(client.get(PATH).json())
+    assert visible_first[first["source_posting_id"]] == first_key
+    assert visible_first[second["source_posting_id"]] is None
+
+    duplicate = {**first_request, "creation_id": str(uuid4())}
+    assert_observed_card_error(
+        client.post("/posting/card", json=duplicate),
+        duplicate,
+        409,
+        "market.observed_posting_already_linked",
+    )
+    assert client.get("/posting/card").json() == [created_first.json()]
+
+    created_second = client.post("/posting/card", json=second_request)
+    assert_observed_card_receipt(created_second, second_request, 201)
+    second_key = created_second.json()["card_key"]
+    assert second_key != first_key
+    assert stored_market_payload(database_path) == stored
+
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        current = reopened.get(PATH).json()
+        expected_links = {
+            **market_card_keys(initial),
+            first["source_posting_id"]: first_key,
+            second["source_posting_id"]: second_key,
+        }
+        assert market_card_keys(current) == expected_links
+        assert reopened.put(PATH, json=observation).json() == current
+        assert stored_market_payload(database_path) == stored
+
+        # Exact same evidence in a different file must not carry local links.
+        updated = reopened.put(
+            PATH,
+            content=json.dumps(observation, indent=2).encode(),
+            headers=JSON_HEADERS,
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["file_sha256"] != digest
+        assert market_card_keys(updated.json()) == market_card_keys(initial)
+        assert reopened.get(PATH).json() == updated.json()
+        for request, created in (
+            (first_request, created_first),
+            (second_request, created_second),
+        ):
+            replay = reopened.post("/posting/card", json=request)
+            assert_observed_card_receipt(replay, request, 200)
+            assert replay.json() == created.json()
+        relinked_attempt = {
+            **first_request,
+            "observed_posting": {
+                **first_request["observed_posting"],
+                "file_sha256": updated.json()["file_sha256"],
+            },
+        }
+        assert_observed_card_error(
+            reopened.post("/posting/card", json=relinked_attempt),
+            relinked_attempt,
+            409,
+            "posting.card_creation_conflict",
+        )
+        stale = {**first_request, "creation_id": str(uuid4())}
+        assert_observed_card_error(
+            reopened.post("/posting/card", json=stale),
+            stale,
+            409,
+            "market.observed_posting_stale",
+        )
+        assert reopened.get(PATH).json() == updated.json()
+        assert {card["card_key"] for card in reopened.get("/posting/card").json()} == {
+            first_key,
+            second_key,
+        }
+
+
+def test_observed_card_rejects_missing_row_and_mismatched_import_source(
+    client, database_path, observation
+):
+    initial = client.put(PATH, json=observation)
+    assert initial.status_code == 200, initial.text
+    digest = initial.json()["file_sha256"]
+    request = prepare_observed_card(client, digest, "previous")
+    stored = stored_market_payload(database_path)
+    unknown_row = {
+        **request,
+        "observed_posting": {"file_sha256": digest, "posting_id": "missing"},
+    }
+    assert_observed_card_error(
+        client.post("/posting/card", json=unknown_row),
+        unknown_row,
+        409,
+        "market.observed_posting_stale",
+    )
+    claimed_address = json.loads(json.dumps(request))
+    claimed_address["posting"]["work_conditions"]["primary_address"] = {
+        "value": "Wrong synthetic street 99",
+        "origin": "source",
+    }
+    assert_observed_card_error(
+        client.post("/posting/card", json=claimed_address),
+        claimed_address,
+        422,
+        "market.observed_posting_mismatch",
+    )
+    mismatched_sources = (
+        {"kind": "url", "url": "https://example.test/jobs/different"},
+        {"kind": "text", "text": "Unrelated synthetic job"},
+    )
+    for source in mismatched_sources:
+        imported = client.post("/posting/import", json=source)
+        assert imported.status_code == 201, imported.text
+        mismatch = {**request, "import_key": imported.json()["import_key"]}
+        assert_observed_card_error(
+            client.post("/posting/card", json=mismatch),
+            mismatch,
+            422,
+            "market.observed_posting_mismatch",
+        )
+    unkeyed = {key: value for key, value in request.items() if key != "creation_id"}
+    rejected = client.post("/posting/card", json=unkeyed)
+    assert rejected.status_code == 422, rejected.text
+    assert "Tracer-Card-Creation-Id" not in rejected.headers
+    assert client.get("/posting/card").json() == []
+    assert client.get(PATH).json() == initial.json()
+    assert stored_market_payload(database_path) == stored
+
+    # A rejected request does not reserve its key or the Market row.
+    created = client.post("/posting/card", json=request)
+    assert_observed_card_receipt(created, request, 201)
+    assert (
+        market_card_keys(client.get(PATH).json())["previous"]
+        == (created.json()["card_key"])
+    )
+
+
+def test_observed_card_respects_live_import_hint_and_preserves_a_deleted_hint(
+    client, database_path, observation
+):
+    original = client.put(PATH, json=observation)
+    assert original.status_code == 200, original.text
+    ordinary = prepare_observed_card(client, original.json()["file_sha256"], "previous")
+    ordinary.pop("observed_posting")
+    hinted = client.post("/posting/card", json=ordinary)
+    assert_observed_card_receipt(hinted, ordinary, 201)
+    hinted_key = hinted.json()["card_key"]
+    observation["jobs"][0]["card_key"] = hinted_key
+    imported = client.put(PATH, json=observation)
+    assert imported.status_code == 200, imported.text
+    stored = stored_market_payload(database_path)
+
+    request = prepare_observed_card(client, imported.json()["file_sha256"], "previous")
+    assert_observed_card_error(
+        client.post("/posting/card", json=request),
+        request,
+        409,
+        "market.observed_posting_already_linked",
+    )
+    assert market_card_keys(client.get(PATH).json())["previous"] == hinted_key
+    assert client.delete(f"/posting/card/{hinted_key}").status_code == 204
+    assert market_card_keys(client.get(PATH).json())["previous"] == hinted_key
+
+    created = client.post("/posting/card", json=request)
+    assert_observed_card_receipt(created, request, 201)
+    assert (
+        market_card_keys(client.get(PATH).json())["previous"]
+        == created.json()["card_key"]
+    )
+    assert stored_market_payload(database_path) == stored
+
+
+def test_deleted_observed_card_releases_row_but_preserves_original_receipt(
+    client, observation
+):
+    imported = client.put(PATH, json=observation)
+    assert imported.status_code == 200, imported.text
+    request = prepare_observed_card(client, imported.json()["file_sha256"], "previous")
+    first = client.post("/posting/card", json=request)
+    assert_observed_card_receipt(first, request, 201)
+    first_key = first.json()["card_key"]
+    assert market_card_keys(client.get(PATH).json())["previous"] == first_key
+
+    assert client.delete(f"/posting/card/{first_key}").status_code == 204
+    assert market_card_keys(client.get(PATH).json())["previous"] is None
+    assert client.get("/posting/card").json() == []
+    assert_observed_card_error(
+        client.post("/posting/card", json=request),
+        request,
+        410,
+        "posting.card_creation_gone",
+    )
+
+    replacement = {**request, "creation_id": str(uuid4())}
+    second = client.post("/posting/card", json=replacement)
+    assert_observed_card_receipt(second, replacement, 201)
+    second_key = second.json()["card_key"]
+    assert second_key != first_key
+    assert market_card_keys(client.get(PATH).json())["previous"] == second_key
+    assert_observed_card_error(
+        client.post("/posting/card", json=request),
+        request,
+        410,
+        "posting.card_creation_gone",
+    )
+    assert client.get("/posting/card").json() == [second.json()]
+
+
+def test_observed_card_link_failure_rolls_back_card_and_retries_the_same_key(
+    client, database_path, observation
+):
+    observation["jobs"][1]["card_key"] = None
+    imported = client.put(PATH, json=observation)
+    assert imported.status_code == 200, imported.text
+    digest = imported.json()["file_sha256"]
+    previous = prepare_observed_card(client, digest, "previous")
+    first = client.post("/posting/card", json=previous)
+    assert_observed_card_receipt(first, previous, 201)
+    request = prepare_observed_card(client, digest, "current")
+    stored = stored_market_payload(database_path)
+    visible = client.get(PATH).json()
+
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute("""
+            CREATE TRIGGER reject_observed_card_link
+            BEFORE INSERT ON market_observation_card_links WHEN NEW.posting_id = 'current'
+            BEGIN
+                SELECT RAISE(ABORT, 'Private linkage detail');
+            END
+        """)
+    assert_observed_card_error(
+        client.post("/posting/card", json=request),
+        request,
+        503,
+        "market.storage_unavailable",
+    )
+    assert client.get(PATH).json() == visible
+    assert stored_market_payload(database_path) == stored
+    assert client.get("/posting/card").json() == [first.json()]
+
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute("DROP TRIGGER reject_observed_card_link")
+
+    healed = client.post("/posting/card", json=request)
+    assert_observed_card_receipt(healed, request, 201)
+    assert (
+        market_card_keys(client.get(PATH).json())["current"]
+        == healed.json()["card_key"]
+    )

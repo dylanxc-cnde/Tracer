@@ -963,7 +963,7 @@ for (const width of [1440, 900]) {
 }
 
 for (const width of [1440, 900]) {
-  test(`NS-01/13 reviews and saves Market facts without Analyze at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+  test(`NS-01/13 reviews and links the exact Market posting without Analyze at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     const job = { ...batch.jobs.find(item => item.source_posting_id === 'hamburg'),
@@ -1030,10 +1030,25 @@ for (const width of [1440, 900]) {
     const draftPath = `${OBSERVATION}/card-draft?${params}`
     const draftRequest = `GET ${draftPath}`
     const imports = [], cards = []
+    const saveErrors = width === 1440 ? [
+      { status: 409, code: 'market.observed_posting_stale', message: 'These observed facts are no longer current.' },
+      { status: 409, code: 'market.observed_posting_already_linked', message: 'This observed posting already has a saved Card.' },
+      { status: 422, code: 'market.observed_posting_mismatch', message: 'Could not match this draft to the observed posting.' },
+    ] : []
     let observedReads = 0
+    let returnReadFailed = false
+    let linkedPostingId = null
     let createdCard = null
     const { nav, marketNav, explorer, requests, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
-      [READ]: route => route.fulfill({ json: { ...batch, jobs: [job, sibling] } }),
+      [READ]: route => {
+        if (width === 1440 && createdCard && !returnReadFailed) {
+          returnReadFailed = true
+          return route.fulfill({ status: 503, json: { detail: { code: 'market.storage_unavailable' } } })
+        }
+        return route.fulfill({ json: { ...batch, jobs: [
+          linkedPostingId === job.source_posting_id ? { ...job, card_key: cardKey } : job, sibling,
+        ] } })
+      },
       [draftRequest]: route => {
         const invalid = invalidReceipts[observedReads++]
         return route.fulfill(invalid ? { status: invalid.status ?? 200, json: invalid.json } : { json: response })
@@ -1046,10 +1061,15 @@ for (const width of [1440, 900]) {
       [`POST ${LIST}`]: (route, request) => {
         const body = request.postDataJSON()
         cards.push(body)
+        const rejected = saveErrors[cards.length - 1]
+        if (rejected) return route.fulfill({ status: rejected.status, json: { detail: rejected.code }, headers: {
+          'Tracer-Card-Creation-Id': body.creation_id, 'Access-Control-Expose-Headers': 'Tracer-Card-Creation-Id',
+        } })
         createdCard = { card_key: cardKey, import_key: body.import_key, posting: body.posting, schema_version: 1,
           created_at: batch.imported_at, posting_alias: null, user_notes: null, tags: [], revision: 0 }
+        if (body.observed_posting?.file_sha256 === batch.file_sha256) linkedPostingId = body.observed_posting.posting_id
         if (width === 900 && cards.length === 1) return route.abort('failed')
-        return route.fulfill({ status: cards.length > 1 ? 200 : 201, json: createdCard, headers: {
+        return route.fulfill({ status: width === 900 ? 200 : 201, json: createdCard, headers: {
           'Tracer-Card-Creation-Id': body.creation_id, 'Tracer-Card-Creation-Key': cardKey,
           'Access-Control-Expose-Headers': 'Tracer-Card-Creation-Id, Tracer-Card-Creation-Key',
         } })
@@ -1121,24 +1141,70 @@ for (const width of [1440, 900]) {
     await expect(confirm).toBeEnabled()
     expect(imports).toEqual([])
     expect(cards).toEqual([])
+    if (width === 1440) {
+      await page.getByRole('button', { name: 'Back to Market', exact: true }).press('Enter')
+      await postingIn(resultsIn(explorer), sibling.title).getByRole('button', { name: 'Review source for a Card', exact: true }).press('Enter')
+      await handoff.getByRole('button', { name: 'Use Market link', exact: true }).press('Enter')
+      await expect(page.getByRole('textbox', { name: 'Posting link', exact: true })).toHaveValue(sibling.source_url)
+      await expect(page.getByRole('button', { name: 'Analyze', exact: true })).toBeEnabled()
+      await expect(page.getByRole('heading', { name: 'Choose a posting', exact: true })).toHaveCount(0)
+      await expect(confirm).toHaveCount(0)
+      await page.getByRole('button', { name: 'Back to Market', exact: true }).press('Enter')
+      await listJob.getByRole('button', { name: 'Review source for a Card', exact: true }).press('Enter')
+      await review.press('Enter')
+      await proposal.getByRole('button', { name: 'Select', exact: true }).press('Enter')
+      expect(imports).toEqual([])
+      expect(cards).toEqual([])
+    }
+    for (const rejected of saveErrors) {
+      await confirm.press('Enter')
+      await expect(page.getByRole('alert')).toContainText(rejected.message)
+      await expect(proposal.getByText(job.posted_workplace_address, { exact: true }).first()).toBeVisible()
+      await expect(confirm).toBeEnabled()
+      await expect(page.getByRole('button', { name: 'Back to Market', exact: true })).toBeEnabled()
+      expect(createdCard).toBeNull()
+    }
     await confirm.press('Enter')
     if (width === 900) await page.getByRole('button', { name: 'Retry same request', exact: true }).press('Enter')
     const summary = page.getByRole('article').filter({ has: page.getByRole('heading', { name: job.title, exact: true, level: 2 }) })
     await expect(summary.getByRole('button', { name: 'View details', exact: true })).toBeVisible()
     expect(imports).toEqual([{ kind: 'url', url: job.source_url }])
-    expect(cards).toEqual(width === 900 ? [cards[0], cards[0]] : [cards[0]])
-    expect(cards[0]).toEqual({ creation_id: expect.stringMatching(/^[0-9a-f-]{36}$/), import_key: importKey, posting: details,
-      posting_alias: null, user_notes: null, tags: [] })
+    if (width === 900) expect(cards).toEqual([cards[0], cards[0]])
+    else expect(new Set(cards.map(card => card.creation_id)).size).toBe(saveErrors.length + 1)
+    for (const card of cards) {
+      expect(card).toEqual({ creation_id: expect.stringMatching(/^[0-9a-f-]{36}$/), import_key: importKey, posting: details,
+        posting_alias: null, user_notes: null, tags: [], observed_posting: { file_sha256: batch.file_sha256, posting_id: job.source_posting_id } })
+    }
     await page.getByRole('button', { name: 'Back to Market', exact: true }).press('Enter')
     await expect(region).toHaveValue('DE-HH')
     await expect(width === 900 ? selected : listJob.locator('..')).toBeFocused()
+    const returnedPosting = width === 900 ? postingIn(selected.locator('..'), job.title) : listJob
+    if (width === 1440) {
+      await expect(explorer.getByRole('alert')).toContainText('The last loaded batch is still available.')
+      await expect(returnedPosting.getByRole('button', { name: 'Open saved Card', exact: true })).toHaveCount(0)
+      await expect(listJob.locator('..')).toBeFocused()
+      await explorer.getByRole('button', { name: 'Retry observation read', exact: true }).press('Enter')
+    }
+    const savedAction = returnedPosting.getByRole('button', { name: 'Open saved Card', exact: true })
+    await expect(savedAction).toBeVisible()
+    const sameUrlSibling = postingIn(resultsIn(explorer), sibling.title)
+    await expect(sameUrlSibling.getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', job.source_url)
+    await expect(sameUrlSibling.getByRole('button', { name: 'Review source for a Card', exact: true })).toBeVisible()
+    await expect(sameUrlSibling.getByRole('button', { name: 'Open saved Card', exact: true })).toHaveCount(0)
+    await savedAction.press('Enter')
+    const savedDialog = page.getByRole('dialog')
+    await expect(savedDialog.getByRole('heading', { name: job.title, exact: true })).toBeVisible()
+    expect(requests.filter(request => request === `GET ${LIST}/${cardKey}`)).toHaveLength(1)
+    await page.keyboard.press('Escape')
+    await expect(savedDialog).toHaveCount(0)
     await nav.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
     await page.getByRole('button', { name: `View details: ${job.title} at ${job.employer ?? 'Unknown company'}`, exact: true }).press('Enter')
     await expect(page.getByRole('dialog').getByRole('heading', { name: job.title, exact: true })).toBeVisible()
-    expect(requests.filter(request => request === draftRequest)).toHaveLength(invalidReceipts.length + 1)
+    expect(requests.filter(request => request === draftRequest)).toHaveLength(invalidReceipts.length + (width === 1440 ? 2 : 1))
     expect(unexpected).toEqual([])
-    expect(diagnostics.filter(({ url, text }) => !(width === 900 && (
-      (url === `${API}${draftPath}` && /409|503/.test(text)) || (url === `${API}${LIST}` && /net::ERR_FAILED/.test(text))
-    )))).toEqual([])
+    expect(diagnostics.filter(({ url, text }) => !(
+      width === 900 && ((url === `${API}${draftPath}` && /409|503/.test(text)) || (url === `${API}${LIST}` && /net::ERR_FAILED/.test(text))) ||
+      width === 1440 && ((url === `${API}${OBSERVATION}` && /503/.test(text)) || (url === `${API}${LIST}` && /409|422/.test(text)))
+    ))).toEqual([])
   })
 }

@@ -24,6 +24,7 @@ export type CreatePostingCardRequest = {
   posting_alias: string | null
   user_notes: string | null
   tags: string[]
+  observed_posting?: { file_sha256: string; posting_id: string }
 }
 
 export type PostingCard = {

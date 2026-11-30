@@ -1,9 +1,17 @@
 import json
 from hashlib import sha256
+from sqlite3 import Connection
 from uuid import UUID
+
+from tracer.market.card_confirmation import (
+    MarketObservedPostingMismatch,
+    validate_observed_card_confirmation,
+)
+from tracer.market.models import MarketObservedPostingReference
 
 from ..models.posting_card import PostingCard, require_ascending_compensation
 from ..models.posting_details import PostingDetails
+from ..models.posting_import import PostingImportRequest
 from ..stores.posting_card_store import PostingCardStore
 
 
@@ -62,6 +70,7 @@ class CreatePostingCardService:
         user_notes: str | None,
         tags: tuple[str, ...],
         creation_id: UUID | None = None,
+        observed_posting: MarketObservedPostingReference | None = None,
     ) -> tuple[PostingCard, bool]:
         """Save the confirmation and report whether it created a new card."""
         card = PostingCard(
@@ -72,6 +81,8 @@ class CreatePostingCardService:
             tags=tags,
         )
         if creation_id is None:
+            if observed_posting is not None:
+                raise MarketObservedPostingMismatch
             _validate_new_card(card)
             self._posting_card_store.add(card)
             return card, True
@@ -80,10 +91,26 @@ class CreatePostingCardService:
             mode="json",
             include={"import_key", "posting", "posting_alias", "user_notes", "tags"},
         )
+        if observed_posting is not None:
+            confirmed["observed_posting"] = observed_posting.model_dump(mode="json")
         canonical = json.dumps(confirmed, ensure_ascii=False, sort_keys=True)
+
+        def validate(
+            connection: Connection,
+            candidate: PostingCard,
+            imported: PostingImportRequest | None,
+        ) -> None:
+            if observed_posting is not None:
+                validate_observed_card_confirmation(
+                    connection, observed_posting, candidate, imported
+                )
+            else:
+                _validate_new_card(candidate)
+
         return self._posting_card_store.add_with_receipt(
             card,
             creation_id,
             sha256(canonical.encode()).hexdigest(),
-            _validate_new_card,
+            validate,
+            observed_posting=observed_posting,
         )

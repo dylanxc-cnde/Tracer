@@ -74,6 +74,37 @@ def read(url: str, path: str):
         return json.load(response)
 
 
+def test_export_rejects_an_orphaned_market_observation_card_link(tmp_path):
+    source = tmp_path / "source.sqlite3"
+    archive = tmp_path / "saved.tracer-workspace"
+    create_app(database_path=source)
+    with closing(sqlite3.connect(source)) as database, database:
+        database.execute(
+            """
+            CREATE TABLE IF NOT EXISTS market_observation_card_links (
+                file_sha256 TEXT NOT NULL,
+                posting_id TEXT NOT NULL,
+                card_key TEXT NOT NULL UNIQUE REFERENCES posting_cards(card_key) ON DELETE CASCADE,
+                PRIMARY KEY (file_sha256, posting_id)
+            )
+            """
+        )
+        database.execute("PRAGMA foreign_keys=OFF")
+        database.execute(
+            "INSERT INTO market_observation_card_links VALUES (?, ?, ?)",
+            ("a" * 64, "synthetic-posting", str(uuid4())),
+        )
+        assert database.execute("PRAGMA integrity_check(1)").fetchone() == ("ok",)
+
+    exported = command(tmp_path, "export", "--database", source, "--output", archive)
+
+    assert exported.returncode == 2, exported.stdout
+    assert exported.stderr.splitlines()[-1].endswith(
+        "error: The database contains inconsistent Market Card links."
+    )
+    assert not archive.exists()
+
+
 @pytest.mark.parametrize("occupied", [False, True])
 def test_export_interrupt_exits_while_the_database_is_still_locked(tmp_path, occupied):
     source = tmp_path / "source.sqlite3"

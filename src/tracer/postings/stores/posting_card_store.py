@@ -4,7 +4,11 @@ from contextlib import closing
 from pathlib import Path
 from uuid import UUID
 
+from tracer.market.models import MarketObservedPostingReference
+from tracer.market.store import MarketObservationStore
+
 from ..models.posting_card import PostingCard
+from ..models.posting_import import PostingImportRequest
 from .posting_import_request_store import PostingImportRequestStore
 
 
@@ -159,10 +163,15 @@ class PostingCardStore:
         card: PostingCard,
         creation_id: UUID,
         request_hash: str,
-        validate: Callable[[PostingCard], None],
+        validate: Callable[
+            [sqlite3.Connection, PostingCard, PostingImportRequest | None], None
+        ],
+        observed_posting: MarketObservedPostingReference | None = None,
     ) -> tuple[PostingCard, bool]:
         """Store one confirmation or replay its current card."""
         with closing(sqlite3.connect(self._database_path)) as connection, connection:
+            if observed_posting is not None:
+                connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(_CREATE_CARD_CREATION_RECEIPTS)
             row = connection.execute(
@@ -176,10 +185,15 @@ class PostingCardStore:
                     raise PostingCardCreationGone()
                 return PostingCard.model_validate_json(payload_json), False
 
-            if PostingImportRequestStore.read(connection, card.import_key) is None:
+            imported = PostingImportRequestStore.read(connection, card.import_key)
+            if imported is None and observed_posting is None:
                 raise PostingCardImportNotFound()
-            validate(card)
+            validate(connection, card, imported)
             self._insert(connection, card)
+            if observed_posting is not None:
+                MarketObservationStore.link_card(
+                    connection, observed_posting, card.card_key
+                )
             # Retain the receipt when its card is deleted so retries cannot recreate it.
             connection.execute(
                 "INSERT INTO posting_card_creation_receipts "
@@ -300,14 +314,15 @@ class PostingCardStore:
         connection = sqlite3.connect(self._database_path)
 
         try:
-            row = connection.execute(
-                _CHECK_POSTING_CARD_EXISTS,
-                (str(card_key),),
-            ).fetchone()
+            return self.exists_on(connection, card_key)
         finally:
             connection.close()
 
-        return row is not None
+    @staticmethod
+    def exists_on(connection: sqlite3.Connection, card_key: UUID) -> bool:
+        return connection.execute(
+            _CHECK_POSTING_CARD_EXISTS, (str(card_key),)
+        ).fetchone() is not None
 
     def get_all(self) -> tuple[PostingCard, ...]:
         """Get all stored posting cards.

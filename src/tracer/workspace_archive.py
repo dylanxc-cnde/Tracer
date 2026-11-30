@@ -23,6 +23,7 @@ MAX_MATERIAL_BYTES = MAX_MATERIAL_CODE_POINTS * 4
 INVALID_APPLICATION_MATERIALS = (
     "The database contains incompatible application materials."
 )
+INVALID_MARKET_CARD_LINKS = "The database contains inconsistent Market Card links."
 
 
 class WorkspaceArchiveError(ValueError):
@@ -167,6 +168,10 @@ def verify_workspace(path: Path) -> None:
         materials = "home_application_materials"
         has_materials = materials in table_names
         has_applications = "home_applications" in table_names
+        market_card_links = "market_observation_card_links"
+        has_market_card_links = market_card_links in table_names
+        if has_market_card_links:
+            required[market_card_links] = {"file_sha256", "posting_id", "card_key"}
         if has_materials:
             required[materials] = {"application_id", "cv_text", "cover_letter_text"}
         if has_applications or has_materials:
@@ -202,6 +207,20 @@ def verify_workspace(path: Path) -> None:
                 raise WorkspaceArchiveError(INVALID_APPLICATION_MATERIALS)
         if has_applications:
             _verify_application_material_receipts(database, has_materials=has_materials)
+        if has_market_card_links:
+            foreign_keys = database.execute(
+                'SELECT "table", "from", "to", on_delete FROM pragma_foreign_key_list(?)',
+                (market_card_links,),
+            ).fetchall()
+            if (
+                "posting_cards",
+                "card_key",
+                "card_key",
+                "CASCADE",
+            ) not in foreign_keys or database.execute(
+                "PRAGMA foreign_key_check(market_observation_card_links)"
+            ).fetchone() is not None:
+                raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS)
 
         settings = database.execute(
             "SELECT payload_json FROM app_settings WHERE settings_key='app'"

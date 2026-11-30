@@ -1,5 +1,6 @@
 from datetime import UTC, date, datetime
 from hashlib import sha256
+from sqlite3 import Connection
 
 from .card_draft import create_market_card_draft
 from .models import (
@@ -40,6 +41,17 @@ class MarketTrackingError(ValueError):
     pass
 
 
+def find_observed_posting(
+    observation: ImportedMarketObservation | None, file_sha256: str, posting_id: str
+) -> tuple[ImportedMarketObservation, ImportedMarketObservationJob]:
+    if observation is None or observation.file_sha256 != file_sha256:
+        raise MarketCardDraftStale
+    for job in observation.jobs:
+        if job.source_posting_id == posting_id:
+            return observation, job
+    raise MarketCardDraftPostingMissing
+
+
 class MarketObservationService:
     def __init__(self, store: MarketObservationStore):
         self._store = store
@@ -47,18 +59,17 @@ class MarketObservationService:
     def read(self) -> ImportedMarketObservation | None:
         with self._store.transaction() as connection:
             observation = self._store.get(connection)
-        return self._refresh_periods(observation) if observation is not None else None
+            if observation is None:
+                return None
+            return self._with_card_links(connection, self._refresh_periods(observation))
 
     def read_card_draft(self, file_sha256: str, posting_id: str) -> MarketCardDraft:
-        observation = self._store.read_current()
-        if observation is None or observation.file_sha256 != file_sha256:
-            raise MarketCardDraftStale
-        for job in observation.jobs:
-            if job.source_posting_id == posting_id:
-                return create_market_card_draft(
-                    job, observation.source.url, observation.file_sha256
-                )
-        raise MarketCardDraftPostingMissing
+        observation, job = find_observed_posting(
+            self._store.read_current(), file_sha256, posting_id
+        )
+        return create_market_card_draft(
+            job, observation.source.url, observation.file_sha256
+        )
 
     def import_json(self, payload: bytes) -> ImportedMarketObservation:
         source = MarketObservation.model_validate_json(payload)
@@ -109,7 +120,7 @@ class MarketObservationService:
                 self._store.record_tracked_postings(
                     connection, retain_tracked_postings(jobs, comparison.current, known)
                 )
-        return accepted
+            return self._with_card_links(connection, accepted)
 
     def read_tracking(self) -> MarketTracking:
         with self._store.transaction() as connection:
@@ -169,6 +180,20 @@ class MarketObservationService:
                         settings, tracked.latest, tracked.comparison
                     )
             return self._tracking_view(tracked)
+
+    def _with_card_links(
+        self, connection: Connection, observation: ImportedMarketObservation
+    ) -> ImportedMarketObservation:
+        linked = self._store.linked_cards(connection, observation.file_sha256)
+        if not linked:
+            return observation
+        jobs = tuple(
+            job.model_copy(update={"card_key": linked[job.source_posting_id]})
+            if job.source_posting_id in linked
+            else job
+            for job in observation.jobs
+        )
+        return observation.model_copy(update={"jobs": jobs})
 
     @staticmethod
     def _tracking_view(tracked: StoredMarketTracking | None) -> MarketTracking:

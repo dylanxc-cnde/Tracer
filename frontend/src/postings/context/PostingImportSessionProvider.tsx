@@ -21,7 +21,7 @@ import {
 
 type PostingImportReview = {
   importKey: string | null
-  observedSourceUrl: string | null
+  observedSource: { url: string; reference: NonNullable<CreatePostingCardRequest['observed_posting']> } | null
   result: PostingParseResult
   sourceRevision: number
 }
@@ -102,7 +102,7 @@ export function PostingImportSessionProvider({
   }
 
   function loadPostingLink(value: string) {
-    if (uncertainCardRequest.current || (sourceKind === 'url' && value === sourceValue)) return
+    if (uncertainCardRequest.current || (sourceKind === 'url' && value === sourceValue && !review?.observedSource)) return
     setSourceKind('url')
     setSourceValues(values => ({ ...values, url: value }))
     invalidateSourceReview()
@@ -127,7 +127,15 @@ export function PostingImportSessionProvider({
       setSourceKind('url')
       setSourceValues(values => ({ ...values, url: source.sourceUrl }))
       setCreatedCard(null)
-      setReview({ importKey: receipt?.importKey ?? null, observedSourceUrl: source.sourceUrl, result, sourceRevision: sourceRevision.current })
+      setReview({
+        importKey: receipt?.importKey ?? null,
+        observedSource: {
+          url: source.sourceUrl,
+          reference: { file_sha256: source.fileSha256, posting_id: source.postingId },
+        },
+        result,
+        sourceRevision: sourceRevision.current,
+      })
       return true
     } finally {
       importActionPending.current = false
@@ -176,7 +184,7 @@ export function PostingImportSessionProvider({
       if (submittedRevision !== sourceRevision.current) return
 
       importReceipt.current = { phase: 'parsed', importKey }
-      setReview({ importKey, observedSourceUrl: null, result, sourceRevision: submittedRevision })
+      setReview({ importKey, observedSource: null, result, sourceRevision: submittedRevision })
     } catch (caughtError: unknown) {
       if (submittedRevision !== sourceRevision.current) return
       if (importReceipt.current?.phase === 'creating' || caughtError instanceof MissingPostingImportError) {
@@ -222,9 +230,9 @@ export function PostingImportSessionProvider({
 
     try {
       if (!request && review && postingToSave) {
-        const importKey = review.importKey ?? (review.observedSourceUrl
-          ? await storeObservedImport(review.observedSourceUrl, review.sourceRevision) : null)
-        if (!importKey) return
+        const importKey = review.importKey ?? (review.observedSource
+          ? await storeObservedImport(review.observedSource.url, review.sourceRevision) : null)
+        if (!importKey || review.sourceRevision !== sourceRevision.current) return
         request = {
           creation_id: crypto.randomUUID(),
           import_key: importKey,
@@ -232,6 +240,7 @@ export function PostingImportSessionProvider({
           posting_alias: null,
           user_notes: null,
           tags: [],
+          ...(review.observedSource ? { observed_posting: review.observedSource.reference } : {}),
         }
       }
       if (!request) return
@@ -249,7 +258,7 @@ export function PostingImportSessionProvider({
         const receipt = importReceipt.current
         if (request && caughtError instanceof MissingPostingImportError && receipt?.phase !== 'creating'
           && receipt?.importKey === request.import_key) {
-          if (review?.observedSourceUrl) clearObservedImport()
+          if (review?.observedSource) clearObservedImport()
           else invalidateSourceReview()
         }
       }
@@ -313,7 +322,7 @@ export function PostingImportSessionProvider({
       // History can delete the stored import before its create receipt arrives.
       receipt.deletedImportKeys.add(deletedImportKey)
     } else if (receipt?.importKey === deletedImportKey) {
-      if (review?.observedSourceUrl) clearObservedImport()
+      if (review?.observedSource) clearObservedImport()
       else invalidateSourceReview()
     }
   }
@@ -337,7 +346,7 @@ export function PostingImportSessionProvider({
     updatePostingSource,
     loadPostingLink,
     reviewObservedPosting,
-    isObservedReview: review?.observedSourceUrl != null,
+    isObservedReview: review?.observedSource != null,
     selectPostingCandidate,
     correctCandidateCompensation,
     analyzePosting,

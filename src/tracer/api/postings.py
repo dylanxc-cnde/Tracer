@@ -7,6 +7,11 @@ from fastapi import APIRouter, HTTPException, Response, status
 from openai import OpenAI
 
 from tracer.errors.settings_errors import PostingParserConfigurationError
+from tracer.market.card_confirmation import (
+    MarketObservedPostingAlreadyLinked,
+    MarketObservedPostingMismatch,
+    MarketObservedPostingStale,
+)
 from tracer.postings import (
     PostingCard,
     PostingImportRequest,
@@ -207,10 +212,10 @@ def create_postings_router(
         response: Response,
     ) -> PostingCard:
         receipt_headers = {}
-        if request.creation_id is None:
-            get_posting_import(request.import_key)
-        else:
+        if request.creation_id is not None:
             receipt_headers[CARD_CREATION_ID_HEADER] = str(request.creation_id)
+        elif request.observed_posting is None:
+            get_posting_import(request.import_key)
 
         try:
             card, created = create_posting_card_service.confirm(
@@ -220,6 +225,7 @@ def create_postings_router(
                 user_notes=request.user_notes,
                 tags=request.tags,
                 creation_id=request.creation_id,
+                observed_posting=request.observed_posting,
             )
         except InvalidPostingCardContent as error:
             raise HTTPException(
@@ -243,6 +249,32 @@ def create_postings_router(
             raise HTTPException(
                 status.HTTP_410_GONE,
                 detail="posting.card_creation_gone",
+                headers=receipt_headers,
+            ) from None
+        except MarketObservedPostingStale:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail="market.observed_posting_stale",
+                headers=receipt_headers,
+            ) from None
+        except MarketObservedPostingAlreadyLinked:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail="market.observed_posting_already_linked",
+                headers=receipt_headers,
+            ) from None
+        except MarketObservedPostingMismatch:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="market.observed_posting_mismatch",
+                headers=receipt_headers,
+            ) from None
+        except sqlite3.Error:
+            if request.observed_posting is None:
+                raise
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="market.storage_unavailable",
                 headers=receipt_headers,
             ) from None
         if request.creation_id is not None:

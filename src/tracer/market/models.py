@@ -250,6 +250,13 @@ TrackingState = Literal["active", "paused"]
 SnapshotDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
+class MarketObservedPostingReference(_MarketModel):
+    model_config = ConfigDict(str_strip_whitespace=False)
+
+    file_sha256: SnapshotDigest
+    posting_id: Annotated[Text, Field(max_length=1024 * 1024)]
+
+
 class MarketCardDraft(_MarketModel):
     file_sha256: SnapshotDigest
     posting_id: Text

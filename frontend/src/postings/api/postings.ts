@@ -202,6 +202,17 @@ export async function createPostingCard(
 
   const detail = typeof body === 'object' && body !== null && 'detail' in body ? body.detail : null
   if (!matchesCreationId) throw new PostingCardCreationUncertainError()
+  if (request.observed_posting) {
+    if (response.status === 409 && detail === 'market.observed_posting_stale') {
+      throw new Error('These observed facts are no longer current. Return to Market and review the posting again.')
+    }
+    if (response.status === 409 && detail === 'market.observed_posting_already_linked') {
+      throw new Error('This observed posting already has a saved Card. Return to Market to open it.')
+    }
+    if (response.status === 422 && detail === 'market.observed_posting_mismatch') {
+      throw new Error('Could not match this draft to the observed posting. Return to Market and review the facts again.')
+    }
+  }
   if (response.status === 404 && detail === 'Posting import not found') throw new MissingPostingImportError()
   if (response.status === 409 && detail === 'posting.card_creation_conflict') {
     throw new Error('This save identifier belongs to a different request. Review the posting before saving again.')
