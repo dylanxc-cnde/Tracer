@@ -390,7 +390,9 @@ for (const viewport of VIEWPORTS) {
     await expect(refresh).toBeEnabled()
     await expect(refresh).toBeFocused()
     await expect(title).toHaveValue('Termine für barrierefreie Verkehrsplanung abstimmen (DEMO)')
-    await expect.poll(() => state.calls.slice(initialCalls.length).sort()).toEqual(['GET /home/activity', 'GET /home/overview'])
+    await expect.poll(() => state.calls.slice(initialCalls.length).sort()).toEqual([
+      'GET /home/activity', 'GET /home/overview', 'GET /settings',
+    ])
     expect(await page.evaluate(() => window.homeArrivals)).toEqual(arrivals)
     expect(await page.evaluate(() => window.homeRecordChanges)).toEqual([])
 
