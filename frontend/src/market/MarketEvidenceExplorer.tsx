@@ -53,6 +53,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
 }) {
   const [observation, setObservation] = useState<MarketObservation | null>(returnTo?.observation ?? null)
   const [hasRead, setHasRead] = useState(Boolean(returnTo))
+  const [observationRecheck, setObservationRecheck] = useState(0)
   const [expanded, setExpanded] = useState(Boolean(returnTo))
   const [action, setAction] = useState<'read' | 'import' | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -88,7 +89,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     else if (focusRequest?.target === 'posting') (postingRows.current.get(focusRequest.id) ?? resultsTitle.current)?.focus()
   }, [focusRequest])
 
-  async function handleObservation(nextFile?: File) {
+  async function handleObservation(nextFile?: File, manualRefresh = false) {
     if (activeRequest.current) return
     const request = new AbortController()
     activeRequest.current = request
@@ -106,6 +107,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
           setFocusRequest({ target: batch ? 'results' : 'summary' })
         }
         setSelectedId(null)
+      } else if (batch && manualRefresh) {
+        setObservationRecheck(current => current + 1)
       }
       setObservation(batch)
       setHasRead(true)
@@ -209,7 +212,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
         }} /></label>
         <button type="submit" aria-disabled={!file || action !== null || initialReadPending}>Import observations</button>
         <button ref={refreshObservations} type="button" aria-disabled={action !== null}
-          onClick={() => void handleObservation()}>{error && !file ? 'Retry observation read' : 'Refresh observations'}</button>
+          onClick={() => void handleObservation(undefined, true)}>{error && !file ? 'Retry observation read' : 'Refresh observations'}</button>
         <a href="/market-observation-template.json" download>Download JSON template</a>
       </form>
       {(action || initialReadPending) && <p role="status">{action === 'import' ? 'Checking observation file…' : 'Reading saved observations…'}</p>}
@@ -278,7 +281,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
                 linkedCardUnavailable={selected.job.card_key !== null && missingCardKeys.has(selected.job.card_key)}
                 onOpenCard={onOpenCard} onReviewSource={() => handleReviewSource(selected.job, { target: 'selection' })} onShowInList={handleShowList} />
               {expanded && <Suspense fallback={null}><MarketCommute key={observation.file_sha256 + selected.id}
-                batch={observation.file_sha256} selection={selected}
+                batch={observation.file_sha256} selection={selected} observationRecheck={observationRecheck}
                 onFocusObservationRefresh={() => refreshObservations.current?.focus()} /></Suspense>}
             </div>}
           </div>}

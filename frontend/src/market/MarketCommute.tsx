@@ -82,8 +82,9 @@ function EstimateFeedback({ estimate, departureErrorId }: { estimate: EstimateSt
   </div></div>
 }
 
-function CommutePanel({ workplace, latitude, longitude, onFocusObservationRefresh }: {
-  workplace: CommuteWorkplace; latitude: number; longitude: number; onFocusObservationRefresh: () => void
+function CommutePanel({ workplace, latitude, longitude, observationRecheck, onFocusObservationRefresh }: {
+  workplace: CommuteWorkplace; latitude: number; longitude: number
+  observationRecheck: number; onFocusObservationRefresh: () => void
 }) {
   const [source, setSource] = useState<CommuteSource | null>(null)
   const [sourceStatus, setSourceStatus] = useState<SourceStatus>('idle')
@@ -95,6 +96,7 @@ function CommutePanel({ workplace, latitude, longitude, onFocusObservationRefres
   const active = useRef<AbortController | null>(null)
   const sourceRetry = useRef<HTMLButtonElement>(null)
   const sourceRecoveryFrom = useRef<Element | null>(null)
+  const lastObservationRecheck = useRef(observationRecheck)
   // Estimate feedback already moves the surrounding panel in flow.
   const { frameRef, contentRef, animateHeight } = useInformationHeight(false)
 
@@ -108,6 +110,14 @@ function CommutePanel({ workplace, latitude, longitude, onFocusObservationRefres
       sourceRetry.current?.focus()
     }
   }, [outdated])
+  useLayoutEffect(() => {
+    if (lastObservationRecheck.current === observationRecheck) return
+    lastObservationRecheck.current = observationRecheck
+    if (outdated === 'observation') {
+      setDraft(current => ({ ...current, confirmed: false }))
+      setOutdated(null)
+    }
+  }, [observationRecheck, outdated])
 
   function cancelRequest() {
     active.current?.abort()
@@ -154,7 +164,7 @@ function CommutePanel({ workplace, latitude, longitude, onFocusObservationRefres
     event.preventDefault()
     if (active.current || !source || sourceStatus !== 'ready' || outdated ||
       !draft.confirmed || !draft.station || !draft.date || !draft.time) return
-    const submitFocus = event.currentTarget.contains(document.activeElement) ? document.activeElement : null
+    const form = event.currentTarget
     const request = new AbortController()
     active.current = request
     setEstimate({ status: 'loading' })
@@ -165,7 +175,8 @@ function CommutePanel({ workplace, latitude, longitude, onFocusObservationRefres
     } catch (reason) {
       if (!canAccept(request)) return
       const code = reason instanceof CommuteError ? reason.code : null
-      const recoveryFocus = document.activeElement === submitFocus ? submitFocus : null
+      const activeElement = document.activeElement
+      const recoveryFocus = form.contains(activeElement) ? activeElement : null
       if (code === 'market.commute_source_changed' || code === 'market.commute_invalid_station' || code === 'market.commute_not_configured') {
         sourceRecoveryFrom.current = recoveryFocus
         setOutdated('source')
@@ -264,13 +275,15 @@ function CommutePanel({ workplace, latitude, longitude, onFocusObservationRefres
   </details>
 }
 
-export function MarketCommute({ batch, selection, onFocusObservationRefresh }: {
-  batch: string; selection: { job: ObservedJob; place: WorkplaceChoice }; onFocusObservationRefresh: () => void
+export function MarketCommute({ batch, selection, observationRecheck, onFocusObservationRefresh }: {
+  batch: string; selection: { job: ObservedJob; place: WorkplaceChoice }
+  observationRecheck: number; onFocusObservationRefresh: () => void
 }) {
   const { job, place } = selection
   const { latitude, longitude, precision } = place.workplace
   if (job.work_mode === 'remote') return <p>This posting is remote. A workplace commute is unavailable.</p>
   if (precision !== 'worksite') return <p>Commute needs a verified workplace. This location is approximate.</p>
-  return <CommutePanel latitude={latitude} longitude={longitude} onFocusObservationRefresh={onFocusObservationRefresh}
+  return <CommutePanel latitude={latitude} longitude={longitude} observationRecheck={observationRecheck}
+    onFocusObservationRefresh={onFocusObservationRefresh}
     workplace={{ observation_sha256: batch, source_posting_id: job.source_posting_id, workplace_index: place.index }} />
 }

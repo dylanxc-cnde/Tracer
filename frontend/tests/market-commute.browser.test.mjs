@@ -456,6 +456,7 @@ for (const width of [1440, 900]) {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     const nextObservation = { ...observation, file_sha256: 'b'.repeat(64) }
+    const firstResponse = Promise.withResolvers()
     const laterResponse = Promise.withResolvers()
     let reads = 0
     let checks = 0
@@ -468,6 +469,7 @@ for (const width of [1440, 900]) {
       },
       [estimatePath]: async route => {
         const attempt = ++checks
+        if (attempt === 1) await firstResponse.promise
         if (attempt === 2) return route.fulfill({ json: planned })
         if (attempt === 3) await laterResponse.promise
         return route.fulfill(changed)
@@ -483,6 +485,10 @@ for (const width of [1440, 900]) {
       await fields.disclosure.press('Enter')
       await enterTrip(fields)
       await fields.check.press('Enter')
+      await expect.poll(() => checks).toBe(1)
+      await page.keyboard.press('Shift+Tab')
+      await expect(fields.time).toBeFocused()
+      firstResponse.resolve()
       await expect(stale).toBeVisible()
       await expect(refresh).toBeFocused()
       await expect(refresh).toBeInViewport()
@@ -525,6 +531,7 @@ for (const width of [1440, 900]) {
       expect(unexpected).toEqual([])
       expect(errors).toEqual([])
     } finally {
+      firstResponse.resolve()
       laterResponse.resolve()
     }
   })
@@ -535,34 +542,119 @@ for (const width of [1440, 900]) {
     const changed = width === 900 ? { status: 422, code: 'market.commute_invalid_station' }
       : { status: 409, code: 'market.commute_source_changed' }
     let reads = 0
+    let checks = 0
+    const release = Promise.withResolvers()
     const { estimates, job, map, unexpected, errors } = await openObservedMarket({ page, context, baseURL }, {
       [sourcePath]: route => {
         ++reads
         if (reads === 2) return route.fulfill({ status: 503, json: { detail: { code: 'market.commute_unavailable' } } })
         return route.fulfill({ json: reads === 1 ? routeSource : { ...routeSource, id: 'synthetic-updated-routes' } })
       },
-      [estimatePath]: route => route.fulfill({ status: changed.status, json: { detail: { code: changed.code } } }),
+      [estimatePath]: async route => {
+        checks += 1
+        await release.promise
+        return route.fulfill({ status: changed.status, json: { detail: { code: changed.code } } })
+      },
+    })
+    try {
+      await job.getByRole('button', { name: /^Show Verkehrscampus.*52\.56.*on map$/ }).press('Enter')
+      const fields = commuteFields(map)
+      await fields.disclosure.press('Enter')
+      await enterTrip(fields)
+      await fields.check.press('Enter')
+      await expect.poll(() => checks).toBe(1)
+      await page.keyboard.press('Shift+Tab')
+      await expect(fields.time).toBeFocused()
+      release.resolve()
+      await expect(map.getByText('The route source or station changed. Refresh the route source to continue.', { exact: true })).toBeVisible()
+      const refresh = map.getByRole('button', { name: 'Refresh route source', exact: true })
+      await expect(refresh).toBeFocused()
+      await page.keyboard.press('Enter')
+      const retry = map.getByRole('button', { name: 'Retry route source', exact: true })
+      await expect(retry).toBeFocused()
+      await expect(retry).toBeEnabled()
+      await page.keyboard.press('Enter')
+      await expect(fields.disclosure).toBeFocused()
+      await expect(fields.confirm).toBeEnabled()
+      await expect(fields.confirm).not.toBeChecked()
+      expect(estimates).toHaveLength(1)
+      expect(unexpected).toEqual([])
+      expect(errors).toEqual([])
+    } finally {
+      release.resolve()
+    }
+  })
+
+  test(`R048-05 recovers a stale commute from the same observation digest at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    let reads = 0
+    let checks = 0
+    const { estimates, job, map, unexpected, errors } = await openObservedMarket({ page, context, baseURL }, {
+      [observationPath]: route => {
+        ++reads
+        if (reads === 3) return route.fulfill({ status: 503, json: { detail: { code: 'market.storage_unavailable' } } })
+        return route.fulfill({ json: observation })
+      },
+      [estimatePath]: route => {
+        if (++checks === 2) return route.fulfill({ status: 409, json: { detail: { code: 'market.commute_observation_changed' } } })
+        return route.fulfill({ json: planned })
+      },
     })
     await job.getByRole('button', { name: /^Show Verkehrscampus.*52\.56.*on map$/ }).press('Enter')
     const fields = commuteFields(map)
+    const refresh = page.getByRole('button', { name: 'Refresh observations', exact: true })
+    const retry = page.getByRole('button', { name: 'Retry observation read', exact: true })
+    const plan = map.getByRole('region', { name: 'Planned commute' })
+    const stale = map.getByRole('alert').filter({ hasText: 'This confirmed workplace is no longer current.' })
     await fields.disclosure.press('Enter')
     await enterTrip(fields)
     await fields.check.press('Enter')
-    await expect(map.getByText('The route source or station changed. Refresh the route source to continue.', { exact: true })).toBeVisible()
-    const refresh = map.getByRole('button', { name: 'Refresh route source', exact: true })
+    await expect(plan).toBeVisible()
+
+    await refresh.press('Enter')
+    await expect.poll(() => reads).toBe(2)
+    await expect(refresh).toBeEnabled()
+    await expect(refresh).toBeFocused()
+    await expect(plan).toBeVisible()
+    await expect(fields.confirm).toBeChecked()
+    await expect(fields.origin).toHaveValue(routeSource.stations[0].id)
+    await expect(fields.date).toHaveValue('2026-12-01')
+    await expect(fields.time).toHaveValue('09:00')
+
+    await fields.check.press('Enter')
+    await expect(stale).toBeVisible()
     await expect(refresh).toBeFocused()
     await page.keyboard.press('Enter')
-    const retry = map.getByRole('button', { name: 'Retry route source', exact: true })
     await expect(retry).toBeFocused()
     await expect(retry).toBeEnabled()
+    await expect(stale).toBeVisible()
+    await expect(fields.confirm).toBeDisabled()
     await page.keyboard.press('Enter')
-    await expect(fields.disclosure).toBeFocused()
+    await expect.poll(() => reads).toBe(4)
+    await expect(refresh).toBeEnabled()
+    await expect(refresh).toBeFocused()
+    await expect(stale).toHaveCount(0)
+    await expect(plan).toHaveCount(0)
     await expect(fields.confirm).toBeEnabled()
     await expect(fields.confirm).not.toBeChecked()
-    expect(estimates).toHaveLength(1)
+    await expect(fields.origin).toHaveValue(routeSource.stations[0].id)
+    await expect(fields.date).toHaveValue('2026-12-01')
+    await expect(fields.time).toHaveValue('09:00')
+    await fields.confirm.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('same-observation-confirm-again.png'), animations: 'disabled' })
+    await fields.check.press('Enter')
+    await expect(fields.confirm).toBeFocused()
+    expect(estimates).toHaveLength(2)
+    await fields.confirm.press('Space')
+    await fields.check.press('Enter')
+    await expect(plan).toBeVisible()
+    expect(estimates).toHaveLength(3)
+    expect(estimates[2]).toEqual(estimates[0])
     expect(unexpected).toEqual([])
     expect(errors).toEqual([])
   })
+
 }
 
 for (const [width, motion] of [[1440, 'no-preference'], [900, 'no-preference'], [900, 'reduce']]) {
