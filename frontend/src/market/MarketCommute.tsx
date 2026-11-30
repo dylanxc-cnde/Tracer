@@ -15,7 +15,10 @@ type EstimateState =
   | { status: 'ready'; result: CommuteEstimate }
 
 const emptyDraft: Draft = { confirmed: false, station: '', date: '', time: '' }
-const berlinTime = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Berlin' })
+const berlinZone = 'Europe/Berlin'
+const berlinTime = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: berlinZone })
+const berlinOffset = new Intl.DateTimeFormat('en-GB', { timeZone: berlinZone, timeZoneName: 'longOffset' })
+const oneHour = 60 * 60 * 1000
 const elapsedMinutes = new Intl.NumberFormat('en-GB', { style: 'unit', unit: 'minute', unitDisplay: 'long' })
 const modeList = new Intl.ListFormat('en-GB', { type: 'conjunction' })
 const noPlan = {
@@ -35,14 +38,29 @@ function SourceProvenance({ label, source }: { label: string; source: CommutePro
   </div>
 }
 
+function berlinJourneyTime(timestamp: string) {
+  const instant = Date.parse(timestamp)
+  const label = berlinTime.format(instant)
+  const offset = berlinOffset.formatToParts(instant).find(part => part.type === 'timeZoneName')?.value
+  const repeated = berlinTime.format(instant - oneHour) === label || berlinTime.format(instant + oneHour) === label
+  return { label, offset, repeated }
+}
+
 function PlannedCommute({ result }: { result: Extract<CommuteEstimate, { status: 'planned' }> }) {
   const title = useId()
+  const departure = berlinJourneyTime(result.departure_at)
+  const arrival = berlinJourneyTime(result.arrival_at)
+  const showOffsets = departure.offset !== arrival.offset || departure.repeated || arrival.repeated
   return <section className="market-commute__result information-reveal" aria-labelledby={title}>
     <h4 id={title}>Planned commute</h4>
     <p><strong>{elapsedMinutes.format(Math.ceil(result.elapsed_seconds / 60))}</strong>{' '}from the requested time, including any wait.</p>
     <dl>
-      <div><dt>Planned departure</dt><dd><time dateTime={result.departure_at}>{berlinTime.format(new Date(result.departure_at))}</time></dd></div>
-      <div><dt>Planned arrival</dt><dd><time dateTime={result.arrival_at}>{berlinTime.format(new Date(result.arrival_at))}</time></dd></div>
+      <div><dt>Planned departure</dt><dd><time dateTime={result.departure_at}>
+        {departure.label}{showOffsets && departure.offset && ` ${departure.offset}`}
+      </time></dd></div>
+      <div><dt>Planned arrival</dt><dd><time dateTime={result.arrival_at}>
+        {arrival.label}{showOffsets && arrival.offset && ` ${arrival.offset}`}
+      </time></dd></div>
       <div><dt>Transport</dt><dd>{modeList.format(result.modes.map(mode => commuteModeNames[mode]))}</dd></div>
     </dl>
   </section>

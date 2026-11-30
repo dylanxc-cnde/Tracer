@@ -91,15 +91,15 @@ function commuteFields(map) {
   }
 }
 
-async function enterTrip(fields) {
+async function enterTrip(fields, date = '2026-12-01', time = '09:00') {
   await expect(fields.confirm).toBeEnabled()
   await fields.confirm.focus()
   await expect(fields.confirm).toBeFocused()
   await fields.confirm.press('Space')
   await expect(fields.confirm).toBeChecked()
   await fields.origin.selectOption(routeSource.stations[0].id)
-  await fields.date.fill('2026-12-01')
-  await fields.time.fill('09:00')
+  await fields.date.fill(date)
+  await fields.time.fill(time)
 }
 
 for (const width of [1440, 900]) {
@@ -131,6 +131,7 @@ for (const width of [1440, 900]) {
     await expect(map.getByText(/14\s*(?:min|minutes)/i)).toBeVisible()
     await expect(map.getByText(/09:05/)).toBeVisible()
     await expect(map.getByText(/09:14/)).toBeVisible()
+    await expect(map.getByRole('region', { name: 'Planned commute' })).not.toContainText('GMT')
     await expect(map.getByRole('link', { name: routeSource.timetable.name })).toHaveAttribute('href', routeSource.timetable.url)
     await expect(map.getByRole('link', { name: routeSource.street_graph.name })).toHaveAttribute('href', routeSource.street_graph.url)
     expect(estimates).toEqual([{
@@ -148,6 +149,48 @@ for (const width of [1440, 900]) {
     await expect(job).toBeVisible()
     expect(unexpected).toEqual([])
     expect(errors).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
+  test(`R048-06 distinguishes repeated Berlin arrival and departure at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const source = { ...routeSource, id: 'synthetic-berlin-october', service_start: '2026-10-24', service_end: '2026-10-26',
+      timetable: { ...routeSource.timetable, released_on: '2026-10-22' },
+      street_graph: { ...routeSource.street_graph, released_on: '2026-10-20' } }
+    const repeated = { status: 'planned', requested_at: '2026-10-25T01:58:00+02:00',
+      departure_at: '2026-10-25T02:05:00+02:00', arrival_at: '2026-10-25T02:05:00+01:00', elapsed_seconds: 4020, modes: ['RAIL'] }
+    const { job, map, estimates, unexpected, errors } = await openObservedMarket({ page, context, baseURL }, {
+      [sourcePath]: route => route.fulfill({ json: source }),
+      [estimatePath]: route => route.fulfill({ json: repeated }),
+    })
+    await job.getByRole('button', { name: /^Show Verkehrscampus.*52\.56.*on map$/ }).press('Enter')
+    const fields = commuteFields(map)
+    await fields.disclosure.press('Enter')
+    await enterTrip(fields, '2026-10-25', '01:58')
+    await fields.check.press('Enter')
+
+    const result = map.getByRole('region', { name: 'Planned commute' })
+    await expect(result.getByText('67 minutes', { exact: true })).toBeVisible()
+    const departure = result.getByRole('term').filter({ hasText: 'Planned departure' }).locator('..').locator('time')
+    const arrival = result.getByRole('term').filter({ hasText: 'Planned arrival' }).locator('..').locator('time')
+    await expect(departure).toHaveAttribute('datetime', repeated.departure_at)
+    await expect(arrival).toHaveAttribute('datetime', repeated.arrival_at)
+    await expect(departure).toHaveText('25 Oct 2026, 02:05 GMT+02:00')
+    await expect(arrival).toHaveText('25 Oct 2026, 02:05 GMT+01:00')
+    const accessibleResult = await result.ariaSnapshot()
+    expect(accessibleResult).toContain('02:05 GMT+02:00')
+    expect(accessibleResult).toContain('02:05 GMT+01:00')
+    await expect(map.getByRole('link', { name: source.timetable.name })).toHaveAttribute('href', source.timetable.url)
+    expect(estimates).toEqual([{
+      observation_sha256: observation.file_sha256, source_posting_id: observed.source_posting_id, workplace_index: 1,
+      route_source_id: source.id, origin_stop_id: '1:demo-origin', departure_local: '2026-10-25T01:58', workplace_confirmed: true,
+    }])
+    expect(unexpected).toEqual([])
+    expect(errors).toEqual([])
+    await result.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('berlin-clock-change.png'), animations: 'disabled' })
   })
 }
 
