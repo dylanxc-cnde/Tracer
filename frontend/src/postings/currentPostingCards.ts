@@ -1,11 +1,24 @@
+import { sameCompensationEntry } from './postingCardFieldComparisons'
 import type { PostingCard } from './types/postingCard'
 
 let knownCards: ReadonlyMap<string, PostingCard> = new Map()
 const listeners = new Set<() => void>()
 const missingCards = new Set<string>()
 
+export function preservesKnownCompensationLineage(card: PostingCard, previous?: PostingCard): boolean {
+  if (!previous?.compensation_lineage) return true
+  if (!card.compensation_lineage) return false
+  const archived = new Map(previous.compensation_lineage.map(({ key, original }) => [key, original]))
+  return card.compensation_lineage.every(({ key, original }) => {
+    const known = archived.get(key)
+    if (!known || !original) return (known ?? null) === original
+    return known.origin === original.origin && sameCompensationEntry(known, original)
+  })
+}
+
 export function preferCurrentPostingCard(projected: PostingCard, confirmed?: PostingCard): PostingCard {
-  return confirmed?.card_key === projected.card_key && (confirmed.revision ?? 0) >= (projected.revision ?? 0)
+  return confirmed?.card_key === projected.card_key && ((confirmed.revision ?? 0) >= (projected.revision ?? 0) ||
+    !preservesKnownCompensationLineage(projected, confirmed))
     ? confirmed
     : projected
 }

@@ -619,8 +619,8 @@ for (const width of [1440, 900]) {
   })
 }
 
-for (const width of [1440, 900]) {
-  test(`R047-10 keeps source on a stable salary row at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+for (const [width, receiptIssue] of [[1440, null], [900, 'swapped'], [900, 'missing'], [1440, 'changed evidence']]) {
+  test(`R047-10 keeps source on a stable salary row at ${width}×1000 (${receiptIssue ?? 'confirmed'})`, async ({ page, context, baseURL }, testInfo) => {
     const otherTab = await context.newPage()
     const { details } = postingFixture(IMPORT_KEY, TITLE, { kind: 'text', text: TITLE, source_url: null })
     const salary = {
@@ -645,6 +645,7 @@ for (const width of [1440, 900]) {
     }
     const submissions = []
     const pageErrors = []
+    let missingLineageRead = receiptIssue === 'missing'
     await context.route('**/*', async route => {
       const request = route.request()
       const url = new URL(request.url())
@@ -652,6 +653,10 @@ for (const width of [1440, 900]) {
         return route.continue()
       }
       if (url.origin === API && request.method() === 'GET' && [LIST, CARD].includes(url.pathname)) {
+        if (url.pathname === CARD && submissions.length === 3 && missingLineageRead) {
+          missingLineageRead = false
+          return route.fulfill({ json: { ...current, compensation_lineage: undefined } })
+        }
         return route.fulfill({ json: url.pathname === LIST ? [current] : current })
       }
       if (url.origin !== API || request.method() !== 'PATCH' || url.pathname !== CARD) {
@@ -672,8 +677,18 @@ for (const width of [1440, 900]) {
       current = { ...current, revision: current.revision + 1, compensation_lineage: lineage, posting: {
         ...current.posting, compensation: { ...current.posting.compensation, entries },
       } }
-      const receipt = width === 900 && submissions.length === 3
-        ? { ...current, compensation_lineage: lineage.toReversed() } : current
+      let receipt = current
+      if (submissions.length === 3 && receiptIssue === 'swapped') {
+        receipt = { ...current, compensation_lineage: lineage.toReversed() }
+      }
+      if (submissions.length === 3 && receiptIssue === 'missing') {
+        receipt = { ...current, compensation_lineage: undefined }
+      }
+      if (submissions.length === 3 && receiptIssue === 'changed evidence') {
+        receipt = { ...current, compensation_lineage: lineage.map(row => ({
+          ...row, original: row.original ? { ...row.original, origin: 'user_defined' } : null,
+        })) }
+      }
       return route.fulfill({ json: receipt })
     })
     await answerAppSettings(context)
@@ -702,10 +717,15 @@ for (const width of [1440, 900]) {
     await keep.press('Space')
     await mine.getByRole('button', { name: 'Apply choices to draft', exact: true }).press('Enter')
     await save.press('Enter')
-    if (width === 900) {
+    if (receiptIssue) {
       const read = mine.getByRole('button', { name: 'Read saved Card', exact: true })
       await expect(read).toBeFocused()
       await read.press('Enter')
+      if (receiptIssue === 'missing') {
+        await expect(mine.getByText('Could not read the saved Card. Your draft is still here. Try reading it again.', { exact: true })).toBeVisible()
+        await expect(mine.getByRole('button', { name: 'Use saved version', exact: true })).toHaveCount(0)
+        await read.press('Enter')
+      }
       await expect(mine.getByText('The saved Card matches the submitted changes.', { exact: true })).toBeVisible()
       await mine.getByRole('button', { name: 'Use saved version', exact: true }).press('Enter')
     }

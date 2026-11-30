@@ -19,7 +19,7 @@ import type { PostingParseResult } from '../types/postingParse'
 import { isPostingCardResponse } from './postingCardResponse'
 import { postingCardUpdateReceiptMatches } from '../postingCardFieldComparisons'
 import {
-  isCurrentPostingCardMissing, preferCurrentPostingCard, readCurrentPostingCards,
+  isCurrentPostingCardMissing, preferCurrentPostingCard, preservesKnownCompensationLineage, readCurrentPostingCards,
   rememberCurrentPostingCard, rememberMissingPostingCard, rememberProjectedPostingCards,
 } from '../currentPostingCards'
 
@@ -173,6 +173,7 @@ export async function createPostingCard(
     if (!matchesCreationId || typeof body !== 'object' || body === null || !('card_key' in body)
       || typeof body.card_key !== 'string' || !isPostingCardResponse(body, body.card_key)
       || response.headers.get('Tracer-Card-Creation-Key') !== body.card_key
+      || !preservesKnownCompensationLineage(body, readCurrentPostingCards().get(body.card_key))
       || body.import_key !== request.import_key || !Number.isFinite(Date.parse(body.created_at))) {
       throw new PostingCardCreationUncertainError()
     }
@@ -233,7 +234,9 @@ export async function getPostingCard(cardKey: string, signal: AbortSignal): Prom
   }
 
   const card: unknown = await response.json()
-  if (!isPostingCardResponse(card, cardKey)) throw new Error('The saved Card response could not be read.')
+  if (!isPostingCardResponse(card, cardKey) || !preservesKnownCompensationLineage(card, readCurrentPostingCards().get(cardKey))) {
+    throw new Error('The saved Card response could not be read.')
+  }
   signal.throwIfAborted()
   if (isCurrentPostingCardMissing(cardKey)) throw new MissingPostingCardError()
   return rememberCurrentPostingCard(card)
@@ -460,6 +463,7 @@ export async function updatePostingCard(
   const card: unknown = await response.json().catch(() => null)
   if (!isPostingCardResponse(card, cardKey) || card.revision === undefined ||
     card.revision < request.expected_revision || card.revision > request.expected_revision + 1 ||
+    !preservesKnownCompensationLineage(card, readCurrentPostingCards().get(cardKey)) ||
     !postingCardUpdateReceiptMatches(card, request, expected)) {
     throw new PostingCardUpdateUncertainError()
   }
