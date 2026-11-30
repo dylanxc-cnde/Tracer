@@ -289,7 +289,7 @@ function isLaterStatusRevision(next: string, previous: string) {
 }
 
 function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, interviewRefreshToken, interviewNotice,
-  onScheduleInterview, hidden, onViewActivity, activityActionRef, hiddenFocusTarget, onStatusConfirmed }: {
+  onScheduleInterview, hidden, onViewActivity, activityActionRef, returnTitleRef, hiddenFocusTarget, onStatusConfirmed }: {
   record: ApplicationRecord; title: string; refresh: HomeRecordsRefresh; linkedJobAction: ReactNode; hidden: boolean
   interviewRefreshToken: number
   interviewNotice?: string
@@ -297,6 +297,7 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
   savedStatus: ApplicationStatus
   onViewActivity: () => void
   activityActionRef?: RefObject<HTMLButtonElement | null>
+  returnTitleRef?: RefObject<HTMLElement | null>
   hiddenFocusTarget: RefObject<HTMLSelectElement | null>
   onStatusConfirmed: (receipt: ApplicationStatusReceipt) => void
 }) {
@@ -304,7 +305,8 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
   const latestRecord = useRef(record)
   const action = useRef<HTMLButtonElement>(null)
   const row = useRef<HTMLLIElement>(null)
-  const titleTarget = useRef<HTMLElement>(null)
+  const localTitleTarget = useRef<HTMLElement>(null)
+  const titleTarget = returnTitleRef ?? localTitleTarget
   const editor = useRef<HTMLFormElement>(null)
   const returnFocus = useRef(false)
   const titleId = useId()
@@ -461,6 +463,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   const applicationStatusInput = useRef<HTMLSelectElement>(null)
   const applicationVersionFilterInput = useRef<HTMLInputElement>(null)
   const returnedApplicationAction = useRef<HTMLButtonElement>(null)
+  const returnedApplicationTitle = useRef<HTMLElement>(null)
   const handledApplicationHistoryReturn = useRef<HomeApplicationHistoryReturn>(undefined)
   const originalApplicationUnavailable = useRef<HTMLParagraphElement>(null)
   const eventHeading = useRef<HTMLHeadingElement>(null)
@@ -543,7 +546,8 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
     if (history) history.open = true
     if (document.activeElement !== document.body) return
     const action = returnedApplicationAction.current
-    if (action && !action.disabled && action.closest('[hidden]') === null) action.focus()
+    const target = action && !action.disabled ? action : returnedApplicationTitle.current
+    if (target && target.closest('[hidden]') === null) target.focus()
     else (applicationHistorySummary.current ?? applicationHeading.current)?.focus()
   }, [applicationHistoryReturn, returnedApplicationFiltered, searchCardKey, unavailableSearchApplication])
   useLayoutEffect(() => {
@@ -809,6 +813,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
           hiddenFocusTarget={matchesStatus(savedStatus) ? applicationDateRangeInput : applicationStatusInput}
           onStatusConfirmed={handleApplicationStatusConfirmed}
           activityActionRef={record.application_id === returnedApplicationId ? returnedApplicationAction : undefined}
+          returnTitleRef={record.application_id === returnedApplicationId ? returnedApplicationTitle : undefined}
           linkedJobAction={renderLinkedJobAction(`application:${record.application_id}`, record.card_key, rowTitle, card_missing)}
           interviewRefreshToken={interviewRefresh[record.application_id] ?? 0}
           interviewNotice={changedInterviewApplication === record.application_id ? 'Interview saved. The session was changed later.' : undefined}

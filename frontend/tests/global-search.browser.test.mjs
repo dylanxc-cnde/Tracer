@@ -899,6 +899,87 @@ for (const width of [1440, 900]) {
     expect(unexpected).toEqual([])
   })
 
+  for (const editTarget of [true, false]) {
+    test(`R047-02 Search focuses the exact Home application with ${editTarget ? 'its own' : 'another'} status draft at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+      await page.setViewportSize({ width, height: 1000 })
+      if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+      const applicationId = 'a0000000-0000-4000-8000-000000000072'
+      const otherId = 'a0000000-0000-4000-8000-000000000073'
+      const applicationPath = `/search/records/application/${applicationId}`
+      const record = {
+        application_id: applicationId, card_key: CARD_KEY, status: 'applied', applied_on: '2026-10-18',
+        created_at: '2026-10-20T10:00:00Z', updated_at: '2026-10-20T10:00:00Z',
+      }
+      const overview = {
+        today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] },
+        upcoming: { tasks: [], events: [] },
+        your_search: { active: 2, awaiting_reply: 2, interviews: 0 },
+        applications: [
+          { record: { ...record, application_id: otherId, card_key: 'c0000000-0000-4000-8000-0000000000c2' },
+            card_title: JOB_TITLE, card_missing: false },
+          { record, card_title: JOB_TITLE, card_missing: false },
+        ],
+        recent_jobs: [], recent_activity: [],
+        ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+      }
+      const homeReads = []
+      const diagnostics = []
+      page.on('pageerror', error => diagnostics.push(error.message))
+      page.on('console', message => { if (['warning', 'error'].includes(message.type())) diagnostics.push(message.text()) })
+      const { input, searches, recordReads, unexpected } = await openSearch({ page, context, baseURL }, {
+        results: [RESULTS[1]], linkedCard: CARD,
+        eventDetail: { interview: { application_id: applicationId, has_saved_reflection: false } },
+        applicationPath, readApplication: route => route.fulfill({ json: {
+          id: applicationId, type: 'application', title: JOB_TITLE, source: 'Home', card_key: CARD_KEY,
+          card_missing: false, fields: [{ label: 'Applied on', value: record.applied_on }],
+        } }),
+        readHome: async (route, path) => {
+          if (path === '/home/overview') await route.fulfill({ json: overview })
+          else if (path === '/home/activity') await route.fulfill({ json: { events: [], recording_started_at: null } })
+          else return false
+          homeReads.push(path)
+          return true
+        },
+      })
+      await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Home', exact: true }).press('Enter')
+      const main = page.getByRole('main')
+      await main.getByText('Recorded applications (2)', { exact: true }).press('Enter')
+      const target = main.locator(`[data-home-record="application:${applicationId}"]`)
+      const other = main.locator(`[data-home-record="application:${otherId}"]`)
+      const editing = editTarget ? target : other
+      await editing.getByRole('button', { name: 'Change status', exact: true }).press('Enter')
+      const status = editing.getByRole('combobox', { name: 'Status', exact: true })
+      await status.selectOption('offer')
+      const save = editing.getByRole('button', { name: 'Save status', exact: true })
+      await expect(save).toBeEnabled()
+      const beforeOverviewReads = homeReads.filter(path => path === '/home/overview').length
+
+      await input.fill('gespräch')
+      await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toHaveCount(1)
+      await input.press('Enter')
+      const dialog = page.getByRole('dialog', { name: 'Search record', exact: true })
+      await dialog.getByRole('button', { name: 'Open original application', exact: true }).press('Enter')
+      await expect(dialog.getByText(record.applied_on, { exact: true })).toBeVisible()
+      await dialog.getByRole('button', { name: 'Open application in Home', exact: true }).press('Enter')
+      await expect(dialog).toHaveCount(0)
+      await expect.poll(() => homeReads.filter(path => path === '/home/overview').length).toBe(beforeOverviewReads + 1)
+      await expect(status).toHaveValue('offer')
+      await expect(save).toBeEnabled()
+      const destination = editTarget ? target.getByText(JOB_TITLE, { exact: true })
+        : target.getByRole('button', { name: 'View application activity', exact: true })
+      await testInfo.attach('destination focus', {
+        body: await page.evaluate(() => document.activeElement?.textContent?.trim() ?? ''), contentType: 'text/plain',
+      })
+      await expect(destination).toBeFocused()
+      await expect(destination).toBeInViewport()
+      await page.screenshot({ path: testInfo.outputPath('home-application-return.png'), animations: 'disabled' })
+      expect(searches).toEqual(['gespräch'])
+      expect([...new Set(recordReads)]).toEqual([EVENT_PATH, applicationPath])
+      expect(unexpected).toEqual([])
+      expect(diagnostics).toEqual([])
+    })
+  }
+
   test(`Search removes a confirmed missing job after Back at ${width}×1000`, async ({ page, context, baseURL }) => {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
