@@ -1,4 +1,5 @@
 from pathlib import Path
+from uuid import UUID
 
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -19,7 +20,12 @@ from .commute import create_market_commute_router
 from .home import create_home_router
 from .market import create_market_router
 from .matching import create_matching_router
-from .postings import CARD_CREATION_ID_HEADER, CARD_CREATION_KEY_HEADER, create_postings_router
+from .postings import (
+    CARD_CREATION_ID_HEADER,
+    CARD_CREATION_INVALID_DETAIL,
+    CARD_CREATION_KEY_HEADER,
+    create_postings_router,
+)
 from .profiles import create_profiles_router
 from .search import create_search_router
 from .settings import PROFILE_REVISION_HEADER, create_settings_router
@@ -62,6 +68,19 @@ def create_app(
             return JSONResponse(status_code=422, content={"detail": "search.invalid_request"})
         if request.url.path == "/home" or request.url.path.startswith("/home/"):
             return JSONResponse(status_code=422, content={"detail": "home.invalid_request"})
+        if request.method == "POST" and request.url.path == "/posting/card" and isinstance(error.body, dict):
+            creation_id = error.body.get("creation_id")
+            if isinstance(creation_id, str):
+                try:
+                    validated_id = str(UUID(creation_id))
+                except ValueError:
+                    pass
+                else:
+                    return JSONResponse(
+                        status_code=422,
+                        content={"detail": CARD_CREATION_INVALID_DETAIL},
+                        headers={CARD_CREATION_ID_HEADER: validated_id},
+                    )
         if request.url.path in {"/profile", "/goal"} or request.url.path.startswith(
             "/matching/card/"
         ):

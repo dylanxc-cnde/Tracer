@@ -55,6 +55,7 @@ from .models.posting_models import (
 
 CARD_CREATION_ID_HEADER = "Tracer-Card-Creation-Id"
 CARD_CREATION_KEY_HEADER = "Tracer-Card-Creation-Key"
+CARD_CREATION_INVALID_DETAIL = "posting.card_content_invalid"
 
 
 def create_postings_router(
@@ -221,10 +222,16 @@ def create_postings_router(
                 creation_id=request.creation_id,
             )
         except InvalidPostingCardContent as error:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from None
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=CARD_CREATION_INVALID_DETAIL if receipt_headers else str(error),
+                headers=receipt_headers,
+            ) from None
         except PostingCardImportNotFound:
             raise HTTPException(
-                status.HTTP_404_NOT_FOUND, detail="Posting import not found"
+                status.HTTP_404_NOT_FOUND,
+                detail="Posting import not found",
+                headers=receipt_headers,
             ) from None
         except PostingCardCreationConflict:
             raise HTTPException(

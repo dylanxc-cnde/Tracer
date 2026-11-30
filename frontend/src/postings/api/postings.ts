@@ -183,21 +183,18 @@ export async function createPostingCard(
   }
 
   const detail = typeof body === 'object' && body !== null && 'detail' in body ? body.detail : null
+  if (!matchesCreationId) throw new PostingCardCreationUncertainError()
   if (response.status === 404 && detail === 'Posting import not found') throw new MissingPostingImportError()
-  const conflict = response.status === 409 && detail === 'posting.card_creation_conflict'
-  const gone = response.status === 410 && detail === 'posting.card_creation_gone'
-  if (conflict || gone) {
-    if (!matchesCreationId) throw new PostingCardCreationUncertainError()
-    if (conflict) {
-      throw new Error('This save identifier belongs to a different request. Review the posting before saving again.')
-    }
+  if (response.status === 409 && detail === 'posting.card_creation_conflict') {
+    throw new Error('This save identifier belongs to a different request. Review the posting before saving again.')
+  }
+  if (response.status === 410 && detail === 'posting.card_creation_gone') {
     throw new Error('This Card was deleted. Confirm and save to create a new Card.')
   }
-  // An unrelated error on a retry cannot settle the earlier unknown outcome.
-  if (isRetry || response.status < 400 || response.status >= 500 || response.status === 408) {
-    throw new PostingCardCreationUncertainError()
+  if (!isRetry && response.status === 422 && detail === 'posting.card_content_invalid') {
+    throw new Error('Could not save the Card. Review the posting and try again.')
   }
-  throw new Error('Could not save the Card. Review the posting and try again.')
+  throw new PostingCardCreationUncertainError()
 }
 
 export async function listPostingCards(): Promise<PostingCard[]> {

@@ -167,7 +167,7 @@ def test_missing_import_and_intentional_legacy_duplicates_keep_existing_behavior
             404,
             {"detail": "Posting import not found"},
         )
-        assert "Tracer-Card-Creation-Id" not in missing.headers
+        assert missing.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
         legacy = {key: value for key, value in request.items() if key != "creation_id"}
         one = client.post("/posting/card", json=legacy)
         other = client.post("/posting/card", json=legacy)
@@ -176,6 +176,24 @@ def test_missing_import_and_intentional_legacy_duplicates_keep_existing_behavior
         assert "Tracer-Card-Creation-Key" not in one.headers
         assert one.json()["card_key"] != other.json()["card_key"]
         assert client.post("/posting/card", json=request).status_code == 201
+
+
+def test_card_validation_failure_identifies_a_well_formed_attempt(database):
+    header = "Tracer-Card-Creation-Id"
+    with TestClient(create_app(database_path=database)) as client:
+        request = create_request(client)
+        invalid = {**request, "posting": None}
+        rejected = client.post("/posting/card", json=invalid)
+        assert rejected.status_code == 422
+        assert rejected.json() == {"detail": "posting.card_content_invalid"}
+        assert rejected.headers[header] == request["creation_id"]
+        malformed = client.post(
+            "/posting/card", json={**invalid, "creation_id": "not-a-uuid"}
+        )
+        assert malformed.status_code == 422
+        assert header not in malformed.headers
+        assert client.get("/posting/card").json() == []
+        assert saved_activity(client) == []
 
 
 @pytest.mark.parametrize("deleted", [False, True])

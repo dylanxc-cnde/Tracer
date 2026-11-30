@@ -1008,6 +1008,71 @@ for (const [terminalStatus, detail, message] of [
   })
 }
 
+test('R047-11 Import verifies the missing source receipt before clearing a pending save', async ({ page, context, baseURL }) => {
+  const detail = 'Posting import not found'
+  const { input, analyze, confirm, cards, imports, parses, unexpected } = await openImport({ page, context, baseURL }, {
+    uncertainFirstCard: 'transport',
+    cardReply(attempt, request) {
+      const receipt = attempt === 4 ? request.creation_id : OTHER_CREATION_ID
+      return {
+        status: 404, json: { detail },
+        ...(attempt === 3 ? {} : { headers: creationReceiptHeaders(receipt) }),
+      }
+    },
+  })
+  await input.fill(MULTIPLE.importSource.text)
+  await analyze.press('Enter')
+  const candidate = page.getByRole('article', { name: A.title })
+  await candidate.getByRole('button', { name: 'Select', exact: true }).press('Enter')
+  await confirm.press('Enter')
+  const retry = page.getByRole('button', { name: 'Retry same request', exact: true })
+  const alert = page.getByRole('main').getByRole('alert')
+  await expect(retry).toBeEnabled()
+  for (const count of [2, 3]) {
+    await retry.press('Enter')
+    await expect.poll(() => cards.length).toBe(count)
+    await expect(retry).toBeEnabled()
+    await expect(alert).toContainText('Save outcome unknown')
+    await expect(candidate).toBeVisible()
+  }
+  await retry.press('Enter')
+  await expect(alert).toHaveText('This import is no longer available. Analyze the source again.')
+  await expect(retry).toHaveCount(0)
+  await expect(candidate).toHaveCount(0)
+  await expect(input).toHaveValue(MULTIPLE.importSource.text)
+  await expect(analyze).toBeEnabled()
+  expect(cards).toEqual([cards[0], cards[0], cards[0], cards[0]])
+  expect(imports).toHaveLength(1)
+  expect(parses).toHaveLength(1)
+  expect(unexpected).toEqual([])
+})
+
+test('R047-11 Import keeps a rejected first save editable when bound validation is confirmed', async ({ page, context, baseURL }) => {
+  const { input, analyze, confirm, cards, unexpected } = await openImport({ page, context, baseURL }, {
+    cardReply(attempt, request) {
+      if (attempt === 1) return {
+        status: 422, headers: creationReceiptHeaders(request.creation_id),
+        json: { detail: 'posting.card_content_invalid' },
+      }
+    },
+  })
+  await input.fill(MULTIPLE.importSource.text)
+  await analyze.press('Enter')
+  const candidate = page.getByRole('article', { name: A.title })
+  await candidate.getByRole('button', { name: 'Select', exact: true }).press('Enter')
+  await confirm.press('Enter')
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('Could not save the Card.')
+  await expect(confirm).toBeEnabled()
+  await expect(candidate).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Retry same request', exact: true })).toHaveCount(0)
+  await confirm.press('Enter')
+  await expect(page.getByRole('heading', { name: OLD_SAVED_TITLE })).toBeVisible()
+  expect(cards).toHaveLength(2)
+  expect(cards[1]).toEqual({ ...cards[0], creation_id: creationId() })
+  expect(cards[1].creation_id).not.toBe(cards[0].creation_id)
+  expect(unexpected).toEqual([])
+})
+
 test('Posting import keeps a newly saved Card when an earlier delete finishes', async ({ page, context, baseURL }) => {
   const gate = Promise.withResolvers()
   const { input, analyze, confirm, imports, parses, cards, deletes, unexpected } = await openImport(
