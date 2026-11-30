@@ -1,4 +1,5 @@
 import { isPostingDetailsResponse } from '../postings/api/postingCardResponse'
+import type { ParsedValue, PostingDetails, PostingSource } from '../postings/types/postingDetails'
 import type { PostingParseResult } from '../postings/types/postingParse'
 import type { ObservedPostingReference } from './observationNavigation'
 
@@ -14,6 +15,58 @@ export function canonicalObservedLink(value: unknown) {
   } catch {
     return null
   }
+}
+
+function matchesTextFact(fact: ParsedValue<string> | null, expected: string | null) {
+  return expected === null ? fact === null : fact?.origin === 'source' && fact.value === expected
+}
+
+function matchesEvidence(source: PostingSource, urls: readonly string[]) {
+  return source.excerpts.length === 0 && source.source_urls.length === urls.length
+    && source.source_urls.every((url, index) => canonicalObservedLink(url) === urls[index])
+}
+
+function hasNoOtherFacts(section: object, observedFields: readonly string[] = []) {
+  return Object.entries(section).every(([field, value]) =>
+    field === 'source' || observedFields.includes(field) || value === null || (Array.isArray(value) && value.length === 0))
+}
+
+function matchesObservedDetails(posting: PostingDetails, reference: ObservedPostingReference, employerUrl: string) {
+  const evidenceUrl = canonicalObservedLink(reference.evidenceUrl)
+  if (evidenceUrl === null) return false
+  const observedUrls = [...new Set([evidenceUrl, employerUrl])]
+  const { identity, work_conditions: work, contact, company, classification, role_content: role,
+    requirements, compensation, application_instructions: application, ...unexpectedSections } = posting
+  const unobservedSections = [company, classification, role, requirements, compensation, application]
+  const hasObservedMode = reference.workMode !== null
+  const mode = work.work_modes
+  const matchesMode = hasObservedMode
+    ? mode?.origin === 'source' && mode.value.length === 1 && mode.value[0] === reference.workMode
+    : mode === null
+
+  // The candidate can contain only facts known to the accepted Market row.
+  return matchesTextFact(identity.position_title, reference.title)
+    && matchesTextFact(identity.company_name, reference.employer)
+    && matchesTextFact(identity.published_on, reference.publishedOn)
+    && identity.canonical_posting_url?.origin === 'source'
+    && canonicalObservedLink(identity.canonical_posting_url.value) === employerUrl
+    && matchesEvidence(identity.source, observedUrls)
+    && hasNoOtherFacts(identity, ['position_title', 'company_name', 'published_on', 'canonical_posting_url'])
+    && matchesMode && matchesEvidence(work.source, hasObservedMode ? observedUrls : [])
+    && hasNoOtherFacts(work, ['work_modes']) && contact === null
+    && Object.keys(unexpectedSections).length === 0
+    && unobservedSections.every(section => matchesEvidence(section.source, []) && hasNoOtherFacts(section))
+}
+
+function isVerifiedDraft(value: unknown, reference: ObservedPostingReference, employerUrl: string): value is PostingParseResult {
+  if (!value || typeof value !== 'object' || !('status' in value) || value.status !== 'complete'
+    || !('postings' in value) || !Array.isArray(value.postings) || value.postings.length !== 1
+    || !('refinement_reason' in value) || value.refinement_reason !== null
+    || !('refinement_suggestions' in value) || !Array.isArray(value.refinement_suggestions) || value.refinement_suggestions.length !== 0) return false
+  const candidate: unknown = value.postings[0]
+  return !!candidate && typeof candidate === 'object' && 'details' in candidate && isPostingDetailsResponse(candidate.details)
+    && 'parse_ambiguities' in candidate && Array.isArray(candidate.parse_ambiguities) && candidate.parse_ambiguities.length === 0
+    && matchesObservedDetails(candidate.details, reference, employerUrl)
 }
 
 export async function getObservedCardDraft(reference: ObservedPostingReference, signal: AbortSignal): Promise<PostingParseResult> {
@@ -35,18 +88,6 @@ export async function getObservedCardDraft(reference: ObservedPostingReference, 
     throw new Error(unverified)
   }
 
-  const draft = receipt.draft
-  if (!draft || typeof draft !== 'object' || !('status' in draft) || draft.status !== 'complete'
-    || !('postings' in draft) || !Array.isArray(draft.postings) || draft.postings.length !== 1) {
-    throw new Error(unverified)
-  }
-  const candidate: unknown = draft.postings[0]
-  if (!candidate || typeof candidate !== 'object' || !('details' in candidate) || !isPostingDetailsResponse(candidate.details)
-    || canonicalObservedLink(candidate.details.identity.canonical_posting_url?.value) !== expectedUrl
-    || !('parse_ambiguities' in candidate) || !Array.isArray(candidate.parse_ambiguities) || candidate.parse_ambiguities.length > 0) {
-    throw new Error(unverified)
-  }
-
-  return { status: 'complete', postings: [{ details: candidate.details, parse_ambiguities: [] }],
-    refinement_reason: null, refinement_suggestions: [] }
+  if (!isVerifiedDraft(receipt.draft, reference, expectedUrl)) throw new Error(unverified)
+  return receipt.draft
 }

@@ -154,8 +154,11 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
 
   function handleReviewSource(job: ObservedJob, focus: ObservationReturnFocus) {
     if (!observation) return
-    onReviewSource({ fileSha256: observation.file_sha256, postingId: job.source_posting_id, sourceUrl: job.source_url },
-      { observation, conditions, period, industry, view, selectedId, focus, limit, missingCardKeys })
+    onReviewSource({
+      fileSha256: observation.file_sha256, postingId: job.source_posting_id, sourceUrl: job.source_url,
+      evidenceUrl: job.source_record_url ?? observation.source.url, title: job.title, employer: job.employer,
+      publishedOn: job.published_on, workMode: job.work_mode,
+    }, { observation, conditions, period, industry, view, selectedId, focus, limit, missingCardKeys })
   }
 
   function handleDrilldown(nextPeriod: ObservedPeriod, nextIndustry = industry) {

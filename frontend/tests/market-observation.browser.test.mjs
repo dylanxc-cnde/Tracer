@@ -967,16 +967,61 @@ for (const width of [1440, 900]) {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     const job = { ...batch.jobs.find(item => item.source_posting_id === 'hamburg'),
-      employer: 'Kommunale Werkstatt für Verkehrsplanung (DEMO)', source_posting_id: 'Hamburg · row/1' }
+      employer: 'Kommunale Werkstatt für Verkehrsplanung (DEMO)', source_posting_id: 'Hamburg · row/1',
+      ...(width === 900 ? { source_record_url: `${SOURCE}/evidence/hamburg` }
+        : { employer: null, published_on: null, work_mode: null, period: 'unknown' }) }
+    const sibling = { ...job, source_posting_id: 'Hamburg · row/2', source_record_url: `${SOURCE}/evidence/sibling`,
+      title: 'Werkstudentin für den barrierefreien Verkehrsplanungsdienst (DEMO)', employer: 'Institut für Verkehrsplanung (DEMO)',
+      published_on: '2026-11-25', work_mode: 'onsite', period: 'current' }
     const { importKey, details } = postingFixture('a0000000-0000-4000-8000-000000000051', job.title, { kind: 'url', url: job.source_url })
     const cardKey = 'a0000000-0000-4000-8000-000000000052'
+    const fact = value => ({ origin: 'source', value })
+    const expectedSources = [job.source_record_url ?? batch.source.url, job.source_url]
     details.identity = { ...details.identity,
-      company_name: { origin: 'source', value: job.employer }, canonical_posting_url: { origin: 'source', value: job.source_url },
-      published_on: { origin: 'source', value: job.published_on }, source: { excerpts: [], source_urls: [batch.source.url, job.source_url] },
+      company_name: job.employer ? fact(job.employer) : null, canonical_posting_url: fact(job.source_url),
+      published_on: job.published_on ? fact(job.published_on) : null, source: { excerpts: [], source_urls: expectedSources },
     }
-    details.work_conditions.work_modes = { origin: 'source', value: ['hybrid'] }
-    const response = { file_sha256: batch.file_sha256, posting_id: job.source_posting_id, source_url: job.source_url, draft: { status: 'complete', refinement_reason: null,
-      refinement_suggestions: [], postings: [{ details, parse_ambiguities: [] }] } }
+    if (job.work_mode) {
+      details.work_conditions = { ...details.work_conditions, source: details.identity.source, work_modes: fact([job.work_mode]) }
+    }
+    const siblingEvidence = { excerpts: [], source_urls: [sibling.source_record_url, sibling.source_url] }
+    const withEvidence = { ...details, identity: { ...details.identity, source: siblingEvidence },
+      work_conditions: { ...details.work_conditions, source: job.work_mode ? siblingEvidence : details.work_conditions.source } }
+    const siblingDetails = { ...withEvidence,
+      identity: { ...withEvidence.identity, position_title: fact(sibling.title), company_name: fact(sibling.employer), published_on: fact(sibling.published_on) },
+      work_conditions: { ...withEvidence.work_conditions, source: siblingEvidence, work_modes: fact([sibling.work_mode]) },
+    }
+    const receipt = posting => ({ file_sha256: batch.file_sha256, posting_id: job.source_posting_id, source_url: job.source_url,
+      draft: { status: 'complete', refinement_reason: null, refinement_suggestions: [], postings: [{ details: posting, parse_ambiguities: [] }] } })
+    const response = receipt(details)
+    const stale = 'These observed facts are no longer available'
+    const unverified = 'Could not verify the observed facts'
+    const unavailable = 'Could not read the observed facts'
+    const crossedReceipts = [
+      { json: receipt(siblingDetails), error: unverified, case: 'same URL with sibling facts and evidence' },
+      { json: receipt(withEvidence), error: unverified, case: 'same URL and facts with sibling evidence' },
+      { json: receipt({ ...details, work_conditions: { ...details.work_conditions, primary_address: fact('Beispielstraße 25 (DEMO)') } }),
+        error: unverified, case: 'unobserved street address' },
+      { json: receipt({ ...details, compensation: { ...details.compensation, entries: [{ origin: 'source',
+        compensation_type: 'base_salary', minimum_amount: 30, maximum_amount: 30, currency: 'EUR', period: 'hour',
+        pay_basis: 'gross', applicable_groups: [], payment_conditions: null }] } }), error: unverified, case: 'unobserved pay' },
+      { json: receipt({ ...details, classification: { ...details.classification, eligibility: fact('Enrollment required (DEMO)') } }),
+        error: unverified, case: 'unobserved eligibility' },
+      { json: receipt({ ...details, identity: { ...details.identity, position_title: { origin: 'user_defined', value: job.title } } }),
+        error: unverified, case: 'unexpected title origin' },
+    ]
+    const invalidReceipts = width === 900 ? [
+      ...crossedReceipts,
+      { status: 409, json: { detail: { code: 'market.card_draft_stale' } }, error: stale, case: 'stale batch' },
+      { json: { ...response, source_url: `${SOURCE}/unrelated` }, error: unverified, case: 'wrong receipt URL' },
+      { json: { ...response, posting_id: sibling.source_posting_id }, error: unverified, case: 'wrong receipt posting ID' },
+      { json: { ...response, file_sha256: 'b'.repeat(64) }, error: unverified, case: 'wrong receipt file digest' },
+      { status: 503, json: { detail: { code: 'market.storage_unavailable' } }, error: unavailable, case: 'storage unavailable' },
+    ] : [
+      ...crossedReceipts.slice(0, 2),
+      { json: receipt({ ...details, identity: { ...details.identity, company_name: fact(sibling.employer) } }),
+        error: unverified, case: 'substituted unobserved employer' },
+    ]
     const params = new URLSearchParams({ file_sha256: batch.file_sha256, posting_id: job.source_posting_id })
     const draftPath = `${OBSERVATION}/card-draft?${params}`
     const draftRequest = `GET ${draftPath}`
@@ -984,15 +1029,10 @@ for (const width of [1440, 900]) {
     let observedReads = 0
     let createdCard = null
     const { nav, marketNav, explorer, requests, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
-      [READ]: route => route.fulfill({ json: { ...batch, jobs: [job] } }),
+      [READ]: route => route.fulfill({ json: { ...batch, jobs: [job, sibling] } }),
       [draftRequest]: route => {
-        ++observedReads
-        if (width === 900 && observedReads === 1) return route.fulfill({ status: 409, json: { detail: { code: 'market.card_draft_stale' } } })
-        if (width === 900 && observedReads === 2) return route.fulfill({ json: { ...response, source_url: `${SOURCE}/unrelated` } })
-        if (width === 900 && observedReads === 3) return route.fulfill({ json: { ...response, posting_id: 'another-job-at-same-url' } })
-        if (width === 900 && observedReads === 4) return route.fulfill({ json: { ...response, file_sha256: 'b'.repeat(64) } })
-        if (width === 900 && observedReads === 5) return route.fulfill({ status: 503, json: { detail: { code: 'market.storage_unavailable' } } })
-        return route.fulfill({ json: response })
+        const invalid = invalidReceipts[observedReads++]
+        return route.fulfill(invalid ? { status: invalid.status ?? 200, json: invalid.json } : { json: response })
       },
       'POST /posting/import': (route, request) => {
         const source = request.postDataJSON()
@@ -1022,6 +1062,7 @@ for (const width of [1440, 900]) {
     await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
     const region = explorer.getByRole('combobox', { name: 'Region', exact: true })
     await region.selectOption('DE-HH')
+    await explorer.getByRole('combobox', { name: 'Publication period', exact: true }).selectOption('all')
     const listJob = postingIn(resultsIn(explorer), job.title)
     const selected = explorer.getByRole('heading', { name: 'Selected workplace', exact: true })
     let origin = listJob
@@ -1036,19 +1077,15 @@ for (const width of [1440, 900]) {
     await page.keyboard.press('Tab')
     await expect(review).toBeFocused()
     expect((await review.boundingBox())?.height).toBeGreaterThanOrEqual(44)
-    if (width === 900) {
-      const invalidReceipts = ['These observed facts are no longer available', 'Could not verify the observed facts',
-        'Could not verify the observed facts', 'Could not verify the observed facts', 'Could not read the observed facts']
-      for (const [index, error] of invalidReceipts.entries()) {
-        await review.press('Enter')
-        await expect.poll(() => observedReads).toBe(index + 1)
-        await expect(review).toBeEnabled()
-        await expect(handoff.getByRole('alert')).toContainText(error)
-        await expect(review).toBeFocused()
-        await expect(text).toHaveValue(originalDraft)
-        await expect(page.getByRole('heading', { name: 'Choose a posting', exact: true })).toHaveCount(0)
-        expect(imports).toEqual([])
-      }
+    for (const [index, invalid] of invalidReceipts.entries()) {
+      await review.press('Enter')
+      await expect.poll(() => observedReads).toBe(index + 1)
+      await expect(review).toBeEnabled()
+      await expect(handoff.getByRole('alert'), invalid.case).toContainText(invalid.error)
+      await expect(review).toBeFocused()
+      await expect(text).toHaveValue(originalDraft)
+      await expect(page.getByRole('heading', { name: 'Choose a posting', exact: true })).toHaveCount(0)
+      expect(imports).toEqual([])
     }
     await review.press('Enter')
     await expect(page.getByRole('heading', { name: 'Choose a posting', exact: true })).toBeFocused()
@@ -1056,13 +1093,14 @@ for (const width of [1440, 900]) {
     await expect(page.getByRole('textbox', { name: 'Posting link', exact: true })).toHaveValue(job.source_url)
     const proposal = postingIn(page, job.title)
     await expect(proposal.getByText('Unknown location', { exact: true })).toBeVisible()
-    await expect(proposal.getByText('hybrid', { exact: true })).toBeVisible()
-    await expect(proposal.locator('time')).toHaveAttribute('datetime', job.published_on)
+    await expect(proposal.getByText(job.work_mode ?? 'Unknown work mode', { exact: true })).toBeVisible()
+    if (job.published_on) await expect(proposal.locator('time')).toHaveAttribute('datetime', job.published_on)
+    else await expect(proposal.getByText('Published date unknown', { exact: true })).toBeVisible()
     const sources = proposal.getByText('View observation sources', { exact: true })
     await sources.press('Enter')
     expect((await sources.boundingBox())?.height).toBeGreaterThanOrEqual(44)
     expect((await proposal.getByText('Review proposal', { exact: true }).boundingBox())?.height).toBeGreaterThanOrEqual(44)
-    for (const href of [batch.source.url, job.source_url]) {
+    for (const href of expectedSources) {
       const link = proposal.getByRole('link', { name: href, exact: true })
       await expect(link).toHaveAttribute('href', href)
       expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(44)
@@ -1086,9 +1124,9 @@ for (const width of [1440, 900]) {
     await expect(region).toHaveValue('DE-HH')
     await expect(width === 900 ? selected : listJob.locator('..')).toBeFocused()
     await nav.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
-    await page.getByRole('button', { name: `View details: ${job.title} at ${job.employer}`, exact: true }).press('Enter')
+    await page.getByRole('button', { name: `View details: ${job.title} at ${job.employer ?? 'Unknown company'}`, exact: true }).press('Enter')
     await expect(page.getByRole('dialog').getByRole('heading', { name: job.title, exact: true })).toBeVisible()
-    expect(requests.filter(request => request === draftRequest)).toHaveLength(width === 900 ? 6 : 1)
+    expect(requests.filter(request => request === draftRequest)).toHaveLength(invalidReceipts.length + 1)
     expect(unexpected).toEqual([])
     expect(diagnostics.filter(({ url, text }) => !(width === 900 && (
       (url === `${API}${draftPath}` && /409|503/.test(text)) || (url === `${API}${LIST}` && /net::ERR_FAILED/.test(text))

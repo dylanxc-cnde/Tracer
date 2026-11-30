@@ -1,9 +1,14 @@
-import type { MarketObservation, ObservedPeriod } from './observations'
+import type { MarketObservation, ObservedJob, ObservedPeriod } from './observations'
 
 export type ObservedPostingReference = {
   fileSha256: string
   postingId: string
   sourceUrl: string
+  evidenceUrl: string
+  title: string
+  employer: string | null
+  publishedOn: string | null
+  workMode: ObservedJob['work_mode']
 }
 
 export type ObservationPeriodSelection = ObservedPeriod | 'all'
