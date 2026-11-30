@@ -10,6 +10,23 @@ const isOrigin = (value: unknown) => value === 'source' || value === 'user_defin
 const isFact = (value: unknown, validate: (value: unknown) => boolean) => isRecord(value) && isOrigin(value.origin) && validate(value.value)
 const isOptionalFact = (value: unknown, validate: (value: unknown) => boolean) => value === null || isFact(value, validate)
 const isFactList = (value: unknown) => Array.isArray(value) && value.every(item => isFact(item, isText))
+const isCompensationEntry = (entry: unknown) => isRecord(entry)
+  && isOrigin(entry.origin) && isText(entry.compensation_type) && isText(entry.pay_basis)
+  && isNullableNumber(entry.minimum_amount) && isNullableNumber(entry.maximum_amount)
+  && isNullableText(entry.currency) && isNullableText(entry.period)
+  && isTextList(entry.applicable_groups) && isNullableText(entry.payment_conditions)
+
+function isCompensationLineage(value: unknown, count: number) {
+  if (!Array.isArray(value) || value.length !== count) return false
+  const keys = new Set<string>()
+  return value.every(entry => {
+    if (!isRecord(entry) || !isText(entry.key) || entry.key === '' || keys.has(entry.key)
+      || (entry.original !== null && !isCompensationEntry(entry.original))) return false
+    keys.add(entry.key)
+    return true
+  })
+}
+
 export function isPostingCardResponse(value: unknown, cardKey: string): value is PostingCard {
   if (!isRecord(value) || !isId(value.card_key) || value.card_key !== cardKey || !isId(value.import_key)
     || (value.revision !== undefined && (typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision) || value.revision < 0))
@@ -46,11 +63,8 @@ export function isPostingCardResponse(value: unknown, cardKey: string): value is
       && isOrigin(group.origin) && isText(group.importance) && isText(group.item_rule)
       && Array.isArray(group.items) && group.items.every(item => isRecord(item)
         && isText(item.name) && isText(item.category) && typeof item.is_example === 'boolean'))
-    && Array.isArray(compensation.entries) && compensation.entries.every(entry => isRecord(entry)
-      && isOrigin(entry.origin) && isText(entry.compensation_type) && isText(entry.pay_basis)
-      && isNullableNumber(entry.minimum_amount) && isNullableNumber(entry.maximum_amount)
-      && isNullableText(entry.currency) && isNullableText(entry.period)
-      && isTextList(entry.applicable_groups) && isNullableText(entry.payment_conditions))
+    && Array.isArray(compensation.entries) && compensation.entries.every(isCompensationEntry)
+    && (value.compensation_lineage === undefined || isCompensationLineage(value.compensation_lineage, compensation.entries.length))
     && isFactList(compensation.benefits) && isOptionalFact(compensation.vacation_days, isNullableNumber)
     && isOptionalFact(application.channels, isTextList)
     && ['application_url', 'required_email_subject', 'application_deadline'].every(key => isOptionalFact(application[key], isText))

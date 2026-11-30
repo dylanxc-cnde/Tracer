@@ -618,3 +618,102 @@ for (const width of [1440, 900]) {
     expect(unexpected).toEqual([])
   })
 }
+
+for (const width of [1440, 900]) {
+  test(`R047-10 keeps source on a stable salary row at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    const otherTab = await context.newPage()
+    const { details } = postingFixture(IMPORT_KEY, TITLE, { kind: 'text', text: TITLE, source_url: null })
+    const salary = {
+      compensation_type: 'base_salary', minimum_amount: 18, maximum_amount: 24, currency: 'EUR',
+      period: 'hour', pay_basis: 'gross', applicable_groups: [], payment_conditions: null,
+    }
+    const originalLineage = [
+      { key: 'row:0', original: { ...salary, origin: 'source' } },
+      { key: 'row:1', original: null },
+    ]
+    let current = {
+      card_key: CARD_KEY, import_key: IMPORT_KEY, schema_version: 1, revision: 3,
+      created_at: '2026-11-29T10:00:00Z', posting: {
+        ...details, compensation: {
+          ...details.compensation,
+          source: { excerpts: ['Tarif plus Bonus'], source_urls: [] },
+          entries: [{ ...salary, origin: 'source' }, { ...salary, origin: 'user_defined' }],
+        },
+      },
+      posting_alias: null, user_notes: null, tags: [],
+      ...(width === 900 && { compensation_lineage: originalLineage }),
+    }
+    const submissions = []
+    const pageErrors = []
+    await context.route('**/*', async route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) {
+        return route.continue()
+      }
+      if (url.origin === API && request.method() === 'GET' && [LIST, CARD].includes(url.pathname)) {
+        return route.fulfill({ json: url.pathname === LIST ? [current] : current })
+      }
+      if (url.origin !== API || request.method() !== 'PATCH' || url.pathname !== CARD) {
+        return route.abort('blockedbyclient')
+      }
+      const submission = request.postDataJSON()
+      submissions.push(submission)
+      if (submission.expected_revision !== current.revision) {
+        return route.fulfill({ status: 409, json: { detail: 'posting.card_revision_conflict' } })
+      }
+      const priorLineage = current.compensation_lineage ?? originalLineage
+      const lineage = submission.compensation_indices.map((index, position) =>
+        index === null ? { key: `added:fixture-${position}`, original: null } : priorLineage[index])
+      const entries = submission.compensation_entries.map((entry, index) => ({
+        ...entry, origin: lineage[index].original?.maximum_amount === entry.maximum_amount
+          ? lineage[index].original.origin : 'user_defined',
+      }))
+      current = { ...current, revision: current.revision + 1, compensation_lineage: lineage, posting: {
+        ...current.posting, compensation: { ...current.posting.compensation, entries },
+      } }
+      const receipt = width === 900 && submissions.length === 3
+        ? { ...current, compensation_lineage: lineage.toReversed() } : current
+      return route.fulfill({ json: receipt })
+    })
+    await answerAppSettings(context)
+    for (const tab of [page, otherTab]) {
+      tab.on('pageerror', error => pageErrors.push(error.message))
+      await tab.setViewportSize({ width, height: 1000 })
+      if (width === 900) await tab.emulateMedia({ reducedMotion: 'reduce' })
+      await tab.goto('/')
+      await tab.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+      await tab.getByRole('button', { name: `View details: ${TITLE} at Unknown company`, exact: true }).press('Enter')
+      await tab.getByRole('dialog').getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
+    }
+    const mine = page.getByRole('dialog')
+    const other = otherTab.getByRole('dialog')
+    await mine.getByRole('textbox', { name: 'Salary entry 2 maximum amount', exact: true }).fill('30')
+    await other.getByRole('textbox', { name: 'Salary entry 1 maximum amount', exact: true }).fill('25')
+    await other.getByRole('button', { name: 'Save', exact: true }).press('Enter')
+    await expect(other.getByRole('button', { name: 'Edit card', exact: true })).toBeVisible()
+    const save = mine.getByRole('button', { name: 'Save', exact: true })
+    await save.press('Enter')
+    await mine.getByRole('button', { name: 'Read latest Card', exact: true }).press('Enter')
+    const keep = mine.getByRole('group', { name: 'Compensation', exact: true }).getByRole('radio', { name: /^Keep my draft/ })
+    await expect(keep).toHaveAccessibleName(/maximum 24.*From source.*maximum 30.*User-entered/)
+    await expect(mine.getByText('Keeping your draft marks entries whose source is unavailable as user-entered.')).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath('compensation-conflict.png') })
+    await keep.press('Space')
+    await mine.getByRole('button', { name: 'Apply choices to draft', exact: true }).press('Enter')
+    await save.press('Enter')
+    if (width === 900) {
+      const read = mine.getByRole('button', { name: 'Read saved Card', exact: true })
+      await expect(read).toBeFocused()
+      await read.press('Enter')
+      await expect(mine.getByText('The saved Card matches the submitted changes.', { exact: true })).toBeVisible()
+      await mine.getByRole('button', { name: 'Use saved version', exact: true }).press('Enter')
+    }
+    await expect(mine.getByRole('button', { name: 'Edit card', exact: true })).toBeVisible()
+    expect(submissions).toHaveLength(3)
+    expect(submissions[2]).toMatchObject({ expected_revision: 4, compensation_indices: [0, 1] })
+    expect(current.posting.compensation.entries.map(({ maximum_amount, origin }) => [maximum_amount, origin]))
+      .toEqual([[24, 'source'], [30, 'user_defined']])
+    expect(pageErrors).toEqual([])
+  })
+}

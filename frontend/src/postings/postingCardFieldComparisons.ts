@@ -143,11 +143,22 @@ export function savedCompensationOriginsMatch(card: PostingCard, expected: reado
     expected.every((origin, index) => origin === null || origin === actual[index].origin)
 }
 
+export function getSavedCompensationKey(card: PostingCard, index: number): string {
+  return card.compensation_lineage?.[index]?.key ?? `row:${index}`
+}
+
+export function savedCompensationKeysMatch(card: PostingCard, expected: readonly (string | null)[]): boolean {
+  const actual = card.compensation_lineage
+  return !actual || (actual.length === expected.length &&
+    expected.every((key, index) => key === null || key === actual[index].key))
+}
+
 export function postingCardUpdateReceiptMatches(
   card: PostingCard, request: UpdatePostingCardRequest, expected?: PostingCardUpdateExpectations,
 ): boolean {
   if (expected?.responsibilities && !savedResponsibilitiesMatch(card, expected.responsibilities)) return false
   if (expected?.compensationOrigins && !savedCompensationOriginsMatch(card, expected.compensationOrigins)) return false
+  if (expected?.compensationKeys && !savedCompensationKeysMatch(card, expected.compensationKeys)) return false
   const saved = getSavedPostingCardFields(card)
   return request.changed_fields.every(key => Object.hasOwn(saved, key) && samePostingCardField(key, request, saved))
 }

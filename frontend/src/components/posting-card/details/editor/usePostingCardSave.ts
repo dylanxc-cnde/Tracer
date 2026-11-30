@@ -13,7 +13,7 @@ import { createCardUserDraft } from './PostingCardDraftCreator'
 import { createPostingCardUpdateRequest, projectCompensationEdit, projectResponsibilityEdits } from './PostingCardDraftRequest'
 import {
   applyPostingCardConflictChoices, getPostingCardChangedFields, getPostingCardIntentFields,
-  hasCompensationOriginEdits, hasResponsibilityEdits, preparePostingCardRebase,
+  hasCompensationEdits, hasResponsibilityEdits, preparePostingCardRebase,
 } from './PostingCardDraftRebase'
 import type { PostingCardConflictChoices } from './PostingCardDraftRebase'
 
@@ -76,6 +76,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     const expected = {
       responsibilities: edits?.map(({ value, origin }) => ({ value, origin })),
       compensationOrigins: compensation?.origins,
+      compensationKeys: compensation?.keys,
     }
     const attempt = { baseline: card, draft, changedFields, expected }
     resetFeedback()
@@ -117,7 +118,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
       baseline: getSavedPostingCardFields(saved), originalDraft, draft: rawDraft,
       submitted, retained,
       responsibilitiesChanged: hasResponsibilityEdits(saved, draft),
-      compensationOriginsChanged: hasCompensationOriginEdits(saved, draft, submitted.compensation_entries),
+      compensationOriginsChanged: hasCompensationEdits(saved, draft, submitted.compensation_entries),
     })
     const edited = getPostingCardChangedFields(originalDraft, rawDraft)
     onRebase(saved, draft, pending.filter(key => !edited.includes(key)))

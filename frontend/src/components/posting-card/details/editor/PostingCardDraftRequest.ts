@@ -6,7 +6,7 @@ import type {
   UpdateRequirementGroupRequest,
 } from '../../../../postings/types/postingCard'
 import { parseCompensationAmount } from '../../../../postings/compensationAmounts'
-import { sameCompensationEntry } from '../../../../postings/postingCardFieldComparisons'
+import { getSavedCompensationKey, sameCompensationEntry } from '../../../../postings/postingCardFieldComparisons'
 import type {
   CompensationEntryFields,
   PostingCardUserDraft,
@@ -113,10 +113,14 @@ export function projectCompensationEdit(
   const origins = indices.map((index, position) => {
     if (index === null) return 'user_defined'
     const saved = card.posting.compensation.entries[index]
-    // Changes to a known row can recover its origin from the archived original.
-    return saved && sameCompensationEntry(saved, entries[position]) ? saved.origin : null
+    if (saved && sameCompensationEntry(saved, entries[position])) return saved.origin
+    const lineage = card.compensation_lineage?.[index]
+    if (!lineage) return null
+    const original = lineage.original
+    return original && sameCompensationEntry(original, entries[position]) ? original.origin : 'user_defined'
   })
-  return { indices, origins }
+  const keys = indices.map(index => index === null ? null : getSavedCompensationKey(card, index))
+  return { indices, origins, keys }
 }
 
 // Create Update Card Request using one draft.

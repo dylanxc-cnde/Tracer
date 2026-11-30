@@ -1,5 +1,6 @@
 import type {
   ApplicationChannel,
+  CompensationEntry,
   CompensationPeriod,
   CompensationType,
   ContractType,
@@ -32,6 +33,7 @@ export type PostingCard = {
   revision?: number
   created_at: string
   posting: PostingDetails
+  compensation_lineage?: readonly { key: string; original: CompensationEntry | null }[]
   posting_alias: string | null
   user_notes: string | null
   tags: string[]
@@ -115,6 +117,7 @@ export type PostingCardResponsibility = PostingDetails['role_content']['responsi
 export type PostingCardUpdateExpectations = {
   responsibilities?: readonly PostingCardResponsibility[]
   compensationOrigins?: readonly (FactOrigin | null)[]
+  compensationKeys?: readonly (string | null)[]
 }
 
 export type PostingCardUpdate = (

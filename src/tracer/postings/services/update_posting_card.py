@@ -5,6 +5,7 @@ from uuid import UUID
 from ..models.posting_card import InvalidPostingCardContent, PostingCard, require_ascending_compensation
 from ..models.posting_details import FactOrigin, ParsedValue
 from ..stores.posting_card_store import PostingCardStore
+from .edit_compensation import edit_compensation
 
 if TYPE_CHECKING:
     from tracer.api.models.posting_models import UpdatePostingCardRequest
@@ -304,71 +305,24 @@ class UpdatePostingCardService:
                     "origin": origin,
                 }
 
-        saved_entries = [
-            entry.model_dump(exclude={"origin"})
-            for entry in card.posting.compensation.entries
-        ]
-        requested_entries = [
-            entry.model_dump() for entry in request.compensation_entries
-        ]
-        indices = request.compensation_indices
-        compensation_changed = indices is not None or requested_entries != saved_entries
-        if request.changes("compensation_entries") and (
-            request.changed_fields is not None or compensation_changed
-        ):
-            require_ascending_compensation(
-                (entry.minimum_amount, entry.maximum_amount) for entry in request.compensation_entries
+        if request.changes("compensation_entries"):
+            saved_entries = card.posting.compensation.entries
+            requested_entries = tuple(entry.model_dump() for entry in request.compensation_entries)
+            indices = request.compensation_indices
+            compensation_changed = indices is not None or requested_entries != tuple(
+                entry.model_dump(exclude={"origin"}) for entry in saved_entries
             )
-        if request.changes("compensation_entries") and compensation_changed:
-            updated_entries = []
-            original_entries = original_card.posting.compensation.entries
-            current_entries = card.posting.compensation.entries
-            retained_positions = {}
-            unmatched_entries = []
-            if indices is not None:
-                if any(index is not None and index >= len(current_entries) for index in indices):
-                    raise InvalidPostingCardContent("posting.compensation_baseline_invalid")
-                retained_positions = {
-                    position: index for position, index in enumerate(indices)
-                    if index is not None and saved_entries[index] == requested_entries[position]
-                }
-            else:
-                # Values-only requests reserve unchanged positions before matching moved rows.
-                if len(saved_entries) == len(requested_entries):
-                    retained_positions = {
-                        index: index for index, (saved, requested) in enumerate(zip(saved_entries, requested_entries, strict=True))
-                        if saved == requested
-                    }
-                unmatched_entries = [
-                    (value, current_entries[index]) for index, value in enumerate(saved_entries)
-                    if index not in retained_positions
-                ]
-
-            for position, entry in enumerate(requested_entries):
-                if position in retained_positions:
-                    updated_entries.append(current_entries[retained_positions[position]].model_dump())
-                    continue
-                if indices is not None and indices[position] is None:
-                    updated_entries.append({**entry, "origin": FactOrigin.USER_DEFINED})
-                    continue
-                current_index = next(
-                    (index for index, (value, _) in enumerate(unmatched_entries) if entry == value),
-                    None,
+            if request.changed_fields is not None or compensation_changed:
+                require_ascending_compensation(
+                    (entry.minimum_amount, entry.maximum_amount) for entry in request.compensation_entries
                 )
-                if current_index is not None:
-                    _, current_entry = unmatched_entries.pop(current_index)
-                    updated_entries.append(current_entry.model_dump())
-                    continue
-
-                origin = FactOrigin.USER_DEFINED
-                for original_entry in original_entries:
-                    if entry == original_entry.model_dump(exclude={"origin"}):
-                        origin = original_entry.origin
-                        break
-
-                updated_entries.append({**entry, "origin": origin})
-
-            payload["posting"]["compensation"]["entries"] = updated_entries
+            if compensation_changed:
+                entries, lineage = edit_compensation(
+                    saved_entries, original_card.posting.compensation.entries,
+                    requested_entries, indices, card.compensation_lineage,
+                )
+                payload["posting"]["compensation"]["entries"] = entries
+                payload["compensation_lineage"] = lineage
 
         saved_benefits = tuple(
             benefit.value for benefit in card.posting.compensation.benefits

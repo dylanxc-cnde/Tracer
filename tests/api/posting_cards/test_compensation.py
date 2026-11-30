@@ -336,7 +336,67 @@ def test_compensation_indices_distinguish_new_entries_from_restoring_edited_entr
         assert restored.json()["posting"]["compensation"]["entries"] == [
             {**salary, "origin": origin} for origin in ("source", "user_defined", "user_defined")
         ]
+        edited_addition = client.patch(path, json={
+            **update, "expected_revision": 2,
+            "compensation_entries": [salary, salary, edited_salary],
+            "compensation_indices": [0, 1, 2],
+        })
+        assert edited_addition.status_code == 200, edited_addition.text
+        restored_addition = client.patch(path, json={
+            **update, "expected_revision": 3,
+            "compensation_entries": [salary, salary, salary],
+            "compensation_indices": [0, 1, 2],
+        })
+        assert restored_addition.status_code == 200, restored_addition.text
+        assert restored_addition.json()["posting"]["compensation"]["entries"] == [
+            {**salary, "origin": origin} for origin in ("source", "user_defined", "user_defined")
+        ]
+        assert restored_addition.json()["compensation_lineage"] == edited.json()["compensation_lineage"]
+        assert restored_addition.json()["compensation_lineage"][2]["original"] is None
         assert client.get(f"{path}/original").json() == card.model_dump(mode="json")
+
+
+@pytest.mark.parametrize(("edited_index", "new_order"), [(0, [1, 0]), (1, [0, 1])])
+def test_restoring_equal_compensation_rows_uses_each_original_occurrence(tmp_path, edited_index, new_order):
+    database_path = tmp_path / "tracer.db"
+    card, salary = seed_equal_compensation_rows(database_path)
+    path = f"/posting/card/{card.card_key}"
+    entries = [salary, salary]
+    entries[edited_index] = {**salary, "maximum_amount": 22}
+    update = make_card_update_request(
+        expected_revision=0,
+        changed_fields=["compensation_entries"],
+        compensation_entries=entries,
+        compensation_indices=[0, 1],
+    )
+    with TestClient(create_app(database_path=database_path)) as client:
+        edited = client.patch(path, json=update)
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["posting"]["compensation"]["entries"][edited_index]["origin"] == "user_defined"
+
+        reordered = client.patch(path, json={
+            **update, "expected_revision": 1,
+            "compensation_entries": [entries[index] for index in new_order],
+            "compensation_indices": new_order,
+        })
+        assert reordered.status_code == 200, reordered.text
+        lineage = reordered.json()["compensation_lineage"]
+        assert lineage == [edited.json()["compensation_lineage"][index] for index in new_order]
+
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        restored = reopened.patch(path, json={
+            **update, "expected_revision": reordered.json()["revision"],
+            "compensation_entries": [salary, salary],
+            "compensation_indices": [0, 1],
+        })
+        assert restored.status_code == 200, restored.text
+        expected_origins = [card.posting.compensation.entries[index].origin for index in new_order]
+        stored_entries = restored.json()["posting"]["compensation"]["entries"]
+        assert [entry["origin"] for entry in stored_entries] == expected_origins
+        assert restored.json()["compensation_lineage"] == lineage
+        assert [row["original"] for row in lineage] == stored_entries
+        assert reopened.get(path).json() == restored.json()
+        assert reopened.get(f"{path}/original").json() == card.model_dump(mode="json")
 
 
 @pytest.mark.parametrize("changed_fields", [None, ["user_notes"]])

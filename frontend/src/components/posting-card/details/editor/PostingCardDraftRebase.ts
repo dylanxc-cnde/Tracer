@@ -3,7 +3,8 @@ import type {
 } from '../../../../postings/types/postingCard'
 import type { CompensationEntry, FactOrigin } from '../../../../postings/types/postingDetails'
 import {
-  getSavedPostingCardFields, sameCompensationEntry, samePostingCardField, savedCompensationOriginsMatch, savedResponsibilitiesMatch,
+  getSavedCompensationKey, getSavedPostingCardFields, sameCompensationEntry, samePostingCardField,
+  savedCompensationKeysMatch, savedCompensationOriginsMatch, savedResponsibilitiesMatch,
 } from '../../../../postings/postingCardFieldComparisons'
 import type { PostingCardUserDraft } from './PostingCardDraft'
 import { createCardUserDraft } from './PostingCardDraftCreator'
@@ -99,10 +100,12 @@ export function hasResponsibilityEdits(card: PostingCard, draft: Draft) {
   return !savedResponsibilitiesMatch(card, projectResponsibilityEdits(draft.responsibilities))
 }
 
-export function hasCompensationOriginEdits(
+export function hasCompensationEdits(
   card: PostingCard, draft: Draft, entries: UpdatePostingCardFields['compensation_entries'],
 ) {
-  return !savedCompensationOriginsMatch(card, projectCompensationEdit(card, draft.compensationEntries, entries).origins)
+  const { indices, origins } = projectCompensationEdit(card, draft.compensationEntries, entries)
+  return !savedCompensationOriginsMatch(card, origins) ||
+    (card.compensation_lineage !== undefined && indices.some((index, position) => index !== position))
 }
 
 export function getPostingCardIntentFields({
@@ -170,7 +173,18 @@ function refreshResponsibilityIndices(draft: Draft, latest: PostingCard): Draft 
     item.saved?.index != null ? { ...item, saved: { ...item.saved, index: remapped.get(item.saved.index) ?? null } } : item) }
 }
 
-function refreshCompensationIndices(draft: Draft, latest: PostingCard): Draft {
+function remapCompensationIndices(draft: Draft, resolveIndex: (index: number, id: string) => number | null): Draft {
+  return { ...draft, compensationEntries: draft.compensationEntries.map(entry =>
+    entry.saved?.index != null ? { ...entry, saved: { ...entry.saved, index: resolveIndex(entry.saved.index, entry.id) } } : entry) }
+}
+
+function refreshCompensationIndices(draft: Draft, baseline: PostingCard, latest: PostingCard): Draft {
+  if (latest.compensation_lineage) {
+    const latestPositions = new Map(latest.compensation_lineage.map(({ key }, index) => [key, index]))
+    return remapCompensationIndices(draft, index => latestPositions.get(getSavedCompensationKey(baseline, index)) ?? null)
+  }
+
+  // Older servers only identify saved occurrences by value, origin and position.
   const current = latest.posting.compensation.entries
   const claimed = new Set<number>()
   const positions = new Map<string, number>()
@@ -191,8 +205,7 @@ function refreshCompensationIndices(draft: Draft, latest: PostingCard): Draft {
       claimed.add(index)
     }
   }
-  return { ...draft, compensationEntries: draft.compensationEntries.map(entry =>
-    entry.saved?.index != null ? { ...entry, saved: { ...entry.saved, index: positions.get(entry.id) ?? null } } : entry) }
+  return remapCompensationIndices(draft, (_index, id) => positions.get(id) ?? null)
 }
 
 export function preparePostingCardRebase(
@@ -201,10 +214,12 @@ export function preparePostingCardRebase(
 ) {
   const baseFields = getSavedPostingCardFields(baseline)
   // Mapping an unavailable source to a new entry does not change the submitted intent.
-  const { responsibilities: expectedResponsibilities, compensationOrigins: expectedCompensation } = expected
+  const {
+    responsibilities: expectedResponsibilities, compensationOrigins: expectedCompensation, compensationKeys,
+  } = expected
   const responsibilitiesMatch = expectedResponsibilities !== undefined && savedResponsibilitiesMatch(latest, expectedResponsibilities)
   let currentDraft = changedFields.includes('responsibilities') ? refreshResponsibilityIndices(draft, latest) : draft
-  if (changedFields.includes('compensation_entries')) currentDraft = refreshCompensationIndices(currentDraft, latest)
+  if (changedFields.includes('compensation_entries')) currentDraft = refreshCompensationIndices(currentDraft, baseline, latest)
   const myFields = createPostingCardUpdateRequest(currentDraft)
   const savedFields = getSavedPostingCardFields(latest)
   let merged = createCardUserDraft(latest)
@@ -218,14 +233,21 @@ export function preparePostingCardRebase(
     const matchesSaved = isResponsibilities
       ? responsibilitiesMatch
       : samePostingCardField(key, myFields, savedFields) &&
-        (!isCompensation || (expectedCompensation !== undefined && savedCompensationOriginsMatch(latest, expectedCompensation)))
+        (!isCompensation || (
+          expectedCompensation !== undefined && savedCompensationOriginsMatch(latest, expectedCompensation) &&
+          (compensationKeys === undefined || savedCompensationKeysMatch(latest, compensationKeys))
+        ))
     if (matchesSaved) continue
     hasPendingEdits = true
 
     const savedUnchanged = isResponsibilities
       ? savedResponsibilitiesMatch(latest, baseline.posting.role_content.responsibilities)
       : samePostingCardField(key, baseFields, savedFields) &&
-        (!isCompensation || savedCompensationOriginsMatch(latest, baseline.posting.compensation.entries.map(entry => entry.origin)))
+        (!isCompensation || (
+          savedCompensationOriginsMatch(latest, baseline.posting.compensation.entries.map(entry => entry.origin)) &&
+          savedCompensationKeysMatch(latest, baseline.posting.compensation.entries.map((_, index) =>
+            getSavedCompensationKey(baseline, index)))
+        ))
     if (savedUnchanged) {
       merged = fields[key].copy(merged, currentDraft)
     } else {
