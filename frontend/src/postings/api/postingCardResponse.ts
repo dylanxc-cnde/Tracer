@@ -27,6 +27,11 @@ function isCompensationLineage(value: unknown, count: number) {
   })
 }
 
+export function hasValidCompensationLineage(card: PostingCard): boolean {
+  const entries = card.posting?.compensation?.entries
+  return Array.isArray(entries) && isCompensationLineage(card.compensation_lineage, entries.length)
+}
+
 export function isPostingCardResponse(value: unknown, cardKey: string): value is PostingCard {
   if (!isRecord(value) || !isId(value.card_key) || value.card_key !== cardKey || !isId(value.import_key)
     || (value.revision !== undefined && (typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision) || value.revision < 0))

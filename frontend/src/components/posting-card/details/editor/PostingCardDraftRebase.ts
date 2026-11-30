@@ -215,7 +215,7 @@ export function preparePostingCardRebase(
   const baseFields = getSavedPostingCardFields(baseline)
   // Mapping an unavailable source to a new entry does not change the submitted intent.
   const {
-    responsibilities: expectedResponsibilities, compensationOrigins: expectedCompensation, compensationKeys,
+    responsibilities: expectedResponsibilities, compensationOrigins: expectedCompensation, compensationKeys, compensationBaselineKeys,
   } = expected
   const responsibilitiesMatch = expectedResponsibilities !== undefined && savedResponsibilitiesMatch(latest, expectedResponsibilities)
   let currentDraft = changedFields.includes('responsibilities') ? refreshResponsibilityIndices(draft, latest) : draft
@@ -235,7 +235,7 @@ export function preparePostingCardRebase(
       : samePostingCardField(key, myFields, savedFields) &&
         (!isCompensation || (
           expectedCompensation !== undefined && savedCompensationOriginsMatch(latest, expectedCompensation) &&
-          (compensationKeys === undefined || savedCompensationKeysMatch(latest, compensationKeys))
+          (compensationKeys === undefined || savedCompensationKeysMatch(latest, compensationKeys, compensationBaselineKeys))
         ))
     if (matchesSaved) continue
     hasPendingEdits = true

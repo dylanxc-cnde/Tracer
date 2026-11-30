@@ -1,3 +1,4 @@
+import { hasValidCompensationLineage } from './api/postingCardResponse'
 import { sameCompensationEntry } from './postingCardFieldComparisons'
 import type { PostingCard } from './types/postingCard'
 
@@ -7,7 +8,7 @@ const missingCards = new Set<string>()
 
 export function preservesKnownCompensationLineage(card: PostingCard, previous?: PostingCard): boolean {
   if (!previous?.compensation_lineage) return true
-  if (!card.compensation_lineage) return false
+  if (!card.compensation_lineage || !hasValidCompensationLineage(card)) return false
   const archived = new Map(previous.compensation_lineage.map(({ key, original }) => [key, original]))
   return card.compensation_lineage.every(({ key, original }) => {
     const known = archived.get(key)
@@ -49,6 +50,7 @@ export function rememberProjectedPostingCards(cards: Iterable<PostingCard>) {
   let updated: Map<string, PostingCard> | undefined
   for (const card of cards) {
     if (missingCards.has(card.card_key)) continue
+    if (card.compensation_lineage !== undefined && !hasValidCompensationLineage(card)) continue
     const previous = (updated ?? knownCards).get(card.card_key)
     if (preferCurrentPostingCard(card, previous) !== card) continue
     updated ??= new Map(knownCards)

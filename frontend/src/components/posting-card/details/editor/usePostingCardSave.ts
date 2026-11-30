@@ -77,6 +77,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
       responsibilities: edits?.map(({ value, origin }) => ({ value, origin })),
       compensationOrigins: compensation?.origins,
       compensationKeys: compensation?.keys,
+      compensationBaselineKeys: compensation ? card.compensation_lineage?.map(row => row.key) : undefined,
     }
     const attempt = { baseline: card, draft, changedFields, expected }
     resetFeedback()

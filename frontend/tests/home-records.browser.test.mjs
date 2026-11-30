@@ -296,6 +296,32 @@ function seededRecords({ providers = [] } = {}) {
 
 // ------------------------------------------------------------------- load states
 
+test('Home keeps the verified Card when a newer projection has malformed compensation evidence', async ({ page, context, baseURL }) => {
+  const [card] = seededRecords().cards
+  const verified = { ...card, revision: 2, compensation_lineage: [] }
+  const state = makeState({ cards: [verified] })
+  const errors = []
+  page.on('pageerror', failure => errors.push(failure.message))
+  await installHome({ context, baseURL, state })
+  await openHome(page)
+  const recent = page.getByRole('list', { name: 'Recent saved jobs', exact: true })
+  const savedTitle = verified.posting.identity.position_title.value
+  await expect(recent.getByText(savedTitle, { exact: true })).toBeVisible()
+  const refresh = page.getByRole('button', { name: 'Refresh UI', exact: true })
+  for (const [index, malformed] of [{}, [null]].entries()) {
+    const reads = count(state, 'GET /home/overview')
+    state.cards[0] = { ...verified, revision: 3 + index, posting_alias: 'Unverified title', compensation_lineage: malformed }
+    await refresh.press('Enter')
+    await expect.poll(() => count(state, 'GET /home/overview')).toBe(reads + 1)
+    await expect(refresh).toBeEnabled()
+    await expect(recent.getByText(savedTitle, { exact: true })).toBeVisible()
+    await expect(recent.getByText('Unverified title', { exact: true })).toHaveCount(0)
+    await expect(page.getByText('Home could not be loaded. Please retry.', { exact: true })).toHaveCount(0)
+  }
+  expect(errors).toEqual([])
+  expect(state.unexpected).toEqual([])
+})
+
 for (const viewport of VIEWPORTS) {
   test(`HF-TODAY Home reveals real records once and refreshes in place at ${viewport.width}x${viewport.height}`, async ({ page, context, baseURL }, testInfo) => {
     const tablet = viewport.width === 900

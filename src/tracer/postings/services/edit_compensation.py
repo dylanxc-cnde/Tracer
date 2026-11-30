@@ -61,8 +61,12 @@ def _match_legacy_lineage(
     # Equal rows keep their distinct lineage only if the entire group stays put.
     indices = []
     for entry, index in zip(requested, display_indices, strict=True):
-        previous = tuple(position for position, value in enumerate(current_values) if value == entry)
-        following = tuple(position for position, value in enumerate(requested) if value == entry)
+        previous = tuple(
+            position for position, value in enumerate(current_values) if value == entry
+        )
+        following = tuple(
+            position for position, value in enumerate(requested) if value == entry
+        )
         unique = len(previous) == len(following) == 1
         indices.append(index if unique or previous == following else None)
     unmatched = [position for position, index in enumerate(indices) if index is None]
@@ -105,7 +109,9 @@ def edit_compensation(
 
     updated_entries = []
     updated_lineage = []
-    for entry, index, displayed in zip(requested, indices, display_indices, strict=True):
+    for entry, index, displayed in zip(
+        requested, indices, display_indices, strict=True
+    ):
         linked = lineage[index] if index is not None else None
         if displayed is not None and current_values[displayed] == entry:
             updated_entries.append(current[displayed])

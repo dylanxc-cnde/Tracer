@@ -118,6 +118,7 @@ export type PostingCardUpdateExpectations = {
   responsibilities?: readonly PostingCardResponsibility[]
   compensationOrigins?: readonly (FactOrigin | null)[]
   compensationKeys?: readonly (string | null)[]
+  compensationBaselineKeys?: readonly string[]
 }
 
 export type PostingCardUpdate = (

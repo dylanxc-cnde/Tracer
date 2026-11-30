@@ -619,6 +619,63 @@ for (const width of [1440, 900]) {
   })
 }
 
+for (const width of [1440, 900]) {
+  test(`R047-10 an equal salary replacement needs a newly saved occurrence at ${width}×1000`, async ({ page, context, baseURL }) => {
+    const { details } = postingFixture(IMPORT_KEY, TITLE, { kind: 'text', text: TITLE, source_url: null })
+    const values = { compensation_type: 'base_salary', minimum_amount: null, maximum_amount: 25,
+      currency: null, period: null, pay_basis: 'unknown', applicable_groups: [], payment_conditions: null }
+    details.compensation.entries = [{ ...values, origin: 'user_defined' }]
+    let saved = { card_key: CARD_KEY, import_key: IMPORT_KEY, schema_version: 1, revision: 3,
+      created_at: '2026-11-29T10:00:00Z', posting: details, posting_alias: null, user_notes: null, tags: [],
+      compensation_lineage: [{ key: 'row:0', original: { ...values, origin: 'source', maximum_amount: 20 } }] }
+    const requests = []
+    await context.route('**/*', async route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) {
+        return route.continue()
+      }
+      if (url.origin === API && request.method() === 'GET' && [LIST, CARD].includes(url.pathname)) {
+        return route.fulfill({ json: url.pathname === LIST ? [saved] : saved })
+      }
+      if (url.origin !== API || request.method() !== 'PATCH' || url.pathname !== CARD) return route.abort('blockedbyclient')
+      requests.push(request.postDataJSON())
+      if (requests.length === 1) return width === 1440 ? route.abort('failed') : route.fulfill({ json: saved })
+      saved = { ...saved, revision: 4, compensation_lineage: [{ key: 'added:verified-replacement', original: null }] }
+      return route.fulfill({ json: saved })
+    })
+    await answerAppSettings(context)
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+    await page.getByRole('button', { name: `View details: ${TITLE} at Unknown company`, exact: true }).press('Enter')
+    const dialog = page.getByRole('dialog')
+    const edit = dialog.getByRole('button', { name: 'Edit card', exact: true })
+    await edit.press('Enter')
+    await dialog.getByRole('button', { name: 'Delete salary entry 1', exact: true }).press('Enter')
+    await dialog.getByRole('group', { name: 'Delete Base Salary entry 1?', exact: true })
+      .getByRole('button', { name: 'Delete', exact: true }).press('Enter')
+    await dialog.getByRole('button', { name: 'Add salary entry', exact: true }).press('Enter')
+    await dialog.getByRole('group', { name: 'Add salary entry', exact: true }).getByRole('button', { name: 'Base salary', exact: true }).press('Enter')
+    await dialog.getByRole('textbox', { name: 'Salary entry 1 maximum amount', exact: true }).fill('25')
+    const save = dialog.getByRole('button', { name: 'Save', exact: true })
+    await save.press('Enter')
+    const read = dialog.getByRole('button', { name: 'Read saved Card', exact: true })
+    await expect(read).toBeFocused()
+    await read.press('Enter')
+    await expect(dialog.getByText('The saved Card is unchanged.', { exact: true })).toBeVisible()
+    await expect(dialog.getByText('The saved Card matches the submitted changes.', { exact: true })).toHaveCount(0)
+    await expect(save).toBeEnabled()
+    await save.press('Enter')
+    await expect(edit).toBeVisible()
+    expect(requests).toHaveLength(2)
+    expect(requests[0]).toMatchObject({ compensation_indices: [null], compensation_entries: [values] })
+    expect(requests[1]).toEqual(requests[0])
+    expect(saved.compensation_lineage).toEqual([{ key: 'added:verified-replacement', original: null }])
+  })
+}
+
 for (const [width, receiptIssue] of [[1440, null], [900, 'swapped'], [900, 'missing'], [1440, 'changed evidence']]) {
   test(`R047-10 keeps source on a stable salary row at ${width}×1000 (${receiptIssue ?? 'confirmed'})`, async ({ page, context, baseURL }, testInfo) => {
     const otherTab = await context.newPage()
