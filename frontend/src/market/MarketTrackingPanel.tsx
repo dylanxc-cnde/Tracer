@@ -1,11 +1,12 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { MarketJobSourceLinks } from './MarketObservedJob'
-import { formatDay, precisionLabels, regions, workModes } from './observations'
+import { MarketTrackedFieldEvidence } from './MarketTrackedFieldEvidence'
+import { formatDay, regions } from './observations'
 import type { MarketObservation } from './observations'
 import { changedFieldLabels, getMarketTracking, MarketTrackingError, sameTrackingConditions, sameTrackingScope, saveMarketTracking } from './marketTracking'
 import type {
-  MarketTracking, ObservationChange, PreviousFieldEvidence, SaveMarketTracking, TrackingChoice, TrackingConditions, TrackingScope,
+  MarketTracking, ObservationChange, SaveMarketTracking, TrackingChoice, TrackingConditions, TrackingScope,
 } from './marketTracking'
 import type { MarketJobRead } from '../pages/marketJobs'
 import './MarketTrackingPanel.css'
@@ -33,26 +34,6 @@ function matchesChoice(tracking: MarketTracking, draft: Draft) {
     sameTrackingConditions(saved.conditions, draft.choice.conditions)
 }
 
-function EvidenceValue({ field, evidence }: { field: ObservationChange['changed_fields'][number]; evidence: PreviousFieldEvidence }) {
-  const { value } = evidence
-  if (Array.isArray(value)) return <ul className="market-tracking__evidence-workplaces" aria-label="Prior workplaces">
-    {value.map(place => {
-      const coordinates = `${place.latitude}°, ${place.longitude}°`
-      const location = [precisionLabels[place.precision], place.region && regions[place.region], coordinates].filter(Boolean).join(' · ')
-      return <li key={JSON.stringify([place.label, location, place.source_url])}>
-        <strong>{place.label}</strong>
-        <span>{location}</span>
-        <a href={place.source_url} target="_blank" rel="noreferrer"
-          aria-label={`Prior workplace source for ${place.label} (${location})`}>Prior workplace source</a>
-      </li>
-    })}
-  </ul>
-  if (field === 'published_on') return <time dateTime={value}>{formatDay(value)}</time>
-  if (field === 'region') return regions[value as keyof typeof regions]
-  if (field === 'work_mode') return workModes[value as keyof typeof workModes]
-  return value
-}
-
 function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing, onShowCurrent }: {
   change: ObservationChange; observedOn: string; onOpenCard: (key: string, trigger: HTMLButtonElement) => void
   opening: boolean; cardMissing: boolean
@@ -60,10 +41,6 @@ function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing, onSho
 }) {
   const { job } = change
   const cardKey = job.card_key
-  const previousFields = change.changed_fields.flatMap(field => {
-    const evidence = change.previous_evidence?.[field]
-    return evidence ? [{ field, evidence }] : []
-  })
   return <li>
     <article className="market-tracking__change" aria-label={job.title}>
       <div className="market-tracking__job-title"><span>{kindLabels[change.kind]}</span><h4>{job.title}</h4></div>
@@ -73,20 +50,7 @@ function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing, onSho
       {change.changed_fields.length > 0 && <p>Changed fields · {change.changed_fields.map(field => changedFieldLabels[field]).join(', ')}</p>}
       {change.prior_observation && <p>Previously observed <time dateTime={change.prior_observation.observed_on}>{formatDay(change.prior_observation.observed_on)}</time>
         {change.previous_published_on && <> · Previous publication <time dateTime={change.previous_published_on}>{formatDay(change.previous_published_on)}</time></>}</p>}
-      {previousFields.length > 0 && <details className="market-tracking__previous-evidence information-details">
-        <summary>Previous field evidence</summary>
-        <dl className="information-reveal">{previousFields.map(({ field, evidence }) => <div key={field}>
-          <dt>{changedFieldLabels[field]}</dt>
-          <dd><EvidenceValue field={field} evidence={evidence} />{field === 'workplaces' ? 'Observed ' : ' · Observed '}
-            <time dateTime={evidence.observation.observed_on}>{formatDay(evidence.observation.observed_on)}</time>{' '}
-            <a href={evidence.source_url} target="_blank" rel="noreferrer"
-              aria-label={`Prior source posting for ${changedFieldLabels[field]}`}>Prior source posting</a>
-            {evidence.source_record_url && evidence.source_record_url !== evidence.source_url && <>{' '}
-              <a href={evidence.source_record_url} target="_blank" rel="noreferrer"
-                aria-label={`Prior observation source for ${changedFieldLabels[field]}`}>Prior observation source</a></>}
-          </dd>
-        </div>)}</dl>
-      </details>}
+      <MarketTrackedFieldEvidence change={change} observedOn={observedOn} />
       <div className="market-evidence__actions">
         <MarketJobSourceLinks job={job} />
         {onShowCurrent && <button type="button" onClick={event => onShowCurrent(event.currentTarget)}>Show in observed postings</button>}

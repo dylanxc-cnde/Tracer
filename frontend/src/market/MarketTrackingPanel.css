@@ -61,28 +61,51 @@
 .market-tracking__job-title > h4 { flex: 1 1 240px; min-width: 0; }
 .market-tracking__scope a { display: inline-flex; align-items: center; min-height: 44px; }
 
-.market-tracking__previous-evidence {
+.market-tracking__field-comparison {
   overflow-wrap: anywhere;
   font-size: var(--font-size-caption);
 }
 
-.market-tracking__previous-evidence summary,
-.market-tracking__previous-evidence a {
+.market-tracking__field-comparison summary,
+.market-tracking__field-comparison a {
   min-height: 44px;
   color: var(--color-action-primary);
 }
 
-.market-tracking__previous-evidence summary {
+.market-tracking__field-comparison summary {
   padding-block: 12px;
   cursor: pointer;
 }
 
-.market-tracking__previous-evidence dl { margin: 0; }
-.market-tracking__previous-evidence dt { font-weight: 600; }
-.market-tracking__previous-evidence dd { margin: 0; }
-.market-tracking__previous-evidence a { display: inline-flex; align-items: center; }
-.market-tracking__previous-evidence:not([open]) .information-reveal > * { animation-name: none; }
-.market-tracking__previous-evidence[open]:has(> summary:focus)::details-content { overflow: clip; }
+.market-tracking__field-comparison dl { display: grid; gap: 10px; margin: 0 0 4px; }
+
+.market-tracking__field-comparison dl > div {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--color-border-subtle);
+}
+
+.market-tracking__field-comparison dt { grid-column: 1 / -1; font-weight: 600; }
+.market-tracking__field-comparison a { display: inline-flex; align-items: center; max-width: 100%; }
+.market-tracking__field-comparison:not([open]) .information-reveal > * { animation-name: none; }
+.market-tracking__field-comparison[open]:has(> summary:focus)::details-content { overflow: clip; }
+
+.market-tracking__field-comparison .market-tracking__field-evidence {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--color-border-subtle);
+}
+
+.market-tracking__field-evidence > strong { color: var(--color-text-secondary); }
+
+@container (min-width: 760px) {
+  .market-tracking__field-comparison dl > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
 .market-tracking__evidence-workplaces {
   display: grid;

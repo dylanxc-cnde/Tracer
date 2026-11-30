@@ -313,12 +313,12 @@ test('saved observation tracking compares successive eligible imports at 1440×1
 })
 
 for (const width of [1440, 900]) {
-  test(`R042 shows each changed Market field with its own prior source at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+  test(`R042 compares each changed Market field with its own dated sources at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     const middle = { file_sha256: 'c'.repeat(64), observed_on: '2026-11-27', imported_at: '2026-11-27T13:00:00Z' }
     const olderEmployer = { file_sha256: 'd'.repeat(64), observed_on: '2026-11-25', imported_at: '2026-11-25T13:00:00Z' }
-    const currentJob = aJob('returning', title, { employer: 'Neuer Verkehrsbetrieb (DEMO)', published_on: '2026-11-28',
+    const currentJob = aJob('returning', title, { employer: 'Verkehrsbetrieb für kommunale Schienenverkehrsplanung und regionale Fahrgastinformation (DEMO)', published_on: '2026-11-26',
       source_record_url: `${source}/records/latest-returning` })
     const oldEmployer = 'Verkehrsforschungsgesellschaft für nachhaltige Mobilität und Nahverkehr (DEMO)'
     const reposted = {
@@ -331,44 +331,117 @@ for (const width of [1440, 900]) {
           source_record_url: `${source}/records/employer-returning`, observation: olderEmployer },
       },
     }
-    const displayedBatch = batch(latest, [currentJob])
+    const browsingJob = { ...currentJob, employer: 'Arbeitgeber aus dem Browsing-Batch (DEMO)', published_on: '2026-11-27',
+      source_url: `${source}/jobs/browsing-returning`, source_record_url: `${source}/records/browsing-returning` }
+    const newPosting = { ...changes[0], job: { ...changes[0].job, title: 'Neue Stelle im kommunalen Verkehr (DEMO)' } }
     const options = {
-      observation: displayedBatch,
-      tracking: { settings: settings(1, 'active'), latest, comparison: { previous: middle, current: latest, changes: [reposted] } },
+      observation: batch(middle, [browsingJob]),
+      tracking: { settings: settings(1, 'active'), latest, comparison: { previous: middle, current: latest, changes: [reposted, newPosting] } },
+      readFailed: false,
+      readObservation(route) {
+        if (this.readFailed) return route.fulfill({ status: 503, json: {} })
+        return route.fulfill({ json: this.observation })
+      },
     }
     const { writes, unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, options)
     await page.goto('/')
-    const { panel } = await openTracking(page)
-    const reveal = async region => {
-      const row = region.getByRole('article', { name: title, exact: true })
-      await expect(row.getByText('Reposted', { exact: true })).toBeVisible()
-      await expect(row.getByText(currentJob.employer, { exact: true })).toBeVisible()
+    const reveal = async (explorer, panel) => {
+      const row = panel.getByRole('article', { name: title, exact: true }).filter({ hasText: 'Reposted' })
+      const summary = row.getByText('Compare changed fields', { exact: true })
+      const disclosure = summary.locator('..')
+      await expect(panel.getByText(/is separate from this tracking comparison/)).toBeVisible()
+      await expect(row.getByRole('button', { name: 'Show in observed postings', exact: true })).toHaveCount(0)
+      await expect(row.getByText(currentJob.employer, { exact: true }).first()).toBeVisible()
       await expect(row.getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', currentJob.source_url)
       await expect(row.getByRole('link', { name: 'View observation source', exact: true })).toHaveAttribute('href', currentJob.source_record_url)
-      const summary = row.getByText('Previous field evidence', { exact: true })
+      const newRow = panel.getByRole('article', { name: newPosting.job.title, exact: true })
+      await expect(newRow).toBeVisible()
+      await expect(newRow.getByText('Compare changed fields', { exact: true })).toHaveCount(0)
+      await expect(disclosure).toHaveJSProperty('open', false)
+      await expect(disclosure.locator('dl')).toBeHidden()
       await summary.press('Enter')
       await expect(summary).toBeFocused()
-      const employer = row.locator('dd').filter({ hasText: oldEmployer })
-      await expect(employer).toContainText('25 Nov 2026')
-      await expect(employer.getByRole('link', { name: 'Prior source posting for Employer', exact: true })).toHaveAttribute('href', reposted.previous_evidence.employer.source_url)
-      const originalObservation = employer.getByRole('link', { name: 'Prior observation source for Employer', exact: true })
-      await expect(originalObservation).toHaveAttribute('href', reposted.previous_evidence.employer.source_record_url)
-      expect((await originalObservation.boundingBox())?.height).toBeGreaterThanOrEqual(44)
-      const publication = row.locator('dd').filter({ hasText: '21 Nov 2026' })
-      await expect(publication).toContainText('23 Nov 2026')
-      await expect(publication.getByRole('link', { name: 'Prior source posting for Publication date', exact: true })).toHaveAttribute('href', reposted.previous_evidence.published_on.source_url)
-      await expect(publication.getByRole('link', { name: 'Prior observation source for Publication date', exact: true })).toHaveCount(0)
+      await expect(disclosure).toHaveJSProperty('open', true)
+      const transition = await disclosure.evaluate(element => getComputedStyle(element, '::details-content').transitionProperty)
+      if (width === 900) expect(transition).toBe('none')
+      else expect(transition).toContain('block-size')
+
+      const field = name => disclosure.locator('dl > div').filter({ has: page.locator('dt').filter({ hasText: new RegExp(`^${name}$`) }) })
+      const links = []
+      for (const [name, key, priorValue, currentValue] of [
+        ['Publication date', 'published_on', '21 Nov 2026', '26 Nov 2026'],
+        ['Employer', 'employer', oldEmployer, currentJob.employer],
+      ]) {
+        const fieldRow = field(name)
+        const values = fieldRow.locator('dd')
+        await expect(values).toHaveCount(2)
+        const previousValue = values.nth(0)
+        const latestValue = values.nth(1)
+        const evidence = reposted.previous_evidence[key]
+        await expect(previousValue).toContainText('Previous observation')
+        await expect(previousValue).toContainText(priorValue)
+        await expect(previousValue.locator(`time[datetime="${evidence.observation.observed_on}"]`)).toBeVisible()
+        await expect(latestValue).toContainText('Current observation')
+        await expect(latestValue).toContainText(currentValue)
+        await expect(latestValue.locator(`time[datetime="${latest.observed_on}"]`)).toBeVisible()
+        await expect(latestValue).not.toContainText(browsingJob.employer)
+        const priorPosting = previousValue.getByRole('link', { name: `Prior source posting for ${name}`, exact: true })
+        const priorRecord = previousValue.getByRole('link', { name: `Prior observation source for ${name}`, exact: true })
+        const currentPosting = latestValue.getByRole('link', { name: `Current source posting for ${name}`, exact: true })
+        const currentRecord = latestValue.getByRole('link', { name: `Current observation source for ${name}`, exact: true })
+        await expect(priorPosting).toHaveAttribute('href', evidence.source_url)
+        links.push(priorPosting)
+        if (evidence.source_record_url === evidence.source_url) {
+          await expect(priorRecord).toHaveCount(0)
+        } else {
+          await expect(priorRecord).toHaveAttribute('href', evidence.source_record_url)
+          links.push(priorRecord)
+        }
+        await expect(currentPosting).toHaveAttribute('href', currentJob.source_url)
+        await expect(currentRecord).toHaveAttribute('href', currentJob.source_record_url)
+        links.push(currentPosting, currentRecord)
+      }
+      for (const link of links) {
+        expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+        await page.keyboard.press('Tab')
+        await expect(link).toBeFocused()
+      }
       expect((await summary.boundingBox())?.height).toBeGreaterThanOrEqual(44)
       expect(await row.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+      const [previousBox, currentBox] = await Promise.all([
+        field('Employer').locator('dd').nth(0).boundingBox(), field('Employer').locator('dd').nth(1).boundingBox(),
+      ])
+      if (width === 1440) {
+        expect(currentBox.x).toBeGreaterThan(previousBox.x)
+        expect(currentBox.y).toBe(previousBox.y)
+      } else {
+        expect(currentBox.x).toBe(previousBox.x)
+        expect(currentBox.y).toBeGreaterThan(previousBox.y)
+      }
+      if (!options.readFailed) {
+        options.readFailed = true
+        await explorer.getByRole('button', { name: 'Refresh observations', exact: true }).press('Enter')
+        await expect(explorer.getByRole('alert')).toContainText('The last loaded batch is still available.')
+        await expect(disclosure).toHaveJSProperty('open', true)
+        for (const link of links) await expect(link).toBeVisible()
+        await expect(field('Employer').locator('dd').nth(1)).toContainText(currentJob.employer)
+        options.readFailed = false
+      }
+      await summary.press('Enter')
+      await expect(summary).toBeFocused()
+      await expect(disclosure.locator('dl')).toBeHidden()
+      await summary.press('Enter')
+      return disclosure
     }
-    await reveal(panel)
-    await page.screenshot({ path: testInfo.outputPath('prior-field-source-evidence.png'), animations: 'disabled' })
+    const opened = await openTracking(page)
+    const comparisonDisclosure = await reveal(opened.explorer, opened.panel)
+    await comparisonDisclosure.screenshot({ path: testInfo.outputPath('tracked-field-comparison.png'), animations: 'disabled' })
     await page.reload()
     const reopened = await openTracking(page)
-    await reveal(reopened.panel)
+    await reveal(reopened.explorer, reopened.panel)
     expect(writes).toEqual([])
     expect(unexpected).toEqual([])
-    expect(diagnostics).toEqual([])
+    expect(diagnostics.filter(message => !message.includes('status of 503'))).toEqual([])
   })
 }
 
@@ -621,7 +694,7 @@ test('tracking refreshes when a batch browsed during pause is imported again aft
 })
 
 for (const width of [1440, 900]) {
-  test(`R044-04 Market distinguishes captured prior workplaces with the same name at ${width}×1000`, async ({ page, context, baseURL }) => {
+  test(`R044-04 Market distinguishes captured workplaces with the same name at ${width}×1000`, async ({ page, context, baseURL }) => {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     const placeLabel = 'Zentrum für kommunale Schienenverkehrsentwicklung und barrierefreie Fahrgastinformation (DEMO)'
@@ -634,7 +707,7 @@ for (const width of [1440, 900]) {
       source_url: `${source}/locations/earlier-second`,
     }
     const latestSite = { ...firstSite, latitude: 53.55, longitude: 9.99, source_url: `${source}/locations/latest` }
-    const job = aJob('moved', title, { workplace: latestSite })
+    const job = aJob('moved', title, { workplace: latestSite, source_record_url: `${source}/records/moved` })
     const legacy = aJob('legacy', 'Ältere Beobachtung ohne Standortbeleg (DEMO)')
     const changed = {
       kind: 'changed', job, changed_fields: ['workplaces'], prior_observation: baseline, previous_published_on: null,
@@ -642,7 +715,7 @@ for (const width of [1440, 900]) {
         workplaces: { value: [firstSite, secondSite], source_url: `${source}/jobs/moved?edition=old`, observation: baseline },
       },
     }
-    const oldResponse = { kind: 'changed', job: legacy, changed_fields: ['workplaces'], prior_observation: baseline, previous_published_on: null }
+    const oldResponse = { kind: 'changed', job: legacy, changed_fields: ['workplaces', 'work_mode'], prior_observation: baseline, previous_published_on: null }
     const { writes, unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, {
       observation: batch(latest, [job, legacy]),
       tracking: { settings: settings(1, 'active'), latest, comparison: { previous: baseline, current: latest, changes: [changed, oldResponse] } },
@@ -650,7 +723,7 @@ for (const width of [1440, 900]) {
     await page.goto('/')
     const { panel } = await openTracking(page)
     const row = panel.getByRole('article', { name: title, exact: true })
-    const summary = row.getByText('Previous field evidence', { exact: true })
+    const summary = row.getByText('Compare changed fields', { exact: true })
     await summary.press('Enter')
     await expect(summary).toBeFocused()
     const evidenceOverflow = await summary.evaluate(element => getComputedStyle(element.parentElement, '::details-content').overflow)
@@ -677,8 +750,38 @@ for (const width of [1440, 900]) {
     await expect(posting).toHaveAttribute('href', changed.previous_evidence.workplaces.source_url)
     await page.keyboard.press('Tab')
     await expect(posting).toBeFocused()
-    await expect(posting.locator('..').locator('time')).toHaveAttribute('datetime', baseline.observed_on)
-    await expect(panel.getByRole('article', { name: legacy.title, exact: true }).getByText('Previous field evidence')).toHaveCount(0)
+    const previousEvidence = places.locator('xpath=ancestor::dd')
+    await expect(previousEvidence.locator('time')).toHaveAttribute('datetime', baseline.observed_on)
+    const currentPlaces = row.getByRole('list', { name: 'Current workplaces', exact: true })
+    const currentEvidence = currentPlaces.locator('xpath=ancestor::dd')
+    await expect(currentEvidence.locator('time')).toHaveAttribute('datetime', latest.observed_on)
+    const currentEntry = currentPlaces.getByRole('listitem')
+    await expect(currentEntry).toHaveCount(1)
+    await expect(currentEntry).toContainText(placeLabel)
+    await expect(currentEntry).toContainText(String(latestSite.latitude))
+    await expect(currentEntry).toContainText(String(latestSite.longitude))
+    const currentSite = currentEntry.getByRole('link', { name: /^Current workplace source for / })
+    const currentPosting = currentEvidence.getByRole('link', { name: 'Current source posting for Workplaces', exact: true })
+    const currentRecord = currentEvidence.getByRole('link', { name: 'Current observation source for Workplaces', exact: true })
+    for (const [link, url] of [[currentSite, latestSite.source_url], [currentPosting, job.source_url], [currentRecord, job.source_record_url]]) {
+      await expect(link).toHaveAttribute('href', url)
+      expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+      await page.keyboard.press('Tab')
+      await expect(link).toBeFocused()
+    }
+    const legacyRow = panel.getByRole('article', { name: legacy.title, exact: true })
+    await legacyRow.getByText('Compare changed fields', { exact: true }).press('Enter')
+    const legacyFields = legacyRow.locator('dl > div')
+    await expect(legacyFields).toHaveCount(2)
+    for (const legacyField of await legacyFields.all()) {
+      const legacyPrevious = legacyField.locator('dd').nth(0)
+      const legacyCurrent = legacyField.locator('dd').nth(1)
+      await expect(legacyPrevious).toContainText('Previous value unavailable')
+      await expect(legacyPrevious.locator('time, a')).toHaveCount(0)
+      await expect(legacyCurrent).toContainText('Value not recorded')
+      await expect(legacyCurrent.locator('time')).toHaveAttribute('datetime', latest.observed_on)
+    }
+    await expect(legacyRow.getByRole('list', { name: 'Current workplaces', exact: true })).toHaveCount(0)
     await summary.press('Enter')
     await expect(places).toBeHidden()
     await expect(summary).toBeFocused()
