@@ -65,6 +65,7 @@ def observation():
                 published_on="2024-01-15",
                 region="DE-BE",
                 work_mode="hybrid",
+                source_record_url="https://example.test/bulletin/records/current",
                 workplace={
                     "latitude": 52.52,
                     "longitude": 13.41,
@@ -76,7 +77,7 @@ def observation():
             ),
             job("historical", published_on="2023-12-31"),
             job("end", published_on="2024-01-29"),
-            job("unknown"),
+            job("unknown", source_record_url=None),
         ],
     }
 
@@ -136,6 +137,12 @@ def test_market_import_persists_provenance_and_replays_exact_file(
         "unknown",
     ]
     assert accepted["jobs"][1]["workplace"] == observation["jobs"][1]["workplace"]
+    assert accepted["jobs"][1]["source_url"] == observation["jobs"][1]["source_url"]
+    assert (
+        accepted["jobs"][1]["source_record_url"]
+        == observation["jobs"][1]["source_record_url"]
+    )
+    assert all("source_record_url" not in row for row in accepted["jobs"][2:])
     assert all("workplaces" not in row for row in accepted["jobs"])
     assert UUID(accepted["jobs"][1]["card_key"]) == UUID(
         observation["jobs"][1]["card_key"]
@@ -318,6 +325,12 @@ def invalid_batch(observation, case):
         observation["jobs"][1]["region"] = "DE-SECRET"
     elif case == "url-credentials":
         observation["jobs"][1]["source_url"] = "https://SECRET@example.test/path"
+    elif case == "record-url-credentials":
+        observation["jobs"][1]["source_record_url"] = (
+            "https://SECRET@example.test/records/current"
+        )
+    elif case == "record-url-scheme":
+        observation["jobs"][1]["source_record_url"] = "javascript:SECRET"
     elif case == "extra":
         observation["jobs"][1]["SECRET"] = "SECRET"
     elif case == "country":
@@ -357,6 +370,12 @@ def invalid_batch(observation, case):
         ("workplace-region", ["jobs", 1, "workplaces", 0, "region"], "literal_error"),
         ("region", ["jobs", 1, "region"], "literal_error"),
         ("url-credentials", ["jobs", 1, "source_url"], "market.url_credentials"),
+        (
+            "record-url-credentials",
+            ["jobs", 1, "source_record_url"],
+            "market.url_credentials",
+        ),
+        ("record-url-scheme", ["jobs", 1, "source_record_url"], "url_scheme"),
         ("extra", ["jobs", 1], "extra_forbidden"),
         ("country", ["cohort", "country_code"], "literal_error"),
         ("date", ["jobs", 1, "published_on"], "date_type"),

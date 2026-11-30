@@ -16,7 +16,12 @@ export const changedFieldLabels = {
 } as const
 
 type ChangedField = keyof typeof changedFieldLabels
-export type PreviousFieldEvidence = { value: string | Workplace[]; source_url: string; observation: SnapshotRef }
+export type PreviousFieldEvidence = {
+  value: string | Workplace[]
+  source_url: string
+  source_record_url?: string
+  observation: SnapshotRef
+}
 
 export type ObservationChange = {
   kind: 'new' | 'changed' | 'reposted'
@@ -56,7 +61,8 @@ function isSettings(value: unknown): value is TrackingSettings {
 
 function isPreviousFieldEvidence(field: string, evidence: unknown, observedOn: string) {
   if (!record(evidence) || !isSnapshot(evidence.observation) ||
-    evidence.observation.observed_on >= observedOn || !webUrl(evidence.source_url)) return false
+    evidence.observation.observed_on >= observedOn || !webUrl(evidence.source_url) ||
+    (evidence.source_record_url !== undefined && !webUrl(evidence.source_record_url))) return false
   const value = evidence.value
   if (field === 'workplaces') return Array.isArray(value) && value.length > 0 && value.every(isObservationWorkplace)
   if (typeof value !== 'string' || value.trim() === '') return false

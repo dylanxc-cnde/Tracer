@@ -538,6 +538,77 @@ for (const width of [1440, 900]) {
   })
 }
 
+for (const width of [1440, 900]) {
+  test(`Market follows the observation record separately from the original posting at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const employerUrl = 'https://employer.example.test/jobs/transport-research'
+    const observationUrl = `${SOURCE}/record/transport-research`
+    const latest = { ...batch, jobs: batch.jobs.map(job => {
+      if (job.title === HAMBURG) return { ...job, source_url: employerUrl, source_record_url: observationUrl }
+      if (job.title === REMOTE) return { ...job, source_record_url: job.source_url }
+      return job
+    }) }
+    const { explorer, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+      [READ]: route => route.fulfill({ json: latest }),
+    })
+    for (const [url, title] of [[observationUrl, 'Synthetic observation record'], [employerUrl, 'Synthetic employer posting']]) {
+      await context.route(url, route => route.fulfill({ contentType: 'text/html', body: `<h1>${title}</h1>` }))
+    }
+    await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+    const results = resultsIn(explorer)
+    const sourceLink = row => row.getByRole('link', { name: 'View observation source', exact: true })
+    const originalLink = row => row.getByRole('link', { name: 'Open original posting', exact: true })
+    await expect(sourceLink(postingIn(results, BERLIN))).toHaveCount(0)
+    await expect(sourceLink(postingIn(results, REMOTE))).toHaveCount(0)
+    await expect(originalLink(postingIn(results, REMOTE))).toHaveCount(1)
+    const job = postingIn(results, HAMBURG)
+    await expect(sourceLink(job)).toHaveAttribute('href', observationUrl)
+    await expect(originalLink(job)).toHaveAttribute('href', employerUrl)
+    await Promise.all([
+      page.waitForEvent('popup').then(async popup => {
+        await expect(popup.getByRole('heading', { name: 'Synthetic observation record', exact: true })).toBeVisible()
+        await popup.close()
+      }),
+      sourceLink(job).press('Enter'),
+    ])
+    await job.getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+    const map = explorer.getByRole('region', { name: 'Map results', exact: true })
+    const selected = map.getByRole('heading', { name: 'Selected workplace', exact: true })
+    const mappedJob = postingIn(map, HAMBURG)
+    const pin = map.getByRole('button', { name: `${HAMBURG} · Approximate city location`, exact: true })
+    await expect(pin).toHaveAttribute('aria-pressed', 'true')
+    await expect(sourceLink(mappedJob)).toHaveAttribute('href', observationUrl)
+    await expect(originalLink(mappedJob)).toHaveAttribute('href', employerUrl)
+    await expect(mappedJob.getByRole('link', { name: 'Hamburg (DEMO)', exact: true })).toHaveAttribute('href', `${SOURCE}/workplaces/hamburg`)
+    await expect(mappedJob.getByText('Hybrid', { exact: true })).toBeVisible()
+    expect((await sourceLink(mappedJob).boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    await originalLink(mappedJob).focus()
+    await page.keyboard.press('Tab')
+    await expect(sourceLink(mappedJob)).toBeFocused()
+    expect(await mappedJob.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('market-observation-record-and-original.png'), animations: 'disabled' })
+    await Promise.all([
+      page.waitForEvent('popup').then(async popup => {
+        await expect(popup.getByRole('heading', { name: 'Synthetic employer posting', exact: true })).toBeVisible()
+        await popup.close()
+      }),
+      originalLink(mappedJob).press('Enter'),
+    ])
+    await mappedJob.getByRole('button', { name: 'Review source for a Card', exact: true }).press('Enter')
+    const handoff = page.getByRole('region', { name: 'Market posting link', exact: true })
+    await expect(handoff).toContainText(employerUrl)
+    await expect(handoff).not.toContainText(observationUrl)
+    await handoff.getByRole('button', { name: 'Use Market link', exact: true }).press('Enter')
+    await expect(page.getByRole('textbox', { name: 'Posting link', exact: true })).toHaveValue(employerUrl)
+    await page.getByRole('button', { name: 'Back to Market', exact: true }).press('Enter')
+    await expect(selected).toBeFocused()
+    await expect(sourceLink(mappedJob)).toHaveAttribute('href', observationUrl)
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
 test('R040 map restores Market filters and selected workplace after keeping the posting draft', async ({ page, context, baseURL }, testInfo) => {
   await page.setViewportSize({ width: 900, height: 1000 })
   const { nav, marketNav, explorer, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, { [READ]: route => route.fulfill({ json: batch }) })

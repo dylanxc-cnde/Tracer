@@ -10,6 +10,14 @@ function showWorkplaceName(choice: WorkplaceChoice) {
   return `Show ${[choice.workplace.label, choice.distinction].filter(Boolean).join(' · ')} on map`
 }
 
+export function MarketJobSourceLinks({ job }: { job: Pick<ObservedJob, 'source_url' | 'source_record_url'> }) {
+  return <>
+    <a href={job.source_url} target="_blank" rel="noreferrer">Open original posting</a>
+    {job.source_record_url && job.source_record_url !== job.source_url &&
+      <a href={job.source_record_url} target="_blank" rel="noreferrer">View observation source</a>}
+  </>
+}
+
 export function MarketObservedJob({ job, places, opening, linkedCardUnavailable, onShowMap, onShowInList, onOpenCard, onReviewSource }: {
   job: ObservedJob
   places: WorkplaceChoice[]
@@ -42,7 +50,7 @@ export function MarketObservedJob({ job, places, opening, linkedCardUnavailable,
         : job.work_mode === 'remote' ? 'Remote work' : 'Coordinates unavailable'}</dd></div>
     </dl>
     <div className="market-evidence__actions">
-      <a href={job.source_url} target="_blank" rel="noreferrer">Open original posting</a>
+      <MarketJobSourceLinks job={job} />
       {linkedCard ? <button type="button" data-card-key={linkedCard} aria-disabled={opening}
         onClick={event => { if (!opening) onOpenCard(linkedCard, event.currentTarget) }}>Open saved Card</button>
         : <button type="button" onClick={() => onReviewSource(job.source_url)}>Review source for a Card</button>}

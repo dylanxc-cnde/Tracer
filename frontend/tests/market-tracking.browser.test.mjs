@@ -318,14 +318,17 @@ for (const width of [1440, 900]) {
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     const middle = { file_sha256: 'c'.repeat(64), observed_on: '2026-11-27', imported_at: '2026-11-27T13:00:00Z' }
     const olderEmployer = { file_sha256: 'd'.repeat(64), observed_on: '2026-11-25', imported_at: '2026-11-25T13:00:00Z' }
-    const currentJob = aJob('returning', title, { employer: 'Neuer Verkehrsbetrieb (DEMO)', published_on: '2026-11-28' })
+    const currentJob = aJob('returning', title, { employer: 'Neuer Verkehrsbetrieb (DEMO)', published_on: '2026-11-28',
+      source_record_url: `${source}/records/latest-returning` })
     const oldEmployer = 'Verkehrsforschungsgesellschaft für nachhaltige Mobilität und Nahverkehr (DEMO)'
     const reposted = {
       kind: 'reposted', job: currentJob, changed_fields: ['published_on', 'employer'],
       prior_observation: baseline, previous_published_on: '2026-11-21',
       previous_evidence: {
-        published_on: { value: '2026-11-21', source_url: `${source}/jobs/dated-returning`, observation: baseline },
-        employer: { value: oldEmployer, source_url: `${source}/jobs/employer-returning`, observation: olderEmployer },
+        published_on: { value: '2026-11-21', source_url: `${source}/jobs/dated-returning`,
+          source_record_url: `${source}/jobs/dated-returning`, observation: baseline },
+        employer: { value: oldEmployer, source_url: `${source}/jobs/employer-returning`,
+          source_record_url: `${source}/records/employer-returning`, observation: olderEmployer },
       },
     }
     const displayedBatch = batch(latest, [currentJob])
@@ -341,15 +344,20 @@ for (const width of [1440, 900]) {
       await expect(row.getByText('Reposted', { exact: true })).toBeVisible()
       await expect(row.getByText(currentJob.employer, { exact: true })).toBeVisible()
       await expect(row.getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', currentJob.source_url)
+      await expect(row.getByRole('link', { name: 'View observation source', exact: true })).toHaveAttribute('href', currentJob.source_record_url)
       const summary = row.getByText('Previous field evidence', { exact: true })
       await summary.press('Enter')
       await expect(summary).toBeFocused()
       const employer = row.locator('dd').filter({ hasText: oldEmployer })
       await expect(employer).toContainText('25 Nov 2026')
       await expect(employer.getByRole('link', { name: 'Prior source posting for Employer', exact: true })).toHaveAttribute('href', reposted.previous_evidence.employer.source_url)
+      const originalObservation = employer.getByRole('link', { name: 'Prior observation source for Employer', exact: true })
+      await expect(originalObservation).toHaveAttribute('href', reposted.previous_evidence.employer.source_record_url)
+      expect((await originalObservation.boundingBox())?.height).toBeGreaterThanOrEqual(44)
       const publication = row.locator('dd').filter({ hasText: '21 Nov 2026' })
       await expect(publication).toContainText('23 Nov 2026')
       await expect(publication.getByRole('link', { name: 'Prior source posting for Publication date', exact: true })).toHaveAttribute('href', reposted.previous_evidence.published_on.source_url)
+      await expect(publication.getByRole('link', { name: 'Prior observation source for Publication date', exact: true })).toHaveCount(0)
       expect((await summary.boundingBox())?.height).toBeGreaterThanOrEqual(44)
       expect(await row.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
     }

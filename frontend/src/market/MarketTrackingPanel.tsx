@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { MarketJobSourceLinks } from './MarketObservedJob'
 import { formatDay, precisionLabels, regions, workModes } from './observations'
 import type { MarketObservation } from './observations'
 import { changedFieldLabels, getMarketTracking, MarketTrackingError, sameTrackingConditions, sameTrackingScope, saveMarketTracking } from './marketTracking'
@@ -78,11 +79,14 @@ function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing }: {
             <time dateTime={evidence.observation.observed_on}>{formatDay(evidence.observation.observed_on)}</time>{' '}
             <a href={evidence.source_url} target="_blank" rel="noreferrer"
               aria-label={`Prior source posting for ${changedFieldLabels[field]}`}>Prior source posting</a>
+            {evidence.source_record_url && evidence.source_record_url !== evidence.source_url && <>{' '}
+              <a href={evidence.source_record_url} target="_blank" rel="noreferrer"
+                aria-label={`Prior observation source for ${changedFieldLabels[field]}`}>Prior observation source</a></>}
           </dd>
         </div>)}</dl>
       </details>}
       <div className="market-evidence__actions">
-        <a href={job.source_url} target="_blank" rel="noreferrer">Open original posting</a>
+        <MarketJobSourceLinks job={job} />
         {cardKey && !cardMissing && <button type="button" data-card-key={cardKey} aria-disabled={opening}
           onClick={event => { if (!opening) onOpenCard(cardKey, event.currentTarget) }}>Open saved Card</button>}
       </div>

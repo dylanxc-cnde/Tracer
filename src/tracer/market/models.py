@@ -127,6 +127,9 @@ class MarketObservationJob(_MarketModel):
     role: Text
     industry: Text | None = None
     source_url: WebUrl
+    source_record_url: WebUrl | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     published_on: date | None = None
     region: GermanRegion | None = None
     work_mode: Literal["onsite", "hybrid", "remote", "field_based", "other"] | None = (
@@ -272,6 +275,9 @@ MarketSourceValue = Text | Annotated[tuple[MarketWorkplace, ...], Field(min_leng
 class MarketFieldEvidence(_MarketModel):
     value: MarketSourceValue
     source_url: WebUrl
+    source_record_url: WebUrl | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     observation: MarketSnapshotRef
 
 

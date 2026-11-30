@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tracer.api.app import create_app
+from tracer.workspace_archive import export_workspace, restore_workspace
 
 
 OBSERVATION = "/market/observation"
@@ -174,6 +175,56 @@ def test_tracking_starts_only_from_explicit_good_current_baseline_and_preserves_
         }
         assert configure(client, 1).json() == ready
         assert client.get(OBSERVATION).json() == accepted
+
+
+def test_tracking_preserves_observation_record_links_in_prior_evidence_and_archive(
+    tmp_path,
+):
+    database = tmp_path / "tracer.sqlite3"
+    first_record = "https://example.test/bulletin/records/first"
+    second_record = "https://example.test/bulletin/records/second"
+    both = {"region": None, "role": None}
+    first_batch = snapshot(
+        FIRST,
+        posting("changed", source_record_url=first_record, workplace=BERLIN),
+        posting("record-only", source_record_url=first_record),
+        posting("legacy", work_mode="onsite"),
+    )
+    second_batch = snapshot(
+        SECOND,
+        posting("changed", source_record_url=second_record, workplace=HAMBURG),
+        posting("record-only", source_record_url=second_record),
+        posting("legacy", work_mode="hybrid"),
+    )
+    with TestClient(create_app(database_path=database)) as client:
+        first, _ = start_tracking(client, first_batch, conditions=both)
+    with TestClient(create_app(database_path=database)) as reopened:
+        assert reopened.get(OBSERVATION).json() == first
+        second = accept(reopened, second_batch)
+        tracking = reopened.get(TRACKING).json()
+        assert change_ids(tracking) == ["changed", "legacy"]
+        changed, legacy = tracking["comparison"]["changes"]
+        assert changed["changed_fields"] == ["workplaces"]
+        assert changed["job"]["source_url"] == "https://example.test/jobs/changed"
+        assert changed["job"]["source_record_url"] == second_record
+        assert changed["previous_evidence"]["workplaces"] == {
+            "value": [BERLIN],
+            "source_url": "https://example.test/jobs/changed",
+            "source_record_url": first_record,
+            "observation": ref(first),
+        }
+        assert legacy["previous_evidence"]["work_mode"] == {
+            "value": "onsite",
+            "source_url": "https://example.test/jobs/legacy",
+            "observation": ref(first),
+        }
+    archive = tmp_path / "market.tracer-workspace"
+    restored = tmp_path / "restored"
+    export_workspace(database, archive)
+    restore_workspace(archive, restored)
+    with TestClient(create_app(database_path=restored / "tracer.sqlite3")) as reopened:
+        assert reopened.get(OBSERVATION).json() == second
+        assert reopened.get(TRACKING).json() == tracking
 
 
 def test_cumulative_snapshots_classify_only_verified_source_changes_after_restart(

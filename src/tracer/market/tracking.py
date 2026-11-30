@@ -106,7 +106,10 @@ def _prior_evidence(
     if latest_value is None:
         return known.earlier_evidence.get(field)
     return MarketFieldEvidence(
-        value=latest_value, source_url=known.job.source_url, observation=known.snapshot
+        value=latest_value,
+        source_url=known.job.source_url,
+        source_record_url=known.job.source_record_url,
+        observation=known.snapshot,
     )
 
 

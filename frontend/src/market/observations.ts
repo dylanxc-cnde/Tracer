@@ -24,6 +24,7 @@ export type ObservedJob = {
   role: string
   industry: string | null
   source_url: string
+  source_record_url?: string
   published_on: string | null
   region: keyof typeof regions | null
   work_mode: keyof typeof workModes | null
@@ -67,7 +68,8 @@ function member(value: unknown, entries: object) {
 export function webUrl(value: unknown): value is string {
   if (!text(value)) return false
   try {
-    return ['http:', 'https:'].includes(new URL(value).protocol)
+    const url = new URL(value)
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
   } catch {
     return false
   }
@@ -90,6 +92,7 @@ export function isObservationWorkplace(value: unknown): value is Workplace {
 
 export function isObservedJob(value: unknown): value is ObservedJob {
   return record(value) && text(value.source_posting_id) && text(value.title) && text(value.role) && webUrl(value.source_url) &&
+    (value.source_record_url === undefined || webUrl(value.source_record_url)) &&
     (value.employer === null || text(value.employer)) && (value.industry === null || text(value.industry)) &&
     (value.published_on === null || isObservationDay(value.published_on)) && (value.region === null || member(value.region, regions)) &&
     (value.work_mode === null || member(value.work_mode, workModes)) &&
