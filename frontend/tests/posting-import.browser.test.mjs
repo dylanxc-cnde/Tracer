@@ -199,7 +199,8 @@ async function openImport(
         if (savedPosting) {
           await releaseCard
           if (failFirstCard && cards.length === 1) {
-            await route.fulfill({ status: 409, json: { detail: 'Synthetic Card save rejected' } })
+            await route.fulfill({ status: 409, headers: creationReceiptHeaders(body.creation_id),
+              json: { detail: 'posting.card_creation_conflict' } })
             return
           }
           const cardKey = savedPosting === A ? OLD_CARD_KEY : CARD_KEY
