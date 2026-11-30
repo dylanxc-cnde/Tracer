@@ -1,4 +1,4 @@
-import { isObservationDay, webUrl } from './observations'
+import { isObservationDay } from './observations'
 
 type Station = { id: string; label: string }
 
@@ -20,8 +20,8 @@ export type CommuteSource = {
 }
 
 export type CommuteEstimate =
-  | { status: 'planned'; departure_at: string; arrival_at: string; elapsed_seconds: number; modes: CommuteMode[] }
-  | { status: 'outside_service' | 'outside_graph' | 'no_transit' }
+  | { status: 'planned'; requested_at: string; departure_at: string; arrival_at: string; elapsed_seconds: number; modes: CommuteMode[] }
+  | { status: 'outside_service' | 'outside_graph' | 'no_stop_access' | 'walking_preferred' | 'no_transit' }
 
 export type CommuteWorkplace = {
   observation_sha256: string
@@ -37,6 +37,21 @@ type CommuteRequest = CommuteWorkplace & {
 }
 
 const api = 'http://127.0.0.1:8000/market/commute'
+const berlinMinute = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Berlin', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit',
+})
+const errorStatuses: Readonly<Record<string, number>> = {
+  'market.commute_invalid_request': 422,
+  'market.commute_invalid_workplace': 422,
+  'market.commute_invalid_departure': 422,
+  'market.commute_invalid_station': 422,
+  'market.commute_observation_changed': 409,
+  'market.commute_source_changed': 409,
+  'market.commute_not_configured': 503,
+  'market.commute_unavailable': 503,
+  'market.commute_request_too_large': 413,
+}
 
 export const commuteModeNames = {
   WALK: 'walk', BUS: 'bus', CABLE_CAR: 'cable car', COACH: 'coach', FERRY: 'ferry', FUNICULAR: 'funicular',
@@ -61,9 +76,23 @@ function text(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== ''
 }
 
+function calendarDay(value: unknown): value is string {
+  return isObservationDay(value) && !value.startsWith('0000-') && new Date(value).toISOString().slice(0, 10) === value
+}
+
+function publicUrl(value: unknown): value is string {
+  if (!text(value)) return false
+  try {
+    const url = new URL(value)
+    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password
+  } catch {
+    return false
+  }
+}
+
 function provenance(value: unknown): value is CommuteProvenance {
-  return record(value) && text(value.name) && text(value.attribution) && webUrl(value.url) && webUrl(value.license_url) &&
-    isObservationDay(value.released_on)
+  return record(value) && text(value.name) && text(value.attribution) && publicUrl(value.url) && publicUrl(value.license_url) &&
+    calendarDay(value.released_on)
 }
 
 function station(value: unknown): value is Station {
@@ -71,33 +100,49 @@ function station(value: unknown): value is Station {
 }
 
 function source(value: unknown): value is CommuteSource {
-  return record(value) && text(value.id) && isObservationDay(value.service_start) && isObservationDay(value.service_end) &&
+  return record(value) && text(value.id) && calendarDay(value.service_start) && calendarDay(value.service_end) &&
     value.service_start <= value.service_end && provenance(value.timetable) && provenance(value.street_graph) &&
     Array.isArray(value.stations) && value.stations.length > 0 && value.stations.every(station) &&
     new Set(value.stations.map(item => item.id)).size === value.stations.length
 }
 
 function timestamp(value: unknown): value is string {
-  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
-    Number.isFinite(Date.parse(value))
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
+    calendarDay(value.slice(0, 10)) && Number.isFinite(Date.parse(value))
 }
 
-function estimate(value: unknown): value is CommuteEstimate {
+function microsecondInstant(value: string) {
+  // Date.parse discards the sub-millisecond part of the Python timestamp.
+  const fraction = /\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/.exec(value)?.[1] ?? ''
+  return BigInt(Date.parse(value)) * 1000n + BigInt(fraction.padEnd(6, '0').slice(3))
+}
+
+function localMinute(epoch: number) {
+  const { year, month, day, hour, minute } = Object.fromEntries(berlinMinute.formatToParts(epoch).map(part => [part.type, part.value]))
+  return `${year.padStart(4, '0')}-${month}-${day}T${hour}:${minute}`
+}
+
+function estimate(value: unknown, departureLocal: string): value is CommuteEstimate {
   if (!record(value)) return false
-  if (value.status === 'outside_service' || value.status === 'outside_graph' || value.status === 'no_transit') return true
-  if (value.status !== 'planned' || !timestamp(value.departure_at) || !timestamp(value.arrival_at) ||
+  if (['outside_service', 'outside_graph', 'no_stop_access', 'walking_preferred', 'no_transit'].some(status => status === value.status)) return true
+  if (value.status !== 'planned' || !timestamp(value.requested_at) || !timestamp(value.departure_at) || !timestamp(value.arrival_at) ||
+    !/:00(?:\.0+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value.requested_at) ||
     typeof value.elapsed_seconds !== 'number' || !Number.isSafeInteger(value.elapsed_seconds) ||
     !Array.isArray(value.modes) || !value.modes.every(mode => typeof mode === 'string' && Object.hasOwn(commuteModeNames, mode)) ||
     !value.modes.some(mode => mode !== 'WALK')) return false
-  const journey = Date.parse(value.arrival_at) - Date.parse(value.departure_at)
-  return journey > 0 && value.elapsed_seconds * 1000 >= journey
+  const requested = microsecondInstant(value.requested_at)
+  const departure = microsecondInstant(value.departure_at)
+  const arrival = microsecondInstant(value.arrival_at)
+  const elapsed = (arrival - requested + 999_999n) / 1_000_000n
+  return requested <= departure && departure < arrival && localMinute(Date.parse(value.requested_at)) === departureLocal &&
+    BigInt(value.elapsed_seconds) === elapsed
 }
 
 async function readResponse(response: Response): Promise<unknown> {
   const body: unknown = await response.json().catch(() => undefined)
   if (response.ok) return body
   const code = record(body) && record(body.detail) && typeof body.detail.code === 'string' ? body.detail.code : 'unknown'
-  throw new CommuteError(code)
+  throw new CommuteError(errorStatuses[code] === response.status ? code : 'unknown')
 }
 
 export async function getCommuteSource(signal: AbortSignal) {
@@ -111,6 +156,6 @@ export async function getCommuteEstimate(request: CommuteRequest, signal: AbortS
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
     signal, cache: 'no-store', redirect: 'error',
   }))
-  if (estimate(data)) return data
+  if (estimate(data, request.departure_local)) return data
   throw new CommuteError('unreadable')
 }

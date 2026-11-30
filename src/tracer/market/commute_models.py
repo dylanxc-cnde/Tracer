@@ -1,4 +1,5 @@
 from datetime import UTC, date, datetime
+from math import ceil
 from typing import Annotated, Literal, Protocol
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -67,6 +68,7 @@ class CommuteSource(_CommuteModel):
 
 class CommutePlanned(_CommuteModel):
     status: Literal["planned"] = "planned"
+    requested_at: AwareDatetime
     departure_at: AwareDatetime
     arrival_at: AwareDatetime
     elapsed_seconds: Annotated[int, Field(gt=0)]
@@ -74,16 +76,30 @@ class CommutePlanned(_CommuteModel):
 
     @model_validator(mode="after")
     def check_scheduled_journey(self) -> "CommutePlanned":
-        duration = self.arrival_at.astimezone(UTC) - self.departure_at.astimezone(UTC)
-        if not 0 < duration.total_seconds() <= self.elapsed_seconds:
-            raise ValueError("Journey times must be ordered within elapsed time")
+        requested = self.requested_at.astimezone(UTC)
+        departure = self.departure_at.astimezone(UTC)
+        arrival = self.arrival_at.astimezone(UTC)
+        if not requested <= departure < arrival:
+            raise ValueError(
+                "Journey times must be ordered from the requested departure"
+            )
+        if self.elapsed_seconds != ceil((arrival - requested).total_seconds()):
+            raise ValueError(
+                "Elapsed time must match the requested departure and arrival"
+            )
         if all(mode == "WALK" for mode in self.modes):
             raise ValueError("A scheduled journey requires a transit leg")
         return self
 
 
 class CommuteNoPlan(_CommuteModel):
-    status: Literal["outside_service", "outside_graph", "no_transit"]
+    status: Literal[
+        "outside_service",
+        "outside_graph",
+        "no_stop_access",
+        "walking_preferred",
+        "no_transit",
+    ]
 
 
 CommuteResult = Annotated[CommutePlanned | CommuteNoPlan, Field(discriminator="status")]

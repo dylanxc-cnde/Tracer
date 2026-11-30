@@ -2,10 +2,12 @@ import json
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from time import monotonic, sleep
 
 import pytest
+from pydantic import ValidationError
 
-from tracer.market.commute_models import CommuteProviderUnavailable
+from tracer.market.commute_models import CommutePlanned, CommuteProviderUnavailable
 from tracer.market.commute_otp import create_otp_commute_provider_from_env
 
 
@@ -72,8 +74,23 @@ def otp_server():
                 body = json.dumps(body).encode()
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                if reply.get("slow_stage") == "headers":
+                    self.flush_headers()
+                    for _ in range(8):
+                        sleep(0.14)
+                        self.wfile.write(b"X-Synthetic-Header: slow\r\n")
+                    self.wfile.write(b"\r\n")
+                else:
+                    self.end_headers()
+                if reply.get("slow_stage") == "body":
+                    for offset in range(8):
+                        sleep(0.14)
+                        self.wfile.write(body[offset : offset + 1])
+                    body = body[8:]
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def do_GET(self):
             requests.append((self.path, None))
@@ -83,6 +100,7 @@ def otp_server():
             pass
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.daemon_threads = False
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         try:
@@ -155,6 +173,7 @@ def test_route_uses_exact_stop_and_dated_schedule_and_includes_waiting(
     assert provider.source.timetable.name == "Synthetic timetable"
     assert estimate.model_dump(mode="json") == {
         "status": "planned",
+        "requested_at": "2026-12-01T09:00:00+01:00",
         "departure_at": "2026-12-01T09:05:00+01:00",
         "arrival_at": "2026-12-01T09:14:00+01:00",
         "elapsed_seconds": 840,
@@ -183,7 +202,13 @@ def test_route_uses_exact_stop_and_dated_schedule_and_includes_waiting(
         (("OUTSIDE_SERVICE_PERIOD", "OUTSIDE_BOUNDS"), "outside_service"),
         (("OUTSIDE_BOUNDS",), "outside_graph"),
         (("LOCATION_NOT_FOUND",), "outside_graph"),
-        (("NO_STOPS_IN_RANGE",), "no_transit"),
+        (("NO_STOPS_IN_RANGE",), "no_stop_access"),
+        (("WALKING_BETTER_THAN_TRANSIT",), "walking_preferred"),
+        (
+            ("WALKING_BETTER_THAN_TRANSIT", "NO_STOPS_IN_RANGE"),
+            "no_stop_access",
+        ),
+        (("NO_TRANSIT_CONNECTION_IN_SEARCH_WINDOW",), "no_transit"),
         ((), "no_transit"),
     ],
 )
@@ -205,6 +230,33 @@ def test_coverage_errors_win_and_walking_only_is_not_transit(
         departure=datetime.fromisoformat("2026-12-01T09:00:00+01:00"),
     )
     assert estimate.model_dump() == {"status": outcome}
+
+
+@pytest.mark.parametrize(
+    ("error", "outcome"),
+    [
+        ("NO_STOPS_IN_RANGE", "planned"),
+        ("WALKING_BETTER_THAN_TRANSIT", "planned"),
+        ("OUTSIDE_SERVICE_PERIOD", "outside_service"),
+        ("OUTSIDE_BOUNDS", "outside_graph"),
+    ],
+)
+def test_valid_transit_yields_only_to_authoritative_coverage(
+    tmp_path, monkeypatch, otp_server, error, outcome
+):
+    origin, reply, _requests = otp_server
+    reply["document"] = _response(
+        [_edge("2026-12-01T09:05:00+01:00", "2026-12-01T09:14:00+01:00", "BUS")],
+        [error],
+    )
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    estimate = provider.plan(
+        origin_stop_id="1:demo-origin",
+        latitude=52.54,
+        longitude=13.40,
+        departure=datetime.fromisoformat("2026-12-01T09:00:00+01:00"),
+    )
+    assert estimate.status == outcome
 
 
 def test_outside_the_source_window_never_calls_otp(tmp_path, monkeypatch, otp_server):
@@ -241,11 +293,32 @@ def test_fall_back_duration_uses_instants_instead_of_local_clock(
     )
     assert estimate.model_dump(mode="json") == {
         "status": "planned",
+        "requested_at": "2026-10-25T02:15:00+02:00",
         "departure_at": "2026-10-25T02:05:00+01:00",
         "arrival_at": "2026-10-25T02:10:00+01:00",
         "elapsed_seconds": 3300,
         "modes": ["RAIL"],
     }
+
+
+@pytest.mark.parametrize(
+    ("requested", "elapsed", "reason"),
+    [
+        ("2026-12-01T09:06:00+01:00", 480, "Journey times must be ordered"),
+        ("2026-12-01T09:00:00+01:00", 841, "Elapsed time must match"),
+    ],
+)
+def test_planned_result_rejects_a_contradictory_request_instant(
+    requested, elapsed, reason
+):
+    with pytest.raises(ValidationError, match=reason):
+        CommutePlanned(
+            requested_at=datetime.fromisoformat(requested),
+            departure_at=datetime.fromisoformat("2026-12-01T09:05:00+01:00"),
+            arrival_at=datetime.fromisoformat("2026-12-01T09:14:00+01:00"),
+            elapsed_seconds=elapsed,
+            modes=("BUS",),
+        )
 
 
 @pytest.mark.parametrize("failure", ["redirect", "graphql", "oversize", "wrong-order"])
@@ -275,3 +348,27 @@ def test_unreadable_or_invalid_engine_results_are_retryable(
         )
     assert len(requests) == 1
     assert requests[0][0] == "/otp/gtfs/v1"
+
+
+@pytest.mark.parametrize("stage", ["headers", "body"])
+def test_otp_deadline_is_not_extended_by_response_chunks(
+    tmp_path, monkeypatch, otp_server, stage
+):
+    origin, reply, _requests = otp_server
+    reply["slow_stage"] = stage
+    reply["document"] = _response(
+        [
+            _edge("2026-12-01T09:05:00+01:00", "2026-12-01T09:14:00+01:00", "BUS"),
+        ]
+    )
+    monkeypatch.setattr("tracer.market.commute_otp._REQUEST_TIMEOUT", 0.35)
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    started = monotonic()
+    with pytest.raises(CommuteProviderUnavailable):
+        provider.plan(
+            origin_stop_id="1:demo-origin",
+            latitude=52.54,
+            longitude=13.40,
+            departure=datetime.fromisoformat("2026-12-01T09:00:00+01:00"),
+        )
+    assert monotonic() - started < 0.85

@@ -1,7 +1,7 @@
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -136,6 +136,8 @@ class SyntheticCommuteProvider:
         self.no_plan = None
         self.failure = False
         self.on_plan = None
+        self.receipt_shift = timedelta()
+        self.receipt_timezone = None
 
     def plan(self, *, origin_stop_id, latitude, longitude, departure):
         self.calls.append((origin_stop_id, latitude, longitude, departure))
@@ -145,9 +147,13 @@ class SyntheticCommuteProvider:
             raise CommuteProviderUnavailable("synthetic internal provider message")
         if self.no_plan:
             return CommuteNoPlan(status=self.no_plan)
+        requested_at = departure + self.receipt_shift
+        if self.receipt_timezone is not None:
+            requested_at = requested_at.astimezone(self.receipt_timezone)
         return CommutePlanned(
-            departure_at=departure + timedelta(minutes=5),
-            arrival_at=departure + timedelta(minutes=14),
+            requested_at=requested_at,
+            departure_at=requested_at + timedelta(minutes=5),
+            arrival_at=requested_at + timedelta(minutes=14),
             elapsed_seconds=840,
             modes=("BUS", "WALK"),
         )
@@ -204,6 +210,7 @@ def test_market_commute_source_reports_exact_provenance_without_storing_routes(
     assert reply.headers["cache-control"] == "no-store"
     assert reply.json() == {
         "status": "planned",
+        "requested_at": "2026-07-01T09:00:00+02:00",
         "departure_at": "2026-07-01T09:05:00+02:00",
         "arrival_at": "2026-07-01T09:14:00+02:00",
         "elapsed_seconds": 840,
@@ -303,7 +310,16 @@ def test_commute_outside_source_dates_returns_no_estimate(configured, local_time
     assert provider.calls == []
 
 
-@pytest.mark.parametrize("outcome", ["outside_graph", "outside_service", "no_transit"])
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "outside_graph",
+        "outside_service",
+        "no_stop_access",
+        "walking_preferred",
+        "no_transit",
+    ],
+)
 def test_commute_no_plan_has_no_duration(configured, outcome):
     client, _, provider, digest = configured
     provider.no_plan = outcome
@@ -327,6 +343,31 @@ def test_commute_provider_failure_is_recognizable_and_retryable(configured):
     assert retry.json()["status"] == "planned"
     assert len(provider.calls) == 2
     assert read_sqlite(database) == before
+
+
+def test_commute_rejects_a_valid_provider_receipt_for_a_different_start(configured):
+    client, database, provider, digest = configured
+    before = read_sqlite(database)
+    provider.receipt_shift = timedelta(minutes=20)
+
+    failure = client.post(ESTIMATE, json=estimate_request(digest))
+
+    assert_commute_error(failure, 503, "market.commute_unavailable")
+    assert len(provider.calls) == 1
+    assert read_sqlite(database) == before
+
+
+def test_commute_accepts_receipt_for_same_instant_at_another_offset(configured):
+    client, _, provider, digest = configured
+    provider.receipt_timezone = UTC
+
+    result = client.post(ESTIMATE, json=estimate_request(digest))
+
+    assert result.status_code == 200, result.text
+    assert result.headers["cache-control"] == "no-store"
+    assert (
+        datetime.fromisoformat(result.json()["requested_at"]) == provider.calls[0][-1]
+    )
 
 
 def test_commute_hides_invalid_bodies_and_bounds_request_size(configured):

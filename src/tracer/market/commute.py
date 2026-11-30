@@ -1,11 +1,18 @@
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
-from .commute_models import CommuteNoPlan, CommuteProvider, CommuteResult, CommuteSource
+from .commute_models import (
+    CommuteNoPlan,
+    CommutePlanned,
+    CommuteProvider,
+    CommuteProviderUnavailable,
+    CommuteResult,
+    CommuteSource,
+)
 from .models import ImportedMarketObservation, MarketWorkplace, SnapshotDigest
 from .service import MarketObservationService
 
@@ -99,7 +106,7 @@ class MarketCommuteService:
         if not source.service_start <= departure.date() <= source.service_end:
             return CommuteNoPlan(status="outside_service")
         try:
-            return provider.plan(
+            result = provider.plan(
                 origin_stop_id=request.origin_stop_id,
                 latitude=workplace.latitude,
                 longitude=workplace.longitude,
@@ -110,3 +117,10 @@ class MarketCommuteService:
             self._current_observation(request.observation_sha256)
             if provider.source != source:
                 raise CommuteEstimateError("source_changed")
+        if isinstance(result, CommuteNoPlan):
+            return result
+        if not isinstance(result, CommutePlanned) or result.requested_at.astimezone(
+            UTC
+        ) != departure.astimezone(UTC):
+            raise CommuteProviderUnavailable()
+        return result

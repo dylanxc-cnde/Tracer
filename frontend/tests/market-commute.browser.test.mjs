@@ -39,7 +39,8 @@ const routeSource = {
   },
 }
 const planned = {
-  status: 'planned', departure_at: '2026-12-01T09:05:00+01:00', arrival_at: '2026-12-01T09:14:00+01:00',
+  status: 'planned', requested_at: '2026-12-01T09:00:00+01:00',
+  departure_at: '2026-12-01T09:05:00+01:00', arrival_at: '2026-12-01T09:14:00+01:00',
   elapsed_seconds: 840, modes: ['BUS', 'WALK'],
 }
 
@@ -264,4 +265,76 @@ test('NS-11 cancels route source discovery when leaving the observed jobs panel'
   } finally {
     release.resolve()
   }
+})
+
+test('NS-11 verifies the requested time and distinguishes unavailable transit outcomes', async ({ page, context, baseURL }) => {
+  const replies = [
+    { json: { ...planned, requested_at: '2026-12-01T08:00:00+01:00',
+      departure_at: '2026-12-01T08:05:00+01:00', arrival_at: '2026-12-01T08:14:00+01:00' } },
+    { json: { ...planned, elapsed_seconds: 3600 } },
+    { status: 502, json: { detail: { code: 'market.commute_observation_changed' } } },
+    { json: { status: 'no_stop_access' } },
+    { json: { status: 'walking_preferred' } },
+    { json: { status: 'no_transit' } },
+    { json: planned },
+    { json: { ...planned, arrival_at: '2026-12-01T09:14:00.000001+01:00', elapsed_seconds: 841 } },
+  ]
+  let attempt = 0
+  const { estimates, unexpected, errors, job, map } = await openObservedMarket({ page, context, baseURL }, {
+    [estimatePath]: route => route.fulfill(replies[attempt++]),
+  })
+  await job.getByRole('button', { name: /^Show Verkehrscampus.*52\.54.*on map$/ }).press('Enter')
+  const fields = commuteFields(map)
+  await fields.disclosure.press('Enter')
+  await enterTrip(fields)
+  for (let index = 0; index < 3; index += 1) {
+    await fields.check.press('Enter')
+    await expect(map.getByRole('alert')).toHaveText('Could not check the commute. Try again.')
+    await expect(fields.check).toBeEnabled()
+    await expect(fields.time).toHaveValue('09:00')
+    await expect(map.getByRole('heading', { name: 'Planned commute' })).toHaveCount(0)
+  }
+  for (const message of ['No public transport stop is reachable for this route.',
+    'The planner preferred walking for this departure.',
+    'No planned public transport journey was found for this departure.']) {
+    await fields.check.press('Enter')
+    await expect(map.getByRole('status').filter({ hasText: message })).toBeVisible()
+    await expect(map.getByRole('heading', { name: 'Planned commute' })).toHaveCount(0)
+  }
+  await fields.check.press('Enter')
+  await expect(map.getByRole('heading', { name: 'Planned commute' })).toBeVisible()
+  await expect(map.getByText('14 minutes', { exact: true })).toBeVisible()
+  await fields.check.press('Enter')
+  await expect(map.getByText('15 minutes', { exact: true })).toBeVisible()
+  expect(estimates).toHaveLength(replies.length)
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('NS-11 rejects malformed source calendar days and links before rendering them', async ({ page, context, baseURL }) => {
+  const replies = [
+    { ...routeSource, service_start: '2026-02-30' },
+    { ...routeSource, timetable: { ...routeSource.timetable, url: 'https://demo:invalid@commute.example.test/timetable' } },
+    { ...routeSource, street_graph: { ...routeSource.street_graph, released_on: '2026-11-31' } },
+    routeSource,
+  ]
+  let reads = 0
+  const { estimates, unexpected, errors, job, map } = await openObservedMarket({ page, context, baseURL }, {
+    [sourcePath]: route => route.fulfill({ json: replies[reads++] }),
+  })
+  await job.getByRole('button', { name: /^Show Verkehrscampus.*52\.54.*on map$/ }).press('Enter')
+  const fields = commuteFields(map)
+  await fields.disclosure.press('Enter')
+  const retry = map.getByRole('button', { name: 'Retry route source' })
+  for (let index = 0; index < 3; index += 1) {
+    await expect(map.getByRole('alert')).toHaveText('Could not read the route source. Try again.')
+    await expect(map.getByRole('link', { name: routeSource.timetable.name })).toHaveCount(0)
+    await retry.press('Enter')
+  }
+  await expect(fields.confirm).toBeEnabled()
+  await expect(map.getByRole('link', { name: routeSource.timetable.name })).toHaveAttribute('href', routeSource.timetable.url)
+  expect(reads).toBe(4)
+  expect(estimates).toEqual([])
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
 })

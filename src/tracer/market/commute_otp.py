@@ -4,6 +4,9 @@ from datetime import UTC, datetime
 from http.client import HTTPConnection, HTTPException
 from math import ceil
 from pathlib import Path
+from socket import SHUT_RDWR, socket
+from threading import Timer
+from time import monotonic
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -24,7 +27,7 @@ from .commute_models import (
 _PATH = "/otp/gtfs/v1"
 _BERLIN = ZoneInfo("Europe/Berlin")
 _MAX_BYTES = 256 * 1024
-_SOCKET_TIMEOUT = 3.0
+_REQUEST_TIMEOUT = 3.0
 _QUERY = """
 query TracerCommute(
   $originStopId: String!,
@@ -118,6 +121,13 @@ class _Payload(BaseModel):
     errors: list[object] | None = None
 
 
+def _interrupt_exchange(peer: socket) -> None:
+    try:
+        peer.shutdown(SHUT_RDWR)
+    except OSError:
+        pass
+
+
 class _OtpCommuteProvider:
     def __init__(self, source: CommuteSource, host: str, port: int):
         self.source = source
@@ -125,8 +135,18 @@ class _OtpCommuteProvider:
         self._port = port
 
     def _read_plan(self, variables: dict[str, str | float]) -> _Plan:
-        connection = HTTPConnection(self._host, self._port, timeout=_SOCKET_TIMEOUT)
+        deadline = monotonic() + _REQUEST_TIMEOUT
+        connection = HTTPConnection(self._host, self._port, timeout=_REQUEST_TIMEOUT)
+        watchdog = None
         try:
+            connection.connect()
+            remaining = deadline - monotonic()
+            if remaining <= 0 or connection.sock is None:
+                raise CommuteProviderUnavailable()
+            # Socket inactivity timeouts restart on every received chunk.
+            watchdog = Timer(remaining, _interrupt_exchange, args=(connection.sock,))
+            watchdog.daemon = True
+            watchdog.start()
             connection.request(
                 "POST",
                 _PATH,
@@ -141,14 +161,16 @@ class _OtpCommuteProvider:
                 if response.status != 200:
                     raise CommuteProviderUnavailable()
                 body = response.read(_MAX_BYTES + 1)
-                if len(body) > _MAX_BYTES:
+                if len(body) > _MAX_BYTES or monotonic() >= deadline:
                     raise CommuteProviderUnavailable()
                 payload = _Payload.model_validate_json(body, strict=True)
         except (HTTPException, OSError, ValueError):
             raise CommuteProviderUnavailable() from None
         finally:
+            if watchdog is not None:
+                watchdog.cancel()
             connection.close()
-        if payload.errors or payload.data is None:
+        if monotonic() >= deadline or payload.errors or payload.data is None:
             raise CommuteProviderUnavailable()
         return payload.data.planConnection
 
@@ -194,15 +216,22 @@ class _OtpCommuteProvider:
                 raise CommuteProviderUnavailable()
             estimates.append(
                 CommutePlanned(
+                    requested_at=requested_departure,
                     departure_at=start.astimezone(_BERLIN),
                     arrival_at=end.astimezone(_BERLIN),
                     elapsed_seconds=ceil((end - requested_instant).total_seconds()),
                     modes=modes,
                 )
             )
-        if not estimates:
-            return CommuteNoPlan(status="no_transit")
-        return min(estimates, key=lambda estimate: estimate.arrival_at.astimezone(UTC))
+        if estimates:
+            return min(
+                estimates, key=lambda estimate: estimate.arrival_at.astimezone(UTC)
+            )
+        if "NO_STOPS_IN_RANGE" in codes:
+            return CommuteNoPlan(status="no_stop_access")
+        if "WALKING_BETTER_THAN_TRANSIT" in codes:
+            return CommuteNoPlan(status="walking_preferred")
+        return CommuteNoPlan(status="no_transit")
 
 
 def create_otp_commute_provider_from_env() -> CommuteProvider | None:

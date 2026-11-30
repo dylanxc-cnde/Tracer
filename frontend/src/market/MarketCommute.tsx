@@ -21,6 +21,8 @@ const modeList = new Intl.ListFormat('en-GB', { type: 'conjunction' })
 const noPlan = {
   outside_service: 'The route source has no timetable coverage for this departure date.',
   outside_graph: 'The starting station or workplace is outside the covered route network.',
+  no_stop_access: 'No public transport stop is reachable for this route.',
+  walking_preferred: 'The planner preferred walking for this departure.',
   no_transit: 'No planned public transport journey was found for this departure.',
 }
 
