@@ -66,6 +66,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const [limit, setLimit] = useState(returnTo?.limit ?? pageSize)
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(() => returnTo?.focus ?? null)
   const fileInput = useRef<HTMLInputElement>(null)
+  const refreshObservations = useRef<HTMLButtonElement>(null)
   const selectedFile = useRef<File | null>(null)
   const activeRequest = useRef<AbortController | null>(null)
   const firstRead = useRef(false)
@@ -207,7 +208,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
           setFile(selectedFile.current)
         }} /></label>
         <button type="submit" aria-disabled={!file || action !== null || initialReadPending}>Import observations</button>
-        <button type="button" aria-disabled={action !== null} onClick={() => void handleObservation()}>{error && !file ? 'Retry observation read' : 'Refresh observations'}</button>
+        <button ref={refreshObservations} type="button" aria-disabled={action !== null}
+          onClick={() => void handleObservation()}>{error && !file ? 'Retry observation read' : 'Refresh observations'}</button>
         <a href="/market-observation-template.json" download>Download JSON template</a>
       </form>
       {(action || initialReadPending) && <p role="status">{action === 'import' ? 'Checking observation file…' : 'Reading saved observations…'}</p>}
@@ -276,7 +278,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
                 linkedCardUnavailable={selected.job.card_key !== null && missingCardKeys.has(selected.job.card_key)}
                 onOpenCard={onOpenCard} onReviewSource={() => handleReviewSource(selected.job, { target: 'selection' })} onShowInList={handleShowList} />
               {expanded && <Suspense fallback={null}><MarketCommute key={observation.file_sha256 + selected.id}
-                batch={observation.file_sha256} selection={selected} /></Suspense>}
+                batch={observation.file_sha256} selection={selected}
+                onFocusObservationRefresh={() => refreshObservations.current?.focus()} /></Suspense>}
             </div>}
           </div>}
         </div>

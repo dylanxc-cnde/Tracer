@@ -417,3 +417,117 @@ test('NS-11 rejects malformed source calendar days and links before rendering th
   expect(unexpected).toEqual([])
   expect(errors).toEqual([])
 })
+
+for (const width of [1440, 900]) {
+  test(`R048-05 refreshes stale observations without stealing focus at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const nextObservation = { ...observation, file_sha256: 'b'.repeat(64) }
+    const laterResponse = Promise.withResolvers()
+    let reads = 0
+    let checks = 0
+    const changed = { status: 409, json: { detail: { code: 'market.commute_observation_changed' } } }
+    const { estimates, job, map, unexpected, errors } = await openObservedMarket({ page, context, baseURL }, {
+      [observationPath]: route => {
+        ++reads
+        if (reads === 2) return route.fulfill({ status: 503, json: { detail: { code: 'market.storage_unavailable' } } })
+        return route.fulfill({ json: reads === 1 ? observation : nextObservation })
+      },
+      [estimatePath]: async route => {
+        const attempt = ++checks
+        if (attempt === 2) return route.fulfill({ json: planned })
+        if (attempt === 3) await laterResponse.promise
+        return route.fulfill(changed)
+      },
+    })
+    const show = job.getByRole('button', { name: /^Show Verkehrscampus.*52\.56.*on map$/ })
+    const refresh = page.getByRole('button', { name: 'Refresh observations', exact: true })
+    const retry = page.getByRole('button', { name: 'Retry observation read', exact: true })
+    const fields = commuteFields(map)
+    const stale = map.getByRole('alert').filter({ hasText: 'This confirmed workplace is no longer current.' })
+    try {
+      await show.press('Enter')
+      await fields.disclosure.press('Enter')
+      await enterTrip(fields)
+      await fields.check.press('Enter')
+      await expect(stale).toBeVisible()
+      await expect(refresh).toBeFocused()
+      await expect(refresh).toBeInViewport()
+
+      await page.keyboard.press('Enter')
+      await expect(retry).toBeFocused()
+      await expect(retry).toBeEnabled()
+      await expect(page.getByText(/The last loaded batch is still available/)).toBeVisible()
+      expect(estimates).toHaveLength(1)
+      await page.screenshot({ path: testInfo.outputPath('retry-observation-focus.png'), animations: 'disabled' })
+      await page.keyboard.press('Enter')
+      await expect(page.getByText('Saved observation loaded.', { exact: true })).toBeVisible()
+      await expect(map.getByRole('heading', { name: 'Selected workplace' })).toHaveCount(0)
+
+      await show.press('Enter')
+      await expect(map.getByRole('link', { name: 'Verkehrscampus (DEMO)', exact: true })).toHaveAttribute('href', sites[1].source_url)
+      await fields.disclosure.press('Enter')
+      await expect(fields.confirm).toBeEnabled()
+      await expect(fields.confirm).not.toBeChecked()
+      await expect(fields.origin).toHaveValue('')
+      await expect(fields.date).toHaveValue('')
+      await expect(fields.time).toHaveValue('')
+      expect(estimates).toHaveLength(1)
+      await enterTrip(fields)
+      await fields.check.press('Enter')
+      await expect(map.getByRole('region', { name: 'Planned commute' })).toBeVisible()
+
+      await fields.check.press('Enter')
+      await expect.poll(() => checks).toBe(3)
+      const link = map.getByRole('link', { name: 'Timetable reuse terms', exact: true })
+      await page.keyboard.press('Tab')
+      await page.keyboard.press('Tab')
+      await expect(link).toBeFocused()
+      laterResponse.resolve()
+      await expect(stale).toBeVisible()
+      await expect(link).toBeFocused()
+      expect(estimates.map(({ observation_sha256, workplace_index }) => [observation_sha256, workplace_index])).toEqual([
+        [observation.file_sha256, 1], [nextObservation.file_sha256, 1], [nextObservation.file_sha256, 1],
+      ])
+      expect(unexpected).toEqual([])
+      expect(errors).toEqual([])
+    } finally {
+      laterResponse.resolve()
+    }
+  })
+
+  test(`R048-05 focuses route-source recovery for ${width === 900 ? 'an invalid station' : 'a changed source'} at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const changed = width === 900 ? { status: 422, code: 'market.commute_invalid_station' }
+      : { status: 409, code: 'market.commute_source_changed' }
+    let reads = 0
+    const { estimates, job, map, unexpected, errors } = await openObservedMarket({ page, context, baseURL }, {
+      [sourcePath]: route => {
+        ++reads
+        if (reads === 2) return route.fulfill({ status: 503, json: { detail: { code: 'market.commute_unavailable' } } })
+        return route.fulfill({ json: reads === 1 ? routeSource : { ...routeSource, id: 'synthetic-updated-routes' } })
+      },
+      [estimatePath]: route => route.fulfill({ status: changed.status, json: { detail: { code: changed.code } } }),
+    })
+    await job.getByRole('button', { name: /^Show Verkehrscampus.*52\.56.*on map$/ }).press('Enter')
+    const fields = commuteFields(map)
+    await fields.disclosure.press('Enter')
+    await enterTrip(fields)
+    await fields.check.press('Enter')
+    await expect(map.getByText('The route source or station changed. Refresh the route source to continue.', { exact: true })).toBeVisible()
+    const refresh = map.getByRole('button', { name: 'Refresh route source', exact: true })
+    await expect(refresh).toBeFocused()
+    await page.keyboard.press('Enter')
+    const retry = map.getByRole('button', { name: 'Retry route source', exact: true })
+    await expect(retry).toBeFocused()
+    await expect(retry).toBeEnabled()
+    await page.keyboard.press('Enter')
+    await expect(fields.disclosure).toBeFocused()
+    await expect(fields.confirm).toBeEnabled()
+    await expect(fields.confirm).not.toBeChecked()
+    expect(estimates).toHaveLength(1)
+    expect(unexpected).toEqual([])
+    expect(errors).toEqual([])
+  })
+}

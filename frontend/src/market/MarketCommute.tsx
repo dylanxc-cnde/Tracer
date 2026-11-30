@@ -66,7 +66,9 @@ function PlannedCommute({ result }: { result: Extract<CommuteEstimate, { status:
   </section>
 }
 
-function CommutePanel({ workplace, latitude, longitude }: { workplace: CommuteWorkplace; latitude: number; longitude: number }) {
+function CommutePanel({ workplace, latitude, longitude, onFocusObservationRefresh }: {
+  workplace: CommuteWorkplace; latitude: number; longitude: number; onFocusObservationRefresh: () => void
+}) {
   const [source, setSource] = useState<CommuteSource | null>(null)
   const [sourceStatus, setSourceStatus] = useState<SourceStatus>('idle')
   const [draft, setDraft] = useState<Draft>(emptyDraft)
@@ -76,10 +78,19 @@ function CommutePanel({ workplace, latitude, longitude }: { workplace: CommuteWo
   const summary = useRef<HTMLElement>(null)
   const active = useRef<AbortController | null>(null)
   const sourceRetry = useRef<HTMLButtonElement>(null)
+  const sourceRecoveryFrom = useRef<Element | null>(null)
   const { frameRef, contentRef, animateHeight } = useInformationHeight()
 
   useLayoutEffect(() => () => active.current?.abort(), [])
   useLayoutEffect(animateHeight, [animateHeight, estimate, outdated, sourceStatus])
+  useLayoutEffect(() => {
+    const previousFocus = sourceRecoveryFrom.current
+    sourceRecoveryFrom.current = null
+    if (outdated === 'source' && previousFocus &&
+      (document.activeElement === previousFocus || document.activeElement === document.body)) {
+      sourceRetry.current?.focus()
+    }
+  }, [outdated])
 
   function cancelRequest() {
     active.current?.abort()
@@ -126,6 +137,7 @@ function CommutePanel({ workplace, latitude, longitude }: { workplace: CommuteWo
     event.preventDefault()
     if (active.current || !source || sourceStatus !== 'ready' || outdated ||
       !draft.confirmed || !draft.station || !draft.date || !draft.time) return
+    const submitFocus = event.currentTarget.contains(document.activeElement) ? document.activeElement : null
     const request = new AbortController()
     active.current = request
     setEstimate({ status: 'loading' })
@@ -136,10 +148,13 @@ function CommutePanel({ workplace, latitude, longitude }: { workplace: CommuteWo
     } catch (reason) {
       if (!canAccept(request)) return
       const code = reason instanceof CommuteError ? reason.code : null
+      const recoveryFocus = document.activeElement === submitFocus ? submitFocus : null
       if (code === 'market.commute_source_changed' || code === 'market.commute_invalid_station' || code === 'market.commute_not_configured') {
+        sourceRecoveryFrom.current = recoveryFocus
         setOutdated('source')
         setEstimate({ status: 'idle' })
       } else if (code === 'market.commute_observation_changed' || code === 'market.commute_invalid_workplace') {
+        if (recoveryFocus) onFocusObservationRefresh()
         setOutdated('observation')
         setEstimate({ status: 'idle' })
       } else if (code === 'market.commute_invalid_departure') {
@@ -239,11 +254,13 @@ function CommutePanel({ workplace, latitude, longitude }: { workplace: CommuteWo
   </details>
 }
 
-export function MarketCommute({ batch, selection }: { batch: string; selection: { job: ObservedJob; place: WorkplaceChoice } }) {
+export function MarketCommute({ batch, selection, onFocusObservationRefresh }: {
+  batch: string; selection: { job: ObservedJob; place: WorkplaceChoice }; onFocusObservationRefresh: () => void
+}) {
   const { job, place } = selection
   const { latitude, longitude, precision } = place.workplace
   if (job.work_mode === 'remote') return <p>This posting is remote. A workplace commute is unavailable.</p>
   if (precision !== 'worksite') return <p>Commute needs a verified workplace. This location is approximate.</p>
-  return <CommutePanel latitude={latitude} longitude={longitude}
+  return <CommutePanel latitude={latitude} longitude={longitude} onFocusObservationRefresh={onFocusObservationRefresh}
     workplace={{ observation_sha256: batch, source_posting_id: job.source_posting_id, workplace_index: place.index }} />
 }
