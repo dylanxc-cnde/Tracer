@@ -95,6 +95,57 @@ Saved records and non-secret settings live in `.local/tracer.sqlite3`; provider
 keys are held separately in the current OS user's credential store. Older database schemas need a
 manual, backed-up migration. Automatic upgrades aren't available yet.
 
+### Optional Market commute source
+
+From Market, open **Explore observed jobs**, select a precise workplace on the
+map and open **Commute options**. Confirm the workplace, then choose a public
+starting station and a departure date and time in Europe/Berlin. The estimate
+uses published schedules, counts time from the requested departure to arrival
+including initial waiting, and shows the timetable and street data sources.
+Station selection and results stay in the current view.
+
+The default application has no commute source. To enable one, run a local
+OpenTripPlanner 2.10.0 instance with a verified GTFS and street graph.
+Bind it to loopback and set `TRACER_COMMUTE_CONFIG` to an ignored JSON file
+before starting the Tracer backend. Use the same OTP graph for the timetable,
+coverage dates, station IDs and street source in the manifest. Use a different
+source ID when any of those inputs changes. The manifest has this shape.
+
+```json
+{
+  "schema_version": 1,
+  "otp_url": "http://127.0.0.1:4490/otp/gtfs/v1",
+  "source": {
+    "id": "example-region-2026-12",
+    "service_start": "2026-12-01",
+    "service_end": "2026-12-12",
+    "stations": [{"id": "1:example-central", "label": "Example Central"}],
+    "timetable": {
+      "name": "Example regional timetable",
+      "url": "https://example.test/timetable",
+      "license_url": "https://example.test/timetable-license",
+      "attribution": "Example timetable publisher",
+      "released_on": "2026-11-29"
+    },
+    "street_graph": {
+      "name": "Example regional street graph",
+      "url": "https://example.test/street-graph",
+      "license_url": "https://example.test/street-license",
+      "attribution": "Example street data publisher",
+      "released_on": "2026-11-28"
+    }
+  }
+}
+```
+
+The dates are inclusive. Use OTP's feed-qualified station IDs and check their
+labels against that graph. Distinguish stations that share a name in the labels.
+Keep the graph version, artifact hashes, source
+licenses and verified coverage with the manifest. Market shows why an estimate
+is unavailable when the workplace, date or location is outside supported scope.
+An invalid explicit manifest prevents backend startup with a configuration
+error. Unset `TRACER_COMMUTE_CONFIG` to start with commute disabled.
+
 ### Move a saved workspace
 
 From the repository root, export the database and restore into a new directory:

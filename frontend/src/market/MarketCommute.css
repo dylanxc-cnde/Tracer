@@ -1,0 +1,92 @@
+.market-commute {
+  min-width: 0;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+}
+
+.market-commute > summary {
+  min-height: 44px;
+  padding: 10px 12px;
+  color: var(--color-action-primary);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.market-commute[open]:has(> summary:focus)::details-content { overflow: clip; }
+
+.market-commute__body,
+.market-commute__form fieldset,
+.market-commute__result,
+.market-commute__sources {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.market-commute__body { padding: 0 12px 12px; }
+.market-commute__body button { justify-self: start; }
+.market-commute__form fieldset { margin: 0; padding: 0; border: 0; }
+.market-commute__form select { width: 100%; }
+
+.market-commute .market-commute__confirmation {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.market-commute__confirmation input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--color-action-primary);
+}
+
+.market-commute__departure,
+.market-commute__result dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 8px;
+}
+
+.market-commute__departure input {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+}
+
+.market-commute__result {
+  padding: 10px;
+  border-radius: var(--radius-control);
+  background: var(--color-information-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.market-commute__result dt {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+}
+
+.market-commute__sources {
+  padding-top: 8px;
+  border-top: 1px solid var(--color-border-subtle);
+  font-size: var(--font-size-caption);
+}
+
+.market-commute__sources a {
+  display: inline-flex;
+  min-width: 44px;
+  min-height: 44px;
+  align-items: center;
+  vertical-align: middle;
+}

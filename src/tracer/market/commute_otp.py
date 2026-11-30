@@ -1,0 +1,225 @@
+import json
+import os
+from datetime import UTC, datetime
+from http.client import HTTPConnection, HTTPException
+from math import ceil
+from pathlib import Path
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+
+from .commute_models import (
+    CommuteMode,
+    CommuteNoPlan,
+    CommutePlanned,
+    CommuteProvider,
+    CommuteProviderUnavailable,
+    CommuteResult,
+    CommuteSource,
+)
+
+
+_PATH = "/otp/gtfs/v1"
+_BERLIN = ZoneInfo("Europe/Berlin")
+_MAX_BYTES = 256 * 1024
+_SOCKET_TIMEOUT = 3.0
+_QUERY = """
+query TracerCommute(
+  $originStopId: String!,
+  $latitude: CoordinateValue!, $longitude: CoordinateValue!,
+  $departure: OffsetDateTime!
+) {
+  planConnection(
+    first: 5,
+    origin: {location: {stopLocation: {stopLocationId: $originStopId}}},
+    destination: {location: {coordinate: {latitude: $latitude, longitude: $longitude}}},
+    dateTime: {earliestDeparture: $departure},
+    searchWindow: "PT2H",
+    modes: {
+      transitOnly: true,
+      transit: {
+        access: [WALK], egress: [WALK], transfer: [WALK],
+        transit: [
+          {mode: BUS}, {mode: CABLE_CAR}, {mode: COACH}, {mode: FERRY},
+          {mode: FUNICULAR}, {mode: GONDOLA}, {mode: MONORAIL}, {mode: RAIL},
+          {mode: SUBWAY}, {mode: TRAM}, {mode: TROLLEYBUS}
+        ]
+      }
+    },
+    preferences: {
+      transit: {timetable: {excludeRealTimeUpdates: true, includePlannedCancellations: false}}
+    }
+  ) {
+    edges { node { start end legs { mode } } }
+    routingErrors { code }
+  }
+}
+"""
+
+
+class _Manifest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    schema_version: Literal[1]
+    otp_url: Annotated[
+        str,
+        Field(pattern=r"^http://(?:127\.0\.0\.1|\[::1\]):[0-9]{1,5}/otp/gtfs/v1$"),
+    ]
+    source: CommuteSource
+
+    @field_validator("otp_url")
+    @classmethod
+    def check_port(cls, value: str) -> str:
+        if not urlsplit(value).port:
+            raise ValueError("Use a nonzero local OTP port")
+        return value
+
+
+class _Leg(BaseModel):
+    mode: CommuteMode
+
+
+class _Itinerary(BaseModel):
+    start: AwareDatetime
+    end: AwareDatetime
+    legs: Annotated[tuple[_Leg, ...], Field(min_length=1)]
+
+
+class _Edge(BaseModel):
+    node: _Itinerary
+
+
+class _RoutingError(BaseModel):
+    code: Literal[
+        "LOCATION_NOT_FOUND",
+        "NO_DIRECT_MODE_CONNECTION",
+        "NO_STOPS_IN_RANGE",
+        "NO_TRANSIT_CONNECTION",
+        "NO_TRANSIT_CONNECTION_IN_SEARCH_WINDOW",
+        "OUTSIDE_BOUNDS",
+        "OUTSIDE_SERVICE_PERIOD",
+        "WALKING_BETTER_THAN_TRANSIT",
+    ]
+
+
+class _Plan(BaseModel):
+    edges: Annotated[tuple[_Edge, ...], Field(max_length=5)]
+    routingErrors: tuple[_RoutingError, ...]
+
+
+class _Data(BaseModel):
+    planConnection: _Plan
+
+
+class _Payload(BaseModel):
+    data: _Data | None = None
+    errors: list[object] | None = None
+
+
+class _OtpCommuteProvider:
+    def __init__(self, source: CommuteSource, host: str, port: int):
+        self.source = source
+        self._host = host
+        self._port = port
+
+    def _read_plan(self, variables: dict[str, str | float]) -> _Plan:
+        connection = HTTPConnection(self._host, self._port, timeout=_SOCKET_TIMEOUT)
+        try:
+            connection.request(
+                "POST",
+                _PATH,
+                body=json.dumps({"query": _QUERY, "variables": variables}),
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "Connection": "close",
+                },
+            )
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    raise CommuteProviderUnavailable()
+                body = response.read(_MAX_BYTES + 1)
+                if len(body) > _MAX_BYTES:
+                    raise CommuteProviderUnavailable()
+                payload = _Payload.model_validate_json(body, strict=True)
+        except (HTTPException, OSError, ValueError):
+            raise CommuteProviderUnavailable() from None
+        finally:
+            connection.close()
+        if payload.errors or payload.data is None:
+            raise CommuteProviderUnavailable()
+        return payload.data.planConnection
+
+    def plan(
+        self,
+        *,
+        origin_stop_id: str,
+        latitude: float,
+        longitude: float,
+        departure: datetime,
+    ) -> CommuteResult:
+        requested_departure = departure.astimezone(_BERLIN)
+        if (
+            not self.source.service_start
+            <= requested_departure.date()
+            <= self.source.service_end
+        ):
+            return CommuteNoPlan(status="outside_service")
+        plan = self._read_plan(
+            {
+                "originStopId": origin_stop_id,
+                "latitude": latitude,
+                "longitude": longitude,
+                "departure": requested_departure.isoformat(),
+            }
+        )
+        codes = {error.code for error in plan.routingErrors}
+        if "OUTSIDE_SERVICE_PERIOD" in codes:
+            return CommuteNoPlan(status="outside_service")
+        if codes & {"OUTSIDE_BOUNDS", "LOCATION_NOT_FOUND"}:
+            return CommuteNoPlan(status="outside_graph")
+
+        requested_instant = requested_departure.astimezone(UTC)
+        estimates = []
+        for edge in plan.edges:
+            itinerary = edge.node
+            modes = tuple(leg.mode for leg in itinerary.legs)
+            if all(mode == "WALK" for mode in modes):
+                continue
+            start = itinerary.start.astimezone(UTC)
+            end = itinerary.end.astimezone(UTC)
+            if not requested_instant <= start < end:
+                raise CommuteProviderUnavailable()
+            estimates.append(
+                CommutePlanned(
+                    departure_at=start.astimezone(_BERLIN),
+                    arrival_at=end.astimezone(_BERLIN),
+                    elapsed_seconds=ceil((end - requested_instant).total_seconds()),
+                    modes=modes,
+                )
+            )
+        if not estimates:
+            return CommuteNoPlan(status="no_transit")
+        return min(estimates, key=lambda estimate: estimate.arrival_at.astimezone(UTC))
+
+
+def create_otp_commute_provider_from_env() -> CommuteProvider | None:
+    config_path = os.environ.get("TRACER_COMMUTE_CONFIG")
+    if config_path is None:
+        return None
+    try:
+        path = Path(config_path)
+        if not path.is_file():
+            raise ValueError()
+        with path.open("rb") as manifest:
+            payload = manifest.read(_MAX_BYTES + 1)
+        if len(payload) > _MAX_BYTES:
+            raise ValueError()
+        config = _Manifest.model_validate_json(payload)
+    except (OSError, ValueError):
+        raise ValueError("Invalid local commute configuration.") from None
+    url = urlsplit(config.otp_url)
+    assert url.hostname is not None and url.port is not None
+    return _OtpCommuteProvider(config.source, url.hostname, url.port)

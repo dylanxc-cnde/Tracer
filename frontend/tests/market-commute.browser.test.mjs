@@ -1,0 +1,267 @@
+import { expect, test } from '@playwright/test'
+import { answerAppSettings } from './fixtures/app-settings.mjs'
+
+const api = 'http://127.0.0.1:8000'
+const sourceUrl = 'https://commute.example.test'
+const observationPath = 'GET /market/observation'
+const sourcePath = 'GET /market/commute/source'
+const estimatePath = 'POST /market/commute/estimate'
+const title = 'Werkstudentin für Schienenverkehrsplanung und datengestützte Fahrgastinformation (DEMO)'
+const sites = [
+  { latitude: 52.54, longitude: 13.4, label: 'Verkehrscampus (DEMO)', precision: 'worksite', source_url: `${sourceUrl}/site/one`, region: 'DE-BE' },
+  { latitude: 52.56, longitude: 13.43, label: 'Verkehrscampus (DEMO)', precision: 'worksite', source_url: `${sourceUrl}/site/two`, region: 'DE-BE' },
+]
+const observed = {
+  source_posting_id: 'transit-planning',
+  title, employer: null, role: 'Werkstudent', industry: null,
+  source_url: `${sourceUrl}/jobs/transit-planning`,
+  published_on: '2026-11-22', region: 'DE-BE', work_mode: 'hybrid',
+  workplace: null, workplaces: sites, card_key: null, period: 'current',
+}
+const observation = {
+  schema_version: 1, file_sha256: 'a'.repeat(64), imported_at: '2026-11-29T10:10:00Z', observed_on: '2026-11-29',
+  source: { name: 'Synthetic observations', url: `${sourceUrl}/jobs`, reuse_basis: 'user-provided', license_url: null, attribution: null },
+  cohort: { label: 'Verkehrsplanung (DEMO)', method_version: '1', country_code: 'DE' },
+  previous: { start_on: '2026-11-15', end_before: '2026-11-22', complete: true },
+  current: { start_on: '2026-11-22', end_before: '2026-11-29', complete: true },
+  comparable: true, jobs: [observed],
+}
+const routeSource = {
+  id: 'synthetic-december', service_start: '2026-12-01', service_end: '2026-12-12',
+  stations: [{ id: '1:demo-origin', label: 'Öffentlicher Startbahnhof (DEMO)' }],
+  timetable: {
+    name: 'Synthetic timetable', url: `${sourceUrl}/timetable`, license_url: `${sourceUrl}/license/timetable`,
+    attribution: 'Synthetic timetable publisher', released_on: '2026-11-28',
+  },
+  street_graph: {
+    name: 'Synthetic street graph', url: `${sourceUrl}/streets`, license_url: `${sourceUrl}/license/streets`,
+    attribution: 'Synthetic street graph publisher', released_on: '2026-11-27',
+  },
+}
+const planned = {
+  status: 'planned', departure_at: '2026-12-01T09:05:00+01:00', arrival_at: '2026-12-01T09:14:00+01:00',
+  elapsed_seconds: 840, modes: ['BUS', 'WALK'],
+}
+
+async function openObservedMarket({ page, context, baseURL }, handlers = {}) {
+  const requests = []
+  const estimates = []
+  const unexpected = []
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  const routes = {
+    'GET /posting/card': route => route.fulfill({ json: [] }),
+    [observationPath]: route => route.fulfill({ json: observation }),
+    [sourcePath]: route => route.fulfill({ json: routeSource }),
+    [estimatePath]: route => route.fulfill({ json: planned }),
+    ...handlers,
+  }
+  await context.route('**/*', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const key = `${request.method()} ${url.pathname}`
+    if (url.origin === api && Object.hasOwn(routes, key)) {
+      requests.push(key)
+      if (key === estimatePath) estimates.push(request.postDataJSON())
+      return routes[key](route)
+    }
+    if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) return route.continue()
+    unexpected.push(`${request.method()} ${request.url()}`)
+    return route.abort('blockedbyclient')
+  })
+  await answerAppSettings(context)
+  await page.goto('/')
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Market', exact: true }).press('Enter')
+  await page.getByText('Explore observed jobs', { exact: true }).press('Enter')
+  const jobs = page.getByRole('list', { name: 'Observed job results' })
+  const job = jobs.getByRole('article', { name: title })
+  const map = page.getByRole('region', { name: 'Map results' })
+  return { requests, estimates, unexpected, errors, job, map }
+}
+
+function commuteFields(map) {
+  return {
+    disclosure: map.getByText('Commute options', { exact: true }),
+    confirm: map.getByLabel('Confirm this workplace', { exact: true }),
+    origin: map.getByRole('combobox', { name: 'Starting station' }),
+    date: map.getByLabel('Departure date', { exact: true }),
+    time: map.getByLabel('Departure time', { exact: true }),
+    check: map.getByRole('button', { name: 'Check commute', exact: true }),
+  }
+}
+
+async function enterTrip(fields) {
+  await expect(fields.confirm).toBeEnabled()
+  await fields.confirm.focus()
+  await expect(fields.confirm).toBeFocused()
+  await fields.confirm.press('Space')
+  await expect(fields.confirm).toBeChecked()
+  await fields.origin.selectOption(routeSource.stations[0].id)
+  await fields.date.fill('2026-12-01')
+  await fields.time.fill('09:00')
+}
+
+for (const width of [1440, 900]) {
+  test(`NS-11 uses the chosen same-name worksite and evaluates a sourced commute at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const { requests, estimates, unexpected, errors, job, map } = await openObservedMarket({ page, context, baseURL })
+    await job.getByRole('button', { name: /^Show Verkehrscampus.*52\.56.*on map$/ }).press('Enter')
+    await expect(map.locator('.leaflet-container')).toBeVisible()
+    await expect(map.getByRole('link', { name: 'Verkehrscampus (DEMO)', exact: true })).toHaveAttribute('href', sites[1].source_url)
+    await expect(map.getByText('Hybrid', { exact: true })).toBeVisible()
+    const fields = commuteFields(map)
+    expect(requests).not.toContain(sourcePath)
+    await fields.disclosure.press('Enter')
+    await expect(fields.confirm).not.toBeChecked()
+    await expect(fields.origin).toHaveValue('')
+    await expect(fields.date).toHaveValue('')
+    await expect(fields.time).toHaveValue('')
+    expect(estimates).toEqual([])
+
+    await enterTrip(fields)
+    for (const field of [fields.confirm.locator('..'), fields.origin, fields.date, fields.time, fields.check]) {
+      const control = await field.boundingBox()
+      expect(control.width).toBeGreaterThanOrEqual(44)
+      expect(control.height).toBeGreaterThanOrEqual(44)
+    }
+    await fields.check.press('Enter')
+    await expect(map.getByRole('heading', { name: 'Planned commute' })).toBeVisible()
+    await expect(map.getByText(/14\s*(?:min|minutes)/i)).toBeVisible()
+    await expect(map.getByText(/09:05/)).toBeVisible()
+    await expect(map.getByText(/09:14/)).toBeVisible()
+    await expect(map.getByRole('link', { name: routeSource.timetable.name })).toHaveAttribute('href', routeSource.timetable.url)
+    await expect(map.getByRole('link', { name: routeSource.street_graph.name })).toHaveAttribute('href', routeSource.street_graph.url)
+    expect(estimates).toEqual([{
+      observation_sha256: observation.file_sha256, source_posting_id: observed.source_posting_id, workplace_index: 1,
+      route_source_id: routeSource.id, origin_stop_id: '1:demo-origin', departure_local: '2026-12-01T09:00', workplace_confirmed: true,
+    }])
+    await fields.check.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('market-commute-form.png'), animations: 'disabled' })
+    await map.getByRole('region', { name: 'Planned commute' }).scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('market-commute-result.png'), animations: 'disabled' })
+    await fields.time.fill('09:01')
+    await expect(map.getByRole('heading', { name: 'Planned commute' })).toHaveCount(0)
+    expect(estimates).toHaveLength(1)
+    await map.getByRole('button', { name: 'Show in list', exact: true }).press('Enter')
+    await expect(job).toBeVisible()
+    expect(unexpected).toEqual([])
+    expect(errors).toEqual([])
+  })
+}
+
+test('NS-11 cancels a replaced selection and preserves the current trip on retry', async ({ page, context, baseURL }) => {
+  const held = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  let estimateCount = 0
+  const { estimates, unexpected, errors, job, map } = await openObservedMarket({ page, context, baseURL }, {
+    [estimatePath]: async route => {
+      const attempt = ++estimateCount
+      if (attempt === 1) {
+        started.resolve()
+        await held.promise
+      }
+      if (attempt === 2) return route.fulfill({ status: 503, json: { detail: { code: 'market.commute_unavailable' } } })
+      if (attempt === 3) return route.fulfill({ json: { status: 'outside_graph' } })
+      return route.fulfill({ json: planned })
+    },
+  })
+  try {
+    await job.getByRole('button', { name: /^Show Verkehrscampus.*52\.54.*on map$/ }).press('Enter')
+    let fields = commuteFields(map)
+    await fields.disclosure.press('Enter')
+    await enterTrip(fields)
+    const firstRequest = page.waitForRequest(request => request.method() === 'POST' && request.url() === `${api}/market/commute/estimate`)
+    await fields.check.press('Enter')
+    await started.promise
+    const original = await firstRequest
+
+    await job.getByRole('button', { name: /^Show Verkehrscampus.*52\.56.*on map$/ }).press('Enter')
+    fields = commuteFields(map)
+    await fields.disclosure.press('Enter')
+    await expect(fields.origin).toHaveValue('')
+    held.resolve()
+    await original.response()
+    await expect.poll(() => original.failure()?.errorText).toBe('net::ERR_ABORTED')
+    await expect(map.getByRole('heading', { name: 'Planned commute' })).toHaveCount(0)
+    await enterTrip(fields)
+    await fields.check.press('Enter')
+    await expect(map.getByRole('alert')).toContainText(/try again/i)
+    await expect(fields.origin).toHaveValue(routeSource.stations[0].id)
+    await expect(fields.time).toHaveValue('09:00')
+    await fields.check.press('Enter')
+    await expect(map.getByText('The starting station or workplace is outside the covered route network.', { exact: true })).toBeVisible()
+    await expect(map.getByRole('heading', { name: 'Planned commute' })).toHaveCount(0)
+    expect(estimates.map(body => body.workplace_index)).toEqual([0, 1, 1])
+    expect(unexpected).toEqual([])
+    expect(errors).toEqual([])
+  } finally {
+    held.resolve()
+  }
+})
+
+test('NS-11 checks for a configured source only on demand', async ({ page, context, baseURL }) => {
+  const { requests, estimates, unexpected, errors, job, map } = await openObservedMarket({ page, context, baseURL }, {
+    [sourcePath]: route => route.fulfill({ json: null }),
+  })
+  await job.getByRole('button', { name: /^Show Verkehrscampus.*52\.54.*on map$/ }).press('Enter')
+  expect(requests).not.toContain(sourcePath)
+  const fields = commuteFields(map)
+  await fields.disclosure.press('Enter')
+  await expect(map.getByText('No route source is connected.', { exact: true })).toBeVisible()
+  expect(requests.filter(request => request === sourcePath)).toHaveLength(1)
+  expect(estimates).toEqual([])
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('NS-11 keeps a city-level location visible without requesting an estimate', async ({ page, context, baseURL }) => {
+  const approximate = { ...observed, workplaces: [{ ...sites[0], precision: 'city' }] }
+  const { requests, estimates, unexpected, errors, job, map } = await openObservedMarket({ page, context, baseURL }, {
+    [observationPath]: route => route.fulfill({ json: { ...observation, jobs: [approximate] } }),
+  })
+  await job.getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+  await expect(map.getByText(/Approximate city/)).toBeVisible()
+  await expect(map.getByText('Commute needs a verified workplace. This location is approximate.', { exact: true })).toBeVisible()
+  await expect(commuteFields(map).confirm).toHaveCount(0)
+  expect(requests).not.toContain(sourcePath)
+  expect(estimates).toEqual([])
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('NS-11 cancels route source discovery when leaving the observed jobs panel', async ({ page, context, baseURL }) => {
+  const release = Promise.withResolvers()
+  let reads = 0
+  const { requests, estimates, unexpected, errors, job, map } = await openObservedMarket({ page, context, baseURL }, {
+    [sourcePath]: async route => {
+      if (++reads === 1) {
+        await release.promise
+        return route.fulfill({ json: routeSource })
+      }
+      return route.fulfill({ json: null })
+    },
+  })
+  const parent = page.getByText('Explore observed jobs', { exact: true })
+  try {
+    await job.getByRole('button', { name: /^Show Verkehrscampus.*52\.54.*on map$/ }).press('Enter')
+    const sourceRequest = page.waitForRequest(request => request.url() === `${api}/market/commute/source`)
+    await commuteFields(map).disclosure.press('Enter')
+    const pending = await sourceRequest
+    await parent.press('Enter')
+    await expect(map).not.toBeVisible()
+    release.resolve()
+    await pending.response()
+    await expect.poll(() => pending.failure()?.errorText).toBe('net::ERR_ABORTED')
+
+    await parent.press('Enter')
+    await commuteFields(map).disclosure.press('Enter')
+    await expect(map.getByText('No route source is connected.', { exact: true })).toBeVisible()
+    expect(requests.filter(request => request === sourcePath)).toHaveLength(2)
+    expect(estimates).toEqual([])
+    expect(unexpected).toEqual([])
+    expect(errors).toEqual([])
+  } finally {
+    release.resolve()
+  }
+})

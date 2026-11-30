@@ -1,0 +1,277 @@
+import json
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+
+import pytest
+
+from tracer.market.commute_models import CommuteProviderUnavailable
+from tracer.market.commute_otp import create_otp_commute_provider_from_env
+
+
+def _manifest(url):
+    timetable = {
+        "name": "Synthetic timetable",
+        "url": "https://example.test/timetable",
+        "license_url": "https://example.test/license",
+        "attribution": "Synthetic fixtures",
+        "released_on": "2026-11-29",
+    }
+    return {
+        "schema_version": 1,
+        "otp_url": url,
+        "source": {
+            "id": "synthetic-winter",
+            "service_start": "2026-11-29",
+            "service_end": "2026-12-12",
+            "stations": [{"id": "1:demo-origin", "label": "Synthetic station"}],
+            "timetable": timetable,
+            "street_graph": {**timetable, "name": "Synthetic street network"},
+        },
+    }
+
+
+def _provider(tmp_path, monkeypatch, manifest):
+    path = tmp_path / "commute.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setenv("TRACER_COMMUTE_CONFIG", str(path))
+    return create_otp_commute_provider_from_env()
+
+
+def _edge(start, end, *modes):
+    return {
+        "node": {"start": start, "end": end, "legs": [{"mode": mode} for mode in modes]}
+    }
+
+
+def _response(edges=(), errors=()):
+    return {
+        "data": {
+            "planConnection": {
+                "edges": list(edges),
+                "routingErrors": [{"code": code} for code in errors],
+            }
+        }
+    }
+
+
+@pytest.fixture
+def otp_server():
+    requests = []
+    reply = {"status": 200, "document": _response()}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append((self.path, request))
+            self.send_response(reply["status"])
+            if "redirect" in reply:
+                self.send_header("Location", reply["redirect"])
+            body = reply["document"]
+            if not isinstance(body, bytes):
+                body = json.dumps(body).encode()
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            requests.append((self.path, None))
+            self.send_error(404)
+
+        def log_message(self, *_args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            origin = f"http://127.0.0.1:{server.server_port}"
+            yield origin, reply, requests
+        finally:
+            server.shutdown()
+            thread.join(timeout=1)
+
+
+def test_provider_is_explicitly_optional(monkeypatch):
+    monkeypatch.delenv("TRACER_COMMUTE_CONFIG", raising=False)
+    assert create_otp_commute_provider_from_env() is None
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://127.0.0.1:4490/otp/gtfs/v1",
+        "http://localhost:4490/otp/gtfs/v1",
+        "http://127.0.0.1.example.test:4490/otp/gtfs/v1",
+        "http://127.0.0.1:0/otp/gtfs/v1",
+        "http://127.0.0.1:99999/otp/gtfs/v1",
+        "http://127.0.0.1:4490/otp/gtfs/v1/elsewhere",
+        "http://127.0.0.1:4490/otp/gtfs/v1?extra",
+    ],
+)
+def test_manifest_rejects_any_other_route(tmp_path, monkeypatch, origin):
+    with pytest.raises(ValueError, match="local commute configuration"):
+        _provider(tmp_path, monkeypatch, _manifest(origin))
+
+
+@pytest.mark.parametrize(
+    "violation", ["inverted-coverage", "duplicate-stop", "missing-license"]
+)
+def test_manifest_requires_distinct_verified_station_and_source_fields(
+    tmp_path, monkeypatch, violation
+):
+    manifest = _manifest("http://127.0.0.1:4490/otp/gtfs/v1")
+    source = manifest["source"]
+    if violation == "inverted-coverage":
+        source["service_end"] = "2026-11-28"
+    elif violation == "duplicate-stop":
+        source["stations"] *= 2
+    else:
+        del source["street_graph"]["license_url"]
+    with pytest.raises(ValueError, match="local commute configuration"):
+        _provider(tmp_path, monkeypatch, manifest)
+
+
+def test_route_uses_exact_stop_and_dated_schedule_and_includes_waiting(
+    tmp_path, monkeypatch, otp_server
+):
+    origin, reply, requests = otp_server
+    reply["document"] = _response(
+        [
+            _edge("2026-12-01T09:02:00+01:00", "2026-12-01T09:23:00+01:00", "BUS"),
+            _edge(
+                "2026-12-01T09:05:00+01:00", "2026-12-01T09:14:00+01:00", "BUS", "WALK"
+            ),
+        ]
+    )
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    estimate = provider.plan(
+        origin_stop_id="1:demo-origin",
+        latitude=52.54,
+        longitude=13.40,
+        departure=datetime.fromisoformat("2026-12-01T09:00:00+01:00"),
+    )
+    assert provider.source.timetable.name == "Synthetic timetable"
+    assert estimate.model_dump(mode="json") == {
+        "status": "planned",
+        "departure_at": "2026-12-01T09:05:00+01:00",
+        "arrival_at": "2026-12-01T09:14:00+01:00",
+        "elapsed_seconds": 840,
+        "modes": ["BUS", "WALK"],
+    }
+    [(path, request)] = requests
+    assert path == "/otp/gtfs/v1"
+    assert request["variables"] == {
+        "originStopId": "1:demo-origin",
+        "latitude": 52.54,
+        "longitude": 13.40,
+        "departure": "2026-12-01T09:00:00+01:00",
+    }
+    assert "stopLocationId: $originStopId" in request["query"]
+    assert "$latitude: CoordinateValue!" in request["query"]
+    assert "$longitude: CoordinateValue!" in request["query"]
+    assert "latitude: $latitude, longitude: $longitude" in request["query"]
+    assert "excludeRealTimeUpdates: true" in request["query"]
+    assert "transitOnly: true" in request["query"]
+
+
+@pytest.mark.parametrize(
+    ("errors", "outcome"),
+    [
+        (("OUTSIDE_SERVICE_PERIOD",), "outside_service"),
+        (("OUTSIDE_SERVICE_PERIOD", "OUTSIDE_BOUNDS"), "outside_service"),
+        (("OUTSIDE_BOUNDS",), "outside_graph"),
+        (("LOCATION_NOT_FOUND",), "outside_graph"),
+        (("NO_STOPS_IN_RANGE",), "no_transit"),
+        ((), "no_transit"),
+    ],
+)
+def test_coverage_errors_win_and_walking_only_is_not_transit(
+    tmp_path, monkeypatch, otp_server, errors, outcome
+):
+    origin, reply, _requests = otp_server
+    reply["document"] = _response(
+        [
+            _edge("2026-12-01T09:00:00+01:00", "2026-12-01T09:54:55+01:00", "WALK"),
+        ],
+        errors,
+    )
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    estimate = provider.plan(
+        origin_stop_id="1:demo-origin",
+        latitude=52.54,
+        longitude=13.40,
+        departure=datetime.fromisoformat("2026-12-01T09:00:00+01:00"),
+    )
+    assert estimate.model_dump() == {"status": outcome}
+
+
+def test_outside_the_source_window_never_calls_otp(tmp_path, monkeypatch, otp_server):
+    origin, _reply, requests = otp_server
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    estimate = provider.plan(
+        origin_stop_id="1:demo-origin",
+        latitude=52.54,
+        longitude=13.40,
+        departure=datetime.fromisoformat("2026-12-12T23:05:00+00:00"),
+    )
+    assert estimate.model_dump() == {"status": "outside_service"}
+    assert not requests
+
+
+def test_fall_back_duration_uses_instants_instead_of_local_clock(
+    tmp_path, monkeypatch, otp_server
+):
+    origin, reply, _requests = otp_server
+    reply["document"] = _response(
+        [
+            _edge("2026-10-25T02:05:00+01:00", "2026-10-25T02:10:00+01:00", "RAIL"),
+        ]
+    )
+    manifest = _manifest(f"{origin}/otp/gtfs/v1")
+    manifest["source"]["service_start"] = "2026-10-23"
+    manifest["source"]["service_end"] = "2026-10-30"
+    provider = _provider(tmp_path, monkeypatch, manifest)
+    estimate = provider.plan(
+        origin_stop_id="1:demo-origin",
+        latitude=52.54,
+        longitude=13.40,
+        departure=datetime.fromisoformat("2026-10-25T02:15:00+02:00"),
+    )
+    assert estimate.model_dump(mode="json") == {
+        "status": "planned",
+        "departure_at": "2026-10-25T02:05:00+01:00",
+        "arrival_at": "2026-10-25T02:10:00+01:00",
+        "elapsed_seconds": 3300,
+        "modes": ["RAIL"],
+    }
+
+
+@pytest.mark.parametrize("failure", ["redirect", "graphql", "oversize", "wrong-order"])
+def test_unreadable_or_invalid_engine_results_are_retryable(
+    tmp_path, monkeypatch, otp_server, failure
+):
+    origin, reply, requests = otp_server
+    if failure == "redirect":
+        reply.update(status=302, redirect=f"{origin}/unexpected")
+    elif failure == "graphql":
+        reply["document"] = {"errors": [{"message": "Synthetic unavailable"}]}
+    elif failure == "oversize":
+        reply["document"] = b" " * 300_000
+    else:
+        reply["document"] = _response(
+            [
+                _edge("2026-12-01T08:50:00+01:00", "2026-12-01T09:04:00+01:00", "BUS"),
+            ]
+        )
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    with pytest.raises(CommuteProviderUnavailable):
+        provider.plan(
+            origin_stop_id="1:demo-origin",
+            latitude=52.54,
+            longitude=13.40,
+            departure=datetime.fromisoformat("2026-12-01T09:00:00+01:00"),
+        )
+    assert len(requests) == 1
+    assert requests[0][0] == "/otp/gtfs/v1"

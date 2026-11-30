@@ -10,6 +10,7 @@ import type { MarketJobRead } from '../pages/marketJobs'
 import './MarketEvidenceExplorer.css'
 
 const ObservationMap = lazy(() => import('./MarketObservationMap').then(module => ({ default: module.MarketObservationMap })))
+const MarketCommute = lazy(() => import('./MarketCommute').then(module => ({ default: module.MarketCommute })))
 const preferenceKey = 'tracer.market.filters.v1'
 const defaults = { region: '', role: '' }
 const periodLabels = {
@@ -269,8 +270,9 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
               <MarketObservedJob job={selected.job} places={[selected.place]} opening={cardRead?.status === 'loading' && cardRead.cardKey === selected.job.card_key}
                 linkedCardUnavailable={selected.job.card_key !== null && missingCardKeys.has(selected.job.card_key)}
                 onOpenCard={onOpenCard} onReviewSource={url => handleReviewSource(url, { target: 'selection' })} onShowInList={handleShowList} />
+              {expanded && <Suspense fallback={null}><MarketCommute key={observation.file_sha256 + selected.id}
+                batch={observation.file_sha256} selection={selected} /></Suspense>}
             </div>}
-            <p>Commute estimates require your starting point, a verified workplace and an authorized route source. No route source is connected.</p>
           </div>}
         </div>
       </>}

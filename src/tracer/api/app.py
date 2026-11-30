@@ -7,12 +7,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from tracer.home.store import HomeStore
+from tracer.market.commute_models import CommuteProvider
+from tracer.market.commute_otp import create_otp_commute_provider_from_env
 from tracer.postings.parsers.openai_posting_parser import (
     OpenAIPostingParser,
 )
 from tracer.settings.api_key_store import ApiKeyStore
 from tracer.settings.settings_store import SettingsStore
 
+from .commute import create_market_commute_router
 from .home import create_home_router
 from .market import create_market_router
 from .matching import create_matching_router
@@ -30,6 +33,7 @@ def create_app(
     database_path: Path = DEFAULT_DATABASE_PATH,
     posting_parser: OpenAIPostingParser | None = None,
     api_key_store: ApiKeyStore | None = None,
+    commute_provider: CommuteProvider | None = None,
 ) -> FastAPI:
     """Create the Tracer HTTP application.
 
@@ -37,10 +41,13 @@ def create_app(
         database_path: The SQLite database file to use.
         posting_parser: An optional parser supplied by tests or the caller.
         api_key_store: Optional credential storage; defaults to lazy native storage.
+        commute_provider: Optional route source; defaults to local configuration.
 
     Returns:
         The configured FastAPI application.
     """
+    if commute_provider is None:
+        commute_provider = create_otp_commute_provider_from_env()
     database_path.parent.mkdir(parents=True, exist_ok=True)
 
     app = FastAPI()
@@ -109,6 +116,11 @@ def create_app(
     app.include_router(create_matching_router(database_path=database_path))
     app.include_router(create_search_router(database_path=database_path))
     app.include_router(create_market_router(database_path=database_path))
+    app.include_router(
+        create_market_commute_router(
+            database_path=database_path, provider=commute_provider
+        )
+    )
     # Legacy Settings tables already initialize during app registration. Home
     # reads use only get(); the new Home tables remain lazy until an explicit write.
     app.include_router(create_home_router(
