@@ -2,7 +2,10 @@ from sqlite3 import Connection
 
 from tracer.postings.models.posting_card import PostingCard
 from tracer.postings.models.posting_import import PostingImportRequest, UrlImport
-from tracer.postings.stores.posting_card_store import PostingCardStore
+from tracer.postings.stores.posting_card_store import (
+    PostingCardImportNotFound,
+    PostingCardStore,
+)
 
 from .card_draft import create_market_card_draft
 from .models import MarketObservedPostingReference
@@ -48,10 +51,12 @@ def validate_observed_card_confirmation(
     ):
         raise MarketObservedPostingAlreadyLinked
 
+    if imported is None:
+        raise PostingCardImportNotFound
+
     expected = create_market_card_draft(job, current.source.url, current.file_sha256)
     if (
-        imported is None
-        or not isinstance(imported.source, UrlImport)
+        not isinstance(imported.source, UrlImport)
         or imported.source.url != expected.source_url
         or card.posting != expected.draft.postings[0].details
     ):

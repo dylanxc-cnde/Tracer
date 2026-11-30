@@ -1060,6 +1060,72 @@ def test_observed_card_respects_live_import_hint_and_preserves_a_deleted_hint(
     assert stored_market_payload(database_path) == stored
 
 
+def test_observed_card_replaces_deleted_import_without_losing_receipt_priority(
+    client, database_path, observation
+):
+    accepted = client.put(PATH, json=observation)
+    assert accepted.status_code == 200, accepted.text
+    request = prepare_observed_card(client, accepted.json()["file_sha256"], "previous")
+    with TestClient(create_app(database_path=database_path)) as other:
+        deleted = other.delete(f"/posting/import/{request['import_key']}")
+        assert deleted.status_code == 204, deleted.text
+
+        stale = {
+            **request,
+            "observed_posting": {
+                **request["observed_posting"],
+                "posting_id": "missing",
+            },
+        }
+        assert_observed_card_error(
+            client.post("/posting/card", json=stale),
+            stale,
+            409,
+            "market.observed_posting_stale",
+        )
+        assert_observed_card_error(
+            client.post("/posting/card", json=request),
+            request,
+            404,
+            "Posting import not found",
+        )
+        assert client.get("/posting/card").json() == []
+        assert market_card_keys(client.get(PATH).json())["previous"] is None
+
+        imported = client.post(
+            "/posting/import",
+            json={"kind": "url", "url": observation["jobs"][0]["source_url"]},
+        )
+        assert imported.status_code == 201, imported.text
+        retried = {**request, "import_key": imported.json()["import_key"]}
+        saved = client.post("/posting/card", json=retried)
+        assert_observed_card_receipt(saved, retried, 201)
+        card = saved.json()
+        card_key = card["card_key"]
+        assert market_card_keys(client.get(PATH).json())["previous"] == card_key
+
+        deleted = other.delete(f"/posting/import/{retried['import_key']}")
+        assert deleted.status_code == 204, deleted.text
+        duplicate = {**retried, "creation_id": str(uuid4())}
+        assert_observed_card_error(
+            client.post("/posting/card", json=duplicate),
+            duplicate,
+            409,
+            "market.observed_posting_already_linked",
+        )
+        replay = client.post("/posting/card", json=retried)
+        assert_observed_card_receipt(replay, retried, 200)
+        assert replay.json() == card
+
+        assert other.delete(f"/posting/card/{card_key}").status_code == 204
+        assert_observed_card_error(
+            client.post("/posting/card", json=retried),
+            retried,
+            410,
+            "posting.card_creation_gone",
+        )
+
+
 def test_deleted_observed_card_releases_row_but_preserves_original_receipt(
     client, observation
 ):
