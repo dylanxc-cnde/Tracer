@@ -402,15 +402,14 @@ for (const width of [1440, 900]) {
         links.push(currentPosting, currentRecord)
       }
       for (const link of links) {
-        expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(44)
         await page.keyboard.press('Tab')
         await expect(link).toBeFocused()
+        expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(44)
       }
       expect((await summary.boundingBox())?.height).toBeGreaterThanOrEqual(44)
       expect(await row.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
-      const [previousBox, currentBox] = await Promise.all([
-        field('Employer').locator('dd').nth(0).boundingBox(), field('Employer').locator('dd').nth(1).boundingBox(),
-      ])
+      const [previousBox, currentBox] = await field('Employer').locator('dd').evaluateAll(values =>
+        values.map(value => value.getBoundingClientRect().toJSON()))
       if (width === 1440) {
         expect(currentBox.x).toBeGreaterThan(previousBox.x)
         expect(currentBox.y).toBe(previousBox.y)
@@ -739,9 +738,9 @@ for (const width of [1440, 900]) {
       await expect(entry).toContainText(String(site.longitude))
       const link = entry.getByRole('link', { name: /^Prior workplace source for / })
       await expect(link).toHaveAttribute('href', site.source_url)
-      expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(44)
       await page.keyboard.press('Tab')
       await expect(link).toBeFocused()
+      expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(44)
     }
     await expect(first).toContainText('Berlin')
     await expect(second).toContainText('Approximate city')
@@ -765,9 +764,9 @@ for (const width of [1440, 900]) {
     const currentRecord = currentEvidence.getByRole('link', { name: 'Current observation source for Workplaces', exact: true })
     for (const [link, url] of [[currentSite, latestSite.source_url], [currentPosting, job.source_url], [currentRecord, job.source_record_url]]) {
       await expect(link).toHaveAttribute('href', url)
-      expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(44)
       await page.keyboard.press('Tab')
       await expect(link).toBeFocused()
+      expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(44)
     }
     const legacyRow = panel.getByRole('article', { name: legacy.title, exact: true })
     await legacyRow.getByText('Compare changed fields', { exact: true }).press('Enter')
