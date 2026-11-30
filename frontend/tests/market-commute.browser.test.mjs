@@ -564,3 +564,72 @@ for (const width of [1440, 900]) {
     expect(errors).toEqual([])
   })
 }
+
+for (const [width, motion] of [[1440, 'no-preference'], [900, 'no-preference'], [900, 'reduce']]) {
+  test(`R048-07 keeps content below a commute result in flow at ${width}×1000 (${motion})`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    await page.emulateMedia({ reducedMotion: motion })
+    const release = Promise.withResolvers()
+    const { job, map, unexpected, errors } = await openObservedMarket({ page, context, baseURL }, {
+      [estimatePath]: async route => {
+        await release.promise
+        return route.fulfill({ json: planned })
+      },
+    })
+    await job.getByRole('button', { name: /^Show Verkehrscampus.*52\.56.*on map$/ }).press('Enter')
+    const fields = commuteFields(map)
+    await fields.disclosure.press('Enter')
+    await enterTrip(fields)
+    await page.evaluate(() => document.fonts.ready)
+    await page.evaluate(() => {
+      const panel = document.querySelector('.market-commute')
+      const form = panel.querySelector('form')
+      const sources = panel.querySelector('.market-commute__sources')
+      const next = Array.from(document.querySelectorAll('summary')).find(summary => summary.textContent === 'German labour market context')
+      const state = { frames: [], recording: true }
+      window.commuteMotion = state
+      function capture() {
+        if (!state.recording) return
+        const anchor = form.getBoundingClientRect().bottom
+        state.frames.push({ source: sources.getBoundingClientRect().top - anchor, next: next.getBoundingClientRect().top - anchor,
+          ready: !!panel.querySelector('.market-commute__result'), pending: panel.textContent.includes('Checking planned commute') })
+        requestAnimationFrame(capture)
+      }
+      requestAnimationFrame(capture)
+    })
+    const waitForStableFrames = stage => page.waitForFunction(stage => {
+      const tail = window.commuteMotion.frames.slice(-5)
+      return tail.length === 5 && tail.every(frame => frame[stage] && frame.source === tail[0].source && frame.next === tail[0].next)
+    }, stage)
+    try {
+      await fields.check.press('Enter')
+      await waitForStableFrames('pending')
+      release.resolve()
+      await expect(map.getByRole('region', { name: 'Planned commute' })).toBeVisible()
+      await waitForStableFrames('ready')
+      const frames = await page.evaluate(() => {
+        window.commuteMotion.recording = false
+        return window.commuteMotion.frames
+      })
+      const entry = frames.findIndex(frame => frame.ready)
+      const before = frames[entry - 1], first = frames[entry], end = frames.at(-1)
+      const sourceDistance = end.source - before.source
+      const nextDistance = end.next - before.next
+      expect(sourceDistance).toBeGreaterThan(50)
+      expect(nextDistance).toBeGreaterThan(50)
+      if (motion === 'reduce') {
+        expect(first.source).toBe(end.source)
+        expect(first.next).toBe(end.next)
+      } else {
+        expect(Math.abs(first.source - before.source)).toBeLessThan(sourceDistance / 2)
+        expect(frames.slice(entry).some(frame =>
+          frame.source > before.source + sourceDistance / 4 && frame.source < end.source - sourceDistance / 4 &&
+          frame.next > before.next + nextDistance / 4 && frame.next < end.next - nextDistance / 4)).toBe(true)
+      }
+      expect(unexpected).toEqual([])
+      expect(errors).toEqual([])
+    } finally {
+      release.resolve()
+    }
+  })
+}

@@ -68,6 +68,20 @@ function PlannedCommute({ result }: { result: Extract<CommuteEstimate, { status:
   </section>
 }
 
+function EstimateFeedback({ estimate, departureErrorId }: { estimate: EstimateState; departureErrorId: string }) {
+  const { frameRef, contentRef, animateHeight } = useInformationHeight()
+  useLayoutEffect(animateHeight, [animateHeight, estimate])
+
+  return <div className="information-height" ref={frameRef}><div ref={contentRef}>
+    {estimate.status === 'loading' && <p role="status">Checking planned commute…</p>}
+    {estimate.status === 'failed' && <p role="alert" className="market-evidence__error" id={departureErrorId}>{estimate.message}</p>}
+    {estimate.status === 'ready' && estimate.result.status !== 'planned' && <p role="status">{noPlan[estimate.result.status]}</p>}
+    <div aria-live="polite">
+      {estimate.status === 'ready' && estimate.result.status === 'planned' && <PlannedCommute result={estimate.result} />}
+    </div>
+  </div></div>
+}
+
 function CommutePanel({ workplace, latitude, longitude, onFocusObservationRefresh }: {
   workplace: CommuteWorkplace; latitude: number; longitude: number; onFocusObservationRefresh: () => void
 }) {
@@ -81,10 +95,11 @@ function CommutePanel({ workplace, latitude, longitude, onFocusObservationRefres
   const active = useRef<AbortController | null>(null)
   const sourceRetry = useRef<HTMLButtonElement>(null)
   const sourceRecoveryFrom = useRef<Element | null>(null)
-  const { frameRef, contentRef, animateHeight } = useInformationHeight()
+  // Estimate feedback already moves the surrounding panel in flow.
+  const { frameRef, contentRef, animateHeight } = useInformationHeight(false)
 
   useLayoutEffect(() => () => active.current?.abort(), [])
-  useLayoutEffect(animateHeight, [animateHeight, estimate, outdated, sourceStatus])
+  useLayoutEffect(animateHeight, [animateHeight, outdated, sourceStatus])
   useLayoutEffect(() => {
     const previousFocus = sourceRecoveryFrom.current
     sourceRecoveryFrom.current = null
@@ -237,14 +252,7 @@ function CommutePanel({ workplace, latitude, longitude, onFocusObservationRefres
               <button type="submit" aria-disabled={estimating}>Check commute</button>
             </fieldset>
           </form>
-          <div>
-            {estimating && <p role="status">Checking planned commute…</p>}
-            {estimate.status === 'failed' && <p role="alert" className="market-evidence__error" id={departureErrorId}>{estimate.message}</p>}
-            {estimate.status === 'ready' && estimate.result.status !== 'planned' && <p role="status">{noPlan[estimate.result.status]}</p>}
-            <div aria-live="polite">
-              {estimate.status === 'ready' && estimate.result.status === 'planned' && <PlannedCommute result={estimate.result} />}
-            </div>
-          </div>
+          <EstimateFeedback estimate={estimate} departureErrorId={departureErrorId} />
           <div className="market-commute__sources">
             <h4>Route sources</h4>
             <SourceProvenance label="Timetable" source={source.timetable} />
