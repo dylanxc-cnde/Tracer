@@ -314,9 +314,11 @@ def test_commute_outside_source_dates_returns_no_estimate(configured, local_time
     "outcome",
     [
         "outside_graph",
+        "location_not_found",
         "outside_service",
         "no_stop_access",
         "walking_preferred",
+        "outside_search_window",
         "no_transit",
     ],
 )

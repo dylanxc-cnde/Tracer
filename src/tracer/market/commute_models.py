@@ -96,9 +96,11 @@ class CommuteNoPlan(_CommuteModel):
     status: Literal[
         "outside_service",
         "outside_graph",
+        "location_not_found",
         "no_stop_access",
         "walking_preferred",
         "booking_required",
+        "outside_search_window",
         "no_transit",
     ]
 

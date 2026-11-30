@@ -448,14 +448,20 @@ def test_no_reported_itineraries_still_returns_no_transit(
         (("OUTSIDE_SERVICE_PERIOD",), "outside_service"),
         (("OUTSIDE_SERVICE_PERIOD", "OUTSIDE_BOUNDS"), "outside_service"),
         (("OUTSIDE_BOUNDS",), "outside_graph"),
-        (("LOCATION_NOT_FOUND",), "outside_graph"),
+        (("LOCATION_NOT_FOUND",), "location_not_found"),
+        (("LOCATION_NOT_FOUND", "OUTSIDE_BOUNDS"), "outside_graph"),
         (("NO_STOPS_IN_RANGE",), "no_stop_access"),
         (("WALKING_BETTER_THAN_TRANSIT",), "walking_preferred"),
         (
             ("WALKING_BETTER_THAN_TRANSIT", "NO_STOPS_IN_RANGE"),
             "no_stop_access",
         ),
-        (("NO_TRANSIT_CONNECTION_IN_SEARCH_WINDOW",), "no_transit"),
+        (("NO_TRANSIT_CONNECTION_IN_SEARCH_WINDOW",), "outside_search_window"),
+        (
+            ("NO_TRANSIT_CONNECTION_IN_SEARCH_WINDOW", "NO_STOPS_IN_RANGE"),
+            "no_stop_access",
+        ),
+        (("NO_TRANSIT_CONNECTION",), "no_transit"),
         ((), "no_transit"),
     ],
 )
@@ -484,8 +490,10 @@ def test_coverage_errors_win_and_walking_only_is_not_transit(
     [
         ("NO_STOPS_IN_RANGE", "planned"),
         ("WALKING_BETTER_THAN_TRANSIT", "planned"),
+        ("NO_TRANSIT_CONNECTION_IN_SEARCH_WINDOW", "planned"),
         ("OUTSIDE_SERVICE_PERIOD", "outside_service"),
         ("OUTSIDE_BOUNDS", "outside_graph"),
+        ("LOCATION_NOT_FOUND", "location_not_found"),
     ],
 )
 def test_valid_transit_yields_only_to_authoritative_coverage(

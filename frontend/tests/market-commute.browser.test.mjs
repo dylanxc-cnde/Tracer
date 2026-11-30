@@ -355,6 +355,39 @@ test('NS-11 verifies the requested time and distinguishes unavailable transit ou
 })
 
 for (const width of [1440, 900]) {
+  test(`R048-01/02 distinguishes unavailable search and network outcomes at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const outcomes = [
+      ['outside_service', 'The route source has no timetable coverage for this departure date.'],
+      ['outside_graph', 'The starting station or workplace is outside the covered route network.'],
+      ['location_not_found', 'The planner could not connect the starting station or workplace to the route network.'],
+      ['outside_search_window', 'No public transport journey was found in the two-hour departure search. Try a different departure time.'],
+    ]
+    let attempt = 0
+    const { estimates, unexpected, errors, job, map } = await openObservedMarket({ page, context, baseURL }, {
+      [estimatePath]: route => route.fulfill({ json: attempt < outcomes.length ? { status: outcomes[attempt++][0] } : planned }),
+    })
+    await job.getByRole('button', { name: /^Show Verkehrscampus.*52\.54.*on map$/ }).press('Enter')
+    const fields = commuteFields(map)
+    await fields.disclosure.press('Enter')
+    await enterTrip(fields)
+    for (const [, message] of outcomes) {
+      await fields.check.press('Enter')
+      await expect(map.getByRole('status').filter({ hasText: message })).toBeVisible()
+      await expect(fields.check).toBeFocused()
+      await expect(fields.origin).toHaveValue(routeSource.stations[0].id)
+      await expect(fields.time).toHaveValue('09:00')
+      await expect(map.getByRole('link', { name: routeSource.timetable.name })).toBeVisible()
+      await expect(map.getByRole('heading', { name: 'Planned commute' })).toHaveCount(0)
+    }
+    await fields.check.press('Enter')
+    await expect(map.getByRole('heading', { name: 'Planned commute' })).toBeVisible()
+    expect(estimates).toHaveLength(outcomes.length + 1)
+    expect(unexpected).toEqual([])
+    expect(errors).toEqual([])
+  })
+
   test(`R048-03 explains excluded booking journeys and keeps the departure ready at ${width}×1000`, async ({ page, context, baseURL }) => {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })

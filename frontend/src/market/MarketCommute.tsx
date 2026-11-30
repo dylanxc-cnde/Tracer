@@ -24,9 +24,11 @@ const modeList = new Intl.ListFormat('en-GB', { type: 'conjunction' })
 const noPlan = {
   outside_service: 'The route source has no timetable coverage for this departure date.',
   outside_graph: 'The starting station or workplace is outside the covered route network.',
+  location_not_found: 'The planner could not connect the starting station or workplace to the route network.',
   no_stop_access: 'No public transport stop is reachable for this route.',
   walking_preferred: 'The planner preferred walking for this departure.',
   no_transit: 'No planned public transport journey was found for this departure.',
+  outside_search_window: 'No public transport journey was found in the two-hour departure search. Try a different departure time.',
   booking_required: 'The journeys found require booking or special arrangements. Tracer excluded them from this estimate.',
 }
 

@@ -262,8 +262,10 @@ class _OtpCommuteProvider:
         codes = {error.code for error in plan.routingErrors}
         if "OUTSIDE_SERVICE_PERIOD" in codes:
             return CommuteNoPlan(status="outside_service")
-        if codes & {"OUTSIDE_BOUNDS", "LOCATION_NOT_FOUND"}:
+        if "OUTSIDE_BOUNDS" in codes:
             return CommuteNoPlan(status="outside_graph")
+        if "LOCATION_NOT_FOUND" in codes:
+            return CommuteNoPlan(status="location_not_found")
 
         requested_instant = requested_departure.astimezone(UTC)
         estimates = []
@@ -304,6 +306,8 @@ class _OtpCommuteProvider:
             return CommuteNoPlan(status="no_stop_access")
         if "WALKING_BETTER_THAN_TRANSIT" in codes:
             return CommuteNoPlan(status="walking_preferred")
+        if "NO_TRANSIT_CONNECTION_IN_SEARCH_WINDOW" in codes:
+            return CommuteNoPlan(status="outside_search_window")
         return CommuteNoPlan(status="no_transit")
 
 

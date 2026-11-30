@@ -20,7 +20,8 @@ export type CommuteSource = {
 }
 
 const noPlanStatuses = [
-  'outside_service', 'outside_graph', 'no_stop_access', 'walking_preferred', 'no_transit', 'booking_required',
+  'outside_service', 'outside_graph', 'location_not_found', 'no_stop_access', 'walking_preferred', 'no_transit',
+  'outside_search_window', 'booking_required',
 ] as const
 
 export type CommuteEstimate =
