@@ -26,8 +26,10 @@ import {
 const API_BASE_URL = 'http://127.0.0.1:8000'
 
 export class MissingPostingImportError extends Error {
-    constructor() {
-        super('This import is no longer available. Analyze the source again.')
+    constructor(confirmAgain = false) {
+        super(confirmAgain
+            ? 'This import is no longer available. Confirm and save again to recreate it.'
+            : 'This import is no longer available. Analyze the source again.')
     }
 }
 
@@ -213,7 +215,9 @@ export async function createPostingCard(
       throw new Error('Could not match this draft to the observed posting. Return to Market and review the facts again.')
     }
   }
-  if (response.status === 404 && detail === 'Posting import not found') throw new MissingPostingImportError()
+  if (response.status === 404 && detail === 'Posting import not found') {
+    throw new MissingPostingImportError(request.observed_posting !== undefined)
+  }
   if (response.status === 409 && detail === 'posting.card_creation_conflict') {
     throw new Error('This save identifier belongs to a different request. Review the posting before saving again.')
   }

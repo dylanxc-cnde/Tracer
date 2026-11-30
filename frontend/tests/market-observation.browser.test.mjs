@@ -976,6 +976,7 @@ for (const width of [1440, 900]) {
       published_on: '2026-11-25', work_mode: 'onsite', period: 'current' }
     const { importKey, details } = postingFixture('a0000000-0000-4000-8000-000000000051', job.title, { kind: 'url', url: job.source_url })
     const cardKey = 'a0000000-0000-4000-8000-000000000052'
+    const newImportKey = 'a0000000-0000-4000-8000-000000000053'
     const fact = value => ({ origin: 'source', value })
     const expectedSources = [job.source_record_url ?? batch.source.url, job.source_url]
     details.identity = { ...details.identity,
@@ -1034,6 +1035,7 @@ for (const width of [1440, 900]) {
       { status: 409, code: 'market.observed_posting_stale', message: 'These observed facts are no longer current.' },
       { status: 409, code: 'market.observed_posting_already_linked', message: 'This observed posting already has a saved Card.' },
       { status: 422, code: 'market.observed_posting_mismatch', message: 'Could not match this draft to the observed posting.' },
+      { status: 404, code: 'Posting import not found', message: 'Confirm and save again to recreate it.' },
     ] : []
     let observedReads = 0
     let returnReadFailed = false
@@ -1056,7 +1058,8 @@ for (const width of [1440, 900]) {
       'POST /posting/import': (route, request) => {
         const source = request.postDataJSON()
         imports.push(source)
-        return route.fulfill({ status: 201, json: { import_key: importKey, schema_version: 1, submitted_at: batch.imported_at, source } })
+        const key = imports.length === 1 ? importKey : newImportKey
+        return route.fulfill({ status: 201, json: { import_key: key, schema_version: 1, submitted_at: batch.imported_at, source } })
       },
       [`POST ${LIST}`]: (route, request) => {
         const body = request.postDataJSON()
@@ -1168,11 +1171,12 @@ for (const width of [1440, 900]) {
     if (width === 900) await page.getByRole('button', { name: 'Retry same request', exact: true }).press('Enter')
     const summary = page.getByRole('article').filter({ has: page.getByRole('heading', { name: job.title, exact: true, level: 2 }) })
     await expect(summary.getByRole('button', { name: 'View details', exact: true })).toBeVisible()
-    expect(imports).toEqual([{ kind: 'url', url: job.source_url }])
+    expect(imports).toEqual(Array.from({ length: width === 1440 ? 2 : 1 }, () => ({ kind: 'url', url: job.source_url })))
     if (width === 900) expect(cards).toEqual([cards[0], cards[0]])
     else expect(new Set(cards.map(card => card.creation_id)).size).toBe(saveErrors.length + 1)
-    for (const card of cards) {
-      expect(card).toEqual({ creation_id: expect.stringMatching(/^[0-9a-f-]{36}$/), import_key: importKey, posting: details,
+    for (const [index, card] of cards.entries()) {
+      const expectedImport = width === 1440 && index === cards.length - 1 ? newImportKey : importKey
+      expect(card).toEqual({ creation_id: expect.stringMatching(/^[0-9a-f-]{36}$/), import_key: expectedImport, posting: details,
         posting_alias: null, user_notes: null, tags: [], observed_posting: { file_sha256: batch.file_sha256, posting_id: job.source_posting_id } })
     }
     await page.getByRole('button', { name: 'Back to Market', exact: true }).press('Enter')
@@ -1204,7 +1208,7 @@ for (const width of [1440, 900]) {
     expect(unexpected).toEqual([])
     expect(diagnostics.filter(({ url, text }) => !(
       width === 900 && ((url === `${API}${draftPath}` && /409|503/.test(text)) || (url === `${API}${LIST}` && /net::ERR_FAILED/.test(text))) ||
-      width === 1440 && ((url === `${API}${OBSERVATION}` && /503/.test(text)) || (url === `${API}${LIST}` && /409|422/.test(text)))
+      width === 1440 && ((url === `${API}${OBSERVATION}` && /503/.test(text)) || (url === `${API}${LIST}` && /404|409|422/.test(text)))
     ))).toEqual([])
   })
 }
