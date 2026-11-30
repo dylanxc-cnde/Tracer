@@ -103,3 +103,16 @@
   from { opacity: 0; transform: translateY(-4px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+.posting-candidate[data-observed-review] :is(.posting-candidate-review, .posting-card-source-evidence) > summary,
+.posting-candidate[data-observed-review] .posting-card-source-evidence__url a {
+  box-sizing: border-box;
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  padding-block: 10px;
+}
+
+.posting-candidate[data-observed-review] .posting-card-source-evidence__url a {
+  display: inline-block;
+  max-inline-size: 100%;
+}

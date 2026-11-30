@@ -1,4 +1,5 @@
 import { createContext } from 'react'
+import type { ObservedPostingReference } from '../../market/observationNavigation'
 import type { CompensationCorrections, CompensationRangeDraft } from '../postingCompensationCorrection'
 import type { PostingCard } from '../types/postingCard'
 import type { PostingImportSource } from '../types/postingImport'
@@ -22,6 +23,8 @@ export type PostingImportSession = {
   selectPostingSource: (kind: PostingImportSource['kind']) => void
   updatePostingSource: (value: string) => void
   loadPostingLink: (value: string) => void
+  reviewObservedPosting: (source: ObservedPostingReference, signal: AbortSignal) => Promise<boolean>
+  isObservedReview: boolean
   selectPostingCandidate: (postingIndex: number) => void
   correctCandidateCompensation: (postingIndex: number, entryIndex: number, range: CompensationRangeDraft) => void
   analyzePosting: () => Promise<void>

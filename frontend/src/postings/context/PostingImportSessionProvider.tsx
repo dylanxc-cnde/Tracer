@@ -1,4 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react'
+import { canonicalObservedLink, getObservedCardDraft } from '../../market/observedCardDraft'
+import type { ObservedPostingReference } from '../../market/observationNavigation'
 import {
   MissingPostingImportError,
   PostingCardCreationUncertainError,
@@ -18,7 +20,8 @@ import {
 } from './PostingImportSessionContext'
 
 type PostingImportReview = {
-  importKey: string
+  importKey: string | null
+  observedSourceUrl: string | null
   result: PostingParseResult
   sourceRevision: number
 }
@@ -105,6 +108,32 @@ export function PostingImportSessionProvider({
     invalidateSourceReview()
   }
 
+  async function reviewObservedPosting(source: ObservedPostingReference, signal: AbortSignal) {
+    if (importActionPending.current || uncertainCardRequest.current) return false
+    const submittedRevision = sourceRevision.current
+    importActionPending.current = true
+    try {
+      const result = await getObservedCardDraft(source, signal)
+      if (signal.aborted) return false
+      if (submittedRevision !== sourceRevision.current) {
+        throw new Error('Your draft changed while reading the observed facts. Review them again to replace it.')
+      }
+
+      const currentReceipt = importReceipt.current
+      const receipt = currentReceipt?.phase !== 'creating' && sourceKind === 'url' && sourceValue === source.sourceUrl
+        ? currentReceipt : null
+      invalidateSourceReview()
+      importReceipt.current = receipt
+      setSourceKind('url')
+      setSourceValues(values => ({ ...values, url: source.sourceUrl }))
+      setCreatedCard(null)
+      setReview({ importKey: receipt?.importKey ?? null, observedSourceUrl: source.sourceUrl, result, sourceRevision: sourceRevision.current })
+      return true
+    } finally {
+      importActionPending.current = false
+    }
+  }
+
   function selectPostingCandidate(postingIndex: number) {
     if (importActionPending.current || uncertainCardRequest.current || createdCard !== null) return
     setSelectedPostingIndex(postingIndex)
@@ -147,7 +176,7 @@ export function PostingImportSessionProvider({
       if (submittedRevision !== sourceRevision.current) return
 
       importReceipt.current = { phase: 'parsed', importKey }
-      setReview({ importKey, result, sourceRevision: submittedRevision })
+      setReview({ importKey, observedSourceUrl: null, result, sourceRevision: submittedRevision })
     } catch (caughtError: unknown) {
       if (submittedRevision !== sourceRevision.current) return
       if (importReceipt.current?.phase === 'creating' || caughtError instanceof MissingPostingImportError) {
@@ -164,40 +193,70 @@ export function PostingImportSessionProvider({
     }
   }
 
+  async function storeObservedImport(url: string, revision: number) {
+    const pendingReceipt: PostingImportReceipt = { phase: 'creating', deletedImportKeys: new Set() }
+    importReceipt.current = pendingReceipt
+    try {
+      const receipt = await createPostingImport({ kind: 'url', url })
+      if (typeof receipt?.import_key !== 'string' || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(receipt.import_key)
+        || receipt.source?.kind !== 'url' || canonicalObservedLink(receipt.source.url) !== canonicalObservedLink(url)) {
+        throw new Error('Unverified source receipt')
+      }
+      const importKey = receipt.import_key
+      if (pendingReceipt.deletedImportKeys.has(importKey)) throw new MissingPostingImportError()
+      if (sourceRevision.current === revision) {
+        importReceipt.current = { phase: 'unparsed', importKey }
+        setReview(current => current?.sourceRevision === revision ? { ...current, importKey } : current)
+      }
+      return importKey
+    } catch {
+      if (importReceipt.current === pendingReceipt) importReceipt.current = null
+      throw new Error('Could not confirm the observed source was stored. The Card has not been submitted.')
+    }
+  }
+
   async function createCardFromSelectedPosting() {
     if (importActionPending.current || createdCard !== null) return
     const pending = uncertainCardRequest.current
-    let request = pending
-    if (request === null) {
-      if (review === null || review.sourceRevision !== sourceRevision.current || postingToSave === null) return
-      request = {
-        creation_id: crypto.randomUUID(),
-        import_key: review.importKey,
-        posting: structuredClone(postingToSave),
-        posting_alias: null,
-        user_notes: null,
-        tags: [],
-      }
-    }
+    if (!pending && (!review || review.sourceRevision !== sourceRevision.current || !postingToSave)) return
 
     importActionPending.current = true
     setIsCreatingCard(true)
     setImportSessionError(null)
+    let request = pending
 
     try {
+      if (!request && review && postingToSave) {
+        const importKey = review.importKey ?? (review.observedSourceUrl
+          ? await storeObservedImport(review.observedSourceUrl, review.sourceRevision) : null)
+        if (!importKey) return
+        request = {
+          creation_id: crypto.randomUUID(),
+          import_key: importKey,
+          posting: structuredClone(postingToSave),
+          posting_alias: null,
+          user_notes: null,
+          tags: [],
+        }
+      }
+      if (!request) return
       const card = await createPostingCard(request, pending !== null)
       setCreatedCard(card)
       uncertainCardRequest.current = null
       setCardCreationRecoveryTitle(null)
     } catch (caughtError: unknown) {
-      if (caughtError instanceof PostingCardCreationUncertainError) {
+      if (caughtError instanceof PostingCardCreationUncertainError && request) {
         uncertainCardRequest.current = request
         setCardCreationRecoveryTitle(request.posting.identity.position_title?.value.trim() || 'the previously confirmed posting')
       } else {
         uncertainCardRequest.current = null
         setCardCreationRecoveryTitle(null)
-        if (caughtError instanceof MissingPostingImportError && importReceipt.current?.phase === 'parsed'
-          && importReceipt.current.importKey === request.import_key) invalidateSourceReview()
+        const receipt = importReceipt.current
+        if (request && caughtError instanceof MissingPostingImportError && receipt?.phase !== 'creating'
+          && receipt?.importKey === request.import_key) {
+          if (review?.observedSourceUrl) clearObservedImport()
+          else invalidateSourceReview()
+        }
       }
       if (caughtError instanceof Error) {
         setImportSessionError(caughtError.message)
@@ -248,13 +307,19 @@ export function PostingImportSessionProvider({
     )
   }
 
+  function clearObservedImport() {
+    importReceipt.current = null
+    setReview(current => current && { ...current, importKey: null })
+  }
+
   function syncPostingImportDeletion(deletedImportKey: string) {
     const receipt = importReceipt.current
     if (receipt?.phase === 'creating') {
       // History can delete the stored import before its create receipt arrives.
       receipt.deletedImportKeys.add(deletedImportKey)
     } else if (receipt?.importKey === deletedImportKey) {
-      invalidateSourceReview()
+      if (review?.observedSourceUrl) clearObservedImport()
+      else invalidateSourceReview()
     }
   }
 
@@ -276,6 +341,8 @@ export function PostingImportSessionProvider({
     selectPostingSource,
     updatePostingSource,
     loadPostingLink,
+    reviewObservedPosting,
+    isObservedReview: review?.observedSourceUrl != null,
     selectPostingCandidate,
     correctCandidateCompensation,
     analyzePosting,

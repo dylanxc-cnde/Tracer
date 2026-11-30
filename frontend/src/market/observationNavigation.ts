@@ -1,5 +1,11 @@
 import type { MarketObservation, ObservedPeriod } from './observations'
 
+export type ObservedPostingReference = {
+  fileSha256: string
+  postingId: string
+  sourceUrl: string
+}
+
 export type ObservationPeriodSelection = ObservedPeriod | 'all'
 
 export type ObservationReturnFocus = { target: 'selection' } | { target: 'posting'; id: string }

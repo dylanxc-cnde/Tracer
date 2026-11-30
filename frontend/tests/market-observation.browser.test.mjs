@@ -961,3 +961,137 @@ for (const width of [1440, 900]) {
     await page.screenshot({ path: testInfo.outputPath('same-place-labels.png'), animations: 'disabled' })
   })
 }
+
+for (const width of [1440, 900]) {
+  test(`NS-01/13 reviews and saves Market facts without Analyze at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const job = { ...batch.jobs.find(item => item.source_posting_id === 'hamburg'),
+      employer: 'Kommunale Werkstatt für Verkehrsplanung (DEMO)', source_posting_id: 'Hamburg · row/1' }
+    const { importKey, details } = postingFixture('a0000000-0000-4000-8000-000000000051', job.title, { kind: 'url', url: job.source_url })
+    const cardKey = 'a0000000-0000-4000-8000-000000000052'
+    details.identity = { ...details.identity,
+      company_name: { origin: 'source', value: job.employer }, canonical_posting_url: { origin: 'source', value: job.source_url },
+      published_on: { origin: 'source', value: job.published_on }, source: { excerpts: [], source_urls: [batch.source.url, job.source_url] },
+    }
+    details.work_conditions.work_modes = { origin: 'source', value: ['hybrid'] }
+    const response = { file_sha256: batch.file_sha256, posting_id: job.source_posting_id, source_url: job.source_url, draft: { status: 'complete', refinement_reason: null,
+      refinement_suggestions: [], postings: [{ details, parse_ambiguities: [] }] } }
+    const params = new URLSearchParams({ file_sha256: batch.file_sha256, posting_id: job.source_posting_id })
+    const draftPath = `${OBSERVATION}/card-draft?${params}`
+    const draftRequest = `GET ${draftPath}`
+    const imports = [], cards = []
+    let observedReads = 0
+    let createdCard = null
+    const { nav, marketNav, explorer, requests, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+      [READ]: route => route.fulfill({ json: { ...batch, jobs: [job] } }),
+      [draftRequest]: route => {
+        ++observedReads
+        if (width === 900 && observedReads === 1) return route.fulfill({ status: 409, json: { detail: { code: 'market.card_draft_stale' } } })
+        if (width === 900 && observedReads === 2) return route.fulfill({ json: { ...response, source_url: `${SOURCE}/unrelated` } })
+        if (width === 900 && observedReads === 3) return route.fulfill({ json: { ...response, posting_id: 'another-job-at-same-url' } })
+        if (width === 900 && observedReads === 4) return route.fulfill({ json: { ...response, file_sha256: 'b'.repeat(64) } })
+        if (width === 900 && observedReads === 5) return route.fulfill({ status: 503, json: { detail: { code: 'market.storage_unavailable' } } })
+        return route.fulfill({ json: response })
+      },
+      'POST /posting/import': (route, request) => {
+        const source = request.postDataJSON()
+        imports.push(source)
+        return route.fulfill({ status: 201, json: { import_key: importKey, schema_version: 1, submitted_at: batch.imported_at, source } })
+      },
+      [`POST ${LIST}`]: (route, request) => {
+        const body = request.postDataJSON()
+        cards.push(body)
+        createdCard = { card_key: cardKey, import_key: body.import_key, posting: body.posting, schema_version: 1,
+          created_at: batch.imported_at, posting_alias: null, user_notes: null, tags: [], revision: 0 }
+        if (width === 900 && cards.length === 1) return route.abort('failed')
+        return route.fulfill({ status: cards.length > 1 ? 200 : 201, json: createdCard, headers: {
+          'Tracer-Card-Creation-Id': body.creation_id, 'Tracer-Card-Creation-Key': cardKey,
+          'Access-Control-Expose-Headers': 'Tracer-Card-Creation-Id, Tracer-Card-Creation-Key',
+        } })
+      },
+      [`GET ${LIST}`]: route => route.fulfill({ json: createdCard ? [createdCard] : [] }),
+      [`GET ${LIST}/${cardKey}`]: route => route.fulfill({ json: createdCard }),
+    })
+
+    await nav.getByRole('button', { name: 'Import posting', exact: true }).press('Enter')
+    const originalDraft = 'Unveröffentlichter Entwurf für die Stellenprüfung (DEMO)'
+    const text = page.getByRole('textbox', { name: 'Posting text', exact: true })
+    await text.fill(originalDraft)
+    await marketNav.press('Enter')
+    await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+    const region = explorer.getByRole('combobox', { name: 'Region', exact: true })
+    await region.selectOption('DE-HH')
+    const listJob = postingIn(resultsIn(explorer), job.title)
+    const selected = explorer.getByRole('heading', { name: 'Selected workplace', exact: true })
+    let origin = listJob
+    if (width === 900) {
+      await listJob.getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+      origin = postingIn(selected.locator('..'), job.title)
+    }
+    await origin.getByRole('button', { name: 'Review source for a Card', exact: true }).press('Enter')
+    const handoff = page.getByRole('region', { name: 'Market posting link', exact: true })
+    const review = handoff.getByRole('button', { name: 'Review observed facts', exact: true })
+    await expect(handoff.getByRole('button', { name: 'Use Market link', exact: true })).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(review).toBeFocused()
+    expect((await review.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    if (width === 900) {
+      const invalidReceipts = ['These observed facts are no longer available', 'Could not verify the observed facts',
+        'Could not verify the observed facts', 'Could not verify the observed facts', 'Could not read the observed facts']
+      for (const [index, error] of invalidReceipts.entries()) {
+        await review.press('Enter')
+        await expect.poll(() => observedReads).toBe(index + 1)
+        await expect(review).toBeEnabled()
+        await expect(handoff.getByRole('alert')).toContainText(error)
+        await expect(review).toBeFocused()
+        await expect(text).toHaveValue(originalDraft)
+        await expect(page.getByRole('heading', { name: 'Choose a posting', exact: true })).toHaveCount(0)
+        expect(imports).toEqual([])
+      }
+    }
+    await review.press('Enter')
+    await expect(page.getByRole('heading', { name: 'Choose a posting', exact: true })).toBeFocused()
+    await expect(page.getByText('Review the facts from the Market observation. Unrecorded details remain unknown.')).toBeVisible()
+    await expect(page.getByRole('textbox', { name: 'Posting link', exact: true })).toHaveValue(job.source_url)
+    const proposal = postingIn(page, job.title)
+    await expect(proposal.getByText('Unknown location', { exact: true })).toBeVisible()
+    await expect(proposal.getByText('hybrid', { exact: true })).toBeVisible()
+    await expect(proposal.locator('time')).toHaveAttribute('datetime', job.published_on)
+    const sources = proposal.getByText('View observation sources', { exact: true })
+    await sources.press('Enter')
+    expect((await sources.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    expect((await proposal.getByText('Review proposal', { exact: true }).boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    for (const href of [batch.source.url, job.source_url]) {
+      const link = proposal.getByRole('link', { name: href, exact: true })
+      await expect(link).toHaveAttribute('href', href)
+      expect((await link.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    }
+    await page.screenshot({ path: testInfo.outputPath('reviewed-market-facts.png'), animations: 'disabled' })
+    const confirm = page.getByRole('button', { name: 'Confirm and save', exact: true })
+    await expect(confirm).toBeDisabled()
+    await proposal.getByRole('button', { name: 'Select', exact: true }).press('Enter')
+    await expect(confirm).toBeEnabled()
+    expect(imports).toEqual([])
+    expect(cards).toEqual([])
+    await confirm.press('Enter')
+    if (width === 900) await page.getByRole('button', { name: 'Retry same request', exact: true }).press('Enter')
+    const summary = page.getByRole('article').filter({ has: page.getByRole('heading', { name: job.title, exact: true, level: 2 }) })
+    await expect(summary.getByRole('button', { name: 'View details', exact: true })).toBeVisible()
+    expect(imports).toEqual([{ kind: 'url', url: job.source_url }])
+    expect(cards).toEqual(width === 900 ? [cards[0], cards[0]] : [cards[0]])
+    expect(cards[0]).toEqual({ creation_id: expect.stringMatching(/^[0-9a-f-]{36}$/), import_key: importKey, posting: details,
+      posting_alias: null, user_notes: null, tags: [] })
+    await page.getByRole('button', { name: 'Back to Market', exact: true }).press('Enter')
+    await expect(region).toHaveValue('DE-HH')
+    await expect(width === 900 ? selected : listJob.locator('..')).toBeFocused()
+    await nav.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+    await page.getByRole('button', { name: `View details: ${job.title} at ${job.employer}`, exact: true }).press('Enter')
+    await expect(page.getByRole('dialog').getByRole('heading', { name: job.title, exact: true })).toBeVisible()
+    expect(requests.filter(request => request === draftRequest)).toHaveLength(width === 900 ? 6 : 1)
+    expect(unexpected).toEqual([])
+    expect(diagnostics.filter(({ url, text }) => !(width === 900 && (
+      (url === `${API}${draftPath}` && /409|503/.test(text)) || (url === `${API}${LIST}` && /net::ERR_FAILED/.test(text))
+    )))).toEqual([])
+  })
+}

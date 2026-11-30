@@ -54,6 +54,15 @@ class MarketObservationStore:
             connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield connection
 
+    def read_current(self) -> ImportedMarketObservation | None:
+        """Read one snapshot without creating a missing workspace database."""
+        if not self._database_path.exists():
+            return None
+        uri = self._database_path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as connection:
+            connection.execute("BEGIN")
+            return self.get(connection)
+
     @staticmethod
     def get(connection: sqlite3.Connection) -> ImportedMarketObservation | None:
         if not _table_exists(connection, "market_observation"):

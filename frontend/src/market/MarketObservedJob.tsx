@@ -26,7 +26,7 @@ export function MarketObservedJob({ job, places, opening, linkedCardUnavailable,
   onShowMap?: (index: number) => void
   onShowInList?: () => void
   onOpenCard: (key: string, trigger: HTMLButtonElement) => void
-  onReviewSource: (url: string) => void
+  onReviewSource: () => void
 }) {
   const place = places.length === 1 ? places[0] : undefined
   const linkedCard = linkedCardUnavailable ? null : job.card_key
@@ -53,7 +53,7 @@ export function MarketObservedJob({ job, places, opening, linkedCardUnavailable,
       <MarketJobSourceLinks job={job} />
       {linkedCard ? <button type="button" data-card-key={linkedCard} aria-disabled={opening}
         onClick={event => { if (!opening) onOpenCard(linkedCard, event.currentTarget) }}>Open saved Card</button>
-        : <button type="button" onClick={() => onReviewSource(job.source_url)}>Review source for a Card</button>}
+        : <button type="button" onClick={onReviewSource}>Review source for a Card</button>}
       {place && onShowMap && <button type="button" aria-label={place.distinction ? showWorkplaceName(place) : undefined}
         onClick={() => onShowMap(place.index)}>Show on map</button>}
       {onShowInList && <button type="button" onClick={onShowInList}>Show in list</button>}

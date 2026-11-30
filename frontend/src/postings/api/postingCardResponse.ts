@@ -1,4 +1,5 @@
 import type { PostingCard } from '../types/postingCard'
+import type { PostingDetails } from '../types/postingDetails'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const isText = (value: unknown): value is string => typeof value === 'string'
@@ -37,10 +38,13 @@ export function isPostingCardResponse(value: unknown, cardKey: string): value is
     || (value.revision !== undefined && (typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision) || value.revision < 0))
     || typeof value.schema_version !== 'number' || !Number.isInteger(value.schema_version) || !isText(value.created_at)
     || !isNullableText(value.posting_alias) || !isNullableText(value.user_notes)
-    || !isTextList(value.tags) || !isRecord(value.posting)) return false
-  const posting = value.posting
-  // The existing detail reader dereferences nested sources and lists immediately.
-  // Validate their shape before mounting it; an unreadable response stays retryable.
+    || !isTextList(value.tags) || !isPostingDetailsResponse(value.posting)) return false
+  return value.compensation_lineage === undefined || isCompensationLineage(value.compensation_lineage, value.posting.compensation.entries.length)
+}
+
+export function isPostingDetailsResponse(posting: unknown): posting is PostingDetails {
+  if (!isRecord(posting)) return false
+  // The detail reader and candidate dereference nested sources and lists immediately.
   const sections = ['identity', 'company', 'classification', 'work_conditions', 'role_content', 'requirements', 'compensation', 'application_instructions']
   if (!sections.every(key => {
     const section = posting[key]
@@ -69,7 +73,6 @@ export function isPostingCardResponse(value: unknown, cardKey: string): value is
       && Array.isArray(group.items) && group.items.every(item => isRecord(item)
         && isText(item.name) && isText(item.category) && typeof item.is_example === 'boolean'))
     && Array.isArray(compensation.entries) && compensation.entries.every(isCompensationEntry)
-    && (value.compensation_lineage === undefined || isCompensationLineage(value.compensation_lineage, compensation.entries.length))
     && isFactList(compensation.benefits) && isOptionalFact(compensation.vacation_days, isNullableNumber)
     && isOptionalFact(application.channels, isTextList)
     && ['application_url', 'required_email_subject', 'application_deadline'].every(key => isOptionalFact(application[key], isText))

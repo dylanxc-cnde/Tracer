@@ -4,7 +4,7 @@ import { MarketObservationTrends } from './MarketObservationTrends'
 import { MarketTrackingPanel } from './MarketTrackingPanel'
 import { formatDay, getMarketObservation, importMarketObservation, matchesObservationRegion, observedWorkplaceChoices, regions } from './observations'
 import type { MarketObservation, ObservedJob, ObservedPeriod } from './observations'
-import type { MarketObservationReturn, ObservationPeriodSelection, ObservationReturnFocus } from './observationNavigation'
+import type { MarketObservationReturn, ObservationPeriodSelection, ObservationReturnFocus, ObservedPostingReference } from './observationNavigation'
 import type { TrackingConditions } from './marketTracking'
 import type { MarketJobRead } from '../pages/marketJobs'
 import './MarketEvidenceExplorer.css'
@@ -46,7 +46,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   onOpenCard: (key: string, trigger: HTMLButtonElement) => void
   onDismissCard: () => void
   onDismissTrackingCard: (disclosure: HTMLDetailsElement) => void
-  onReviewSource: (url: string, returnTo: MarketObservationReturn) => void
+  onReviewSource: (source: ObservedPostingReference, returnTo: MarketObservationReturn) => void
   returnTo?: MarketObservationReturn
   cardRead: MarketJobRead | null
   missingCardKeys: ReadonlySet<string>
@@ -152,8 +152,10 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     setFocusRequest({ target: 'posting', id })
   }
 
-  function handleReviewSource(url: string, focus: ObservationReturnFocus) {
-    if (observation) onReviewSource(url, { observation, conditions, period, industry, view, selectedId, focus, limit, missingCardKeys })
+  function handleReviewSource(job: ObservedJob, focus: ObservationReturnFocus) {
+    if (!observation) return
+    onReviewSource({ fileSha256: observation.file_sha256, postingId: job.source_posting_id, sourceUrl: job.source_url },
+      { observation, conditions, period, industry, view, selectedId, focus, limit, missingCardKeys })
   }
 
   function handleDrilldown(nextPeriod: ObservedPeriod, nextIndustry = industry) {
@@ -257,7 +259,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
                 opening={cardRead?.status === 'loading' && cardRead.cardKey === job.card_key}
                 linkedCardUnavailable={job.card_key !== null && missingCardKeys.has(job.card_key)}
                 onShowMap={index => handleShowWorkplace(job, index)} onOpenCard={onOpenCard}
-                onReviewSource={url => handleReviewSource(url, { target: 'posting', id: job.source_posting_id })} /></li>)}
+                onReviewSource={() => handleReviewSource(job, { target: 'posting', id: job.source_posting_id })} /></li>)}
             </ul> : <p>No observed postings match these filters.</p>}
             {visibleJobs.length > limit && <button type="button" onClick={() => setLimit(value => value + pageSize)}>Show more postings</button>}
           </div>
@@ -269,7 +271,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
               <h3 tabIndex={-1} ref={selectedTitle}>Selected workplace</h3>
               <MarketObservedJob job={selected.job} places={[selected.place]} opening={cardRead?.status === 'loading' && cardRead.cardKey === selected.job.card_key}
                 linkedCardUnavailable={selected.job.card_key !== null && missingCardKeys.has(selected.job.card_key)}
-                onOpenCard={onOpenCard} onReviewSource={url => handleReviewSource(url, { target: 'selection' })} onShowInList={handleShowList} />
+                onOpenCard={onOpenCard} onReviewSource={() => handleReviewSource(selected.job, { target: 'selection' })} onShowInList={handleShowList} />
               {expanded && <Suspense fallback={null}><MarketCommute key={observation.file_sha256 + selected.id}
                 batch={observation.file_sha256} selection={selected} /></Suspense>}
             </div>}

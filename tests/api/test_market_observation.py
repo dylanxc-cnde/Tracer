@@ -1,17 +1,22 @@
 import json
+import socket
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tracer.api.app import create_app
+from tracer.postings.services.resolve_posting_parser import (
+    ResolvePostingParserService,
+)
 
 
 PATH = "/market/observation"
+CARD_DRAFT = f"{PATH}/card-draft"
 JSON_HEADERS = {"content-type": "application/json"}
 MAX_FILE_BYTES = 1024 * 1024
 
@@ -441,3 +446,266 @@ def test_market_import_storage_failure_does_not_replace_accepted_file(
     assert failed.status_code == 503
     assert failed.json() == {"detail": {"code": "market.storage_unavailable"}}
     assert client.get(PATH).json() == original.json()
+
+
+def assert_card_draft_error(response, status, code):
+    assert response.status_code == status, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"detail": {"code": code}}
+
+
+def test_market_card_draft_projects_only_evidenced_facts_without_writes(
+    client, database_path, observation, monkeypatch
+):
+    selected = observation["jobs"][1]
+    selected.update(
+        source_posting_id="Stelle/Ä 42 + 7?&=ß%#",
+        title="Werkstudentin für öffentlichen Nahverkehr",
+        employer="Synthetische Berliner Verkehrsgesellschaft",
+        source_url="https://example.test/jobs/original?lang=de&posting=42",
+        card_key=None,
+    )
+    imported = client.put(PATH, json=observation)
+    assert imported.status_code == 200, imported.text
+    database_before = database_path.read_bytes()
+
+    def unexpected_io(*args, **kwargs):
+        pytest.fail("The Market draft attempted model or network access")
+
+    monkeypatch.setattr(ResolvePostingParserService, "resolve", unexpected_io)
+    monkeypatch.setattr(socket.socket, "connect", unexpected_io)
+    monkeypatch.setattr(socket.socket, "connect_ex", unexpected_io)
+    response = client.get(
+        CARD_DRAFT,
+        params={
+            "file_sha256": imported.json()["file_sha256"],
+            "posting_id": selected["source_posting_id"],
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert database_path.read_bytes() == database_before
+    body = response.json()
+    assert body["file_sha256"] == imported.json()["file_sha256"]
+    assert body["posting_id"] == selected["source_posting_id"]
+    assert body["source_url"] == selected["source_url"]
+    draft = body["draft"]
+    assert draft["status"] == "complete"
+    assert draft["refinement_reason"] is None
+    assert draft["refinement_suggestions"] == []
+    (candidate,) = draft["postings"]
+    assert candidate["parse_ambiguities"] == []
+    details = candidate["details"]
+    source = {
+        "excerpts": [],
+        "source_urls": [selected["source_record_url"], selected["source_url"]],
+    }
+    assert details["identity"] == {
+        "source": source,
+        "company_name": {"value": selected["employer"], "origin": "source"},
+        "position_title": {"value": selected["title"], "origin": "source"},
+        "canonical_posting_url": {"value": selected["source_url"], "origin": "source"},
+        "published_on": {"value": selected["published_on"], "origin": "source"},
+        "department_name": None,
+        "external_job_id": None,
+        "source_platform": None,
+        "posting_language": None,
+    }
+    assert details["work_conditions"] == {
+        "source": source,
+        "primary_address": None,
+        "address_candidates": [],
+        "work_modes": {"value": ["hybrid"], "origin": "source"},
+        "weekly_hours": None,
+        "schedule": None,
+        "travel_requirement": None,
+        "start_on": None,
+        "duration": None,
+    }
+    assert details["classification"]["role_families"] is None
+    assert details["classification"]["eligibility"] is None
+    assert details["role_content"]["role_summary"] is None
+    assert details["role_content"]["responsibilities"] == []
+    assert details["requirements"]["groups"] == []
+    assert details["compensation"]["entries"] == []
+    assert details["application_instructions"]["application_url"] is None
+    assert details["contact"] is None
+
+
+
+def test_market_card_draft_reuses_explicit_keyed_card_confirmation(client, observation):
+    accepted = client.put(PATH, json=observation)
+    assert accepted.status_code == 200, accepted.text
+    prepared = client.get(
+        CARD_DRAFT,
+        params={"file_sha256": accepted.json()["file_sha256"], "posting_id": "previous"},
+    )
+    assert prepared.status_code == 200, prepared.text
+    candidate = prepared.json()
+    assert client.get("/posting/import").json() == []
+    assert client.get("/posting/card").json() == []
+
+    source = {"kind": "url", "url": candidate["source_url"]}
+    imported = client.post("/posting/import", json=source)
+    assert imported.status_code == 201, imported.text
+    request = {
+        "creation_id": str(uuid4()),
+        "import_key": imported.json()["import_key"],
+        "posting": candidate["draft"]["postings"][0]["details"],
+    }
+    saved = client.post("/posting/card", json=request)
+    assert saved.status_code == 201, saved.text
+    assert saved.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
+    card = saved.json()
+    read = client.get(f"/posting/card/{card['card_key']}")
+    assert read.json() == card
+    assert card["posting"] == request["posting"]
+    receipt = client.get(f"/posting/card/{card['card_key']}/source-receipt")
+    assert receipt.json()["source_url"] == candidate["source_url"]
+
+    replay = client.post("/posting/card", json=request)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == card
+    assert client.get("/posting/import").json() == [imported.json()]
+    assert client.get("/posting/card").json() == [card]
+
+
+def test_market_card_draft_resolves_legacy_and_deduplicated_urls(
+    client, database_path, observation
+):
+    legacy = observation["jobs"][-1]
+    direct = observation["jobs"][1]
+    direct["source_record_url"] = direct["source_url"]
+    saved = client.put(PATH, json=observation)
+    assert saved.status_code == 200, saved.text
+    digest = saved.json()["file_sha256"]
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        for row in (legacy, direct):
+            response = reopened.get(
+                CARD_DRAFT,
+                params={
+                    "file_sha256": digest,
+                    "posting_id": row["source_posting_id"],
+                },
+            )
+            assert response.status_code == 200, response.text
+            assert response.headers["cache-control"] == "no-store"
+            details = response.json()["draft"]["postings"][0]["details"]
+            if row is direct:
+                assert details["identity"]["source"]["source_urls"] == [
+                    direct["source_url"]
+                ]
+                assert details["work_conditions"]["source"]["source_urls"] == [
+                    direct["source_url"]
+                ]
+            else:
+                assert details["identity"]["source"]["source_urls"] == [
+                    observation["source"]["url"],
+                    legacy["source_url"],
+                ]
+                assert details["identity"]["company_name"] is None
+                assert details["identity"]["published_on"] is None
+                assert details["work_conditions"]["work_modes"] is None
+                assert details["work_conditions"]["source"]["source_urls"] == []
+
+
+
+def test_market_card_draft_binds_each_row_even_when_the_employer_url_matches(client, observation):
+    first, second = observation["jobs"][:2]
+    second["source_url"] = first["source_url"]
+    imported = client.put(PATH, json=observation)
+    assert imported.status_code == 200, imported.text
+    digest = imported.json()["file_sha256"]
+    for row in (first, second):
+        response = client.get(CARD_DRAFT, params={
+            "file_sha256": digest,
+            "posting_id": row["source_posting_id"],
+        })
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["file_sha256"] == digest
+        assert body["posting_id"] == row["source_posting_id"]
+        assert body["source_url"] == first["source_url"]
+        posting = body["draft"]["postings"][0]["details"]
+        assert posting["identity"]["position_title"]["value"] == row["title"]
+
+
+def test_market_card_draft_rejects_stale_snapshots_and_requires_exact_posting_ids(
+    client, observation
+):
+    original = {"file_sha256": "0" * 64, "posting_id": "current"}
+    assert_card_draft_error(
+        client.get(CARD_DRAFT, params=original), 409, "market.card_draft_stale"
+    )
+    accepted = client.put(PATH, json=observation)
+    assert accepted.status_code == 200, accepted.text
+    original["file_sha256"] = accepted.json()["file_sha256"]
+    assert_card_draft_error(
+        client.get(CARD_DRAFT, params={**original, "posting_id": "Current"}),
+        404,
+        "market.card_draft_posting_missing",
+    )
+    observation["jobs"][1]["title"] = "Neue synthetische Stelle"
+    replaced = client.put(PATH, json=observation)
+    assert replaced.status_code == 200, replaced.text
+    assert_card_draft_error(
+        client.get(CARD_DRAFT, params=original), 409, "market.card_draft_stale"
+    )
+    current = client.get(
+        CARD_DRAFT,
+        params={**original, "file_sha256": replaced.json()["file_sha256"]},
+    )
+    assert current.status_code == 200, current.text
+    current_draft = current.json()
+    assert current_draft["file_sha256"] == replaced.json()["file_sha256"]
+    assert current_draft["posting_id"] == original["posting_id"]
+    identity = current_draft["draft"]["postings"][0]["details"]["identity"]
+    assert identity["position_title"]["value"] == observation["jobs"][1]["title"]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"file_sha256": "PRIVATE malformed SHA", "posting_id": "PRIVATE input"},
+        {"file_sha256": "A" * 64, "posting_id": "PRIVATE input"},
+        {"posting_id": "PRIVATE posting only"},
+        {"file_sha256": "0" * 64},
+        {"file_sha256": "0" * 64, "posting_id": ""},
+    ],
+)
+def test_market_card_draft_validation_does_not_echo_query(client, params):
+    assert_card_draft_error(
+        client.get(CARD_DRAFT, params=params), 422, "market.card_draft_invalid_request"
+    )
+
+
+def test_market_card_draft_does_not_recreate_a_removed_database(client, database_path):
+    database_path.unlink()
+    assert_card_draft_error(
+        client.get(CARD_DRAFT, params={"file_sha256": "0" * 64, "posting_id": "demo"}),
+        409,
+        "market.card_draft_stale",
+    )
+    assert not database_path.exists()
+
+
+def test_market_card_draft_corrupt_storage_preserves_safe_response(
+    client, database_path, observation
+):
+    accepted = client.put(PATH, json=observation)
+    assert accepted.status_code == 200, accepted.text
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute(
+            "UPDATE market_observation SET payload_json = ?", ('{"PRIVATE":',)
+        )
+    assert_card_draft_error(
+        client.get(
+            CARD_DRAFT,
+            params={
+                "file_sha256": accepted.json()["file_sha256"],
+                "posting_id": "current",
+            },
+        ),
+        503,
+        "market.storage_unavailable",
+    )

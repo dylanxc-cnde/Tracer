@@ -15,6 +15,8 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
+from tracer.postings.models.posting_parse import PostingParseResult
+
 
 def _without_url_credentials(url: AnyHttpUrl) -> AnyHttpUrl:
     if url.username is not None or url.password is not None:
@@ -220,6 +222,13 @@ class ImportedMarketObservation(MarketObservation):
 
 TrackingState = Literal["active", "paused"]
 SnapshotDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class MarketCardDraft(_MarketModel):
+    file_sha256: SnapshotDigest
+    posting_id: Text
+    source_url: WebUrl
+    draft: PostingParseResult
 
 
 class MarketTrackingConditions(_MarketModel):

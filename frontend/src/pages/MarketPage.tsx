@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
 import { MarketEvidenceExplorer } from '../market/MarketEvidenceExplorer'
 import { MarketNationalContext } from '../market/MarketNationalContext'
-import type { MarketObservationReturn } from '../market/observationNavigation'
+import type { MarketObservationReturn, ObservedPostingReference } from '../market/observationNavigation'
 import { getPostingCard, listPostingCards, MissingPostingCardError } from '../postings/api/postings'
 import { preferCurrentPostingCard, rememberMissingPostingCard } from '../postings/currentPostingCards'
 import type { PostingCard } from '../postings/types/postingCard'
@@ -44,7 +44,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   onRecordApplication: (card: PostingCard) => void
   onOpenMatchInLibrary: (cardKey: string) => void
   returnTo?: MarketObservationReturn
-  onReviewObservedSource: (url: string, returnTo: MarketObservationReturn) => void
+  onReviewObservedSource: (source: ObservedPostingReference, returnTo: MarketObservationReturn) => void
 }) {
   const [savedJobs, setSavedJobs] = useState<SavedJobs>({ status: 'loading' })
   const [listAttempt, setListAttempt] = useState(0)
@@ -260,10 +260,10 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   return (
     <div className="market-page">
       <h1 className="page-title">Market</h1>
-      <MarketEvidenceExplorer returnTo={returnTo} onReviewSource={(url, snapshot) => {
+      <MarketEvidenceExplorer returnTo={returnTo} onReviewSource={(source, snapshot) => {
         comparisonActions.current?.cancelAction()
         discardPendingDetail()
-        onReviewObservedSource(url, snapshot)
+        onReviewObservedSource(source, snapshot)
       }}
         onOpenCard={(cardKey, opener) => void handleOpenJob(cardKey, opener, 'observation')}
         onDismissCard={() => dismissDetails('observation')}

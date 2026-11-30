@@ -7,7 +7,7 @@ import { ImportHistoryPage } from './pages/ImportHistoryPage'
 import { MarketPage } from './pages/MarketPage'
 import { GlobalSearch } from './components/search/GlobalSearch'
 import type { ActivityIntent, HomeApplicationHistoryReturn, HomeCardIntent } from './home/types/home'
-import type { MarketObservationReturn } from './market/observationNavigation'
+import type { MarketObservationReturn, ObservedPostingReference } from './market/observationNavigation'
 import type { PostingCard } from './postings/types/postingCard'
 import { getInitialSettings, readUserAvatar, subscribeUserAvatar } from './settings/api/settings'
 import { useProfileSettings } from './settings/useProfileSettings'
@@ -28,7 +28,7 @@ type AppPage =
 type AppLocation = {
   page: AppPage; homeIntent?: HomeCardIntent; activityIntent?: ActivityIntent; applicationHistoryReturn?: HomeApplicationHistoryReturn
   matchReviewCardKey?: string
-  marketSourceUrl?: string
+  marketSource?: ObservedPostingReference
   marketReturn?: MarketObservationReturn
 }
 
@@ -53,13 +53,13 @@ function App() {
     })
   }
 
-  function handleReviewObservedSource(url: string, returnTo: MarketObservationReturn) {
-    setLocation({ page: 'posting-import', marketSourceUrl: url, marketReturn: returnTo })
+  function handleReviewObservedSource(source: ObservedPostingReference, returnTo: MarketObservationReturn) {
+    setLocation({ page: 'posting-import', marketSource: source, marketReturn: returnTo })
   }
 
   function handleDismissMarketSource() {
     setLocation(current => current.page === 'posting-import'
-      ? { ...current, marketSourceUrl: undefined }
+      ? { ...current, marketSource: undefined }
       : current)
   }
 
@@ -189,7 +189,7 @@ function App() {
         {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
           returnTo={location.marketReturn} onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={handleReviewObservedSource} />}
         {currentPage === 'posting-import' && <Suspense fallback={<p role="status">Loading import…</p>}>
-          <PostingImportPage marketSourceUrl={location.marketSourceUrl}
+          <PostingImportPage marketSource={location.marketSource}
             onDismissMarketSource={handleDismissMarketSource} onBackToMarket={location.marketReturn ? () => navigate('market') : undefined} />
         </Suspense>}
         {currentPage === 'card-library' && (

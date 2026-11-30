@@ -66,6 +66,12 @@ def create_app(
     ) -> JSONResponse:
         if request.url.path == "/search" or request.url.path.startswith("/search/"):
             return JSONResponse(status_code=422, content={"detail": "search.invalid_request"})
+        if request.url.path == "/market/observation/card-draft":
+            return JSONResponse(
+                status_code=422,
+                content={"detail": {"code": "market.card_draft_invalid_request"}},
+                headers={"Cache-Control": "no-store"},
+            )
         if request.url.path == "/home" or request.url.path.startswith("/home/"):
             return JSONResponse(status_code=422, content={"detail": "home.invalid_request"})
         if request.method == "POST" and request.url.path == "/posting/card" and isinstance(error.body, dict):

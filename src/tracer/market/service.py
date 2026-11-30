@@ -1,9 +1,11 @@
 from datetime import UTC, date, datetime
 from hashlib import sha256
 
+from .card_draft import create_market_card_draft
 from .models import (
     ImportedMarketObservation,
     ImportedMarketObservationJob,
+    MarketCardDraft,
     MarketObservation,
     MarketSnapshotRef,
     MarketTracking,
@@ -26,6 +28,14 @@ class FutureMarketObservation(ValueError):
     """A supplied observation date is later than the server date."""
 
 
+class MarketCardDraftStale(ValueError):
+    """The requested observation is no longer current."""
+
+
+class MarketCardDraftPostingMissing(LookupError):
+    """The current observation does not contain the requested posting."""
+
+
 class MarketTrackingError(ValueError):
     pass
 
@@ -38,6 +48,17 @@ class MarketObservationService:
         with self._store.transaction() as connection:
             observation = self._store.get(connection)
         return self._refresh_periods(observation) if observation is not None else None
+
+    def read_card_draft(self, file_sha256: str, posting_id: str) -> MarketCardDraft:
+        observation = self._store.read_current()
+        if observation is None or observation.file_sha256 != file_sha256:
+            raise MarketCardDraftStale
+        for job in observation.jobs:
+            if job.source_posting_id == posting_id:
+                return create_market_card_draft(
+                    job, observation.source.url, observation.file_sha256
+                )
+        raise MarketCardDraftPostingMissing
 
     def import_json(self, payload: bytes) -> ImportedMarketObservation:
         source = MarketObservation.model_validate_json(payload)

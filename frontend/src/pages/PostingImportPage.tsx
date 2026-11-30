@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
+import type { ObservedPostingReference } from '../market/observationNavigation'
 import { PostingCandidateCard } from '../components/posting-import/PostingCandidateCard'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
 import { PostingCardSummary } from '../components/posting-card/PostingCardSummary'
@@ -10,6 +11,8 @@ import type {
   PostingCardUpdateExpectations,
 } from '../postings/types/postingCard'
 import type { PostingParseResult, PostingRefinementReason } from '../postings/types/postingParse'
+
+type ObservedRead = { status: 'idle' | 'reading' } | { status: 'failed'; message: string }
 
 const refinementMessages: Record<PostingRefinementReason, string> = {
   too_many_postings: 'Several postings were found. Choose one to review, or narrow the source and analyze again.',
@@ -24,8 +27,8 @@ function getParseFeedback(result: PostingParseResult) {
     || 'Add more detail to the source and analyze again.'
 }
 
-export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBackToMarket }: {
-  marketSourceUrl?: string
+export function PostingImportPage({ marketSource, onDismissMarketSource, onBackToMarket }: {
+  marketSource?: ObservedPostingReference
   onDismissMarketSource: () => void
   onBackToMarket?: () => void
 }) {
@@ -34,7 +37,10 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
   const sourceInput = useRef<HTMLInputElement>(null)
   const sourceText = useRef<HTMLTextAreaElement>(null)
   const saveButton = useRef<HTMLButtonElement>(null)
-  const focusSource = useRef(false)
+  const [observedRead, setObservedRead] = useState<ObservedRead>({ status: 'idle' })
+  const observedRequest = useRef<AbortController | null>(null)
+  const candidateTitle = useRef<HTMLHeadingElement>(null)
+  const focusAfterHandoff = useRef<'source' | 'candidate' | null>(null)
   const recoveryMessage = useId()
   const {
     sourceKind,
@@ -54,6 +60,8 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
     selectPostingSource,
     updatePostingSource,
     loadPostingLink,
+    reviewObservedPosting,
+    isObservedReview,
     selectPostingCandidate,
     correctCandidateCompensation,
     analyzePosting,
@@ -62,27 +70,55 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
     syncPostingCardUpdate,
   } = usePostingImportSession()
   const invalidLink = sourceKind === 'url' && sourceValue.trim() !== '' && !canAnalyzePosting
+  const isReadingObserved = observedRead.status === 'reading'
   const hasCandidates = Boolean(parseResult?.postings.length)
   const suggestions = parseResult?.status === 'refinement_required'
     ? (parseResult.refinement_suggestions ?? [])
     : []
 
   useLayoutEffect(() => {
-    if (marketSourceUrl) useLink.current?.focus()
-    else if (focusSource.current) {
-      focusSource.current = false
+    if (marketSource) useLink.current?.focus()
+    else if (focusAfterHandoff.current === 'candidate') candidateTitle.current?.focus()
+    else if (focusAfterHandoff.current === 'source') {
       const input = sourceKind === 'url' ? sourceInput.current : sourceText.current
       input?.focus()
     }
-  }, [marketSourceUrl, sourceKind])
+    focusAfterHandoff.current = null
+  }, [marketSource, sourceKind])
+
+  useLayoutEffect(() => () => observedRequest.current?.abort(), [marketSource])
 
   useLayoutEffect(() => {
     if (isCardCreationUncertain && !isCreatingCard && document.activeElement === document.body) saveButton.current?.focus()
   }, [isCardCreationUncertain, isCreatingCard])
 
-  function handleDismissMarketSource() {
-    focusSource.current = true
+  function handleDismissMarketSource(focus: 'source' | 'candidate') {
+    observedRequest.current?.abort()
+    observedRequest.current = null
+    setObservedRead({ status: 'idle' })
+    focusAfterHandoff.current = focus
     onDismissMarketSource()
+  }
+
+  async function handleReviewObservedFacts() {
+    if (!marketSource || observedRequest.current || isAnalyzingPosting || isCreatingCard || isCardCreationUncertain) return
+    const request = new AbortController()
+    observedRequest.current = request
+    setObservedRead({ status: 'reading' })
+    try {
+      if (await reviewObservedPosting(marketSource, request.signal) && !request.signal.aborted) {
+        handleDismissMarketSource('candidate')
+      }
+    } catch (error) {
+      if (!request.signal.aborted) {
+        setObservedRead({ status: 'failed', message: error instanceof Error ? error.message : 'Could not read the observed facts. Try again.' })
+      }
+    } finally {
+      if (observedRequest.current === request) {
+        observedRequest.current = null
+        if (!request.signal.aborted) setObservedRead(current => current.status === 'reading' ? { status: 'idle' } : current)
+      }
+    }
   }
 
   function getSaveButtonLabel() {
@@ -119,22 +155,26 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
     <>
       <h1 className="page-title">Import posting</h1>
 
-      {(marketSourceUrl || onBackToMarket) && (
-        <section className="market-source-handoff" aria-label={marketSourceUrl ? 'Market posting link' : 'Return to Market'}>
-          {marketSourceUrl && <>
-            <p>Review this Market source before replacing the current link draft.</p>
-            <p>{marketSourceUrl}</p>
+      {(marketSource || onBackToMarket) && (
+        <section className="market-source-handoff" aria-label={marketSource ? 'Market posting link' : 'Return to Market'}>
+          {marketSource && <>
+            <p>Choose whether to review facts from this Market observation or use the link for analysis.</p>
+            <p>{marketSource.sourceUrl}</p>
           </>}
           <div className="market-source-handoff__actions">
-            {marketSourceUrl && <>
+            {marketSource && <>
               <button ref={useLink} type="button" disabled={isCardCreationUncertain} onClick={() => {
-                loadPostingLink(marketSourceUrl)
-                handleDismissMarketSource()
+                loadPostingLink(marketSource.sourceUrl)
+                handleDismissMarketSource('source')
               }}>Use Market link</button>
-              <button type="button" onClick={handleDismissMarketSource}>Keep current draft</button>
+              <button type="button" aria-disabled={isReadingObserved || isAnalyzingPosting || isCreatingCard || isCardCreationUncertain}
+                onClick={handleReviewObservedFacts}>Review observed facts</button>
+              <button type="button" onClick={() => handleDismissMarketSource('source')}>Keep current draft</button>
             </>}
             {onBackToMarket && <button type="button" onClick={onBackToMarket}>Back to Market</button>}
           </div>
+          {marketSource && isReadingObserved && <p role="status">Reading observed facts…</p>}
+          {marketSource && observedRead.status === 'failed' && <p role="alert">{observedRead.message}</p>}
         </section>
       )}
 
@@ -177,14 +217,14 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
         className="button--primary posting-import-page__analyze-button"
         type="button"
         onClick={analyzePosting}
-        disabled={isAnalyzingPosting || isCreatingCard || isCardCreationUncertain || !canAnalyzePosting}
+        disabled={isReadingObserved || isAnalyzingPosting || isCreatingCard || isCardCreationUncertain || !canAnalyzePosting}
       >
         {isAnalyzingPosting ? 'Analyzing...' : 'Analyze'}
       </button>
 
       <div role="status">
         {parseResult && <div className="posting-import-page__parse-status">
-          <p>{getParseFeedback(parseResult)}</p>
+          <p>{isObservedReview ? 'Review the facts from the Market observation. Unrecorded details remain unknown.' : getParseFeedback(parseResult)}</p>
           {suggestions.length > 0 && (
             <ul>{suggestions.map((suggestion, index) => <li key={index}>{suggestion}</li>)}</ul>
           )}
@@ -193,7 +233,7 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
 
       {parseResult && hasCandidates && (
         <section className="posting-import-page__candidate-list">
-          <h2 className="page-section-title">
+          <h2 className="page-section-title" ref={candidateTitle} tabIndex={-1}>
             Choose a posting
           </h2>
 
@@ -202,7 +242,8 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
               key={index}
               posting={posting}
               isSelected={selectedPostingIndex === index}
-              isSelectionDisabled={isCreatingCard || isCardCreationUncertain || createdCard !== null}
+              isObservedReview={isObservedReview}
+              isSelectionDisabled={isReadingObserved || isCreatingCard || isCardCreationUncertain || createdCard !== null}
               onSelect={() => selectPostingCandidate(index)}
               compensationCorrections={compensationCorrections[index]}
               onCompensationCorrection={(entryIndex, range) => correctCandidateCompensation(index, entryIndex, range)}
@@ -221,7 +262,7 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
         type="button"
         aria-describedby={isCardCreationUncertain ? recoveryMessage : undefined}
         onClick={createCardFromSelectedPosting}
-        disabled={!canCreateCard}
+        disabled={isReadingObserved || !canCreateCard}
       >
         {getSaveButtonLabel()}
       </button>}
