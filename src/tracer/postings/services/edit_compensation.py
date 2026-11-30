@@ -53,6 +53,28 @@ def _match_legacy_rows(
     return tuple(indices)
 
 
+def _match_legacy_lineage(
+    current_values: tuple[dict[str, Any], ...],
+    requested: tuple[dict[str, Any], ...],
+    display_indices: tuple[int | None, ...],
+) -> tuple[int | None, ...]:
+    # Legacy display can choose a duplicate; only unique values prove its lineage.
+    indices = [
+        index if current_values.count(entry) == requested.count(entry) == 1 else None
+        for entry, index in zip(requested, display_indices, strict=True)
+    ]
+    unmatched = [position for position, index in enumerate(indices) if index is None]
+    if len(current_values) == len(requested) and len(unmatched) == 1:
+        position = unmatched[0]
+        if position not in indices and all(
+            value == requested[position][field]
+            for field, value in current_values[position].items()
+            if field not in {"minimum_amount", "maximum_amount"}
+        ):
+            indices[position] = position
+    return tuple(indices)
+
+
 def edit_compensation(
     current: tuple[CompensationEntry, ...],
     original: tuple[CompensationEntry, ...],
@@ -61,31 +83,36 @@ def edit_compensation(
     lineage: tuple[CompensationLineage, ...] | None,
 ) -> tuple[tuple[CompensationEntry, ...], tuple[CompensationLineage, ...] | None]:
     current_values = tuple(entry.model_dump(exclude={"origin"}) for entry in current)
+    if indices is not None and any(
+        index is not None and index >= len(current) for index in indices
+    ):
+        raise InvalidPostingCardContent("posting.compensation_baseline_invalid")
+    if requested == current_values and (
+        indices is None or indices == tuple(range(len(current)))
+    ):
+        return current, lineage
+    if lineage is None:
+        lineage = _lineage_from_snapshots(current, original)
+
+    legacy = indices is None
     if indices is None:
-        indices = _match_legacy_rows(current_values, requested)
+        display_indices = _match_legacy_rows(current_values, requested)
+        indices = _match_legacy_lineage(current_values, requested, display_indices)
     else:
-        if any(index is not None and index >= len(current) for index in indices):
-            raise InvalidPostingCardContent("posting.compensation_baseline_invalid")
-        if indices == tuple(range(len(current))) and requested == current_values:
-            return current, lineage
-        if lineage is None:
-            lineage = _lineage_from_snapshots(current, original)
+        display_indices = indices
 
     updated_entries = []
     updated_lineage = []
-    for entry, index in zip(requested, indices, strict=True):
-        linked = lineage[index] if lineage is not None and index is not None else None
-        if index is not None and current_values[index] == entry:
-            updated_entries.append(current[index])
+    for entry, index, displayed in zip(requested, indices, display_indices, strict=True):
+        linked = lineage[index] if index is not None else None
+        if displayed is not None and current_values[displayed] == entry:
+            updated_entries.append(current[displayed])
         else:
-            # Keep the legacy restoration rule only until a card has a row history.
-            sources = (
-                original
-                if lineage is None
-                else (linked.original,)
-                if linked and linked.original
-                else ()
-            )
+            # Legacy values can restore a displayed origin without claiming its row.
+            if linked is None:
+                sources = original if legacy else ()
+            else:
+                sources = (linked.original,) if linked.original is not None else ()
             origin = next(
                 (
                     source.origin
@@ -95,11 +122,8 @@ def edit_compensation(
                 FactOrigin.USER_DEFINED,
             )
             updated_entries.append(CompensationEntry(**entry, origin=origin))
-        if lineage is not None:
-            updated_lineage.append(
-                linked or CompensationLineage(key=f"added:{uuid4()}", original=None)
-            )
+        updated_lineage.append(
+            linked or CompensationLineage(key=f"added:{uuid4()}", original=None)
+        )
 
-    return tuple(updated_entries), tuple(
-        updated_lineage
-    ) if lineage is not None else None
+    return tuple(updated_entries), tuple(updated_lineage)

@@ -17,6 +17,12 @@ from tests.api.factories import (
 )
 
 
+def legacy_card_content(card):
+    content = card_content(card)
+    content.pop("compensation_lineage", None)
+    return content
+
+
 def make_compensation_entry(**changes):
     entry = {
         "compensation_type": "base_salary",
@@ -107,15 +113,19 @@ def test_http_updates_and_restores_compensation_entries(
             {**entry, "origin": origin}
             for entry, origin in zip(new_entries, expected_origins, strict=True)
         ]
-        assert card_content(response.json()) == card_content(expected)
-        assert card_content(client.get(f"/posting/card/{card.card_key}").json()) == card_content(expected)
-        assert card_content(store.get_by_card_key(card.card_key)) == card_content(PostingCard.model_validate(expected))
+        saved = response.json()
+        assert legacy_card_content(saved) == card_content(expected)
+        lineage = saved["compensation_lineage"]
+        assert len(lineage) == len(new_entries)
+        assert client.get(f"/posting/card/{card.card_key}").json() == saved
+        assert store.get_by_card_key(card.card_key) == PostingCard.model_validate(saved)
 
         request["posting_alias"] = "After editing salary"
         expected["posting_alias"] = request["posting_alias"]
         response = patch_current_card(client, f"/posting/card/{card.card_key}", json=request)
         assert response.status_code == 200
-        assert card_content(response.json()) == card_content(expected)
+        assert legacy_card_content(response.json()) == card_content(expected)
+        assert response.json()["compensation_lineage"] == lineage
 
         request["compensation_entries"] = [
             entry.model_dump(mode="json", exclude={"origin"})
@@ -124,7 +134,8 @@ def test_http_updates_and_restores_compensation_entries(
         response = patch_current_card(client, f"/posting/card/{card.card_key}", json=request)
         expected["posting"]["compensation"]["entries"] = original_entries
         assert response.status_code == 200
-        assert card_content(response.json()) == card_content(expected)
+        assert legacy_card_content(response.json()) == card_content(expected)
+        assert len(response.json()["compensation_lineage"]) == len(original_entries)
         assert store.get_original_by_card_key(card.card_key) == card
         assert client.get(f"/posting/card/{card.card_key}/original").json() == card.model_dump(mode="json")
 
@@ -273,6 +284,12 @@ def test_compensation_indices_keep_the_exact_equal_survivor(tmp_path, retained, 
         assert readback["posting"]["compensation"] == {
             **original_compensation, "entries": [{**salary, "origin": origin}],
         }
+        lineage, = readback["compensation_lineage"]
+        if retained is None:
+            assert lineage["key"].startswith("added:")
+            assert lineage["original"] is None
+        else:
+            assert lineage == {"key": f"row:{retained[0]}", "original": {**salary, "origin": origin}}
         assert reopened.get(f"{path}/original").json() == card.model_dump(mode="json")
 
 
@@ -477,3 +494,113 @@ def test_create_card_rejects_a_new_inverted_range(tmp_path):
 def test_compensation_update_rejects_non_finite_amounts(bound, amount):
     with pytest.raises(ValidationError):
         UpdateCompensationEntryRequest.model_validate(make_compensation_entry(**{bound: amount}))
+
+
+def seed_legacy_lineage_card(database_path, entries):
+    posting = make_posting_details().model_dump(mode="json")
+    posting["compensation"]["entries"] = entries
+    card = PostingCard(import_key=uuid4(), posting=PostingDetails.model_validate(posting))
+    PostingCardStore(database_path).add(card)
+    return card
+
+
+def test_legacy_compensation_deletion_keeps_the_survivors_original_occurrence(tmp_path):
+    database_path = tmp_path / "tracer.db"
+    manual = make_compensation_entry(maximum_amount=22)
+    source = make_compensation_entry(maximum_amount=20)
+    first = {**manual, "origin": "user_defined"}
+    original_entry = {**source, "origin": "source"}
+    card = seed_legacy_lineage_card(database_path, [first, original_entry])
+    path = f"/posting/card/{card.card_key}"
+    with TestClient(create_app(database_path=database_path)) as client:
+        baseline = client.get(path).json()
+        no_op = client.patch(path, json=make_card_update_request(
+            expected_revision=0, compensation_entries=[manual, source],
+        ))
+        assert no_op.status_code == 200, no_op.text
+        assert no_op.json() == baseline
+        assert "compensation_lineage" not in baseline
+        removed = client.patch(path, json=make_card_update_request(
+            expected_revision=0, compensation_entries=[source],
+        ))
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["revision"] == 1
+        assert removed.json()["posting"]["compensation"]["entries"] == [original_entry]
+
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        edited_value = {**source, "maximum_amount": 25}
+        response = reopened.patch(path, json=make_card_update_request(
+            expected_revision=1, changed_fields=["compensation_entries"],
+            compensation_entries=[edited_value], compensation_indices=[0],
+        ))
+        assert response.status_code == 200, response.text
+        edited = response.json()
+        assert edited["revision"] == 2
+        assert edited["posting"]["compensation"]["entries"] == [{**edited_value, "origin": "user_defined"}]
+        assert edited["compensation_lineage"] == [{"key": "row:1", "original": original_entry}]
+        assert removed.json()["compensation_lineage"] == edited["compensation_lineage"]
+        assert reopened.get(path).json() == edited
+        assert reopened.get(f"{path}/original").json() == baseline
+
+
+def test_modern_compensation_restores_source_after_unambiguous_legacy_amount_edit(tmp_path):
+    database_path = tmp_path / "tracer.db"
+    source = make_compensation_entry(maximum_amount=20)
+    original_entry = {**source, "origin": "source"}
+    card = seed_legacy_lineage_card(database_path, [original_entry])
+    path = f"/posting/card/{card.card_key}"
+    with TestClient(create_app(database_path=database_path)) as client:
+        amended = {**source, "maximum_amount": 26}
+        legacy = client.patch(path, json=make_card_update_request(
+            expected_revision=0, compensation_entries=[amended],
+        ))
+        assert legacy.status_code == 200, legacy.text
+        assert legacy.json()["revision"] == 1
+        assert legacy.json()["posting"]["compensation"]["entries"] == [{**amended, "origin": "user_defined"}]
+
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        result = reopened.patch(path, json=make_card_update_request(
+            expected_revision=1, changed_fields=["compensation_entries"],
+            compensation_entries=[source], compensation_indices=[0],
+        ))
+        assert result.status_code == 200, result.text
+        restored = result.json()
+        assert restored["revision"] == 2
+        assert restored["posting"]["compensation"]["entries"] == [original_entry]
+        assert restored["compensation_lineage"] == [{"key": "row:0", "original": original_entry}]
+        assert legacy.json()["compensation_lineage"] == restored["compensation_lineage"]
+        assert reopened.get(path).json() == restored
+        assert reopened.get(f"{path}/original").json() == card.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("replacement", ["multiple_amounts", "changed_terms"])
+def test_legacy_compensation_replacements_do_not_borrow_originals(tmp_path, replacement):
+    database_path = tmp_path / "tracer.db"
+    originals = [make_compensation_entry(maximum_amount=20)]
+    if replacement == "multiple_amounts":
+        originals.append(make_compensation_entry(maximum_amount=30))
+        amended = [{**entry, "maximum_amount": entry["maximum_amount"] + 5} for entry in originals]
+    else:
+        amended = [{**originals[0], "period": "month"}]
+    original_entries = [{**entry, "origin": "source"} for entry in originals]
+    card = seed_legacy_lineage_card(database_path, original_entries)
+    path = f"/posting/card/{card.card_key}"
+    with TestClient(create_app(database_path=database_path)) as client:
+        replaced = client.patch(path, json=make_card_update_request(
+            expected_revision=0, compensation_entries=amended,
+        ))
+        assert replaced.status_code == 200, replaced.text
+        rows = replaced.json()["compensation_lineage"]
+        assert len(rows) == len(amended)
+        assert all(row["key"].startswith("added:") and row["original"] is None for row in rows)
+
+        exact_values = client.patch(path, json=make_card_update_request(
+            expected_revision=1, changed_fields=["compensation_entries"],
+            compensation_entries=originals, compensation_indices=list(range(len(originals))),
+        ))
+        assert exact_values.status_code == 200, exact_values.text
+        assert exact_values.json()["compensation_lineage"] == rows
+        assert exact_values.json()["posting"]["compensation"]["entries"] == [
+            {**entry, "origin": "user_defined"} for entry in originals
+        ]
+        assert client.get(f"{path}/original").json() == card.model_dump(mode="json")
