@@ -58,11 +58,12 @@ type PostingCardDetailsProps = {
   onSourceCheckObserved?: (observation: PostingSourceObservation) => void
   onPlanFollowUp?: (card: PostingCard) => void
   onRecordApplication?: (card: PostingCard) => void
+  onCompareSavedJob?: (card: PostingCard) => void
   onViewActivity?: (card: PostingCard) => void
 }
 
 type SourceInspection = { cardKey: string }
-type CardAction = 'planFollowUp' | 'recordApplication' | 'viewActivity' | 'openMatchInLibrary'
+type CardAction = 'planFollowUp' | 'recordApplication' | 'compareSavedJob' | 'viewActivity' | 'openMatchInLibrary'
 
 export function PostingCardDetails({
   card,
@@ -79,6 +80,7 @@ export function PostingCardDetails({
   onSourceCheckObserved,
   onPlanFollowUp,
   onRecordApplication,
+  onCompareSavedJob,
   onViewActivity,
 }: PostingCardDetailsProps) {
   const { dialog: dialogRef, close: closeDialog } = useModalSurface('dialog')
@@ -126,11 +128,12 @@ export function PostingCardDetails({
       actions: {
         planFollowUp: onPlanFollowUp,
         recordApplication: onRecordApplication,
+        compareSavedJob: onCompareSavedJob,
         viewActivity: onViewActivity,
         openMatchInLibrary: onOpenMatchInLibrary && (job => onOpenMatchInLibrary(job.card_key)),
       },
     }
-  }, [card, onClose, onOpenMatchInLibrary, onPlanFollowUp, onRecordApplication, onViewActivity])
+  }, [card, onClose, onOpenMatchInLibrary, onPlanFollowUp, onRecordApplication, onCompareSavedJob, onViewActivity])
 
   useEffect(() => {
     if (sourceInspection?.cardKey !== card.card_key || isOriginalSnapshot) {
@@ -295,8 +298,13 @@ export function PostingCardDetails({
           </button>
         </div>
 
-        {!isOriginalSnapshot && !editor.isEditing && (onPlanFollowUp || onRecordApplication || onViewActivity) && (
+        {!isOriginalSnapshot && !editor.isEditing && (onPlanFollowUp || onRecordApplication || onCompareSavedJob || onViewActivity) && (
           <div className="posting-card-details__job-actions">
+            {onCompareSavedJob && (
+              <button ref={bindLiveActionButton} type="button" onClick={event => handleCardAction('compareSavedJob', event.currentTarget)}>
+                Compare with a saved job
+              </button>
+            )}
             {onPlanFollowUp && (
               <button ref={bindLiveActionButton} type="button" onClick={event => handleCardAction('planFollowUp', event.currentTarget)}>
                 Plan follow-up

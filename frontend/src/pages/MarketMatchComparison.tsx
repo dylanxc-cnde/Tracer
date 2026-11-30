@@ -18,6 +18,8 @@ type Props = {
   ref?: Ref<MarketMatchComparisonHandle>
   reference: PostingCard
   related: PostingCard
+  revealOnOpen?: boolean
+  relatedLabel?: string
   referenceDistinction?: string
   relatedDistinction?: string
   missingCardKeys: ReadonlySet<string>
@@ -40,9 +42,10 @@ function confirmedBasis(read: MatchRead) {
   return { profile: match.profile_snapshot, goal: match.goal_snapshot, rules: current_inputs.rule_revision }
 }
 
-function MarketMatchColumn({ card, side, distinction, read, action, busy, missing, onRetry, onAction, onOpenMatchInLibrary }: {
+function MarketMatchColumn({ card, side, label, distinction, read, action, busy, missing, onRetry, onAction, onOpenMatchInLibrary }: {
   card: PostingCard
   side: Side
+  label: string
   distinction?: string
   read: MatchRead
   action?: ActionRead
@@ -66,7 +69,7 @@ function MarketMatchColumn({ card, side, distinction, read, action, busy, missin
   const staleReasons = { posting: 'posting', profile: 'Profile', goal: 'Goal', rules: 'rules', card_missing: 'job deleted' }
 
   return <article className="market-comparison__job" aria-labelledby={`market-comparison-${side}`}>
-    <p className="market-comparison__label">{side === 'reference' ? 'Reference job' : 'Related job'}</p>
+    <p className="market-comparison__label">{label}</p>
     <h4 id={`market-comparison-${side}`} ref={heading} tabIndex={-1}>{savedJobTitle(card)}</h4>
     <p>{[savedJobCompany(card), distinction].filter(Boolean).join(' · ')}</p>
     {!missing && read.status === 'loading' && <p role="status">Loading saved match…</p>}
@@ -109,7 +112,7 @@ function MarketMatchColumn({ card, side, distinction, read, action, busy, missin
   </article>
 }
 
-export function MarketMatchComparison({ ref, reference, related, referenceDistinction, relatedDistinction, missingCardKeys,
+export function MarketMatchComparison({ ref, reference, related, revealOnOpen = false, relatedLabel = 'Related job', referenceDistinction, relatedDistinction, missingCardKeys,
   onClose, onCardMissing, onActionStart, onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary }: Props) {
   const [reads, setReads] = useState<Record<Side, MatchRead>>({ reference: { status: 'loading' }, related: { status: 'loading' } })
   const [actions, setActions] = useState<Partial<Record<Side, ActionRead>>>({})
@@ -121,8 +124,14 @@ export function MarketMatchComparison({ ref, reference, related, referenceDistin
   const referenceMissing = missingCardKeys.has(referenceKey)
   const relatedMissing = missingCardKeys.has(relatedKey)
 
+  const focusComparison = useCallback(() => {
+    if (revealOnOpen) heading.current?.scrollIntoView({ block: 'start' })
+    heading.current?.focus({ preventScroll: revealOnOpen })
+  }, [revealOnOpen])
+
+  useLayoutEffect(focusComparison, [focusComparison])
+
   useLayoutEffect(() => {
-    heading.current?.focus()
     const requests = matchRequests.current
     return () => {
       requests.forEach(request => request.abort())
@@ -139,7 +148,7 @@ export function MarketMatchComparison({ ref, reference, related, referenceDistin
     setActions(previous => ({ ...previous, [current.side]: undefined }))
   }, [])
 
-  useImperativeHandle(ref, () => ({ cancelAction, focus: () => heading.current?.focus() }), [cancelAction])
+  useImperativeHandle(ref, () => ({ cancelAction, focus: focusComparison }), [cancelAction, focusComparison])
 
   useLayoutEffect(() => {
     if (referenceMissing) matchRequests.current.get('reference')?.abort()
@@ -220,10 +229,10 @@ export function MarketMatchComparison({ ref, reference, related, referenceDistin
       ? 'Both saved matches use the same confirmed Profile, Goal and rules.'
       : 'These saved matches cannot be compared on the same confirmed inputs.'}</p>}
     <div className="market-comparison__columns">
-      <MarketMatchColumn card={reference} side="reference" distinction={referenceDistinction} read={reads.reference} action={actions.reference} busy={actionPending} missing={referenceMissing}
+      <MarketMatchColumn card={reference} side="reference" label="Reference job" distinction={referenceDistinction} read={reads.reference} action={actions.reference} busy={actionPending} missing={referenceMissing}
         onRetry={() => void loadMatch('reference', referenceKey)} onAction={kind => void handleAction('reference', referenceKey, kind)}
         onOpenMatchInLibrary={() => handleOpenInLibrary(referenceKey)} />
-      <MarketMatchColumn card={related} side="related" distinction={relatedDistinction} read={reads.related} action={actions.related} busy={actionPending} missing={relatedMissing}
+      <MarketMatchColumn card={related} side="related" label={relatedLabel} distinction={relatedDistinction} read={reads.related} action={actions.related} busy={actionPending} missing={relatedMissing}
         onRetry={() => void loadMatch('related', relatedKey)} onAction={kind => void handleAction('related', relatedKey, kind)}
         onOpenMatchInLibrary={() => handleOpenInLibrary(relatedKey)} />
     </div>

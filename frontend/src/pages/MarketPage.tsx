@@ -11,6 +11,7 @@ import type { MarketJobRead } from './marketJobs'
 import { MarketRoleDomains } from './MarketRoleDomains'
 import { MarketMatchComparison } from './MarketMatchComparison'
 import type { MarketMatchComparisonHandle } from './MarketMatchComparison'
+import { MarketObservationComparisonControls } from './MarketObservationComparisonControls'
 import { MarketWatchlist } from './MarketWatchlist'
 import type { MarketWatchlistHandle } from './MarketWatchlist'
 import './MarketPage.css'
@@ -21,19 +22,21 @@ type SavedJobs =
 
 type DetailScope = 'related' | 'watchlist' | 'role-domains' | 'observation'
 type FocusTargets = (HTMLElement | null)[]
-type Comparison = { reference: PostingCard; related: PostingCard; referenceDistinction?: string; relatedDistinction?: string }
+type ObservationPosition = { viewport: HTMLElement; openerTop: number }
+type ObservationComparison = { card: PostingCard; focusTargets: FocusTargets; position?: ObservationPosition; previousReference: string }
+type Comparison = { reference: PostingCard; related: PostingCard; manuallySelected: boolean; referenceDistinction?: string; relatedDistinction?: string }
 type Detail = (
   | (MarketJobRead & { missing?: boolean; focusTargets?: FocusTargets })
-  | { status: 'opened'; card: PostingCard; focusTargets: FocusTargets }
+  | { status: 'opened'; card: PostingCard; focusTargets: FocusTargets; observationPosition?: ObservationPosition }
 ) & { scope: DetailScope }
 
-function restoreJobFocus(targets: FocusTargets) {
+function restoreJobFocus(targets: FocusTargets, preventScroll = true) {
   for (const target of targets) {
     if (!target?.isConnected || target.matches(':disabled, [aria-disabled="true"]')) continue
     const disclosure = target.closest('details')
     if (disclosure && !disclosure.open && disclosure.firstElementChild !== target) continue
-    target.focus({ preventScroll: true })
-    return
+    target.focus({ preventScroll })
+    return target
   }
 }
 
@@ -51,6 +54,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   const [referenceKey, setReferenceKey] = useState('')
   const [detail, setDetail] = useState<Detail | null>(null)
   const [comparison, setComparison] = useState<Comparison | null>(null)
+  const [observationComparison, setObservationComparison] = useState<ObservationComparison | null>(null)
   const [missingCardKeys, setMissingCardKeys] = useState<ReadonlySet<string>>(() => returnTo?.missingCardKeys ?? new Set())
   const confirmedMissingCards = useRef(missingCardKeys)
   const pendingListDetails = useRef<Map<string, PostingCard> | null>(null)
@@ -175,6 +179,8 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     comparisonActions.current?.cancelAction()
     discardPendingDetail()
     const disclosure = opener.closest('details')
+    const viewport = scope === 'observation' ? opener.closest('main') : null
+    const observationPosition = viewport ? { viewport, openerTop: opener.getBoundingClientRect().top } : undefined
     const request = { cardKey, scope, controller: new AbortController(), disclosure }
     detailRequest.current = request
     setDetail({ status: 'loading', cardKey, scope })
@@ -197,7 +203,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
       if (isCurrent()) {
         reconcileSavedJob(cardKey, card)
         watchlist.current?.observeCardIdentity(cardKey, card)
-        setDetail({ status: 'opened', card, focusTargets, scope })
+        setDetail({ status: 'opened', card, focusTargets, scope, observationPosition })
       }
     } catch (error) {
       if (isCurrent()) {
@@ -228,7 +234,34 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     restoreJobFocus(detail.focusTargets)
   }
 
-  const cards = savedJobs.status === 'ready' ? savedJobs.cards : emptyCards
+  function handleCompareObservedJob(card: PostingCard, focusTargets: FocusTargets, position?: ObservationPosition) {
+    handleReferenceChange(card.card_key)
+    setObservationComparison(current => ({ card, focusTargets, position, previousReference: current?.previousReference ?? referenceKey }))
+    heading.current?.scrollIntoView({ block: 'start' })
+    heading.current?.focus({ preventScroll: true })
+  }
+
+  function handleBackToObservation() {
+    if (!observationComparison) return
+    const { card, focusTargets, position, previousReference } = observationComparison
+    handleReferenceChange(missingCardKeys.has(previousReference) ? '' : previousReference)
+    setObservationComparison(null)
+    const [opener, ...fallbacks] = focusTargets
+    const target = restoreJobFocus([opener?.dataset.cardKey === card.card_key ? opener : null, ...fallbacks], false)
+    if (target && target === opener && position) {
+      position.viewport.scrollTop += target.getBoundingClientRect().top - position.openerTop
+    }
+  }
+
+  const cards = useMemo(() => {
+    if (savedJobs.status !== 'ready') return emptyCards
+    const confirmed = observationComparison?.card
+    if (!confirmed || missingCardKeys.has(confirmed.card_key)) return savedJobs.cards
+    const listed = savedJobs.cards.find(card => card.card_key === confirmed.card_key)
+    if (!listed) return [...savedJobs.cards, confirmed]
+    const current = preferCurrentPostingCard(listed, confirmed)
+    return current === listed ? savedJobs.cards : savedJobs.cards.map(card => card === listed ? current : card)
+  }, [savedJobs, observationComparison, missingCardKeys])
   const domainCards = useMemo(() => savedCardsWithRoleDomains(cards), [cards])
   const optionDistinctions = useMemo(() => savedJobDistinctions(cards), [cards])
   const reference = domainCards.find(({ card }) => card.card_key === referenceKey)
@@ -248,6 +281,16 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   const currentReference = comparison && cards.find(card => card.card_key === comparison.reference.card_key)
   const currentRelated = comparison && cards.find(card => card.card_key === comparison.related.card_key)
   const missingNotice = detail?.status === 'failed' && detail.missing ? detail.message : null
+
+  function handleCompareJob(card: PostingCard, trigger: HTMLButtonElement, manuallySelected = false) {
+    if (!reference) return
+    discardPendingDetail()
+    comparisonActions.current?.cancelAction()
+    comparisonTrigger.current = trigger
+    if (comparedKey === card.card_key) comparisonActions.current?.focus()
+    setComparison({ reference: reference.card, related: card, manuallySelected,
+      referenceDistinction: optionDistinctions.get(referenceKey), relatedDistinction: optionDistinctions.get(card.card_key) })
+  }
 
   let resultStatus: string | undefined
   if (savedJobs.status === 'ready') {
@@ -297,6 +340,9 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         </label>}
         {referenceTitle && <p className="market-page__reference-title" aria-hidden="true">{referenceTitle}</p>}
         {resultStatus && <p className="market-page__result-status" role="status">{resultStatus}</p>}
+        {observationComparison && <MarketObservationComparisonControls key={referenceKey}
+          cards={cards} referenceKey={reference?.card.card_key} distinctions={optionDistinctions}
+          onBack={handleBackToObservation} onCompare={(card, trigger) => handleCompareJob(card, trigger, true)} />}
         {detail?.scope === 'related' && missingNotice && <p className="market-page__error" role="alert">{missingNotice}</p>}
         {relatedJobs.length > 0 && <ul
           key={referenceKey}
@@ -329,21 +375,15 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
               <button className="market-page__action" type="button" aria-expanded={comparedKey === card.card_key}
                 aria-controls={comparedKey === card.card_key ? 'market-match-comparison' : undefined}
                 aria-describedby={`market-related-${card.card_key}${distinction ? ` market-related-context-${card.card_key}` : ''}`}
-                ref={comparedKey === card.card_key ? comparisonTrigger : undefined}
-                onClick={() => {
-                  if (!reference) return
-                  discardPendingDetail()
-                  comparisonActions.current?.cancelAction()
-                  if (comparedKey === card.card_key) comparisonActions.current?.focus()
-                  else setComparison({ reference: reference.card, related: card,
-                    referenceDistinction: optionDistinctions.get(referenceKey), relatedDistinction: optionDistinctions.get(card.card_key) })
-                }}>Compare saved matches</button>
+                onClick={event => handleCompareJob(card, event.currentTarget)}>Compare saved matches</button>
               {status?.status === 'failed' && <p className="market-page__error" role="alert">{status.message}</p>}
             </li>
           })}
         </ul>}
         {comparison && <MarketMatchComparison key={`${comparison.reference.card_key}:${comparison.related.card_key}`}
           ref={comparisonActions} reference={currentReference ?? comparison.reference} related={currentRelated ?? comparison.related}
+          revealOnOpen={Boolean(observationComparison)}
+          relatedLabel={comparison.manuallySelected ? 'Selected job' : undefined}
           referenceDistinction={currentReference ? optionDistinctions.get(currentReference.card_key) : comparison.referenceDistinction}
           relatedDistinction={currentRelated ? optionDistinctions.get(currentRelated.card_key) : comparison.relatedDistinction}
           missingCardKeys={missingCardKeys} onClose={handleCloseComparison}
@@ -362,6 +402,8 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         isReadOnly
         onPlanFollowUp={onPlanFollowUp}
         onRecordApplication={onRecordApplication}
+        onCompareSavedJob={detail.scope === 'observation'
+          ? card => handleCompareObservedJob(card, detail.focusTargets, detail.observationPosition) : undefined}
         onSourceCheckObserved={detail.scope === 'watchlist'
           ? (observation) => watchlist.current?.observeSourceCheck(detail.card.card_key, observation)
           : undefined}

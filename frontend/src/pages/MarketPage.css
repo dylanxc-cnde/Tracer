@@ -55,6 +55,18 @@
   overflow-wrap: anywhere;
 }
 
+.market-page__observation-comparison {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.market-page__observation-comparison .market-page__action {
+  min-width: 44px;
+  min-height: 44px;
+}
+
 .market-page__action {
   color: var(--color-action-primary);
   font-weight: 600;
@@ -66,10 +78,11 @@
   min-height: 44px;
 }
 
-.market-page__action:hover:not([aria-disabled='true']) {
+.market-page__action:hover:not(:disabled, [aria-disabled='true']) {
   background-color: var(--color-action-soft);
 }
 
+.market-page__action:disabled,
 .market-page__action[aria-disabled='true'] {
   opacity: 0.65;
   cursor: default;

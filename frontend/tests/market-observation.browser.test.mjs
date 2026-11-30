@@ -1212,3 +1212,122 @@ for (const width of [1440, 900]) {
     ))).toEqual([])
   })
 }
+
+for (const width of [1440, 900]) {
+  test(`NS-13 compares an exact observed Card without recorded domains at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    const tablet = width === 900
+    await page.setViewportSize({ width, height: 1000 })
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+
+    const observed = batch.jobs.find(job => job.source_posting_id === 'berlin')
+    const referenceCard = structuredClone(saved)
+    referenceCard.posting.identity.canonical_posting_url = { value: observed.source_url, origin: 'source' }
+    const other = { ...structuredClone(referenceCard), card_key: 'a0000000-0000-4000-8000-000000000061' }
+    const referenceMatchRead = `GET /matching/card/${CARD_KEY}`
+    const otherMatchRead = `GET /matching/card/${other.card_key}`
+    const noReview = { current_inputs: null, match: null, stale: false, stale_reasons: [] }
+    let listReads = 0
+    let otherMatchReads = 0
+    const { main, explorer, requests, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+      [READ]: route => route.fulfill({ json: batch }),
+      [CARD_READ]: route => route.fulfill({ json: referenceCard }),
+      [`GET ${LIST}`]: route => {
+        listReads += 1
+        if (!tablet && listReads === 1) return route.fulfill({ status: 503, json: { detail: 'Synthetic card list failure' } })
+        // Re-reading the list can still omit the Card that was just read directly.
+        return route.fulfill({ json: [other] })
+      },
+      [referenceMatchRead]: route => route.fulfill({ json: noReview }),
+      [otherMatchRead]: route => {
+        otherMatchReads += 1
+        if (tablet && otherMatchReads === 1) return route.fulfill({ status: 503, json: { detail: 'Synthetic match read failure' } })
+        return route.fulfill({ json: noReview })
+      },
+    })
+
+    await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+    const region = explorer.getByRole('combobox', { name: 'Region', exact: true })
+    const role = explorer.getByRole('combobox', { name: 'Role', exact: true })
+    await region.selectOption('DE-BE')
+    await role.selectOption('Werkstudent')
+    const listJob = postingIn(resultsIn(explorer), BERLIN)
+    const map = explorer.getByRole('region', { name: 'Map results', exact: true })
+    const selectedMarker = map.getByRole('button', { name: `${BERLIN} · Worksite`, exact: true })
+    let origin = listJob
+    if (tablet) {
+      await listJob.getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+      await expect(selectedMarker).toHaveAttribute('aria-pressed', 'true')
+      origin = postingIn(map, BERLIN)
+    }
+    const opener = origin.getByRole('button', { name: 'Open saved Card', exact: true })
+    await opener.evaluate(button => button.scrollIntoView({ block: 'center' }))
+    await opener.focus()
+    const originalOpenerTop = await opener.evaluate(element => element.getBoundingClientRect().top)
+    await opener.press('Enter')
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('heading', { name: SAVED_TITLE, exact: true })).toBeVisible()
+    const handoff = dialog.getByRole('button', { name: 'Compare with a saved job', exact: true })
+    await expect(handoff).toBeVisible()
+    expect((await handoff.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    expect(requests.filter(path => path.startsWith('GET /matching/card/'))).toEqual([])
+    await handoff.press('Enter')
+
+    const related = main.getByRole('region', { name: 'Related saved jobs', exact: true })
+    const relatedHeading = related.getByRole('heading', { name: 'Related saved jobs', exact: true })
+    await expect(dialog).toHaveCount(0)
+    await expect(relatedHeading).toBeFocused()
+    if (!tablet) {
+      await expect(related.getByRole('alert')).toHaveText('Could not load saved jobs.')
+      await related.getByRole('button', { name: 'Retry loading saved jobs', exact: true }).press('Enter')
+    }
+    await expect(related.getByRole('combobox', { name: 'Reference saved job', exact: true })).toHaveValue(CARD_KEY)
+    await expect(related.getByRole('status')).toContainText('This saved job has no recorded role domains.')
+    const otherChoice = related.getByRole('combobox', { name: 'Other saved job', exact: true })
+    await expect(otherChoice.locator(`option[value="${CARD_KEY}"]`)).toHaveCount(0)
+    const compare = related.getByRole('button', { name: 'Compare selected jobs', exact: true })
+    await expect(compare).toBeDisabled()
+    await otherChoice.selectOption(other.card_key)
+    await expect(compare).toBeEnabled()
+    await compare.press('Enter')
+
+    const comparison = related.getByRole('region', { name: 'Saved match comparison', exact: true })
+    await expect(comparison.getByRole('heading', { name: 'Saved match comparison', exact: true })).toBeFocused()
+    const columns = comparison.getByRole('article')
+    await expect(columns).toHaveCount(2)
+    await expect(columns.first()).toBeInViewport()
+    await expect(columns.nth(1).getByText('Selected job', { exact: true })).toBeVisible()
+    await expect(columns.first()).toContainText('No saved match review for this job.')
+    if (tablet) {
+      const otherColumn = columns.nth(1)
+      await expect(otherColumn.getByRole('alert')).toHaveText('Could not load this saved match.')
+      await otherColumn.getByRole('button', { name: 'Retry saved match', exact: true }).press('Enter')
+      await expect(otherColumn.getByRole('heading', { name: SAVED_TITLE, exact: true })).toBeFocused()
+      await expect(columns.first()).toContainText('No saved match review for this job.')
+    }
+    await expect(columns.nth(1)).toContainText('No saved match review for this job.')
+    await page.screenshot({ path: testInfo.outputPath('observed-saved-comparison.png'), animations: 'disabled' })
+    await comparison.getByRole('button', { name: 'Close comparison', exact: true }).press('Enter')
+    await expect(comparison).toHaveCount(0)
+    await expect(compare).toBeFocused()
+
+    await related.getByRole('button', { name: 'Back to observed posting', exact: true }).press('Enter')
+    await expect(opener).toBeFocused()
+    await expect(opener).toBeInViewport()
+    await expect.poll(() => opener.evaluate((element, top) => Math.abs(element.getBoundingClientRect().top - top), originalOpenerTop)).toBeLessThanOrEqual(2)
+    await expect(region).toHaveValue('DE-BE')
+    await expect(role).toHaveValue('Werkstudent')
+    await expect(explorer.getByRole('button', { name: tablet ? 'Map' : 'List', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    if (tablet) await expect(selectedMarker).toHaveAttribute('aria-pressed', 'true')
+    await page.screenshot({ path: testInfo.outputPath('original-observed-posting-restored.png'), animations: 'disabled' })
+
+    expect(requests.filter(path => path === `GET ${LIST}`)).toHaveLength(tablet ? 1 : 2)
+    expect(requests.filter(path => path.startsWith(`GET ${LIST}/`))).toEqual([CARD_READ])
+    expect(requests.filter(path => path === referenceMatchRead)).toHaveLength(1)
+    expect(requests.filter(path => path === otherMatchRead)).toHaveLength(tablet ? 2 : 1)
+    expect(requests.filter(path => path.startsWith('GET /matching/card/'))).toHaveLength(tablet ? 3 : 2)
+    expect(unexpected).toEqual([])
+    expect(diagnostics.filter(({ url, text }) => !(
+      /503/.test(text) && url === `${API}${tablet ? otherMatchRead.slice(4) : LIST}`
+    ))).toEqual([])
+  })
+}
