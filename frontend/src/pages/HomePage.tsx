@@ -101,7 +101,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   useEffect(() => {
     let isActive = true
     // Reuse the request during Strict Mode replay; clock ticks do not reload settings.
-    const request = settingsRequest.current ??= getSettings()
+    const request = settingsRequest.current ??= getSettings({ fresh: settingsLoadAttempt !== 0 })
     async function loadDisplayName() {
       try {
         const settings = await request
@@ -191,7 +191,12 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   const homeLoading = overviewLoading || activityRequest === 'manual'
   function handleRefreshHome() {
     // A record check can be superseded once its overview has settled.
-    if (!overviewRequestPending.current && currentActivityRequest.current !== 'manual') void refreshRecords(true).result.catch(() => {})
+    if (overviewRequestPending.current || currentActivityRequest.current === 'manual') return false
+    void refreshRecords(true).result.catch(() => {})
+    return true
+  }
+  function handleRefreshUi() {
+    if (handleRefreshHome()) handleRetrySettings()
   }
   function handleRetryActivity() {
     if (currentActivityRequest.current === 'idle') void refreshActivity(new Date().getFullYear(), true)
@@ -202,7 +207,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
       {refreshAnchor && createPortal(<>
         <span className="home-page__visually-hidden" role="status">{overview && overviewLoading ? 'Refreshing records…' : ''}</span>
         <button ref={overviewRefreshButton} className="home-page__refresh" type="button" aria-label="Refresh UI" title="Refresh UI"
-          aria-disabled={homeLoading} onClick={handleRefreshHome}><IconRefresh aria-hidden="true" focusable="false" /></button>
+          aria-disabled={homeLoading} onClick={handleRefreshUi}><IconRefresh aria-hidden="true" focusable="false" /></button>
       </>, refreshAnchor)}
       <section className="home-page__personal" aria-labelledby="home-greeting-title">
         <div className="home-page__overview home-page__scroll-region" role="region" aria-label="Personal overview" tabIndex={0}>

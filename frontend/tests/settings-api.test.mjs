@@ -6,6 +6,7 @@ import {
   createAIProvider,
   deleteAIProvider,
   getInitialSettings,
+  getProfileWorkspace,
   getSavedUserSettings,
   getSettings,
   readUserAvatar,
@@ -427,4 +428,42 @@ test('profile revisions order readings and successful receipts by saved state', 
   readRevision = 6
   await getSettings()
   assert.equal(readUserAvatar(), 'E\u0301')
+})
+
+
+test('profile workspace changes allow a lower revision but retire delayed reads and receipts', async () => {
+  const before = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const after = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const delayedRead = Promise.withResolvers()
+  const delayedSave = Promise.withResolvers()
+  const response = (surname, revision, workspace) => Response.json({
+    user: { display_name: null, surname }, ai: { providers: [], tasks: [] },
+  }, { headers: { 'X-Tracer-Profile-Revision': String(revision), 'X-Tracer-Profile-Workspace': workspace } })
+  const reads = [response('Neumann', 8, before), delayedRead.promise, response('王明', 1, after), response('Dreyer', 0, after)]
+  const writes = []
+  mock.method(globalThis, 'fetch', async (_url, options) => {
+    if (options.method === 'GET') return reads.shift()
+    writes.push(new Headers(options.headers).get('X-Tracer-Expected-Profile-Workspace'))
+    return writes.length === 1 ? delayedSave.promise : response('Bauer', 2, after)
+  })
+
+  assert.equal(getProfileWorkspace(await getSettings()), before)
+  const oldRead = getSettings({ fresh: true })
+  const oldSave = updateUserSettings({ surname: 'Bauer' }, before)
+  const rejectedRead = assert.rejects(oldRead, UserSettingsConflictError)
+  const rejectedSave = assert.rejects(oldSave, UserSettingsConflictError)
+  const restored = await getSettings({ fresh: true })
+  assert.equal(getProfileWorkspace(restored), after)
+  assert.equal(readUserAvatar(), '王')
+  delayedRead.resolve(response('Zander', 9, before))
+  delayedSave.resolve(response('Bauer', 10, before))
+  await Promise.all([rejectedRead, rejectedSave])
+  assert.equal(readUserAvatar(), '王')
+  await getSettings()
+  assert.equal(readUserAvatar(), '王')
+  await assert.rejects(updateUserSettings({ surname: 'Bauer' }, before), UserSettingsConflictError)
+  assert.deepEqual(writes, [before])
+  assert.equal(getProfileWorkspace(await updateUserSettings({ surname: 'Bauer' }, after)), after)
+  assert.deepEqual(writes, [before, after])
+  assert.equal(readUserAvatar(), 'B')
 })

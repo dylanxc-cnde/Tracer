@@ -13,12 +13,17 @@ import { firstVisibleGrapheme, isAvatarCharacter, normalizeVisibleText } from '.
 
 const API_BASE_URL = 'http://127.0.0.1:8000'
 const profileRevisionHeader = 'X-Tracer-Profile-Revision'
+const profileWorkspaceHeader = 'X-Tracer-Profile-Workspace'
+const expectedProfileWorkspaceHeader = 'X-Tracer-Expected-Profile-Workspace'
 const profileFields = ['display_name', 'surname', 'avatar_character'] as const
 
 let initialSettings: { result: Promise<AppSettings>; claimed: boolean } | null = null
 let nextAvatarObservation = 0
 let acceptedAvatarObservation = 0
 let acceptedProfileRevision: number | null = null
+let acceptedProfileWorkspace: string | null = null
+const retiredProfileWorkspaces = new Set<string>()
+const profileWorkspaces = new WeakMap<AppSettings, string>()
 let userAvatar: string | null = null
 const userAvatarListeners = new Set<() => void>()
 
@@ -38,10 +43,32 @@ function readProfileRevision(response: Response): number | null {
   return Number.isSafeInteger(revision) ? revision : null
 }
 
-function publishUserAvatar(settings: AppSettings, observation: number, revision: number | null) {
-  if (acceptedProfileRevision === null
+function readProfileScope(response: Response) {
+  const revision = readProfileRevision(response)
+  const workspace = response.headers.get(profileWorkspaceHeader)
+  if (workspace !== null && (revision === null ||
+    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(workspace))) {
+    throw new Error('Invalid profile workspace response')
+  }
+  return { revision, workspace }
+}
+
+export function getProfileWorkspace(settings: AppSettings) {
+  return profileWorkspaces.get(settings) ?? null
+}
+
+function publishUserAvatar(settings: AppSettings, observation: number, { revision, workspace }: ReturnType<typeof readProfileScope>) {
+  if (workspace !== acceptedProfileWorkspace) {
+    if (workspace === null || retiredProfileWorkspaces.has(workspace) || observation < acceptedAvatarObservation) {
+      throw new UserSettingsWorkspaceChangedError()
+    }
+    if (acceptedProfileWorkspace !== null) retiredProfileWorkspaces.add(acceptedProfileWorkspace)
+    acceptedProfileWorkspace = workspace
+    initialSettings = null
+  } else if (acceptedProfileRevision === null
     ? observation < acceptedAvatarObservation
     : revision === null || revision < acceptedProfileRevision) return false
+
   acceptedAvatarObservation = Math.max(observation, acceptedAvatarObservation)
   acceptedProfileRevision = revision
   const custom = normalizeVisibleText(settings.user.avatar_character)
@@ -69,13 +96,13 @@ function identityQuery(fields: readonly (keyof UserSettings)[]) {
     : ''
 }
 
-async function loadSettings(query: string): Promise<{ settings: AppSettings; revision: number | null }> {
+async function loadSettings(query: string) {
   try {
     const response = await fetch(`${API_BASE_URL}/settings${query}`, { method: 'GET', cache: 'no-store' })
     if (!response.ok) throw new Error('Settings unavailable')
     const settings: unknown = await response.json()
     if (!isAppSettings(settings)) throw new Error('Invalid settings response')
-    return { settings, revision: readProfileRevision(response) }
+    return { settings, scope: readProfileScope(response) }
   } catch {
     throw new Error('Could not load valid settings. Please try again.')
   }
@@ -83,11 +110,12 @@ async function loadSettings(query: string): Promise<{ settings: AppSettings; rev
 
 function readSettings(requiredFields: readonly (keyof UserSettings)[] = []): Promise<AppSettings> {
   const observation = ++nextAvatarObservation
-  return loadSettings(identityQuery(requiredFields)).then(({ settings, revision }) => {
+  return loadSettings(identityQuery(requiredFields)).then(({ settings, scope }) => {
     if (requiredFields.some(field => !Object.hasOwn(settings.user, field))) {
       throw new UserSettingsFieldsMissingError()
     }
-    publishUserAvatar(settings, observation, revision)
+    publishUserAvatar(settings, observation, scope)
+    if (scope.workspace !== null) profileWorkspaces.set(settings, scope.workspace)
     return settings
   })
 }
@@ -101,9 +129,9 @@ export function getInitialSettings(): Promise<AppSettings> {
   return result
 }
 
-export function getSettings(): Promise<AppSettings> {
+export function getSettings({ fresh = false } = {}): Promise<AppSettings> {
   // The first page can reuse a pending shell read. A different page can start its own read.
-  if (initialSettings && !initialSettings.claimed) {
+  if (!fresh && initialSettings && !initialSettings.claimed) {
     initialSettings.claimed = true
     return initialSettings.result
   }
@@ -120,7 +148,11 @@ export class UserSettingsFieldsMissingError extends Error {
 }
 
 export class UserSettingsConflictError extends Error {
-  constructor() { super('The saved profile changed. Read the saved profile before saving your draft.') }
+  constructor(message = 'The saved profile changed. Read the saved profile before saving your draft.') { super(message) }
+}
+
+class UserSettingsWorkspaceChangedError extends UserSettingsConflictError {
+  constructor() { super('The local workspace changed. Read the saved profile before saving your draft.') }
 }
 
 export class UserSettingsReceiptUncertainError extends Error {
@@ -129,14 +161,19 @@ export class UserSettingsReceiptUncertainError extends Error {
 
 export async function updateUserSettings(
   request: UpdateUserSettingsRequest,
+  expectedWorkspace?: string | null,
 ): Promise<AppSettings> {
+  if (expectedWorkspace !== undefined && acceptedProfileWorkspace !== null && expectedWorkspace !== acceptedProfileWorkspace) {
+    throw new UserSettingsWorkspaceChangedError()
+  }
   const observation = ++nextAvatarObservation
   const editedFields = profileFields.filter(field => request[field] !== undefined)
   let response: Response
   try {
     response = await fetch(`${API_BASE_URL}/settings/user${identityQuery(editedFields)}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json',
+        ...(expectedWorkspace ? { [expectedProfileWorkspaceHeader]: expectedWorkspace } : {}) },
       body: JSON.stringify(request),
     })
   } catch {
@@ -149,9 +186,11 @@ export async function updateUserSettings(
 
   if (response.status === 409) {
     const failure: unknown = await response.json().catch(() => null)
-    if (isRecord(failure) && isRecord(failure.detail) &&
-        ['settings.user_baseline_required', 'settings.user_revision_conflict'].includes(String(failure.detail.code))) {
-      throw new UserSettingsConflictError()
+    if (isRecord(failure) && isRecord(failure.detail)) {
+      if (failure.detail.code === 'settings.profile_workspace_changed') throw new UserSettingsWorkspaceChangedError()
+      if (['settings.user_baseline_required', 'settings.user_revision_conflict'].includes(String(failure.detail.code))) {
+        throw new UserSettingsConflictError()
+      }
     }
   }
 
@@ -165,7 +204,15 @@ export async function updateUserSettings(
     !Object.hasOwn(settings.user, field) || settings.user[field] !== request[field])) {
     throw new UserSettingsReceiptUncertainError()
   }
-  if (publishUserAvatar(settings, observation, readProfileRevision(response))) initialSettings = null
+  let scope: ReturnType<typeof readProfileScope>
+  try {
+    scope = readProfileScope(response)
+  } catch {
+    throw new UserSettingsReceiptUncertainError()
+  }
+  if (expectedWorkspace && scope.workspace !== expectedWorkspace) throw new UserSettingsWorkspaceChangedError()
+  if (publishUserAvatar(settings, observation, scope)) initialSettings = null
+  if (scope.workspace !== null) profileWorkspaces.set(settings, scope.workspace)
   return settings
 }
 

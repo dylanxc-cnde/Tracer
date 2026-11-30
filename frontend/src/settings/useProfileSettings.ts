@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import {
-  getSavedUserSettings, getSettings, updateUserSettings, UserSettingsConflictError,
+  getProfileWorkspace, getSavedUserSettings, getSettings, updateUserSettings, UserSettingsConflictError,
   UserSettingsFieldsMissingError, UserSettingsReceiptUncertainError,
 } from './api/settings'
 import type { UserSettings } from './types/appSettings'
@@ -45,6 +45,7 @@ export function useProfileSettings() {
   const [feedback, setFeedback] = useState<Feedback>(null)
   const [error, setError] = useState<string | null>(null)
   const active = useRef(false)
+  const profileWorkspace = useRef<string | null>(null)
 
   const normalized: ProfileValues = {
     display_name: trimIdentityText(draft.display_name) || null,
@@ -61,6 +62,7 @@ export function useProfileSettings() {
     setFeedback(null)
     try {
       const settings = await getSettings()
+      profileWorkspace.current = getProfileWorkspace(settings)
       setUser(settings.user)
       setDraft(userDraft(settings.user))
       setReviewedFields([])
@@ -98,7 +100,8 @@ export function useProfileSettings() {
     setError(null)
     setFeedback(null)
     try {
-      const settings = await updateUserSettings({ ...edits, expected })
+      const settings = await updateUserSettings({ ...edits, expected }, profileWorkspace.current)
+      profileWorkspace.current = getProfileWorkspace(settings)
       setUser(settings.user)
       setDraft(userDraft(settings.user))
       setFeedback('saved')
@@ -123,12 +126,14 @@ export function useProfileSettings() {
     setError(null)
     try {
       const attemptedFields = fields.filter(field => Object.hasOwn(attempt.edits, field))
-      const { user: saved } = await getSavedUserSettings(attemptedFields)
+      const settings = await getSavedUserSettings(attemptedFields)
+      const { user: saved } = settings
       const nextDraft = userDraft(saved)
       const remaining = attemptedFields.filter(field => saved[field] !== attempt.edits[field])
       const overlaps = remaining.filter(field => saved[field] !== attempt.expected[field])
       for (const field of remaining) nextDraft[field] = draft[field]
 
+      profileWorkspace.current = getProfileWorkspace(settings)
       setUser(saved)
       setDraft(nextDraft)
       setReviewedFields(overlaps)

@@ -28,7 +28,7 @@ from .postings import (
 )
 from .profiles import create_profiles_router
 from .search import create_search_router
-from .settings import PROFILE_REVISION_HEADER, create_settings_router
+from .settings import PROFILE_REVISION_HEADER, PROFILE_WORKSPACE_HEADER, create_settings_router
 
 
 DEFAULT_DATABASE_PATH = Path(".local/tracer.sqlite3")
@@ -111,7 +111,12 @@ def create_app(
         ],
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=[PROFILE_REVISION_HEADER, CARD_CREATION_ID_HEADER, CARD_CREATION_KEY_HEADER],
+        expose_headers=[
+            PROFILE_REVISION_HEADER,
+            PROFILE_WORKSPACE_HEADER,
+            CARD_CREATION_ID_HEADER,
+            CARD_CREATION_KEY_HEADER,
+        ],
     )
 
     @app.get("/health")

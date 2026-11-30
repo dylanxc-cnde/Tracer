@@ -3,9 +3,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
-from uuid import UUID
+from typing import Annotated
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, Header, HTTPException, Response
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
@@ -42,13 +43,15 @@ from .models.settings_models import (
 
 
 PROFILE_REVISION_HEADER = "X-Tracer-Profile-Revision"
+PROFILE_WORKSPACE_HEADER = "X-Tracer-Profile-Workspace"
+EXPECTED_PROFILE_WORKSPACE_HEADER = "X-Tracer-Expected-Profile-Workspace"
 
 
 def _profile_response(
-    snapshot: tuple[AppSettings, int], include_identity: bool, response: Response
+    snapshot: tuple[AppSettings, int], workspace: str, include_identity: bool, response: Response
 ) -> AppSettings | JSONResponse:
     settings, revision = snapshot
-    headers = {PROFILE_REVISION_HEADER: str(revision)}
+    headers = {PROFILE_REVISION_HEADER: str(revision), PROFILE_WORKSPACE_HEADER: workspace}
     if not include_identity:
         response.headers.update(headers)
         return settings
@@ -76,6 +79,8 @@ def create_settings_router(
     # Share one lock across complete read-modify-save operations in this router.
     # It does not coordinate other app instances or backend processes.
     settings_write_lock = Lock()
+    # A restored database can have a lower revision on the same local port.
+    profile_workspace = str(uuid4())
 
     router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -120,19 +125,28 @@ def create_settings_router(
     @router.get("", response_model=AppSettings)
     def read_settings(response: Response, include_identity: bool = False) -> AppSettings | JSONResponse:
         return _profile_response(
-            read_settings_service.read_with_profile_revision(), include_identity, response
+            read_settings_service.read_with_profile_revision(), profile_workspace, include_identity, response
         )
 
     @router.patch("/user", response_model=AppSettings)
     def update_user_settings(
-        request: UpdateUserSettingsRequest, response: Response, include_identity: bool = False
+        request: UpdateUserSettingsRequest,
+        response: Response,
+        include_identity: bool = False,
+        expected_workspace: Annotated[str | None, Header(alias=EXPECTED_PROFILE_WORKSPACE_HEADER)] = None,
     ) -> AppSettings | JSONResponse:
+        if expected_workspace is not None and expected_workspace != profile_workspace:
+            raise HTTPException(status_code=409, detail={
+                "code": "settings.profile_workspace_changed",
+                "message": "The local workspace changed. Read the saved profile before saving.",
+                "context": {},
+            })
         try:
             with settings_write_lock:
                 snapshot = update_user_settings_service.update_with_profile_revision(request)
         except (UserSettingsBaselineRequired, UserSettingsRevisionConflict) as error:
             raise HTTPException(status_code=409, detail=error.as_dict()) from None
-        return _profile_response(snapshot, include_identity, response)
+        return _profile_response(snapshot, profile_workspace, include_identity, response)
 
     @router.post("/ai/providers", status_code=201)
     def create_ai_provider(request: CreateAIProviderRequest) -> AIProviderSettings:
