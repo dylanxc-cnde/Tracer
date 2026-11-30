@@ -848,6 +848,7 @@ for (const [width, uncertainty] of [[1440, 'transport'], [900, 'mismatched recei
     const retry = page.getByRole('button', { name: 'Retry same request', exact: true })
     await expect(page.getByRole('main').getByRole('alert')).toContainText('Save outcome unknown')
     await expect(retry).toBeEnabled()
+    await expect(retry).toHaveAccessibleDescription(/Save outcome unknown/)
     await expect(analyze).toBeDisabled()
     await expect(candidateA.getByRole('button', { name: 'Selected', exact: true })).toBeVisible()
     await expect(candidateB.getByRole('button', { name: 'Select', exact: true })).toBeDisabled()

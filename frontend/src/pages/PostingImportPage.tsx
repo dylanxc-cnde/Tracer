@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { PostingCandidateCard } from '../components/posting-import/PostingCandidateCard'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
 import { PostingCardSummary } from '../components/posting-card/PostingCardSummary'
@@ -35,6 +35,7 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
   const sourceText = useRef<HTMLTextAreaElement>(null)
   const saveButton = useRef<HTMLButtonElement>(null)
   const focusSource = useRef(false)
+  const recoveryMessage = useId()
   const {
     sourceKind,
     sourceValue,
@@ -137,10 +138,7 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
         </section>
       )}
 
-      {(importSessionError || isCardCreationUncertain) && <p role="alert">
-        {isCardCreationUncertain ? 'Save outcome unknown. Retry the same request to recover the Card.' : importSessionError}
-      </p>}
-      {cardCreationRecoveryTitle && <p>Retry applies to {cardCreationRecoveryTitle}.</p>}
+      {importSessionError && !isCardCreationUncertain && <p role="alert">{importSessionError}</p>}
 
       <fieldset className="posting-import-page__source-options" disabled={isCardCreationUncertain}>
         <legend>Posting source</legend>
@@ -213,10 +211,15 @@ export function PostingImportPage({ marketSourceUrl, onDismissMarketSource, onBa
         </section>
       )}
 
+      {isCardCreationUncertain && <p id={recoveryMessage} role="alert">
+        Save outcome unknown. Retry the same request to recover the Card.
+        {cardCreationRecoveryTitle && <> Retry applies to {cardCreationRecoveryTitle}.</>}
+      </p>}
       {(hasCandidates || isCreatingCard || isCardCreationUncertain) && <button
         ref={saveButton}
         className="button--primary posting-import-page__save-button"
         type="button"
+        aria-describedby={isCardCreationUncertain ? recoveryMessage : undefined}
         onClick={createCardFromSelectedPosting}
         disabled={!canCreateCard}
       >
