@@ -281,16 +281,19 @@ for (const width of [1440, 900]) {
   test(`R044-11 saved application material opens and exits smoothly with scoped retry at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     let release
+    let releaseRetry
     let releaseReduced
     let releaseRapid
     let read = 0
     const held = new Promise(resolve => { release = resolve })
+    const heldRetry = new Promise(resolve => { releaseRetry = resolve })
     const heldReduced = new Promise(resolve => { releaseReduced = resolve })
     const heldRapid = new Promise(resolve => { releaseRapid = resolve })
     const { calls, failures } = await installFixture(context, baseURL, async route => {
       read += 1
       if (read === 1) { await held; return route.fulfill({ json: { ...materials, cv_text: 'Old late response' } }) }
       if (read === 2) return route.fulfill({ status: 503, json: { detail: 'Material read failed' } })
+      if (read === 3) await heldRetry
       if (read === 4) await heldReduced
       if (read === 5) await heldRapid
       return route.fulfill({ json: materials })
@@ -317,6 +320,8 @@ for (const width of [1440, 900]) {
     release()
     await panel.getByRole('button', { name: 'Retry material versions', exact: true }).press('Enter')
     await expect(heading).toBeFocused()
+    await expect(panel.getByRole('status')).toBeVisible()
+    const ready = await sampleReadResolution(container, releaseRetry)
     await expect(panel.locator('pre')).toHaveText([cvBody.replace('\n', ' '), letterBody.replace('\n', ' ')])
     await expect(panel.getByText('Old late response')).toHaveCount(0)
 
@@ -340,9 +345,10 @@ for (const width of [1440, 900]) {
     releaseRapid()
     await expect(trigger).toBeFocused()
     await expect(panel).toHaveCount(0)
-    await writeFile(testInfo.outputPath('saved-frames.json'), JSON.stringify({ enter, exitLoading, exit, reducedEnter, reducedExit, reversed }, null, 2))
+    await writeFile(testInfo.outputPath('saved-frames.json'), JSON.stringify({ enter, exitLoading, ready, exit, reducedEnter, reducedExit, reversed }, null, 2))
     expect.soft(hasIntermediate(enter, true), 'loading section opens in flow').toBe(true)
     expect.soft(hasIntermediate(exitLoading, false), 'loading section closes in flow').toBe(true)
+    expect.soft(hasIntermediate(ready, true), 'retried material expands as its text is loaded').toBe(true)
     expect.soft(hasIntermediate(exit, false), 'loaded text closes in flow').toBe(true)
     expect(hasIntermediate(reducedEnter, true)).toBe(false)
     expect(hasIntermediate(reducedExit, false)).toBe(false)
