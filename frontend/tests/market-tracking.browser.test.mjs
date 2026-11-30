@@ -573,6 +573,7 @@ for (const width of [1440, 900]) {
       await opener.press('Enter')
       await expect(targetRow.locator('..')).toBeFocused()
       await targetRow.getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+      await expect(map).toBeFocused()
       await expect(mapPosting).toBeVisible()
     } finally {
       delayedRead.resolve()
@@ -585,6 +586,7 @@ for (const width of [1440, 900]) {
     await expect(industryFilter).toBeVisible()
     await expect(resultsView.getByRole('button', { name: width === 1440 ? 'List' : 'Map', exact: true }))
       .toHaveAttribute('aria-pressed', 'true')
+    await expect(width === 1440 ? explorer.getByRole('heading', { name: 'Observed postings', exact: true }) : map).toBeFocused()
     await expect(targetSelection).toHaveCount(0)
     expect(await localPreference()).toEqual(stored)
     expect(writes).toEqual([])

@@ -139,7 +139,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
         }
         if (backToTracking.current && activeElement === backToTracking.current) {
           setFocusRequest({ target: 'tracking' })
-        } else if (selectedTitle.current?.parentElement?.contains(activeElement)) {
+        } else if (mapRegion.current?.contains(activeElement)) {
           setFocusRequest({ target: batch ? (visited?.previous.view === 'list' ? 'results' : 'map') : 'summary' })
         } else if ([...postingRows.current.values()].some(row => row.contains(activeElement))) {
           setFocusRequest({ target: batch ? 'results' : 'summary' })
