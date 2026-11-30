@@ -17,7 +17,7 @@ import type {
 } from '../types/postingImport'
 import type { PostingParseResult } from '../types/postingParse'
 import { isPostingCardResponse } from './postingCardResponse'
-import { postingCardUpdateReceiptMatches } from '../postingCardFieldComparisons'
+import { postingCardUpdateReceiptMatches, sameHttpUrl } from '../postingCardFieldComparisons'
 import {
   isCurrentPostingCardMissing, preferCurrentPostingCard, preservesKnownCompensationLineage, readCurrentPostingCards,
   rememberCurrentPostingCard, rememberMissingPostingCard, rememberProjectedPostingCards,
@@ -69,6 +69,15 @@ async function confirmsMissingPostingCard(response: Response) {
     error.detail === 'Posting card not found'
 }
 
+function matchesPostingImportSource(candidate: unknown, source: PostingImportSource): candidate is PostingImportSource {
+    if (candidate === null || typeof candidate !== 'object' || !('kind' in candidate) || candidate.kind !== source.kind) return false
+    if (source.kind === 'url') {
+        return 'url' in candidate && typeof candidate.url === 'string' && sameHttpUrl(candidate.url, source.url)
+    }
+    return 'text' in candidate && candidate.text === source.text && 'source_url' in candidate &&
+        (candidate.source_url === null || typeof candidate.source_url === 'string') && sameHttpUrl(candidate.source_url, source.source_url)
+}
+
 export async function createPostingImport(
     source: PostingImportSource,
 ): Promise<PostingImportRequest> {
@@ -89,7 +98,15 @@ export async function createPostingImport(
         )
     }
 
-    return (await response.json()) as PostingImportRequest
+    const receipt: unknown = await response.json().catch(() => null)
+    if (receipt === null || typeof receipt !== 'object' || !('import_key' in receipt) || typeof receipt.import_key !== 'string' ||
+        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(receipt.import_key) ||
+        !('schema_version' in receipt) || typeof receipt.schema_version !== 'number' || !Number.isInteger(receipt.schema_version) ||
+        !('submitted_at' in receipt) || typeof receipt.submitted_at !== 'string' || !Number.isFinite(Date.parse(receipt.submitted_at)) ||
+        !('source' in receipt) || !matchesPostingImportSource(receipt.source, source)) {
+        throw new Error('Could not verify the imported posting source. Try again.')
+    }
+    return { import_key: receipt.import_key, schema_version: receipt.schema_version, submitted_at: receipt.submitted_at, source: receipt.source }
 }
 
 export async function listPostingImports(): Promise<PostingImportRequest[]> {

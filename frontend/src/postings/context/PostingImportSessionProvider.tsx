@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
-import { canonicalObservedLink, getObservedCardDraft } from '../../market/observedCardDraft'
+import { getObservedCardDraft } from '../../market/observedCardDraft'
 import type { ObservedPostingReference } from '../../market/observationNavigation'
 import {
   MissingPostingImportError,
@@ -197,12 +197,7 @@ export function PostingImportSessionProvider({
     const pendingReceipt: PostingImportReceipt = { phase: 'creating', deletedImportKeys: new Set() }
     importReceipt.current = pendingReceipt
     try {
-      const receipt = await createPostingImport({ kind: 'url', url })
-      if (typeof receipt?.import_key !== 'string' || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(receipt.import_key)
-        || receipt.source?.kind !== 'url' || canonicalObservedLink(receipt.source.url) !== canonicalObservedLink(url)) {
-        throw new Error('Unverified source receipt')
-      }
-      const importKey = receipt.import_key
+      const { import_key: importKey } = await createPostingImport({ kind: 'url', url })
       if (pendingReceipt.deletedImportKeys.has(importKey)) throw new MissingPostingImportError()
       if (sourceRevision.current === revision) {
         importReceipt.current = { phase: 'unparsed', importKey }

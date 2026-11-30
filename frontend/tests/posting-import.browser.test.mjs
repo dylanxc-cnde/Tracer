@@ -145,7 +145,7 @@ async function openImport(
   { page, context, baseURL },
   {
     releaseA, releaseCard, releaseDelete, resultA, failFirstParse, failFirstCard = false,
-    uncertainFirstCard, cardReply, replaceMissingA, updateSavedCard,
+    uncertainFirstCard, cardReply, replaceMissingA, updateSavedCard, mismatchFirstLink,
   } = {},
 ) {
   const imports = []
@@ -166,6 +166,13 @@ async function openImport(
           && (importSource.kind === 'text' ? importSource.text === body.text : importSource.url === body.url))
         if (posting) {
           const savedPosting = posting === A && replaceMissingA && parses.includes(A.importKey) ? REPLACEMENT_A : posting
+          if (posting === LINK && mismatchFirstLink && imports.length === 1) {
+            await route.fulfill({ status: 201, json: {
+              import_key: A.importKey, schema_version: 1, submitted_at: CREATED_AT,
+              source: { kind: 'url', url: `${LINK.importSource.url}-different` },
+            } })
+            return
+          }
           await route.fulfill({ status: 201, json: {
             import_key: savedPosting.importKey, schema_version: 1, submitted_at: CREATED_AT, source: savedPosting.importSource,
           } })
@@ -634,6 +641,23 @@ test('Posting import creates a new import when the source changes after a parse 
   expect(imports).toEqual([A.importSource, B.importSource])
   expect(parses).toEqual([A.importKey, B.importKey])
   expect(cards).toEqual([])
+  expect(unexpected).toEqual([])
+})
+
+test('Posting import never parses or reuses a different link from a successful import receipt', async ({ page, context, baseURL }) => {
+  const { analyze, imports, parses, cards, unexpected } = await openImport({ page, context, baseURL }, { mismatchFirstLink: true })
+  await page.getByRole('radio', { name: 'Link', exact: true }).press('Space')
+  const link = page.getByRole('textbox', { name: 'Posting link', exact: true })
+  await link.fill(LINK.importSource.url)
+  await analyze.press('Enter')
+  await expect(page.getByRole('main').getByRole('alert')).toHaveText('Could not verify the imported posting source. Try again.')
+  await expect(link).toHaveValue(LINK.importSource.url)
+  expect(parses).toEqual([])
+  expect(cards).toEqual([])
+  await analyze.press('Enter')
+  await expect(page.getByRole('heading', { name: LINK.title, exact: true })).toBeVisible()
+  expect(imports).toEqual([LINK.importSource, LINK.importSource])
+  expect(parses).toEqual([LINK.importKey])
   expect(unexpected).toEqual([])
 })
 

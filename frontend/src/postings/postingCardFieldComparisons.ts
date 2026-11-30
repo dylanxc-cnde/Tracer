@@ -78,7 +78,7 @@ function sameSet(left: string[], right: string[]) {
   return leftSet.size === rightSet.size && right.every(value => leftSet.has(value))
 }
 
-function sameHttpUrl(left: string | null, right: string | null) {
+export function sameHttpUrl(left: string | null, right: string | null) {
   if (left === right) return true
   if (left === null || right === null) return false
   try {
