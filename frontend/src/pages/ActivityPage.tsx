@@ -67,7 +67,7 @@ function updateScope(scope: ActivityScope | undefined, jobs?: ActivityLinkedJob[
 export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFollowUp, onOpenMatchInLibrary, onOpenOriginalApplication }: {
   initialIntent?: ActivityIntent; onReturnToApplications?: () => void; onPlanFollowUp: (card: PostingCard) => void
   onOpenMatchInLibrary: (cardKey: string) => void
-  onOpenOriginalApplication: (applicationId: string) => void
+  onOpenOriginalApplication: (applicationId: string, cardKey: string) => void
 }) {
   const [handedOffJob, setHandedOffJob] = useState<ActivityScope | undefined>(() => {
     if (!initialIntent) return undefined
@@ -301,7 +301,10 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
               const isApplicationRecorded = event.kind === 'application_recorded'
               const application = isApplicationEvent(event) ? applicationStatuses.get(event.event_id) : undefined
               const materials = isApplicationRecorded ? application : undefined
+              const cardKey = event.card_key
               const originalApplicationId = materials?.application_id
+              const applicationId = originalApplicationId && event.subject_key === `application_recorded:${originalApplicationId}`
+                ? originalApplicationId : undefined
               const assessment = materials?.assessment
               const cvVersion = visiblePostingText(materials?.cv_version)
               const coverLetterVersion = visiblePostingText(materials?.cover_letter_version)
@@ -324,11 +327,15 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
                   aria-describedby={jobLabelId} aria-haspopup="dialog" onClick={e => void handleOpenJob(row, e.currentTarget)}>
                   {read?.error === null ? 'Opening job…' : 'Open job'}
                 </button>}
-                {originalApplicationId && assessment && event.card_key && <div className="activity-page__assessment">
-                  <RecordedApplicationAssessment key={`${originalApplicationId}:${assessment.match_id}:${assessment.revision}`}
-                    applicationId={originalApplicationId} cardKey={event.card_key} appliedOn={materials?.applied_on} assessment={assessment}
+                {applicationId && cardKey && <button type="button" aria-describedby={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
+                  onClick={() => onOpenOriginalApplication(applicationId, cardKey)}>
+                  Open recorded application
+                </button>}
+                {applicationId && assessment && cardKey && <div className="activity-page__assessment">
+                  <RecordedApplicationAssessment key={`${applicationId}:${assessment.match_id}:${assessment.revision}`}
+                    applicationId={applicationId} cardKey={cardKey} appliedOn={materials?.applied_on} assessment={assessment}
                     titleId={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
-                    onOpenApplication={() => onOpenOriginalApplication(originalApplicationId)} />
+                    onOpenApplication={() => onOpenOriginalApplication(applicationId, cardKey)} />
                 </div>}
                 {read?.error && <p role="alert">{read.error}</p>}
               </li>

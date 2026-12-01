@@ -281,6 +281,95 @@ for (const width of [1440, 900]) {
   })
 }
 
+for (const width of [1440, 900]) {
+  test(`NS-15 Activity opens the exact unassessed application with read retry at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const targetId = 'a0000000-0000-4000-8000-000000000074'
+    const otherId = 'a0000000-0000-4000-8000-000000000075'
+    const target = {
+      ...operation(46, 'application_recorded', '2026-12-31T23:15:00.000Z', MISSING_CARD_KEY),
+      subject_key: `application_recorded:${targetId}`,
+    }
+    const other = {
+      ...operation(47, 'application_recorded', '2026-12-31T23:14:00.000Z', CARD_KEY),
+      subject_key: `application_recorded:${otherId}`,
+    }
+    const invalid = operation(48, 'application_recorded', '2026-12-31T23:13:00.000Z', CARD_KEY)
+    const changed = operation(49, 'application_status_changed', '2026-12-31T23:12:00.000Z', CARD_KEY)
+    const cv = 'Bewerbung zur barrierefreien Fahrgastinformation und regionalen Schienenverkehrsentwicklung (DEMO)'
+    const appliedOn = '2026-12-30'
+    const record = {
+      application_id: targetId, card_key: MISSING_CARD_KEY, status: 'interviewing', applied_on: appliedOn,
+      created_at: target.occurred_at, updated_at: target.occurred_at, cv_version: cv, cover_letter_version: 'Target letter v2',
+    }
+    let overviewAvailable = true
+    let rejectedOverviews = 0
+    let retriedOverviews = 0
+    const { navigation, cardReads, cardListReads, matchReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+      events: [target, other, invalid, changed],
+      applicationStatuses: [
+        { event_id: target.event_id, application_id: targetId, status: 'applied', applied_on: appliedOn, cv_version: cv },
+        { event_id: other.event_id, application_id: otherId, status: 'applied', applied_on: appliedOn, cv_version: 'Other CV' },
+        { event_id: invalid.event_id, application_id: targetId, status: 'applied', applied_on: appliedOn, cv_version: 'Unverified CV' },
+        { event_id: changed.event_id, status: 'interviewing' },
+      ],
+      readLinkedJobs: () => [
+        { card_key: CARD_KEY, card_title: JOB_TITLE, card_missing: false },
+        { card_key: MISSING_CARD_KEY, card_title: null, card_missing: true },
+      ],
+      readOverview: route => {
+        if (!overviewAvailable) {
+          rejectedOverviews += 1
+          return route.fulfill({ status: 503, json: { detail: 'Synthetic overview unavailable' } })
+        }
+        if (rejectedOverviews) retriedOverviews += 1
+        return route.fulfill({ json: {
+          today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] },
+          upcoming: { tasks: [], events: [] },
+          your_search: { active: 2, awaiting_reply: 1, interviews: 1 }, recent_jobs: [], recent_activity: [],
+          applications: [
+            { record: { ...record, application_id: otherId, card_key: CARD_KEY, cv_version: 'Other CV' }, card_title: JOB_TITLE, card_missing: false },
+            { record, card_title: JOB_TITLE, card_missing: true },
+          ],
+          ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+        } })
+      },
+    })
+    await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+    const main = page.getByRole('main')
+    const targetRow = main.getByRole('listitem').filter({ hasText: cv })
+    const directAction = (container) => container.getByRole('button', { name: 'Open recorded application', exact: true })
+    await expect(directAction(main)).toHaveCount(2)
+    await expect(targetRow.getByText('Job deleted', { exact: true })).toBeVisible()
+    await expect(targetRow.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
+    await expect(main.getByRole('button', { name: 'View attached assessment', exact: true })).toHaveCount(0)
+    const opener = directAction(targetRow)
+    const openerBox = await opener.boundingBox()
+    expect(openerBox?.width).toBeGreaterThanOrEqual(44)
+    expect(openerBox?.height).toBeGreaterThanOrEqual(44)
+    await page.screenshot({ path: testInfo.outputPath('activity-direct-application.png') })
+
+    overviewAvailable = false
+    await opener.press('Enter')
+    const retry = main.getByRole('button', { name: 'Retry Home', exact: true })
+    await expect(retry).toBeFocused()
+    expect(rejectedOverviews).toBeGreaterThan(0)
+    overviewAvailable = true
+    await retry.press('Enter')
+    const original = main.locator(`[data-home-record="application:${targetId}"]`)
+    await expect(original.getByRole('button', { name: 'View application activity', exact: true })).toBeFocused()
+    await expect(original.getByText(`CV version: ${cv}`, { exact: true })).toBeVisible()
+    await expect(original.getByText('Cover letter version: Target letter v2', { exact: true })).toBeVisible()
+    await expect(original.getByText('CV version: Other CV', { exact: true })).toHaveCount(0)
+    expect(retriedOverviews).toBe(1)
+    expect(cardListReads).toEqual([])
+    expect(cardReads).toEqual([])
+    expect(matchReads).toEqual([])
+    expect(unexpected).toEqual([])
+  })
+}
+
 test('Activity reveals the original application after it leaves the prior status filter', async ({ page, context, baseURL }) => {
   await page.setViewportSize({ width: 900, height: 1000 })
   await page.emulateMedia({ reducedMotion: 'reduce' })

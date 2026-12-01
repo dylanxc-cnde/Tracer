@@ -150,7 +150,8 @@ export function getHomeActivityInWindow(start: Date, end: Date, options: {
         && (item.cv_version === undefined || nullableText(item.cv_version))
         && (item.cover_letter_version === undefined || nullableText(item.cover_letter_version))
         && (item.assessment === undefined || item.assessment === null || isApplicationAssessment(item.assessment))
-        && (item.application_id === undefined || (isUuid(item.application_id) && isApplicationAssessment(item.assessment)))
+        && (item.application_id === undefined || (isUuid(item.application_id)
+          && (isApplicationDate(item.applied_on) || isApplicationAssessment(item.assessment))))
         && (item.applied_on === undefined || (isUuid(item.application_id) && isApplicationDate(item.applied_on))))), undefined, options.signal,
   )
 }

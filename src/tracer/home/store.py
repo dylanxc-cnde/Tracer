@@ -940,12 +940,16 @@ class HomeStore:
                     and "status" in request.model_fields_set
                 ):
                     submitted = request.model_dump(
-                        include={"status", "cv_version", "cover_letter_version", "assessment"},
+                        include={
+                            "application_id",
+                            "applied_on",
+                            "status",
+                            "cv_version",
+                            "cover_letter_version",
+                            "assessment",
+                        },
                         exclude_none=True,
                     )
-                    if request.assessment is not None:
-                        submitted["application_id"] = request.application_id
-                        submitted["applied_on"] = request.applied_on
                     return {"event_id": activity.event_id, **submitted}
             else:
                 transition = ApplicationEvent.model_validate_json(payload)

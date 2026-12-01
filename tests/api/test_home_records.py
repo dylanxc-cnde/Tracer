@@ -38,6 +38,7 @@ from tracer.settings.models import (
     UserSettings,
 )
 from tracer.settings.settings_store import SettingsStore
+from tracer.workspace_archive import DATABASE_FILENAME, export_workspace, restore_workspace
 
 from tests.api.factories import make_card_update_request, make_posting_details, patch_current_card
 
@@ -1064,13 +1065,19 @@ def test_activity_returns_only_the_requested_range_and_the_earliest_recording_st
 
 def test_activity_projects_original_application_status_and_exact_transitions(client):
     key = save_card(client)["card_key"]
-    recorded = post_application(client, key, status="interviewing")
+    application_id = str(uuid4())
+    recorded = post_application(
+        client,
+        key,
+        application_id=application_id,
+        applied_on="2030-06-09",
+        status="interviewing",
+    )
     assert recorded.status_code == 201
     application_path = f"/home/applications/{recorded.json()['application_id']}"
     assert client.patch(application_path, json={"status": "offer"}).status_code == 200
-    assert (
-        client.patch(application_path, json={"status": "rejected"}).status_code == 200
-    )
+    rejected = client.patch(application_path, json={"status": "rejected"})
+    assert rejected.status_code == 200, rejected.text
     assert client.delete(f"/posting/card/{key}").status_code == 204
 
     legacy = get_activity(client)
@@ -1089,6 +1096,7 @@ def test_activity_projects_original_application_status_and_exact_transitions(cli
             application_events, ("interviewing", "offer", "rejected"), strict=True
         )
     ]
+    expected[0].update(application_id=application_id, applied_on="2030-06-09")
     links = {**WIDE_RANGE, "include_linked_jobs": True}
     linked = get_activity(client, links)
     assert linked == {
@@ -1102,6 +1110,9 @@ def test_activity_projects_original_application_status_and_exact_transitions(cli
         **linked,
         "application_statuses": expected,
     }
+    assert get_overview(client)["applications"] == [
+        {"record": rejected.json(), "card_missing": True, "card_title": None}
+    ]
     window = {
         "from": application_events[1]["occurred_at"],
         "to": application_events[2]["occurred_at"],
@@ -1115,14 +1126,16 @@ def test_activity_projects_original_application_status_and_exact_transitions(cli
 
 
 def test_activity_projects_document_versions_from_the_original_application_receipt(
-    client, database_path
+    client, database_path, monkeypatch
 ):
     key = save_card(client, "Werkstudentin für Mobilitätsplanung")["card_key"]
     submitted = {
         "cv_version": "Lebenslauf – April",
         "cover_letter_version": "Anschreiben – Mobilitätsplanung",
     }
-    recorded = post_application(client, key, **submitted)
+    recorded = post_application(
+        client, key, cv_text="Private synthetic material body", **submitted
+    )
     assert recorded.status_code == 201
     application_id = recorded.json()["application_id"]
     updated = client.patch(
@@ -1132,9 +1145,14 @@ def test_activity_projects_document_versions_from_the_original_application_recei
     with closing(sqlite3.connect(database_path)) as connection, connection:
         changed = connection.execute(
             "UPDATE home_applications SET payload_json = "
-            "json_set(payload_json, '$.cv_version', ?, '$.cover_letter_version', ?) "
+            "json_set(payload_json, '$.cv_version', ?, '$.cover_letter_version', ?, '$.applied_on', ?) "
             "WHERE application_id = ?",
-            ("Current CV sentinels", "Current cover letter sentinels", application_id),
+            (
+                "Current CV sentinels",
+                "Current cover letter sentinels",
+                "2030-11-25",
+                application_id,
+            ),
         )
         assert changed.rowcount == 1
     assert client.delete(f"/posting/card/{key}").status_code == 204
@@ -1146,21 +1164,146 @@ def test_activity_projects_document_versions_from_the_original_application_recei
     ]
     assert recorded_event["kind"] == "application_recorded"
     assert transition["kind"] == "application_status_changed"
-    assert get_activity(
-        client,
-        {
-            **WIDE_RANGE,
-            "include_linked_jobs": True,
-            "include_application_statuses": True,
-        },
-    ) == {
+    connect = sqlite3.connect
+
+    def deny_private_content(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+
+        def authorize(operation, table, column, *_):
+            if operation == sqlite3.SQLITE_READ and (
+                table == "home_application_materials"
+                or (table == "home_applications" and column == "payload_json")
+            ):
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        connection.set_authorizer(authorize)
+        return connection
+
+    with monkeypatch.context() as activity_only:
+        activity_only.setattr(sqlite3, "connect", deny_private_content)
+        result = get_activity(
+            client,
+            {
+                **WIDE_RANGE,
+                "include_linked_jobs": True,
+                "include_application_statuses": True,
+            },
+        )
+    assert result == {
         **legacy,
         "linked_jobs": [{"card_key": key, "card_title": None, "card_missing": True}],
         "application_statuses": [
-            {"event_id": recorded_event["event_id"], "status": "applied", **submitted},
+            {
+                "event_id": recorded_event["event_id"],
+                "status": "applied",
+                "application_id": application_id,
+                "applied_on": "2030-06-09",
+                **submitted,
+            },
             {"event_id": transition["event_id"], "status": "interviewing"},
         ],
     }
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["application_id", "card_key", "applied_on", None],
+    ids=["application-id", "card-key", "date", "missing"],
+)
+def test_activity_omits_original_application_when_its_immutable_identity_is_unverified(
+    client,
+    database_path,
+    field,
+):
+    key = save_card(client)["card_key"]
+    recorded = post_application(client, key)
+    assert recorded.status_code == 201
+    legacy = get_activity(client)
+    application_id = recorded.json()["application_id"]
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        if field is None:
+            connection.execute(
+                "DELETE FROM home_applications WHERE application_id = ?",
+                (application_id,),
+            )
+        else:
+            connection.execute(
+                "UPDATE home_applications SET request_json = json_set(request_json, ?, ?) WHERE application_id = ?",
+                (f"$.{field}", str(uuid4()), application_id),
+            )
+    assert get_activity(
+        client, {**WIDE_RANGE, "include_application_statuses": True}
+    ) == {
+        **legacy,
+        "application_statuses": [],
+    }
+
+
+def test_activity_identifies_two_same_title_applications_after_archive_restore(
+    client,
+    database_path,
+    key_store,
+    tmp_path,
+):
+    identical_title = "Werkstudentin für nachhaltige Mobilitätsplanung"
+    retained_key = save_card(client, identical_title)["card_key"]
+    deleted_key = save_card(client, identical_title)["card_key"]
+    retained_id, deleted_id = str(uuid4()), str(uuid4())
+    retained = post_application(
+        client, retained_key, application_id=retained_id, applied_on="2030-06-02"
+    )
+    deleted = post_application(
+        client, deleted_key, application_id=deleted_id, applied_on="2030-06-06"
+    )
+    assert (retained.status_code, deleted.status_code) == (201, 201)
+    assert client.delete(f"/posting/card/{deleted_key}").status_code == 204
+    archived = tmp_path / "two-recorded.tracer-workspace"
+    restored = tmp_path / "restored"
+    export_workspace(database_path, archived)
+    restore_workspace(archived, restored)
+    restored_database = restored / DATABASE_FILENAME
+    with TestClient(
+        create_app(database_path=restored_database, api_key_store=key_store)
+    ) as reopened:
+        before = restored_database.read_bytes()
+        result = get_activity(
+            reopened, {**WIDE_RANGE, "include_application_statuses": True}
+        )
+        events = {
+            event["card_key"]: event["event_id"]
+            for event in result["events"]
+            if event["kind"] == "application_recorded"
+        }
+        assert result["application_statuses"] == [
+            {
+                "event_id": events[retained_key],
+                "status": "applied",
+                "application_id": retained_id,
+                "applied_on": "2030-06-02",
+            },
+            {
+                "event_id": events[deleted_key],
+                "status": "applied",
+                "application_id": deleted_id,
+                "applied_on": "2030-06-06",
+            },
+        ]
+        rows = {
+            item["record"]["application_id"]: item
+            for item in get_overview(reopened)["applications"]
+        }
+        assert rows[retained_id] == {
+            "record": retained.json(),
+            "card_title": identical_title,
+            "card_missing": False,
+        }
+        assert rows[deleted_id] == {
+            "record": deleted.json(),
+            "card_title": None,
+            "card_missing": True,
+        }
+        assert restored_database.read_bytes() == before
 
 
 def test_activity_does_not_infer_status_when_historical_source_is_unverified(
