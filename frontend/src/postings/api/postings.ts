@@ -329,7 +329,11 @@ async function readPostingCardList(signal?: AbortSignal, expectedWorkspaceFile?:
       }
       const current = (cards as PostingCard[]).filter(card => !isCurrentPostingCardMissing(card.card_key, workspaceFile))
       for (const card of current) bindPostingCardEditWorkspace(card, workspaceFile)
-      return { cards: current, workspaceFile }
+      if (!confirmWorkspace) return { cards: current, workspaceFile }
+      // A verified list can advance the known revision without borrowing another file's record.
+      rememberProjectedPostingCards(current)
+      const reconciled = current.map(card => preferCurrentPostingCard(card, knownCardInEditWorkspace(card.card_key, workspaceFile)))
+      return { cards: reconciled, workspaceFile }
     }
     const responseBody: PostingCard[] = await response.json()
     signal?.throwIfAborted()

@@ -4863,17 +4863,26 @@ for (const viewport of VIEWPORTS) {
   const detailPath = `${listPath}/${old.card_key}`
 
   test(`R045 current workplace survives Card correction, cancel and add at ${dimensions}`, async ({ page, context, baseURL }, testInfo) => {
-    const patch = `PATCH /posting/card/${old.card_key}`
+    const file = 'a'.repeat(64)
+    const receipt = {
+      'Tracer-Card-Edit-Workspace-File': file,
+      'Access-Control-Expose-Headers': 'Tracer-Card-Edit-Workspace-File',
+    }
+    const patch = `PATCH /posting/card/${old.card_key}/workspace-edit`
     const state = makeState({ cards: [old, peer] })
     await page.setViewportSize(viewport)
     if (viewport.width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     await installHome({ context, baseURL, state, routes: {
-      [listPath]: route => route.fulfill({ json: [old, peer] }),
-      [detailPath]: route => route.fulfill({ json: state.cards[0] }),
+      [listPath]: (route, request) => route.fulfill({
+        json: [old, peer],
+        headers: request.headers()['tracer-confirm-card-edit-workspace'] === 'true' ? receipt : undefined,
+      }),
+      [detailPath]: route => route.fulfill({ json: state.cards[0], headers: receipt }),
       [patch]: async (route, request) => {
+        expect(request.headers()['tracer-expected-card-edit-workspace-file']).toBe(file)
         expect(request.postDataJSON()).toMatchObject({ expected_revision: 0, changed_fields: ['primary_address'], primary_address: correctedAddress })
         state.cards[0] = corrected
-        await route.fulfill({ json: corrected })
+        await route.fulfill({ json: corrected, headers: receipt })
       },
     } })
     await page.goto('/')

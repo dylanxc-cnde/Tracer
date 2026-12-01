@@ -1052,6 +1052,8 @@ test('Card library accepts a higher revision from a pending list after opening o
 })
 
 test('Card library shows the accepted latest Card after a delayed valid save receipt', async ({ page, context, baseURL }) => {
+  const file = '7'.repeat(64)
+  const headers = { [WORKSPACE_RECEIPT]: file, 'Access-Control-Expose-Headers': WORKSPACE_RECEIPT }
   const earlier = { ...savedCard(A_KEY, A_IMPORT, A_CURRENT), revision: 1 }
   const note = 'Notiz zum Bewerbungsgespräch (DEMO)'
   const receipt = { ...earlier, revision: 2, user_notes: note }
@@ -1063,16 +1065,17 @@ test('Card library shows the accepted latest Card after a delayed valid save rec
   let listReads = 0
   const { calls, unexpected } = await openCardLibrary({ page, context, baseURL }, {
     [`GET ${LIST_PATH}`]: async route => {
-      if (++listReads === 1) return route.fulfill({ json: [earlier] })
+      if (++listReads === 1) return route.fulfill({ json: [earlier], headers })
       await releaseList.promise
-      return route.fulfill({ json: [latest] })
+      return route.fulfill({ json: [latest], headers })
     },
-    [`GET ${A_PATH}`]: route => route.fulfill({ json: earlier }),
-    [`PATCH ${A_PATH}`]: async (route, request) => {
+    [`GET ${A_PATH}`]: route => route.fulfill({ json: earlier, headers }),
+    [`PATCH ${A_PATH}/workspace-edit`]: async (route, request) => {
+      expect(request.headers()[WORKSPACE_EXPECTED]).toBe(file)
       expect(request.postDataJSON()).toMatchObject({ expected_revision: 1, changed_fields: ['user_notes'], user_notes: note })
       patchStarted.resolve()
       await releaseReceipt.promise
-      return route.fulfill({ json: receipt })
+      return route.fulfill({ json: receipt, headers })
     },
   })
   const open = page.getByRole('button', { name: `View details: ${A_CURRENT} at Unknown company`, exact: true })
@@ -1097,7 +1100,7 @@ test('Card library shows the accepted latest Card after a delayed valid save rec
   await expect(dialog.getByText(note, { exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('button', { name: `View details: ${latestTitle} at Unknown company`, exact: true })).toBeVisible()
-  expect(calls).toEqual([`GET ${LIST_PATH}`, `GET ${LIST_PATH}`, `GET ${A_PATH}`, `PATCH ${A_PATH}`])
+  expect(calls).toEqual([`GET ${LIST_PATH}`, `GET ${LIST_PATH}`, `GET ${A_PATH}`, `PATCH ${A_PATH}/workspace-edit`])
   expect(unexpected).toEqual([])
 })
 

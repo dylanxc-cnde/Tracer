@@ -55,10 +55,12 @@ export function rememberCurrentPostingCard(card: PostingCard): PostingCard {
 export function rememberProjectedPostingCards(cards: Iterable<PostingCard>) {
   let updated: Map<string, PostingCard> | undefined
   for (const card of cards) {
-    if (isCurrentPostingCardMissing(card.card_key, postingCardEditWorkspace(card))) continue
+    const file = postingCardEditWorkspace(card)
+    if (isCurrentPostingCardMissing(card.card_key, file)) continue
     if (card.compensation_lineage !== undefined && !hasValidCompensationLineage(card)) continue
     const previous = (updated ?? knownCards).get(card.card_key)
-    if (preferCurrentPostingCard(card, previous) !== card) continue
+    if (previous && (file === null || postingCardEditWorkspace(previous) === file) &&
+      preferCurrentPostingCard(card, previous) !== card) continue
     updated ??= new Map(knownCards)
     updated.set(card.card_key, card)
   }
