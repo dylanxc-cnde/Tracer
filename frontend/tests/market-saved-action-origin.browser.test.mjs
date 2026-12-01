@@ -218,6 +218,69 @@ async function expectExactMarketRow(page) {
 }
 
 for (const width of [1440, 900]) {
+  test(`verified Home opens only the original linked Card and Market origin at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const today = width === 1440
+    if (!today) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const original = { ...card, revision: 0 }
+    const copied = { ...original, revision: 3, posting_alias: 'Gleichschlüssige Karte aus anderer Umgebung (DEMO)' }
+    const cardScopes = []
+    const originScopes = []
+    const batchScopes = []
+    let useCopy = false
+    const scope = route => route.request().headers()[expectedWorkspaceHeader]
+    const { nav, dialog, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+      entry: 'library',
+      today,
+      readCards: route => route.fulfill(scopedCard([original, siblingCard])),
+      readCard: route => {
+        cardScopes.push(scope(route))
+        if (!useCopy) return route.fulfill(scopedCard(original))
+        return route.fulfill(today ? scopedCard(copied, copiedWorkspaceScope) : { json: copied })
+      },
+      readOrigin: route => {
+        originScopes.push(scope(route))
+        return route.fulfill(scopedCard(verified))
+      },
+      readObservation: route => {
+        batchScopes.push(scope(route))
+        return route.fulfill(scopedCard(batch))
+      },
+    })
+    await dialog.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+    await expect(dialog).toHaveCount(0)
+    const form = page.getByRole('form', { name: 'Record application', exact: true })
+    const version = form.getByLabel('CV version used (optional)', { exact: true })
+    await version.fill('Lebenslauf für die Originalstelle (DEMO)')
+    const section = page.getByRole('region', { name: today ? 'Today' : 'Upcoming', exact: true })
+    const linked = section.getByRole('button', { name: `View linked job: ${followUp}`, exact: true })
+    useCopy = true
+    await linked.press('Enter')
+    await expect(section.getByRole('alert')).toHaveText(today
+      ? 'The local workspace changed. Reopen the original workspace and try again.'
+      : 'Could not verify the original workspace. Try again.')
+    await expect(linked).toBeFocused()
+    await expect(dialog).toHaveCount(0)
+    await expect(version).toHaveValue('Lebenslauf für die Originalstelle (DEMO)')
+    expect(cardScopes).toEqual([workspaceScope, workspaceScope])
+    expect(originScopes).toEqual([])
+    expect(batchScopes).toEqual([])
+
+    useCopy = false
+    await linked.press('Enter')
+    await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+    await dialog.getByRole('button', { name: 'Open Market observation', exact: true }).press('Enter')
+    await expectExactMarketRow(page)
+    await expect(nav.getByRole('button', { name: 'Market', exact: true })).toHaveAttribute('aria-current', 'page')
+    expect(cardScopes).toEqual([workspaceScope, workspaceScope, workspaceScope])
+    expect(originScopes).toEqual([workspaceScope])
+    expect(batchScopes).toEqual([workspaceScope])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
   test(`NS-06/08 Activity returns from an exact Market observation to its original row and current read-only Card at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     const checkWorkspace = width === 900

@@ -17,7 +17,7 @@ import type {
 } from '../../home/types/home'
 import type { PostingCard } from '../../postings/types/postingCard'
 import type { MarketCardOrigin } from '../../market/observationCardOrigin'
-import { getPostingCard, MissingPostingCardError } from '../../postings/api/postings'
+import { getPostingCard, MissingPostingCardError, PostingCardEditWorkspaceError } from '../../postings/api/postings'
 import {
   isCurrentPostingCardMissing, preferCurrentPostingCard, readCurrentPostingCards,
   rememberMissingPostingCard, subscribeCurrentPostingCards,
@@ -678,16 +678,21 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
     setLinkedJobRead({ sourceKey, cardKey })
     const stillLinked = () => canUseCardOpener({ trigger, sourceKey }) && trigger.value === cardKey
     try {
-      const card = await getPostingCard(cardKey, request.controller.signal)
+      const card = await getPostingCard(cardKey, request.controller.signal, workspaceFile)
       if (request.controller.signal.aborted || !stillLinked()) return
       setOpenedJob({ card, opener: { trigger, sourceKey } })
       setLinkedJobRead(null)
     } catch (error) {
       if (request.controller.signal.aborted || !stillLinked()) return
       const missing = error instanceof MissingPostingCardError
-      if (missing) rememberMissingPostingCard(cardKey)
-      setLinkedJobRead({ sourceKey, cardKey, error: missing
-        ? 'This linked job is no longer available.' : 'Could not open the linked job. Try again.' })
+      if (missing) rememberMissingPostingCard(cardKey, workspaceFile)
+      let message = missing ? 'This linked job is no longer available.' : 'Could not open the linked job. Try again.'
+      if (error instanceof PostingCardEditWorkspaceError) {
+        message = error.issue === 'workspace-changed'
+          ? 'The local workspace changed. Reopen the original workspace and try again.'
+          : 'Could not verify the original workspace. Try again.'
+      }
+      setLinkedJobRead({ sourceKey, cardKey, error: message })
     } finally {
       if (pendingLinkedJob.current === request) {
         pendingLinkedJob.current = null
