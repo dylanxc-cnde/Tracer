@@ -182,6 +182,7 @@ export function CardLibraryPage({
       setHasLoadedCards(true)
     } catch (caughtError: unknown) {
       if (pendingRefresh.current !== confirmedCards) return
+      if (caughtError instanceof PostingCardEditWorkspaceError) currentLibraryFile.current = null
       if (caughtError instanceof Error) {
         setError(libraryError(caughtError))
       } else {
@@ -210,7 +211,7 @@ export function CardLibraryPage({
   async function handleDeleteCard(card: PostingCard, label: string) {
     const { card_key: cardKey } = card
     const workspaceFile = postingCardEditWorkspace(card)
-    if (workspaceFile === null || card.revision === undefined) {
+    if (workspaceFile === null || workspaceFile !== currentLibraryFile.current || card.revision === undefined) {
       setError('Could not verify the workspace for this Card. Refresh Card library before deleting.')
       return
     }

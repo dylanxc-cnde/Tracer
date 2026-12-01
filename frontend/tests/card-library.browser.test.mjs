@@ -1211,6 +1211,49 @@ test('R052-21 Card library does not confirm deletion from a list without a works
   expect(unexpected).toEqual([])
 })
 
+test('R052-21 a cached Card cannot authorize deletion from an unverified Library list', async ({ page, context, baseURL }) => {
+  const file = '6'.repeat(64)
+  const receipt = {
+    'Tracer-Card-Edit-Workspace-File': file,
+    'Access-Control-Expose-Headers': 'Tracer-Card-Edit-Workspace-File',
+  }
+  const cached = { ...savedCard(A_KEY, A_IMPORT, A_CURRENT), revision: 4 }
+  const unverified = savedCard(A_KEY, A_IMPORT, B_CURRENT)
+  let lists = 0
+  let openedConfirmation = false
+  page.on('dialog', async dialog => {
+    openedConfirmation = true
+    await dialog.dismiss()
+  })
+  const { calls, unexpected } = await openCardLibrary({ page, context, baseURL }, {
+    [`GET ${LIST_PATH}`]: route => ++lists === 1
+      ? route.fulfill({ json: [cached], headers: receipt })
+      : route.fulfill({ json: [unverified] }),
+    [`GET ${A_PATH}`]: route => route.fulfill({ json: cached, headers: receipt }),
+  })
+  const library = page.getByRole('region', { name: 'Saved jobs' })
+  const view = title => library.getByRole('button', { name: `View details: ${title} at Unknown company`, exact: true })
+  const remove = title => library.getByRole('button', { name: `Delete: ${title}`, exact: true })
+  await view(A_CURRENT).press('Enter')
+  await expect(page.getByRole('dialog').getByRole('heading', { name: A_CURRENT, exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  const nav = page.getByRole('navigation', { name: 'Main navigation' })
+  await nav.getByRole('button', { name: 'Import posting', exact: true }).press('Enter')
+  await nav.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+  await expect(view(B_CURRENT)).toBeVisible()
+  await expect(view(A_CURRENT)).toHaveCount(0)
+  await remove(B_CURRENT).press('Enter')
+  await expect(library.getByRole('alert')).toContainText('Refresh Card library before deleting.')
+  await view(B_CURRENT).press('Enter')
+  await expect(page.getByRole('dialog').getByRole('heading', { name: A_CURRENT, exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await remove(A_CURRENT).press('Enter')
+  await expect(library.getByRole('alert')).toContainText('Refresh Card library before deleting.')
+  expect(openedConfirmation).toBe(false)
+  expect(calls.every(call => call.startsWith('GET '))).toBe(true)
+  expect(unexpected).toEqual([])
+})
+
 for (const width of [1440, 900]) {
   test(`R052-12 Market opens its original compared Card and Match in the library at ${width}×1000`, async ({ page, context, baseURL }) => {
     await page.setViewportSize({ width, height: 1000 })

@@ -121,9 +121,10 @@ def create_app(
                 )
         route_name = getattr(request.scope.get("route"), "name", None)
         if route_name in {
-            "read_posting_card", "read_posting_cards", "read_original_posting_card",
+            "read_posting_card", "read_posting_cards",
             "update_posting_card_in_workspace", "delete_posting_card_in_workspace",
-        }:
+        } or (route_name == "read_original_posting_card"
+              and EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER in request.headers):
             return JSONResponse(
                 status_code=422,
                 content={"detail": "posting.card_edit_invalid_request"},

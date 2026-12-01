@@ -4,6 +4,10 @@ import { postingFixture } from './fixtures/posting.mjs'
 
 const API = 'http://127.0.0.1:8000'
 const ACTIVITY_PATH = '/home/activity'
+const RECEIPT_HEADER = 'Tracer-Card-Edit-Workspace-File'
+const EXPECTED_WORKSPACE_HEADER = 'tracer-expected-card-edit-workspace-file'
+const INTERVIEW_WORKSPACE_FILE = 'a'.repeat(64)
+const workspaceReceipt = file => ({ [RECEIPT_HEADER]: file, 'Access-Control-Expose-Headers': RECEIPT_HEADER })
 const NOW = new Date('2026-12-31T23:20:00.000Z')
 const RANGE = {
   from: '2026-12-02T23:00:00.000Z', to: '2027-01-01T23:00:00.000Z',
@@ -48,7 +52,7 @@ const OPERATIONS = [
 async function openWorkspace({ page, context, baseURL }, {
   failFirstActivity = false, events = OPERATIONS, now = NOW, readLinkedJobs, applicationStatuses, interviewOrigins, readActivity,
   cards = [], readCards, readCard = route => route.fulfill({ json: CARD }), readOriginalCard, readOverview, writeEvent, readMatch, readAssessment, readSavedRecord,
-  readInterviewNote,
+  readInterviewNote, activityWorkspaceFile,
 } = {}) {
   const activityReads = []
   const cardListReads = []
@@ -80,7 +84,7 @@ async function openWorkspace({ page, context, baseURL }, {
           return
         }
         const linkedJobs = await readLinkedJobs?.(activityReads.length)
-        await route.fulfill({ json: {
+        await route.fulfill({ headers: activityWorkspaceFile ? workspaceReceipt(activityWorkspaceFile) : undefined, json: {
           events, recording_started_at: events.length ? RANGE.from : null,
           linked_jobs: linkedJobs, application_statuses: applicationStatuses, interview_origins: interviewOrigins,
         } })
@@ -451,6 +455,7 @@ test('NS-06 Activity opens a verified interview and returns focus to the same ac
   const reads = []
   const { navigation, cardReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
     events: [recorded, unrelated, adjusted],
+    activityWorkspaceFile: INTERVIEW_WORKSPACE_FILE,
     readLinkedJobs: () => [{ card_key: MISSING_CARD_KEY, card_title: null, card_missing: true }],
     interviewOrigins: [
       { activity_id: recorded.event_id, event_id: interviewId, application_id: applicationId },
@@ -458,15 +463,16 @@ test('NS-06 Activity opens a verified interview and returns focus to the same ac
       { activity_id: adjusted.event_id, event_id: interviewId, application_id: applicationId },
     ],
     readSavedRecord: (route, path) => {
+      expect(route.request().headers()[EXPECTED_WORKSPACE_HEADER]).toBe(INTERVIEW_WORKSPACE_FILE)
       reads.push(path)
-      if (path === interviewPath) return route.fulfill({ json: {
+      if (path === interviewPath) return route.fulfill({ headers: workspaceReceipt(INTERVIEW_WORKSPACE_FILE), json: {
         type: 'event', id: interviewId, card_key: MISSING_CARD_KEY, card_missing: true,
         source: 'Home', title: reads.length === 1 ? 'Wrong saved interview' : 'Exact saved interview',
         fields: [{ label: 'Status', value: 'scheduled' }],
         interview: { application_id: reads.length === 1 ? otherApplicationId : applicationId, has_saved_reflection: false },
       } })
       expect(path).toBe(applicationPath)
-      return route.fulfill({ json: {
+      return route.fulfill({ headers: workspaceReceipt(INTERVIEW_WORKSPACE_FILE), json: {
         type: 'application', id: applicationId, card_key: MISSING_CARD_KEY, card_missing: true,
         source: 'Home', title: 'Exact original application', fields: [{ label: 'Status', value: 'applied' }],
       } })
@@ -497,14 +503,54 @@ test('NS-06 Activity opens a verified interview and returns focus to the same ac
   expect(unexpected).toEqual([])
 })
 
+test('R052-01 Activity waits for an initial workspace receipt before opening an interview', async ({ page, context, baseURL }) => {
+  const applicationId = 'a0000000-0000-4000-8000-000000000074'
+  const interviewId = 'a0000000-0000-4000-8000-000000000076'
+  const title = 'Gespräch zur kommunalen Verkehrsplanung'
+  const recorded = {
+    ...operation(46, 'event_recorded', '2026-12-31T23:15:00.000Z', MISSING_CARD_KEY),
+    subject_key: `event_recorded:${interviewId}`,
+  }
+  const interviewPath = `/search/records/event/${interviewId}`
+  const reads = []
+  const { navigation, activityReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+    readActivity: (route, _query, count) => route.fulfill({
+      headers: count === 1 ? undefined : workspaceReceipt(INTERVIEW_WORKSPACE_FILE),
+      json: {
+        events: [recorded], recording_started_at: recorded.occurred_at,
+        interview_origins: [{ activity_id: recorded.event_id, event_id: interviewId, application_id: applicationId,
+          title, starts_at: '2027-01-04T11:00:00+00:00' }],
+      },
+    }),
+    readSavedRecord: (route, path) => {
+      reads.push({ path, file: route.request().headers()[EXPECTED_WORKSPACE_HEADER] })
+      return route.fulfill({ headers: workspaceReceipt(INTERVIEW_WORKSPACE_FILE), json: {
+        type: 'event', id: interviewId, card_key: MISSING_CARD_KEY, card_missing: true, source: 'Home', title,
+        fields: [{ label: 'Status', value: 'scheduled' }],
+        interview: { application_id: applicationId, has_saved_reflection: false },
+      } })
+    },
+  })
+  await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+  const open = page.getByRole('button', { name: /^Open saved interview:/ })
+  await expect(page.getByText('Event recorded', { exact: true })).toBeVisible()
+  await expect(open).toHaveCount(0)
+  await expect(page.getByRole('status')).toContainText('Refresh activity to verify the original workspace')
+  expect(reads).toEqual([])
+  await page.getByRole('button', { name: 'Refresh activity', exact: true }).press('Enter')
+  await open.press('Enter')
+  const interview = page.getByRole('dialog', { name: 'Saved interview' })
+  await expect(interview.getByRole('heading', { name: title })).toBeVisible()
+  expect(activityReads).toEqual([RANGE, RANGE])
+  expect(reads).toEqual([{ path: interviewPath, file: INTERVIEW_WORKSPACE_FILE }])
+  expect(unexpected).toEqual([])
+})
+
 for (const width of [1440, 900]) {
   test(`R052-01 Activity keeps saved interview preparation in the verified workspace at ${width}×1000`, async ({ page, context, baseURL }) => {
     await page.setViewportSize({ width, height: 1000 })
-    const workspaceFile = 'a'.repeat(64)
+    const workspaceFile = INTERVIEW_WORKSPACE_FILE
     const copiedFile = 'b'.repeat(64)
-    const proof = 'Tracer-Card-Edit-Workspace-File'
-    const responseProof = file => ({ [proof]: file, 'Access-Control-Expose-Headers': proof })
-    const expectedFileHeader = 'tracer-expected-card-edit-workspace-file'
     const applicationId = 'a0000000-0000-4000-8000-000000000074'
     const interviewId = 'a0000000-0000-4000-8000-000000000076'
     const title = 'Gespräch zur kommunalen Verkehrsplanung'
@@ -520,15 +566,15 @@ for (const width of [1440, 900]) {
     const reads = []
     let copied = false
     const { navigation, unexpected } = await openWorkspace({ page, context, baseURL }, {
-      readActivity: route => route.fulfill({ headers: responseProof(workspaceFile), json: {
+      readActivity: route => route.fulfill({ headers: workspaceReceipt(workspaceFile), json: {
         events: [recorded], recording_started_at: recorded.occurred_at,
         interview_origins: [{ activity_id: recorded.event_id, event_id: interviewId, application_id: applicationId, title, starts_at: startsAt }],
       } }),
       readSavedRecord: (route, path) => {
         expect(path).toBe(interviewPath)
-        reads.push({ path, file: route.request().headers()[expectedFileHeader] })
+        reads.push({ path, file: route.request().headers()[EXPECTED_WORKSPACE_HEADER] })
         if (copied) return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
-        return route.fulfill({ headers: responseProof(workspaceFile), json: {
+        return route.fulfill({ headers: workspaceReceipt(workspaceFile), json: {
           type: 'event', id: interviewId, card_key: MISSING_CARD_KEY, card_missing: true,
           source: 'Home', title, fields: [{ label: 'Starts at', value: startsAt }],
           interview: { application_id: applicationId, has_saved_reflection: false, has_saved_preparation: true },
@@ -536,9 +582,9 @@ for (const width of [1440, 900]) {
       },
       readInterviewNote: (route, path) => {
         expect(path).toBe(notePath)
-        reads.push({ path, file: route.request().headers()[expectedFileHeader] })
+        reads.push({ path, file: route.request().headers()[EXPECTED_WORKSPACE_HEADER] })
         return route.fulfill({
-          headers: copied && width === 900 ? undefined : responseProof(copied ? copiedFile : workspaceFile),
+          headers: copied && width === 900 ? undefined : workspaceReceipt(copied ? copiedFile : workspaceFile),
           json: { application_id: applicationId, event_id: interviewId, text: copied ? copiedNote : originalNote, revision: 1 },
         })
       },
@@ -601,7 +647,7 @@ for (const width of [1440, 900]) {
     ]
     const recordReads = []
     const { navigation, activityReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
-      readActivity: (route, query) => route.fulfill({ json: {
+      readActivity: (route, query) => route.fulfill({ headers: workspaceReceipt(INTERVIEW_WORKSPACE_FILE), json: {
         events: events.filter(row => row.occurred_at >= query.from),
         recording_started_at: recording.occurred_at,
         interview_origins: [...origins, { ...origins[0], activity_id: legacy.event_id },
@@ -611,11 +657,12 @@ for (const width of [1440, 900]) {
             recorded_title: title, recorded_starts_at: '2027-01-02T09:00:00Z', recorded_cancelled: false }],
       } }),
       readSavedRecord: (route, path) => {
+        expect(route.request().headers()[EXPECTED_WORKSPACE_HEADER]).toBe(INTERVIEW_WORKSPACE_FILE)
         recordReads.push(path)
         if (recordReads.length === 1) return route.fulfill({ status: 503, json: { detail: 'synthetic failure' } })
         const id = path.split('/').at(-1)
         expect([firstId, secondId]).toContain(id)
-        return route.fulfill({ json: { type: 'event', id, title, card_key: CARD_KEY, card_missing: false, source: 'Home',
+        return route.fulfill({ headers: workspaceReceipt(INTERVIEW_WORKSPACE_FILE), json: { type: 'event', id, title, card_key: CARD_KEY, card_missing: false, source: 'Home',
           fields: [{ label: 'Status', value: id === secondId ? 'cancelled' : 'scheduled' }],
           interview: { application_id: applicationId, has_saved_reflection: false } } })
       },
@@ -2079,15 +2126,17 @@ for (const width of [1440, 900]) {
     const reads = []
     const { navigation, cardReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
       events,
+      activityWorkspaceFile: INTERVIEW_WORKSPACE_FILE,
       readLinkedJobs: () => [{ card_key: CARD_KEY, card_title: JOB_TITLE, card_missing: false }],
       interviewOrigins: sessions.map(([eventId, startsAt], index) => ({
         activity_id: events[index].event_id, event_id: eventId, application_id: applicationId, title, starts_at: startsAt,
       })),
       readSavedRecord: (route, path) => {
+        expect(route.request().headers()[EXPECTED_WORKSPACE_HEADER]).toBe(INTERVIEW_WORKSPACE_FILE)
         reads.push(path)
         const session = sessions.find(([eventId]) => path === `/search/records/event/${eventId}`)
         if (!session) throw new Error(`Unexpected saved record read ${path}`)
-        return route.fulfill({ json: {
+        return route.fulfill({ headers: workspaceReceipt(INTERVIEW_WORKSPACE_FILE), json: {
           type: 'event', id: session[0], title, card_key: CARD_KEY, card_missing: false, source: 'Home',
           fields: [{ label: 'Starts at', value: session[1] }],
           interview: { application_id: applicationId, has_saved_reflection: false },

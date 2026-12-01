@@ -335,6 +335,8 @@ async function readPostingCardList(signal?: AbortSignal, expectedWorkspaceFile?:
     signal?.throwIfAborted()
     if (!Array.isArray(responseBody)) throw new Error('Could not read the saved jobs.')
     const value = responseBody.filter(card => !isCurrentPostingCardMissing(card?.card_key))
+    // A legacy Library response cannot borrow a label or file receipt from another read.
+    if (confirmWorkspace) return { cards: value, workspaceFile }
     const current = readCurrentPostingCards()
     const usable = new Set(value.filter(card => (card?.revision !== undefined || current.has(card?.card_key)) &&
       isPostingCardResponse(card, card.card_key)))

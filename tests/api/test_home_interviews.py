@@ -175,6 +175,12 @@ def test_activity_reads_exact_saved_interview_origins_without_note_or_material_b
                     "application_id": application["application_id"],
                     "title": event["title"],
                     "starts_at": event["starts_at"].replace("Z", "+00:00"),
+                    **({
+                        "recorded_title": first["title"],
+                        "recorded_starts_at": first["starts_at"].replace("Z", "+00:00"),
+                        "recorded_cancelled": False,
+                        "cancelled": True,
+                    } if event["event_id"] == first["event_id"] else {}),
                 }
                 for event in (first_rescheduled, second)
             ] + [{

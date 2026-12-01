@@ -123,7 +123,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
     card: PostingCard; rowKey: string; canPlanFollowUp: boolean; returnedFromMarket: boolean
   } | null>(null)
   const [openedInterview, setOpenedInterview] = useState<{
-    eventId: string; applicationId: string; cardKey: string; workspaceFile?: string
+    eventId: string; applicationId: string; cardKey: string; workspaceFile: string
   } | null>(null)
   const [missingMatchCards, setMissingMatchCards] = useState<ReadonlySet<string>>(() => new Set())
   const activityRequest = useRef<AbortController | null>(null)
@@ -140,6 +140,8 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
   const linkedJobs = new Map(activity?.linked_jobs?.map(job => [job.card_key, job]))
   const applicationStatuses = new Map(activity?.application_statuses?.map(item => [item.event_id, item]))
   const interviewOrigins = new Map(activity?.interview_origins?.map(item => [item.activity_id, item]))
+  const workspaceFile = snapshot?.workspaceFile
+  const interviewProofNeeded = !workspaceFile && rows?.some(({ event }) => interviewOrigins.has(event.event_id))
   const maskedReturnCardKey = returnStatus ? marketReturn?.cardKey : undefined
   const maskedScope = scopedJob?.cardKey === maskedReturnCardKey
   const returnNotice = marketReturnNotice(returnStatus)
@@ -387,6 +389,9 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
       </label>
       {isLoading && <p role="status">Loading activity…</p>}
       {error && <p role="alert">{error}{rows && ' Showing the last loaded activity.'}</p>}
+      {!isLoading && interviewProofNeeded && <p role="status">
+        Refresh activity to verify the original workspace before opening a saved interview.
+      </p>}
       {(returnNotice || canRetryReturn || returnStatus === 'continue') && <div className="activity-page__market-return">
         {returnNotice && <p role="alert">{returnNotice}</p>}
         {(canRetryReturn || returnStatus === 'continue') && <button ref={retryReturnButton} type="button"
@@ -459,7 +464,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                   onClick={() => onOpenOriginalApplication(applicationId, cardKey)}>
                   Open recorded application
                 </button>}
-                {interview && cardKey &&
+                {interview && cardKey && workspaceFile &&
                   <button type="button" className="activity-page__interview-action" aria-haspopup="dialog"
                     aria-label={interview.title && scheduledAt ? `Open saved interview: ${interview.title} · ${scheduledAt}` : undefined}
                     aria-describedby={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
@@ -468,7 +473,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                       opener.current = e.currentTarget
                       setOpenedInterview({
                         eventId: interview.event_id, applicationId: interview.application_id, cardKey,
-                        workspaceFile: snapshot?.workspaceFile ?? undefined,
+                        workspaceFile,
                       })
                     }}>Open saved interview</button>}
                 {applicationId && assessment && cardKey && <div className="activity-page__assessment">
