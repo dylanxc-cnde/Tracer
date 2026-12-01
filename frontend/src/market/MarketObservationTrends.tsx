@@ -1,10 +1,12 @@
-import type { CSSProperties } from 'react'
+import type { CSSProperties, Ref } from 'react'
 import { formatDay, formatWindow } from './observations'
 import type { MarketObservation, ObservedJob, ObservedPeriod } from './observations'
 
-export function MarketObservationTrends({ observation, jobs, onPeriod, onIndustry }: {
+export function MarketObservationTrends({ observation, jobs, briefHeading, briefChanged, onPeriod, onIndustry }: {
   observation: MarketObservation
   jobs: ObservedJob[]
+  briefHeading: Ref<HTMLHeadingElement>
+  briefChanged: boolean
   onPeriod: (period: ObservedPeriod) => void
   onIndustry: (industry: string) => void
 }) {
@@ -56,8 +58,12 @@ export function MarketObservationTrends({ observation, jobs, onPeriod, onIndustr
       {currentJobs.some(job => !job.industry) && <p>{currentJobs.filter(job => !job.industry).length} with industry unknown.</p>}
     </div>
     <section className="market-evidence__brief" aria-labelledby="market-evidence-brief-title">
-      <h3 id="market-evidence-brief-title">Market brief</h3>
-      <p>Observed {formatDay(observation.observed_on)}. {current} new {current === 1 ? 'posting matches' : 'postings match'} the current filters.
+      <h3 id="market-evidence-brief-title" ref={briefHeading} tabIndex={-1}
+        aria-describedby={briefChanged ? 'market-evidence-brief-date' : undefined}>Market brief</h3>
+      <p id="market-evidence-brief-date" role={briefChanged ? 'status' : undefined}>
+        {briefChanged ? 'The Market observation changed since Home. Showing the current batch observed ' : 'Observed '}
+        <time dateTime={observation.observed_on}>{formatDay(observation.observed_on)}</time>.{' '}
+        {current} new {current === 1 ? 'posting matches' : 'postings match'} the current filters.
         {industryRows[0] && ` ${industryRows[0][0]} has ${industryRows[0][1]}, the highest recorded count${industryRows[1]?.[1] === industryRows[0][1] ? ' (tied)' : ''}.`}
       </p>
       <p>Source <a href={observation.source.url} target="_blank" rel="noreferrer">{observation.source.name}</a> · Method {observation.cohort.method_version}

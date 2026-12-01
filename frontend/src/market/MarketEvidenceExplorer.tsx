@@ -54,19 +54,20 @@ function applyRelink(batch: MarketObservation | null, link: MarketRelinkCandidat
   return { ...batch, jobs: batch.jobs.map(job => job.source_posting_id === link.posting_id ? { ...job, card_key: link.card_key } : job) }
 }
 
-export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTrackingCard, onReviewSource, returnTo, cardRead, missingCardKeys }: {
+export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTrackingCard, onReviewSource, returnTo, briefFileSha256, cardRead, missingCardKeys }: {
   onOpenCard: (key: string, trigger: HTMLButtonElement) => void
   onDismissCard: () => void
   onDismissTrackingCard: (disclosure: HTMLDetailsElement) => void
   onReviewSource: (source: ObservedPostingReference, returnTo: MarketObservationReturn) => void
   returnTo?: MarketObservationReturn
+  briefFileSha256?: string | null
   cardRead: MarketJobRead | null
   missingCardKeys: ReadonlySet<string>
 }) {
   const [observation, setObservation] = useState<MarketObservation | null>(returnTo?.observation ?? null)
   const [hasRead, setHasRead] = useState(Boolean(returnTo))
   const [observationRecheck, setObservationRecheck] = useState(0)
-  const [expanded, setExpanded] = useState(Boolean(returnTo))
+  const [expanded, setExpanded] = useState(Boolean(returnTo) || briefFileSha256 !== undefined)
   const [action, setAction] = useState<'read' | 'import' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState('')
@@ -86,6 +87,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const relinksDuringRead = useRef<MarketRelinkCandidate[]>([])
   const firstRead = useRef(false)
   const summary = useRef<HTMLElement>(null)
+  const briefHeading = useRef<HTMLHeadingElement>(null)
+  const awaitingBriefFocus = useRef(briefFileSha256 !== undefined)
   const mapRegion = useRef<HTMLDivElement>(null)
   const resultsTitle = useRef<HTMLHeadingElement>(null)
   const selectedTitle = useRef<HTMLHeadingElement>(null)
@@ -96,6 +99,14 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const postingRows = useRef(new Map<string, HTMLLIElement>())
 
   useLayoutEffect(() => () => activeRequest.current?.abort(), [])
+  useLayoutEffect(() => {
+    if (briefFileSha256 !== undefined) summary.current?.focus()
+  }, [briefFileSha256])
+  useLayoutEffect(() => {
+    if (!hasRead || !awaitingBriefFocus.current) return
+    awaitingBriefFocus.current = false
+    if (expanded && document.activeElement === summary.current) briefHeading.current?.focus()
+  }, [expanded, hasRead])
   useLayoutEffect(() => {
     if (focusRequest?.target === 'map') {
       mapRegion.current?.focus({ preventScroll: true })
@@ -273,6 +284,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const selected = mapped.find(point => point.id === selectedId)
   const mappedJobs = visiblePlaces.filter(({ places }) => places.length > 0).length
   const initialReadPending = !hasRead && !error
+  const briefChanged = hasRead && !action && !error && briefFileSha256 != null
+    && briefFileSha256 !== (observation?.file_sha256 ?? null)
   const trackingConditions = trackedPosting?.previous.conditions ?? conditions
   const trackingRegion = trackingConditions.region === 'unknown' || Object.hasOwn(regions, trackingConditions.region)
     ? trackingConditions.region as TrackingConditions['region'] : null
@@ -306,7 +319,10 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
       {(action || initialReadPending) && <p role="status">{action === 'import' ? 'Checking observation file…' : 'Reading saved observations…'}</p>}
       {message && <p role="status">{message}</p>}
       {error && <p role="alert" className="market-evidence__error">{error}{observation ? ' The last loaded batch is still available.' : ''}</p>}
-      {hasRead && !observation && !error && !action && <p>Import a dated batch of job observations with its source and reuse terms.</p>}
+      {hasRead && !observation && !error && !action && <p role={briefChanged ? 'status' : undefined}>
+        {briefChanged && 'The batch shown on Home is no longer available. '}
+        Import a dated batch of job observations with its source and reuse terms.
+      </p>}
       {observation && <>
         <p className="market-evidence__source">{observation.cohort.label} · Germany · Observed {formatDay(observation.observed_on)} ·
           {' '}{observation.source.reuse_basis === 'licensed' ? 'Licensed source declared' : 'User-provided observations'}</p>
@@ -328,7 +344,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
         disclosure={trackingDisclosure} initiallyOpen={Boolean(returnTo?.trackedPosting)} onShowCurrent={handleShowTrackedPosting} />
       {cardRead?.status === 'failed' && <p role="alert" className="market-evidence__error">{cardRead.message}</p>}
       {observation && <>
-        <MarketObservationTrends observation={observation} jobs={scopedJobs} onPeriod={handleDrilldown}
+        <MarketObservationTrends observation={observation} jobs={scopedJobs} briefHeading={briefHeading} briefChanged={briefChanged} onPeriod={handleDrilldown}
           onIndustry={next => handleDrilldown('current', next)} />
         <h3 ref={resultsTitle} tabIndex={-1}>Observed postings</h3>
         {trackedPosting && <div className="market-evidence__actions">

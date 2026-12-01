@@ -28,6 +28,7 @@ type AppPage =
 type AppLocation = {
   page: AppPage; homeIntent?: HomeCardIntent; activityIntent?: ActivityIntent; applicationHistoryReturn?: HomeApplicationHistoryReturn
   matchReviewCardKey?: string
+  marketBriefFileSha256?: string | null
   marketSource?: ObservedPostingReference
   marketReturn?: MarketObservationReturn
 }
@@ -55,6 +56,10 @@ function App() {
 
   function handleReviewObservedSource(source: ObservedPostingReference, returnTo: MarketObservationReturn) {
     setLocation({ page: 'posting-import', marketSource: source, marketReturn: returnTo })
+  }
+
+  function handleOpenMarketBrief(fileSha256: string | null) {
+    setLocation({ page: 'market', marketBriefFileSha256: fileSha256 })
   }
 
   function handleDismissMarketSource() {
@@ -184,10 +189,11 @@ function App() {
       <main key={currentPage} className={`app-shell__content app-shell__content--${currentPage}`}>
         {currentPage === 'home' && <Suspense fallback={<p role="status">Loading Home…</p>}>
           <HomePage homeIntent={location.homeIntent} refreshAnchor={homeActionAnchor} onViewApplicationActivity={handleOpenActivity}
-            applicationHistoryReturn={location.applicationHistoryReturn} />
+            applicationHistoryReturn={location.applicationHistoryReturn} onOpenMarketBrief={handleOpenMarketBrief} />
         </Suspense>}
         {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
-          returnTo={location.marketReturn} onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={handleReviewObservedSource} />}
+          returnTo={location.marketReturn} briefFileSha256={location.marketBriefFileSha256}
+          onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={handleReviewObservedSource} />}
         {currentPage === 'posting-import' && <Suspense fallback={<p role="status">Loading import…</p>}>
           <PostingImportPage marketSource={location.marketSource}
             onDismissMarketSource={handleDismissMarketSource} onBackToMarket={location.marketReturn ? () => navigate('market') : undefined} />

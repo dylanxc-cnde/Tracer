@@ -42,11 +42,12 @@ function restoreJobFocus(targets: FocusTargets, preventScroll = true) {
 
 const emptyCards: PostingCard[] = []
 
-export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary, returnTo, onReviewObservedSource }: {
+export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary, returnTo, briefFileSha256, onReviewObservedSource }: {
   onPlanFollowUp: (card: PostingCard) => void
   onRecordApplication: (card: PostingCard) => void
   onOpenMatchInLibrary: (cardKey: string) => void
   returnTo?: MarketObservationReturn
+  briefFileSha256?: string | null
   onReviewObservedSource: (source: ObservedPostingReference, returnTo: MarketObservationReturn) => void
 }) {
   const [savedJobs, setSavedJobs] = useState<SavedJobs>({ status: 'loading' })
@@ -303,7 +304,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   return (
     <div className="market-page">
       <h1 className="page-title">Market</h1>
-      <MarketEvidenceExplorer returnTo={returnTo} onReviewSource={(source, snapshot) => {
+      <MarketEvidenceExplorer returnTo={returnTo} briefFileSha256={briefFileSha256} onReviewSource={(source, snapshot) => {
         comparisonActions.current?.cancelAction()
         discardPendingDetail()
         onReviewObservedSource(source, snapshot)

@@ -7,6 +7,7 @@ import { answerEmptyHome, answerPersonalReads as answerProfileReads } from './se
 import './profile-matching.browser.test.mjs'
 import './home-records.browser.test.mjs'
 import './home-material-disclosure.browser.test.mjs'
+import './home-market-brief.browser.test.mjs'
 import './global-search.browser.test.mjs'
 import './posting-import.browser.test.mjs'
 import './import-history.browser.test.mjs'

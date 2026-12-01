@@ -4,6 +4,7 @@ import { HomeGreeting } from '../components/home/HomeGreeting'
 import { HomeRecordPresentation } from '../components/home/HomeRecordPresentation'
 import { HomeRecords } from '../components/home/HomeRecords'
 import { HomeActivity } from '../components/home/HomeActivity'
+import { HomeMarketBrief } from '../components/home/HomeMarketBrief'
 import { getHomeActivity, getHomeOverview, HomeApiError, localDate, overviewWindow } from '../home/api/home'
 import type { ApplicationActivityIntent, HomeActivityData, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview } from '../home/types/home'
 import { getSettings } from '../settings/api/settings'
@@ -15,8 +16,6 @@ import {
   IconBulb,
   IconChevronRight,
   IconDots,
-  IconExternalLink,
-  IconFileText,
   IconRefresh,
   IconSparkles,
 } from '@tabler/icons-react'
@@ -39,9 +38,10 @@ function homeSummary(data: HomeOverview): string {
   return `${tasks} pending ${tasks === 1 ? 'task' : 'tasks'} for today, ${events} scheduled ${events === 1 ? 'event' : 'events'} and ${data.your_search.active} active ${data.your_search.active === 1 ? 'application' : 'applications'}.`
 }
 
-export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity, applicationHistoryReturn }: {
+export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity, applicationHistoryReturn, onOpenMarketBrief }: {
   homeIntent?: HomeCardIntent; refreshAnchor: HTMLDivElement | null; onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
   applicationHistoryReturn?: HomeApplicationHistoryReturn
+  onOpenMarketBrief: (fileSha256: string | null) => void
 }) {
   const [hasScrolledDiscover, setHasScrolledDiscover] = useState(false)
   const [displayName, setDisplayName] = useState<string | null>(null)
@@ -290,25 +290,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
           tabIndex={0}
           onScroll={(event) => setHasScrolledDiscover(event.currentTarget.scrollTop > 0)}
         >
-          <section className="home-page__market" aria-labelledby="home-market-title">
-            <div className="home-page__market-heading">
-              <span className="home-page__brief-icon" aria-hidden="true"><IconFileText /></span>
-              <h3 id="home-market-title">Market brief</h3>
-              <span className="home-page__brief-age" aria-hidden="true"><span className="home-page__placeholder-line" /></span>
-            </div>
-            <div className="home-page__brief-copy" role="img" aria-label="Market brief text placeholder">
-              <span className="home-page__placeholder-line home-page__placeholder-line--title" />
-              <span className="home-page__placeholder-line home-page__placeholder-line--long" />
-              <span className="home-page__placeholder-line home-page__placeholder-line--medium" />
-            </div>
-            <div className="home-page__brief-source" aria-hidden="true">
-              <span className="home-page__placeholder-line" />
-              <IconExternalLink />
-            </div>
-            <button className="home-page__preview-button home-page__text-action" type="button" disabled>
-              Show more <IconArrowRight aria-hidden="true" />
-            </button>
-          </section>
+          <HomeMarketBrief onOpenMarketBrief={onOpenMarketBrief} />
 
           <section className="home-page__recommendations" aria-labelledby="home-recommendations-title">
             <div className="home-page__section-heading">

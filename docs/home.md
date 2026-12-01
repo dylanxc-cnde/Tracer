@@ -1,9 +1,8 @@
 # Home shared records
 
 This is the local personal Home capability authorized by D06397dc9 inside
-T8e151f4c. Discover, Recommended jobs, Market brief and Ask Tracer are outside
-this implementation. No external AI, credentials, new dependencies or real-user
-database writes are needed to use or test these records.
+T8e151f4c. No external AI, credentials, new dependencies or real-user database
+writes are needed to use or test these records.
 
 ## Ownership and persistence
 
@@ -265,9 +264,12 @@ remains in the list even if its Card has been deleted.
   Unsaved drafts are page-local and are discarded when Home is unmounted, not
   persisted in browser storage. Other mounted editors survive ordinary refreshes.
 
-Discover, Recommended jobs, Market brief and Ask Tracer remain the existing
-disabled previews, with the original layout and independent scroll region.
-They are not consumers of the new records and trigger no external services.
+Discover uses its independent scroll region. **Read market brief** loads the
+latest saved observation through the local Market endpoint. It shows the
+observation date, cohort, source and the counts in both stated periods. A
+failed refresh keeps the last accepted brief visible during that Home visit.
+**Open observation in Market** rechecks the active batch and opens the detailed
+Market view. Recommended jobs and Ask Tracer are still previews.
 
 ## Verification status
 
