@@ -76,8 +76,8 @@ function App() {
     setLocation(current => ({ page: 'posting-import', marketSource: source, marketReturn: returnTo, ...marketReturnContext(current) }))
   }
 
-  function handleOpenMarketBrief(fileSha256: string | null) {
-    setLocation({ page: 'market', marketBriefFileSha256: fileSha256 })
+  function handleOpenMarketBrief(fileSha256: string | null, workspaceFile?: string) {
+    setLocation({ page: 'market', marketBriefFileSha256: fileSha256, marketWorkspaceFile: workspaceFile })
   }
 
   function handleOpenMarketObservation(marketCardOrigin: MarketCardOrigin) {

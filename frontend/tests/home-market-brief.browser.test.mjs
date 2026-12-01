@@ -3,6 +3,9 @@ import { answerAppSettings } from './fixtures/app-settings.mjs'
 
 const api = 'http://127.0.0.1:8000'
 const observationPath = '/market/observation'
+const workspaceHeader = 'Tracer-Card-Edit-Workspace-File'
+const expectedWorkspaceHeader = 'tracer-expected-card-edit-workspace-file'
+const workspaceProof = file => ({ [workspaceHeader]: file, 'Access-Control-Expose-Headers': workspaceHeader })
 const source = 'https://observations.example.test'
 const filterKey = 'tracer.market.filters.v1'
 const persistedFilters = JSON.stringify({ region: 'DE-BE', role: 'Werkstudent' })
@@ -43,14 +46,22 @@ const overview = {
   ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
 }
 
-async function openHome({ page, context, baseURL }, readObservation) {
+async function openHome({ page, context, baseURL }, readObservation, workspaceFile) {
   const requests = []
   const unexpected = []
   const diagnostics = []
+  const applicationId = 'a0000000-0000-4000-8000-000000000091'
+  const cardKey = 'a0000000-0000-4000-8000-000000000092'
+  const eventId = 'a0000000-0000-4000-8000-000000000093'
+  const occurred = '2026-11-28T09:00:00.000Z'
+  const application = { application_id: applicationId, card_key: cardKey,
+    status: 'applied', applied_on: '2026-11-27', created_at: occurred, updated_at: occurred }
+  const receipt = workspaceFile ? workspaceProof(workspaceFile) : undefined
+  if (workspaceFile) await page.clock.setFixedTime(new Date('2026-11-29T12:00:00.000Z'))
   page.on('pageerror', error => diagnostics.push(error.message))
   page.on('console', entry => {
     if (!['warning', 'error'].includes(entry.type())) return
-    if (entry.location().url === api + observationPath && /status of 503/.test(entry.text())) return
+    if (entry.location().url === api + observationPath && /status of (409|503)/.test(entry.text())) return
     diagnostics.push(entry.text())
   })
   await page.addInitScript(({ filterKey, persistedFilters }) => localStorage.setItem(filterKey, persistedFilters),
@@ -60,9 +71,22 @@ async function openHome({ page, context, baseURL }, readObservation) {
     const url = new URL(request.url())
     if (url.origin === api && request.method() === 'GET') {
       requests.push(url.pathname)
-      if (url.pathname === '/home/overview') return route.fulfill({ json: overview })
-      if (url.pathname === '/home/activity') return route.fulfill({ json: { events: [], recording_started_at: null } })
-      if (url.pathname === '/posting/card') return route.fulfill({ json: [] })
+      if (url.pathname === '/home/overview') {
+        if (workspaceFile) expect(request.headers()[expectedWorkspaceHeader]).toBe(workspaceFile)
+        return route.fulfill({ headers: receipt, json: workspaceFile ? { ...overview, applications: [
+          { record: application, card_missing: false, card_title: berlin },
+        ] } : overview })
+      }
+      if (url.pathname === '/home/activity') {
+        if (workspaceFile && url.searchParams.has('include_linked_jobs')) return route.fulfill({ headers: receipt, json: {
+          events: [{ event_id: eventId, kind: 'application_recorded', occurred_at: occurred,
+            card_key: cardKey, subject_key: `application_recorded:${applicationId}` }],
+          recording_started_at: occurred, application_statuses: [{ ...application, event_id: eventId }],
+        } })
+        if (workspaceFile) expect(request.headers()[expectedWorkspaceHeader]).toBe(workspaceFile)
+        return route.fulfill({ headers: receipt, json: { events: [], recording_started_at: null } })
+      }
+      if (url.pathname === '/posting/card') return route.fulfill({ headers: receipt, json: [] })
       if (url.pathname === observationPath) return readObservation(route)
     }
     if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) return route.continue()
@@ -77,7 +101,12 @@ async function openHome({ page, context, baseURL }, readObservation) {
   await answerAppSettings(context)
   await page.goto('/')
   const navigation = page.getByRole('navigation', { name: 'Main navigation' })
-  await navigation.getByRole('button', { name: 'Home', exact: true }).press('Enter')
+  await navigation.getByRole('button', { name: workspaceFile ? 'Activity' : 'Home', exact: true }).press('Enter')
+  if (workspaceFile) {
+    await page.getByRole('main').getByRole('button', { name: 'Open recorded application', exact: true }).press('Enter')
+    const original = page.locator(`[data-home-record="application:${applicationId}"]`)
+    await expect(original.getByRole('button', { name: 'View application activity', exact: true })).toBeFocused()
+  }
   return {
     brief: page.getByRole('region', { name: 'Market brief', exact: true }),
     reads: path => requests.filter(request => request === path), unexpected, diagnostics,
@@ -110,6 +139,78 @@ async function expectFilteredMarket(page, displayedCohort) {
 }
 
 for (const width of [1440, 900]) {
+  test(`NS-08/12 Home Market brief keeps the original verified workspace at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const file = '7'.repeat(64)
+    const copyFile = '8'.repeat(64)
+    const copiedTitle = 'Kopierte Stelle mit gleicher Kennung in einer anderen Arbeitsumgebung (DEMO)'
+    const copiedSource = { ...latest.source, name: 'Quelle aus einem anderen Arbeitsbereich (DEMO)', url: `${source}/copy` }
+    const copy = { ...latest, source: copiedSource, jobs: [job('berlin', copiedTitle, 'current')] }
+    let useCopy = true
+    const scopes = []
+    const { brief, reads, unexpected, diagnostics } = await openHome({ page, context, baseURL }, route => {
+      const requested = route.request().headers()[expectedWorkspaceHeader]
+      scopes.push(requested)
+      if (useCopy && width === 1440 && requested === file) {
+        return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+      }
+      const headers = useCopy && scopes.length === 3 ? undefined : workspaceProof(useCopy ? copyFile : file)
+      return route.fulfill({ headers, json: useCopy ? copy : observation })
+    }, file)
+    const main = page.getByRole('main')
+    const noCopiedFacts = async () => {
+      await expect(main.getByText(updatedCohort, { exact: false })).toHaveCount(0)
+      await expect(main.getByText(copiedTitle, { exact: true })).toHaveCount(0)
+      await expect(main.getByRole('link', { name: copiedSource.name, exact: true })).toHaveCount(0)
+    }
+    const alert = brief.getByRole('alert')
+    const retryBrief = brief.getByRole('button', { name: 'Retry market brief', exact: true })
+    expect(reads(observationPath)).toHaveLength(0)
+    await brief.getByRole('button', { name: 'Read market brief', exact: true }).press('Enter')
+    await expect(alert).toContainText(/original workspace/i)
+    await expect(brief.locator('time')).toHaveCount(0)
+    await noCopiedFacts()
+    expect(scopes).toEqual([file])
+
+    useCopy = false
+    await retryBrief.press('Enter')
+    await expectWholeBatch(brief)
+    await expect(alert).toHaveCount(0)
+    await expect(brief.getByText('2 more than the previous period.', { exact: true })).toBeVisible()
+    useCopy = true
+    await brief.getByRole('button', { name: 'Refresh market brief', exact: true }).press('Enter')
+    await expect(alert).toContainText(/original workspace/i)
+    await expect(alert).toContainText('The last loaded batch is still available.')
+    await expectWholeBatch(brief)
+    await noCopiedFacts()
+    expect(scopes).toEqual([file, file, file])
+
+    useCopy = false
+    await retryBrief.press('Enter')
+    await expect(alert).toHaveCount(0)
+    await expectWholeBatch(brief)
+    useCopy = true
+    await brief.getByRole('button', { name: 'Open observation in Market', exact: true }).press('Enter')
+    const explorer = page.locator('.market-evidence')
+    await expect(explorer.getByRole('alert')).toContainText(/original workspace/i)
+    await expect(explorer.getByRole('list', { name: 'Observed job results', exact: true })).toHaveCount(0)
+    await expect(explorer.getByText('Explore observed jobs', { exact: true })).toBeFocused()
+    await noCopiedFacts()
+    expect(scopes).toEqual(Array(5).fill(file))
+
+    useCopy = false
+    await explorer.getByRole('button', { name: 'Retry observation read', exact: true }).press('Enter')
+    await expectFilteredMarket(page, cohort)
+    await expect(explorer.getByRole('heading', { name: 'Market brief', exact: true })).toBeFocused()
+    await expect(explorer.getByRole('region', { name: 'Market brief', exact: true })
+      .getByRole('link', { name: observation.source.name, exact: true })).toHaveAttribute('href', observation.source.url)
+    await expect(explorer.getByRole('alert')).toHaveCount(0)
+    await noCopiedFacts()
+    expect(scopes).toEqual(Array(6).fill(file))
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+
   test(`NS-12 reads the whole Market brief on demand and opens the observation at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })

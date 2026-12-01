@@ -43,7 +43,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   onBackToMarketObservation, onOpenMarketObservation }: {
   homeIntent?: HomeCardIntent; refreshAnchor: HTMLDivElement | null; onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
   applicationHistoryReturn?: HomeApplicationHistoryReturn
-  onOpenMarketBrief: (fileSha256: string | null) => void
+  onOpenMarketBrief: (fileSha256: string | null, workspaceFile?: string) => void
   onBackToMarketObservation?: () => void
   onOpenMarketObservation?: (origin: MarketCardOrigin) => void
 }) {
@@ -298,7 +298,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
           tabIndex={0}
           onScroll={(event) => setHasScrolledDiscover(event.currentTarget.scrollTop > 0)}
         >
-          <HomeMarketBrief onOpenMarketBrief={onOpenMarketBrief} />
+          <HomeMarketBrief workspaceFile={workspaceFile} onOpenMarketBrief={onOpenMarketBrief} />
 
           <section className="home-page__recommendations" aria-labelledby="home-recommendations-title">
             <div className="home-page__section-heading">

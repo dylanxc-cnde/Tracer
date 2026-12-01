@@ -111,6 +111,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const summary = useRef<HTMLElement>(null)
   const briefHeading = useRef<HTMLHeadingElement>(null)
   const awaitingBriefFocus = useRef(briefFileSha256 !== undefined)
+  const retryingBriefFocus = useRef(false)
   const mapRegion = useRef<HTMLDivElement>(null)
   const resultsTitle = useRef<HTMLHeadingElement>(null)
   const selectedTitle = useRef<HTMLHeadingElement>(null)
@@ -145,7 +146,10 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   useLayoutEffect(() => {
     if (!hasRead || !awaitingBriefFocus.current) return
     awaitingBriefFocus.current = false
-    if (expanded && document.activeElement === summary.current) briefHeading.current?.focus()
+    const active = document.activeElement
+    if (expanded && (active === summary.current || (retryingBriefFocus.current && active === refreshObservations.current))) {
+      briefHeading.current?.focus()
+    }
   }, [expanded, hasRead])
   useLayoutEffect(() => {
     if (focusRequest?.target === 'map') {
@@ -184,6 +188,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   async function handleObservation(nextFile?: File, manualRefresh = false) {
     if (activeRequest.current) return
     const retryingCardOrigin = manualRefresh && error !== null && !file && awaitingCardOrigin.current !== undefined
+    retryingBriefFocus.current = manualRefresh && error !== null && awaitingBriefFocus.current
     const request = new AbortController()
     const pending = { controller: request, importing: nextFile !== undefined }
     activeRequest.current = pending
