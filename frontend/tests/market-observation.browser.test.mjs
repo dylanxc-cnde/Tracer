@@ -822,6 +822,94 @@ for (const width of [1440, 900]) {
   })
 }
 
+for (const width of [1440, 900]) {
+  test(`R049-02 distinguishes same-city Market choices by employer-stated street at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const title = 'Werkstudentin für barrierefreie Fahrgastinformation (DEMO)'
+    const employer = 'Berliner Stadtverkehr AG (DEMO)'
+    const addresses = [
+      'Beispielstraße 12, 10178 Berlin (DEMO)',
+      'Musterallee 78, Haus für kommunale Schienenverkehrsplanung und barrierefreie Fahrgastinformation, 10178 Berlin (DEMO)',
+      'Teststraße 26, 10243 Berlin (DEMO)',
+    ]
+    const jobs = addresses.map((address, index) => observedJob(`street-${index}`, title, 'current', {
+      employer, region: 'DE-BE', work_mode: 'onsite', published_on: '2026-11-26',
+      posted_workplace_address: address, source_record_url: `${SOURCE}/observations/street-${index}`,
+      workplace: { ...berlinSite, longitude: berlinSite.longitude + (index === 2 ? 0.12 : 0),
+        source_url: `${SOURCE}/workplaces/street-${index}` },
+    }))
+    const multiAddress = 'Anzeigenstraße 5, 10178 Berlin (DEMO)'
+    const berlinAlternative = { ...berlinSite, label: 'Standort für Mobilitätsmessungen (DEMO)', longitude: 13.2,
+      region: 'DE-BE', source_url: `${SOURCE}/workplaces/multi-berlin` }
+    const multi = observedJob('multi-street', title, 'current', {
+      employer, region: 'DE-BE', work_mode: 'hybrid', published_on: '2026-11-26', posted_workplace_address: multiAddress,
+      workplaces: [berlinAlternative, { ...berlinAlternative, latitude: 53.55, longitude: 9.99, region: 'DE-HH' }],
+    })
+    const { main, explorer, requests, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+      [READ]: route => route.fulfill({ json: { ...batch, jobs: [...jobs, multi] } }),
+    })
+    await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+    await explorer.getByRole('combobox', { name: 'Region', exact: true }).selectOption('DE-BE')
+    await explorer.getByRole('button', { name: 'Map', exact: true }).press('Enter')
+    const map = explorer.getByRole('region', { name: 'Map results', exact: true })
+    const viewport = map.getByRole('group', { name: 'Map viewport', exact: true })
+    const groupMarker = viewport.getByRole('button', { name: /^2 workplaces at the same location/ })
+    const selected = map.getByRole('heading', { name: 'Selected workplace', exact: true })
+    const choiceRegion = map.getByRole('region', { name: 'Workplaces at this location', exact: true })
+    await groupMarker.press('Enter')
+    const first = choiceRegion.getByRole('button', { name: /Beispielstraße 12/ })
+    const second = choiceRegion.getByRole('button', { name: /Musterallee 78/ })
+    await expect(first).toBeFocused()
+    for (const [option, street] of [[first, addresses[0]], [second, addresses[1]]]) {
+      await expect(option).toContainText(title)
+      await expect(option).toContainText(employer)
+      await expect(option).toContainText(`Employer-stated address: ${street}`)
+      expect((await option.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    }
+    await expect(selected).toHaveCount(0)
+    await choiceRegion.screenshot({ path: testInfo.outputPath('same-city-street-choices.png'), animations: 'disabled' })
+    await page.keyboard.press('Escape')
+    await expect(groupMarker).toBeFocused()
+    await groupMarker.press('Enter')
+    await page.keyboard.press('Tab')
+    await expect(second).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(selected).toBeFocused()
+    const selectedJob = postingIn(selected.locator('..'), title)
+    await expect(selectedJob.getByRole('link', { name: `${addresses[1]} in the original posting`, exact: true })).toHaveAttribute('href', jobs[1].source_url)
+    await expect(selectedJob.getByRole('link', { name: berlinSite.label, exact: true })).toHaveAttribute('href', jobs[1].workplace.source_url)
+    await expect(selectedJob.getByRole('link', { name: 'View observation source', exact: true })).toHaveAttribute('href', jobs[1].source_record_url)
+    const mapGeometry = () => map.evaluate(element => {
+      const top = element.getBoundingClientRect().top
+      const viewport = element.querySelector('[aria-label="Map viewport"]').getBoundingClientRect()
+      const selection = element.querySelector('.market-evidence__map-selection').getBoundingClientRect()
+      return { viewportTop: viewport.top - top, viewportHeight: viewport.height, selectionTop: selection.top - top }
+    })
+    const geometryBeforeFocus = await mapGeometry()
+    const streetMarker = viewport.getByRole('button', { name: /Worksite.*Employer-stated address: Teststraße 26/ })
+    await streetMarker.focus()
+    await expect(streetMarker).toHaveAttribute('aria-pressed', 'false')
+    const focusedAddress = map.getByText(`Employer-stated address: ${addresses[2]}`, { exact: true })
+    await expect(focusedAddress).toBeVisible()
+    await expect(focusedAddress).toHaveCSS('pointer-events', 'none')
+    expect(await mapGeometry()).toEqual(geometryBeforeFocus)
+    const multiMarker = viewport.getByRole('button', { name: /Standort für Mobilitätsmessungen/ })
+    await page.keyboard.press('Tab')
+    await expect(multiMarker).toBeFocused()
+    await expect(multiMarker).not.toHaveAccessibleName(/Employer-stated address/)
+    await expect(focusedAddress).toHaveCount(0)
+    expect(await mapGeometry()).toEqual(geometryBeforeFocus)
+    await multiMarker.press('Enter')
+    await expect(selected).toBeFocused()
+    await expect(selectedJob.getByRole('link', { name: `${multiAddress} in the original posting`, exact: true })).toHaveAttribute('href', multi.source_url)
+    await expect(selectedJob.getByRole('link', { name: berlinAlternative.label, exact: true })).toHaveAttribute('href', berlinAlternative.source_url)
+    expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    expect(requests).toEqual([`GET ${LIST}`, READ])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
 test('R041 overlapping projected centers keep their distinct observed locations selectable', async ({ page, context, baseURL }) => {
   await page.setViewportSize({ width: 900, height: 1000 })
   const jobs = ['Bahnhofsplanung (DEMO)', 'Mobilitätsdaten (DEMO)'].map((title, index) => observedJob(`projected-${index}`, title, 'current', {

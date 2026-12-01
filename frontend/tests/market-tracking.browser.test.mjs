@@ -313,6 +313,55 @@ test('saved observation tracking compares successive eligible imports at 1440×1
 })
 
 for (const width of [1440, 900]) {
+  test(`R049-01 shows employer-stated street changes from the exact tracked sources at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const middle = { file_sha256: 'c'.repeat(64), observed_on: '2026-11-27', imported_at: '2026-11-27T13:00:00Z' }
+    const earlierStreet = 'Beispielstraße 12, 10997 Berlin'
+    const currentStreet = 'Verkehrsplanungsallee 58, 10117 Berlin'
+    const unrelatedStreet = 'Andere Beobachtung 3, 10243 Berlin'
+    const currentJob = aJob('street-change', title, {
+      employer: 'Synthetischer Verkehrsbetrieb (DEMO)',
+      published_on: '2026-11-21',
+      posted_workplace_address: currentStreet,
+      source_record_url: `${source}/records/latest-street`,
+    })
+    const priorPosting = `${source}/jobs/prior-street`
+    const priorRecord = `${source}/records/prior-street`
+    const changed = { kind: 'changed', job: currentJob, changed_fields: ['posted_workplace_address'],
+      prior_observation: baseline, previous_published_on: currentJob.published_on,
+      previous_evidence: { posted_workplace_address: { value: earlierStreet, source_url: priorPosting,
+        source_record_url: priorRecord, observation: baseline } } }
+    const { writes, unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, {
+      observation: batch(middle, [{ ...currentJob, posted_workplace_address: unrelatedStreet }]),
+      tracking: { settings: settings(1, 'active'), latest, comparison: { previous: middle, current: latest, changes: [changed] } },
+    })
+    await page.goto('/')
+    const { panel } = await openTracking(page)
+    const row = panel.getByRole('article', { name: title, exact: true })
+    await expect(row.getByText('Changed fields · Employer-stated address')).toBeVisible()
+    const summary = row.getByText('Compare changed fields', { exact: true })
+    await summary.press('Enter')
+    const entry = summary.locator('..').locator('dl > div')
+    await expect(entry).toHaveCount(1)
+    const [prior, current] = [entry.locator('dd').nth(0), entry.locator('dd').nth(1)]
+    await expect(prior).toContainText(earlierStreet)
+    await expect(prior.locator('time')).toHaveAttribute('datetime', baseline.observed_on)
+    await expect(prior.getByRole('link', { name: /^Prior source posting/ })).toHaveAttribute('href', priorPosting)
+    await expect(prior.getByRole('link', { name: /^Prior observation source/ })).toHaveAttribute('href', priorRecord)
+    await expect(current).toContainText(currentStreet)
+    await expect(current.locator('time')).toHaveAttribute('datetime', latest.observed_on)
+    await expect(current.getByRole('link', { name: /^Current source posting/ })).toHaveAttribute('href', currentJob.source_url)
+    await expect(current.getByRole('link', { name: /^Current observation source/ })).toHaveAttribute('href', currentJob.source_record_url)
+    await expect(entry).not.toContainText(unrelatedStreet)
+    await expect(summary).toBeFocused()
+    await entry.screenshot({ path: testInfo.outputPath('tracked-employer-address.png'), animations: 'disabled' })
+    expect(writes).toEqual([])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
   test(`R042 compares each changed Market field with its own dated sources at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })

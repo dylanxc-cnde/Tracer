@@ -59,7 +59,7 @@ export function MarketTrackedFieldEvidence({ change, observedOn }: { change: Obs
       const prior = change.previous_evidence?.[field]
       const previous = prior && { value: prior.value, observedOn: prior.observation.observed_on,
         sourceUrl: prior.source_url, recordUrl: prior.source_record_url }
-      const value = field === 'workplaces' ? job.workplaces ?? (job.workplace ? [job.workplace] : null) : job[field]
+      const value = field === 'workplaces' ? job.workplaces ?? (job.workplace ? [job.workplace] : null) : job[field] ?? null
       return <div key={field}>
         <dt>{changedFieldLabels[field]}</dt>
         <CapturedField field={field} side="Prior" observation={previous} />

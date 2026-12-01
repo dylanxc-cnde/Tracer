@@ -13,6 +13,7 @@ type SnapshotRef = { file_sha256: string; observed_on: string; imported_at: stri
 export const changedFieldLabels = {
   title: 'Title', employer: 'Employer', role: 'Role', industry: 'Industry', source_url: 'Posting link',
   published_on: 'Publication date', region: 'Region', work_mode: 'Work mode', workplaces: 'Workplaces',
+  posted_workplace_address: 'Employer-stated address',
 } as const
 
 type ChangedField = keyof typeof changedFieldLabels

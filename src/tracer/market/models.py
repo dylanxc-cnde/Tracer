@@ -309,6 +309,7 @@ MarketSourceField = Literal[
     "published_on",
     "region",
     "work_mode",
+    "posted_workplace_address",
     "workplaces",
 ]
 MarketSourceValue = Text | Annotated[tuple[MarketWorkplace, ...], Field(min_length=1)]

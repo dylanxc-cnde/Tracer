@@ -13,6 +13,7 @@ type MapPoint = {
   employer: string | null
   locationLabel: string
   locationDistinction: string | null
+  employerAddress?: string
   hasAlternatives: boolean
   latitude: number
   longitude: number
@@ -125,7 +126,8 @@ function updateMarker(marker: Marker, group: MapGroup, selected: boolean, expand
   const point = group.points[0]
   const count = group.points.length
   const singleLabel = [point.title, point.hasAlternatives ? point.locationLabel : null,
-    precisionLabels[point.precision], point.locationDistinction].filter(Boolean).join(' · ')
+    precisionLabels[point.precision], point.locationDistinction,
+    point.employerAddress && `Employer-stated address: ${point.employerAddress}`].filter(Boolean).join(' · ')
   const groupLocation = group.points.some(item => item.locationDistinction) ? ` · ${group.latitude}°, ${group.longitude}°` : ''
   const label = count > 1 ? `${count} workplaces at the same location${groupLocation}` : singleLabel
   element.title = label
@@ -150,6 +152,7 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
   const state = useRef<MapState>(null)
   const activate = useRef<(keys: string[]) => void>(() => {})
   const [openChoices, setOpenChoices] = useState<OpenChoices | null>(null)
+  const [focusedMarker, setFocusedMarker] = useState<string | null>(null)
   const titleId = useId()
   const instructionsId = useId()
   const choicesId = useId()
@@ -162,6 +165,8 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
   const choiceMarker = choices.length > 1 ? choiceGroups[0]?.key : undefined
   const choiceLabel = choiceGroups.length > 1 ? 'Workplaces at nearby locations' : 'Workplaces at this location'
   const visibleCount = groups.size
+  const focusedGroup = focusedMarker === null ? undefined : groups.get(focusedMarker)
+  const focusedAddress = focusedGroup?.points.length === 1 ? focusedGroup.points[0].employerAddress : undefined
 
   useLayoutEffect(() => {
     activate.current = keys => {
@@ -249,7 +254,9 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
         })
         element?.addEventListener('focus', () => {
           map.stop().panInside(pin.getLatLng(), { padding: [26, 26], animate: false })
+          setFocusedMarker(group.key)
         })
+        element?.addEventListener('blur', () => setFocusedMarker(null))
         markers.set(group.key, pin)
         marker = pin
       }
@@ -297,8 +304,13 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
       </div>
     </div>
     <p id={instructionsId} className="market-observation-map__instructions">Use the arrow keys to pan and + or − to zoom when the map has focus.</p>
-    <div className="market-observation-map__viewport" ref={viewport} tabIndex={0} role="group" aria-label="Map viewport"
-      aria-describedby={instructionsId} onKeyDown={handleMapKey} />
+    <div className="market-observation-map__canvas">
+      <div className="market-observation-map__viewport" ref={viewport} tabIndex={0} role="group" aria-label="Map viewport"
+        aria-describedby={instructionsId} onKeyDown={handleMapKey} />
+      {focusedAddress && <p className="market-observation-map__focused-address">
+        Employer-stated address: {focusedAddress}
+      </p>}
+    </div>
     {choiceMarker && <section className="market-observation-map__choices" role="region" aria-label={choiceLabel}
       id={choicesId} ref={choicesList} onKeyDown={event => {
         if (event.key !== 'Escape') return
@@ -315,6 +327,7 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
             <small>{point.employer ?? 'Employer unknown'}</small>
             <small>{point.locationLabel} · {precisionLabels[point.precision]}
               {point.locationDistinction && ` · ${point.locationDistinction}`}</small>
+            {point.employerAddress && <small>Employer-stated address: {point.employerAddress}</small>}
           </button>
         </li>)}
       </ul>

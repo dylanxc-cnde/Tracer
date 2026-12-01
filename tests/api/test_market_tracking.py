@@ -452,6 +452,60 @@ def test_unknown_observations_keep_last_sourced_fact_per_field_after_restart(tmp
         assert reopened.get(OBSERVATION).json() == latest
 
 
+def test_tracking_records_an_employer_address_change_after_an_unknown_batch(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    stable = posting("stable", region="DE-BE", work_mode="hybrid")
+    unrecorded = posting("unrecorded", region="DE-BE", work_mode="hybrid")
+    first_record = "https://example.test/bulletin/first/stable"
+    prior_address = "Musterstraße 12, 10997 Berlin"
+    current_address = "Musterweg 58, 10117 Berlin"
+    first_job = {
+        **stable,
+        "posted_workplace_address": prior_address,
+        "source_record_url": first_record,
+    }
+
+    with TestClient(create_app(database_path=database)) as client:
+        first, _ = start_tracking(client, snapshot(FIRST, first_job, unrecorded))
+        middle = accept(client, snapshot(SECOND, stable, unrecorded))
+        assert all("posted_workplace_address" not in job for job in middle["jobs"])
+        assert client.get(TRACKING).json()["comparison"]["changes"] == []
+
+    latest_job = {
+        **stable,
+        "posted_workplace_address": current_address,
+        "source_record_url": "https://example.test/bulletin/latest/stable",
+    }
+    with TestClient(create_app(database_path=database)) as reopened:
+        latest = accept(reopened, snapshot(THIRD, latest_job, unrecorded))
+        result = reopened.get(TRACKING)
+        assert result.status_code == 200, result.text
+        comparison = result.json()["comparison"]
+        assert comparison["previous"] == ref(middle)
+        assert comparison["current"] == ref(latest)
+        assert comparison["changes"] == [
+            {
+                "kind": "changed",
+                "job": latest["jobs"][0],
+                "changed_fields": ["posted_workplace_address"],
+                "prior_observation": ref(first),
+                "previous_published_on": None,
+                "previous_evidence": {
+                    "posted_workplace_address": {
+                        "value": prior_address,
+                        "source_url": stable["source_url"],
+                        "source_record_url": first_record,
+                        "observation": ref(first),
+                    },
+                },
+            },
+        ]
+        assert latest["jobs"][0]["posted_workplace_address"] == current_address
+        assert "posted_workplace_address" not in latest["jobs"][1]
+        assert latest["jobs"][0]["workplace"] is None
+        assert "workplaces" not in latest["jobs"][0]
+
+
 def test_old_market_evidence_json_remains_readable_and_failed_update_rolls_back(
     tmp_path,
 ):
