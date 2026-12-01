@@ -60,7 +60,7 @@ export type HomeActivityData = {
   events: ActivityEvent[]; recording_started_at: string | null; linked_jobs?: ActivityLinkedJob[]
   application_statuses?: ActivityApplicationStatus[]
   interview_origins?: {
-    activity_id: string; event_id: string; application_id: string; title?: string; starts_at?: string
+    activity_id: string; event_id: string; application_id: string; title?: string; starts_at?: string; adjusted_revision?: number; cancelled?: boolean
   }[]
 }
 export type EventView = { event: ScheduleEvent; card_missing: boolean }

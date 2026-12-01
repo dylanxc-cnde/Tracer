@@ -348,13 +348,16 @@ class HomeStore:
                     "UPDATE home_events SET payload_json=? WHERE event_id=?",
                     (event.model_dump_json(), str(event_id)),
                 )
-                self._activity(
-                    connection,
-                    "event_adjusted",
-                    f"event_adjusted:{uuid4()}",
-                    datetime.now(timezone.utc),
-                    event.card_key,
+                subject = (
+                    f"event_adjusted:{event.event_id}:{event.revision}"
+                    if event.application_id is not None
+                    else f"event_adjusted:{uuid4()}"
                 )
+                inserted = self._activity(
+                    connection, "event_adjusted", subject, datetime.now(timezone.utc), event.card_key
+                )
+                if not inserted:
+                    raise sqlite3.IntegrityError("Event adjustment activity was not recorded")
             if adjustment_id is not None:
                 self._record_adjustment(connection, adjustment_id, request_json, event)
             return event
@@ -968,14 +971,25 @@ class HomeStore:
         connection: sqlite3.Connection,
         events: tuple[ActivityEvent, ...],
         event_counts: Counter[UUID],
-    ) -> tuple[dict[str, UUID | str], ...]:
-        candidates = {
-            str(event.event_id): event
-            for event in events
-            if event.kind == "event_recorded"
-            and event.card_key is not None
-            and event_counts[event.event_id] == 1
-        }
+    ) -> tuple[dict[str, UUID | str | int], ...]:
+        candidates = {}
+        for activity in events:
+            if activity.card_key is None or event_counts[activity.event_id] != 1:
+                continue
+            parts = activity.subject_key.split(":")
+            revision = None
+            if activity.kind == "event_adjusted" and len(parts) == 3:
+                try:
+                    revision = int(parts[2])
+                except ValueError:
+                    continue
+                if revision < 1 or str(revision) != parts[2]:
+                    continue
+            elif activity.kind != "event_recorded" or len(parts) != 2:
+                continue
+            if parts[0] != activity.kind:
+                continue
+            candidates[str(activity.event_id)] = activity, parts[1], revision
         if not candidates or not all(
             cls._exists(connection, table)
             for table in (
@@ -990,11 +1004,11 @@ class HomeStore:
             SELECT activity.event_id, activity.subject_key, activity.occurred_at,
                    linked.application_id, e.event_id, e.payload_json, e.request_json
             FROM json_each(?) AS requested
-            JOIN home_activity_events AS activity ON activity.event_id = requested.value
-            JOIN home_events AS e ON e.event_id = substr(activity.subject_key, length('event_recorded:') + 1)
+            JOIN home_activity_events AS activity ON activity.event_id = requested.key
+            JOIN home_events AS e ON e.event_id = requested.value
             JOIN home_application_interviews AS linked ON linked.event_id = e.event_id
             """,
-            (json.dumps(tuple(candidates)),),
+            (json.dumps({key: target for key, (_, target, _) in candidates.items()}),),
         )
         verified = {}
         application_ids = {}
@@ -1007,10 +1021,9 @@ class HomeStore:
             payload,
             receipt,
         ) in rows:
-            activity = candidates[activity_id]
+            activity, _, revision = candidates[activity_id]
             if (
-                subject != f"event_recorded:{event_id}"
-                or not cls._activity_recording_matches(activity, subject, stored_time)
+                not cls._activity_recording_matches(activity, subject, stored_time)
                 or not isinstance(application_key, str)
             ):
                 continue
@@ -1027,7 +1040,8 @@ class HomeStore:
                 continue
             if (
                 str(application_id) != application_key
-                or event.created_at != activity.occurred_at
+                or (revision is None and event.created_at != activity.occurred_at)
+                or (revision is not None and event.revision < revision)
             ):
                 continue
             verified[activity_id] = event, application_id
@@ -1051,21 +1065,23 @@ class HomeStore:
             )
         }
         origins = []
-        for activity_id, activity in candidates.items():
+        for activity_id, (activity, _, revision) in candidates.items():
             origin = verified.get(activity_id)
             if origin is None:
                 continue
             event, application_id = origin
-            if verified_cards.get(str(application_id)) == str(activity.card_key):
-                origins.append(
-                    {
-                        "activity_id": activity.event_id,
-                        "event_id": event.event_id,
-                        "title": event.title,
-                        "starts_at": event.starts_at.isoformat(),
-                        "application_id": application_id,
-                    }
-                )
+            if verified_cards.get(str(application_id)) != str(activity.card_key):
+                continue
+            details: dict[str, UUID | str | int] = {
+                "activity_id": activity.event_id,
+                "event_id": event.event_id,
+                "title": event.title,
+                "starts_at": event.starts_at.isoformat(),
+                "application_id": application_id,
+            }
+            if revision is not None:
+                details.update(adjusted_revision=revision, cancelled=event.cancelled)
+            origins.append(details)
         return tuple(origins)
 
     @classmethod

@@ -307,8 +307,12 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
               const application = isApplicationEvent(event) ? applicationStatuses.get(event.event_id) : undefined
               const materials = isApplicationRecorded ? application : undefined
               const cardKey = event.card_key
-              const origin = event.kind === 'event_recorded' ? interviewOrigins.get(event.event_id) : undefined
-              const interview = origin && cardKey && event.subject_key === `event_recorded:${origin.event_id}` ? origin : undefined
+              const origin = interviewOrigins.get(event.event_id)
+              const originKind = origin?.adjusted_revision === undefined ? 'event_recorded' : 'event_adjusted'
+              const originSubject = origin && (originKind === 'event_recorded'
+                ? `event_recorded:${origin.event_id}`
+                : `event_adjusted:${origin.event_id}:${origin.adjusted_revision}`)
+              const interview = cardKey && event.kind === originKind && event.subject_key === originSubject ? origin : undefined
               const scheduledAt = interview?.starts_at ? interviewScheduleFormat.format(new Date(interview.starts_at)) : null
               const originalApplicationId = materials?.application_id
               const recordedApplicationId = originalApplicationId && event.subject_key === `application_recorded:${originalApplicationId}`
@@ -332,7 +336,8 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
                   <span id={entryId}>{activityLabels[event.kind]}{application && ` · ${applicationStatusLabels[application.status]}`}</span>
                   {jobLabel && <small id={jobLabelId}>{jobLabel}</small>}
                   {interview?.title && scheduledAt && <small>
-                    Interview: {interview.title} · <time dateTime={interview.starts_at}>{scheduledAt}</time>
+                    {originKind === 'event_adjusted' ? 'Current interview' : 'Interview'}: {interview.title} · <time dateTime={interview.starts_at}>{scheduledAt}</time>
+                    {interview.cancelled && ' · Cancelled'}
                   </small>}
                   {cvVersion && <small>CV version: {cvVersion}</small>}
                   {coverLetterVersion && <small>Cover letter version: {coverLetterVersion}</small>}

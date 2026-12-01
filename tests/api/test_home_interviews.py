@@ -177,7 +177,16 @@ def test_activity_reads_exact_saved_interview_origins_without_note_or_material_b
                     "starts_at": event["starts_at"].replace("Z", "+00:00"),
                 }
                 for event in (first_rescheduled, second)
-            ],
+            ] + [{
+                "activity_id": next(event["event_id"] for event in legacy["events"]
+                    if event["kind"] == "event_adjusted"),
+                "event_id": first_rescheduled["event_id"],
+                "application_id": application["application_id"],
+                "title": first_rescheduled["title"],
+                "starts_at": first_rescheduled["starts_at"].replace("Z", "+00:00"),
+                "adjusted_revision": first_rescheduled["revision"],
+                "cancelled": True,
+            }],
         }
         assert empty == {
             "events": [],
@@ -185,6 +194,72 @@ def test_activity_reads_exact_saved_interview_origins_without_note_or_material_b
             "interview_origins": [],
         }
         assert database_path.read_bytes() == before
+
+
+def test_recent_adjustments_reopen_distinct_saved_interviews_without_recording_rows(database_path):
+    with open_workspace(database_path) as client:
+        application = save_application(client)
+        first = schedule(client, interview(application))
+        second = schedule(client, interview(application, day=25))
+        generic = interview(application, day=27)
+        del generic["application_id"]
+        schedule(client, generic)
+
+        first_path = f"/home/events/{first['event_id']}"
+        original_adjustment = {
+            "expected_revision": 0,
+            "adjustment_id": str(uuid4()),
+            "starts_at": "2030-06-12T08:00:00Z",
+        }
+        adjusted = client.patch(first_path, json=original_adjustment)
+        assert adjusted.status_code == 200, adjusted.text
+        assert client.patch(first_path, json=original_adjustment).json() == adjusted.json()
+        assert client.patch(first_path, json={"expected_revision": 0, "cancelled": True}).status_code == 409
+
+        second_path = f"/home/events/{second['event_id']}"
+        assert client.patch(second_path, json={"expected_revision": 0, "cancelled": True}).status_code == 200
+        assert client.patch(second_path, json={"expected_revision": 1, "cancelled": True}).status_code == 200
+        assert client.patch(f"/home/events/{generic['event_id']}",
+                            json={"expected_revision": 0, "cancelled": True}).status_code == 200
+
+    with open_workspace(database_path) as client:
+        legacy = read_activity(client)
+        records = [row for row in legacy["events"] if row["kind"] == "event_adjusted"]
+        assert len(records) == 3
+        assert records[0]["subject_key"] == f"event_adjusted:{first['event_id']}:1"
+        assert records[1]["subject_key"] == f"event_adjusted:{second['event_id']}:1"
+        assert len(records[2]["subject_key"].split(":")) == 2
+        week = read_activity(client, **{"from": records[0]["occurred_at"]}, include_interview_origins=True)
+        assert week["events"] == records
+        expected_origins = [
+            {
+                "activity_id": row["event_id"],
+                "event_id": interview_record["event_id"],
+                "application_id": application["application_id"],
+                "title": interview_record["title"],
+                "starts_at": starts_at,
+                "adjusted_revision": 1,
+                "cancelled": cancelled,
+            }
+            for row, interview_record, starts_at, cancelled in (
+                (records[0], first, "2030-06-12T08:00:00+00:00", False),
+                (records[1], second, "2030-06-25T08:00:00+00:00", True),
+            )
+        ]
+        assert week["interview_origins"] == expected_origins
+
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        # A link claiming a revision the event has never reached is unverifiable.
+        second_row = {**records[1], "subject_key": f"event_adjusted:{second['event_id']}:2"}
+        connection.execute(
+            "UPDATE home_activity_events SET subject_key=?, payload_json=? WHERE event_id=?",
+            (second_row["subject_key"], json.dumps(second_row), second_row["event_id"]),
+        )
+
+    with open_workspace(database_path) as client:
+        week = read_activity(client, **{"from": records[0]["occurred_at"]}, include_interview_origins=True)
+        assert second_row in week["events"]
+        assert week["interview_origins"] == expected_origins[:1]
 
 
 @pytest.mark.parametrize(

@@ -492,6 +492,74 @@ test('NS-06 Activity opens a verified interview and returns focus to the same ac
   expect(unexpected).toEqual([])
 })
 
+for (const width of [1440, 900]) {
+  test(`NS-06 recent interview adjustments identify the exact saved record at ${width}px`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const applicationId = 'a0000000-0000-4000-8000-000000000071'
+    const firstId = 'a0000000-0000-4000-8000-000000000072'
+    const secondId = 'a0000000-0000-4000-8000-000000000073'
+    const title = 'Gespräch mit der Fachabteilung'
+    const first = { ...operation(47, 'event_adjusted', '2026-12-31T23:15:00.000Z', CARD_KEY),
+      subject_key: `event_adjusted:${firstId}:3` }
+    const second = { ...operation(48, 'event_adjusted', '2026-12-31T23:14:00.000Z', CARD_KEY),
+      subject_key: `event_adjusted:${secondId}:1` }
+    const legacy = operation(49, 'event_adjusted', '2026-12-31T23:13:00.000Z', CARD_KEY)
+    const mismatched = { ...operation(56, 'event_adjusted', '2026-12-31T23:12:00.000Z', CARD_KEY),
+      subject_key: `event_adjusted:${secondId}:2` }
+    const recording = { ...operation(46, 'event_recorded', '2026-12-20T15:00:00.000Z', CARD_KEY),
+      subject_key: `event_recorded:${firstId}` }
+    const events = [recording, first, second, legacy, mismatched]
+    const origins = [
+      { activity_id: first.event_id, event_id: firstId, application_id: applicationId,
+        title, starts_at: '2027-01-04T11:00:00Z', adjusted_revision: 3, cancelled: false },
+      { activity_id: second.event_id, event_id: secondId, application_id: applicationId,
+        title, starts_at: '2027-01-06T13:00:00Z', adjusted_revision: 1, cancelled: true },
+    ]
+    const recordReads = []
+    const { navigation, activityReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+      readActivity: (route, query) => route.fulfill({ json: {
+        events: events.filter(row => row.occurred_at >= query.from),
+        recording_started_at: recording.occurred_at,
+        interview_origins: [...origins, { ...origins[0], activity_id: legacy.event_id },
+          { ...origins[1], activity_id: mismatched.event_id }],
+      } }),
+      readSavedRecord: (route, path) => {
+        recordReads.push(path)
+        if (recordReads.length === 1) return route.fulfill({ status: 503, json: { detail: 'synthetic failure' } })
+        const id = path.split('/').at(-1)
+        expect([firstId, secondId]).toContain(id)
+        return route.fulfill({ json: { type: 'event', id, title, card_key: CARD_KEY, card_missing: false, source: 'Home',
+          fields: [{ label: 'Status', value: id === secondId ? 'cancelled' : 'scheduled' }],
+          interview: { application_id: applicationId, has_saved_reflection: false } } })
+      },
+    })
+    await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+    const main = page.getByRole('main')
+    await expect(main.getByText('Event recorded', { exact: true })).toBeVisible()
+    await main.getByRole('combobox', { name: 'Time range', exact: true }).selectOption('7')
+    await expect(main.getByText('Event recorded', { exact: true })).toHaveCount(0)
+    const firstAction = main.getByRole('button', { name: `Open saved interview: ${title} · 4 Jan 2027, 12:00`, exact: true })
+    const secondAction = main.getByRole('button', { name: `Open saved interview: ${title} · 6 Jan 2027, 14:00`, exact: true })
+    await expect(main.getByRole('button', { name: /^Open saved interview/ })).toHaveCount(2)
+    await expect(secondAction.locator('..')).toContainText('Cancelled')
+    expect(recordReads).toEqual([])
+    await firstAction.press('Enter')
+    const viewer = page.getByRole('dialog', { name: 'Saved interview' })
+    await expect(viewer.getByRole('alert')).toBeVisible()
+    await viewer.getByRole('button', { name: 'Retry opening record', exact: true }).press('Enter')
+    await expect(viewer.getByText('scheduled', { exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(firstAction).toBeFocused()
+    await secondAction.press('Enter')
+    await expect(viewer.getByText('cancelled', { exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(secondAction).toBeFocused()
+    expect(activityReads.slice(0, 2)).toEqual([RANGE, WINTER_WEEK])
+    expect(recordReads).toEqual([`/search/records/event/${firstId}`, `/search/records/event/${firstId}`, `/search/records/event/${secondId}`])
+    expect(unexpected).toEqual([])
+  })
+}
+
 test('NS-06 Activity reopens the exact application from a recent status change', async ({ page, context, baseURL }) => {
   await page.setViewportSize({ width: 900, height: 1000 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
