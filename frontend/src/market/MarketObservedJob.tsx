@@ -1,3 +1,6 @@
+import { useLayoutEffect, useRef } from 'react'
+import { MarketCardRelink } from './MarketCardRelink'
+import type { MarketRelinkCandidate, MarketRelinkReference } from './marketCardRelink'
 import { formatDay, precisionLabels, regions, workModes } from './observations'
 import type { ObservedJob, WorkplaceChoice } from './observations'
 
@@ -18,7 +21,8 @@ export function MarketJobSourceLinks({ job }: { job: Pick<ObservedJob, 'source_u
   </>
 }
 
-export function MarketObservedJob({ job, places, opening, linkedCardUnavailable, onShowMap, onShowInList, onOpenCard, onReviewSource }: {
+export function MarketObservedJob({ job, places, opening, linkedCardUnavailable, onShowMap, onShowInList, onOpenCard, onReviewSource,
+  relinkReference, onRelink }: {
   job: ObservedJob
   places: WorkplaceChoice[]
   opening: boolean
@@ -27,11 +31,21 @@ export function MarketObservedJob({ job, places, opening, linkedCardUnavailable,
   onShowInList?: () => void
   onOpenCard: (key: string, trigger: HTMLButtonElement) => void
   onReviewSource: () => void
+  relinkReference: MarketRelinkReference
+  onRelink: (candidate: MarketRelinkCandidate) => void
 }) {
   const place = places.length === 1 ? places[0] : undefined
   const linkedCard = linkedCardUnavailable ? null : job.card_key
   const regionCodes = places.length ? places.map(({ workplace }) => workplace.region ?? job.region) : [job.region]
   const regionLabels = [...new Set(regionCodes.map(code => code ? regions[code] : 'Unknown'))]
+  const savedCardAction = useRef<HTMLButtonElement>(null)
+  const focusAfterRelink = useRef(false)
+  useLayoutEffect(() => {
+    if (linkedCard && focusAfterRelink.current) {
+      focusAfterRelink.current = false
+      savedCardAction.current?.focus()
+    }
+  }, [linkedCard])
   return <article className="market-evidence__job" aria-label={job.title}>
     <h4>{job.title}</h4>
     {job.employer && <p>{job.employer}</p>}
@@ -56,12 +70,14 @@ export function MarketObservedJob({ job, places, opening, linkedCardUnavailable,
     </dl>
     <div className="market-evidence__actions">
       <MarketJobSourceLinks job={job} />
-      {linkedCard ? <button type="button" data-card-key={linkedCard} aria-disabled={opening}
+      {linkedCard ? <button type="button" ref={savedCardAction} data-card-key={linkedCard} aria-disabled={opening}
         onClick={event => { if (!opening) onOpenCard(linkedCard, event.currentTarget) }}>Open saved Card</button>
         : <button type="button" onClick={onReviewSource}>Review source for a Card</button>}
       {place && onShowMap && <button type="button" aria-label={place.distinction ? showWorkplaceName(place) : undefined}
         onClick={() => onShowMap(place.index)}>Show on map</button>}
       {onShowInList && <button type="button" onClick={onShowInList}>Show in list</button>}
     </div>
+    {!linkedCard && <MarketCardRelink key={`${relinkReference.fileSha256}:${relinkReference.postingId}`} reference={relinkReference}
+      onOpenCard={onOpenCard} onLinked={(candidate, restoreFocus) => { focusAfterRelink.current = restoreFocus; onRelink(candidate) }} />}
   </article>
 }

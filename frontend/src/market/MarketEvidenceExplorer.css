@@ -140,6 +140,22 @@
 .market-evidence__jobs + button { margin-top: 8px; }
 .market-evidence__job dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .market-evidence__job dt { color: var(--color-text-secondary); font-size: var(--font-size-caption); font-weight: 600; }
+.market-evidence__relink-panel {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  min-width: 0;
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 8px;
+  background: var(--color-information-soft);
+}
+.market-evidence__relink-panel :is(h5, p, dl) { margin: 0; }
+.market-evidence__relink-panel dl { width: 100%; }
+.market-evidence__relink-panel code { display: block; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.market-evidence__relink-panel label { display: grid; gap: 4px; max-width: 100%; }
+.market-evidence__relink-panel input { max-width: 100%; }
 .market-evidence__posted-address { grid-column: 1 / -1; }
 .market-evidence__posted-address a { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; overflow-wrap: anywhere; }
 .market-evidence__workplaces { display: grid; gap: 8px; list-style: none; padding: 0; }

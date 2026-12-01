@@ -14,6 +14,7 @@ from .models import (
     ObservationPeriod,
     SaveMarketTracking,
 )
+from .relink import accepted_observation
 from .store import MarketObservationStore, StoredMarketTracking
 from .tracking import (
     compare_snapshots,
@@ -101,9 +102,23 @@ class MarketObservationService:
             comparable=comparable,
         )
         with self._store.transaction(write=True) as connection:
+            previous_snapshot = self._store.get(connection)
+            if (
+                previous_snapshot is not None
+                and previous_snapshot.file_sha256 != observation.file_sha256
+                and self._store.has_direct_links(connection, previous_snapshot.file_sha256)
+            ):
+                self._store.save_relink_evidence(
+                    connection, previous_snapshot.file_sha256,
+                    accepted_observation(previous_snapshot).model_dump_json(), None,
+                )
             accepted = self._refresh_periods(
                 self._store.replace(connection, observation)
             )
+            self._store.save_relink_evidence(
+                connection, accepted.file_sha256, source.model_dump_json(), payload,
+            )
+            self._store.prune_relink_evidence(connection, accepted.file_sha256)
             tracked = self._store.get_tracking(connection)
             if (
                 tracked is not None

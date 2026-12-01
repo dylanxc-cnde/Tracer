@@ -44,6 +44,16 @@ class StoredMarketTracking:
     comparison: MarketObservationComparison | None
 
 
+@dataclass(frozen=True)
+class StoredRelinkOrigin:
+    file_sha256: str
+    card_key: str
+    original_card: str
+    request_hash: str | None
+    payload_json: str | None
+    raw_json: bytes | None
+
+
 class MarketObservationStore:
     """Keep browsable observations and the active tracking series in one SQLite file."""
 
@@ -53,6 +63,8 @@ class MarketObservationStore:
     @contextmanager
     def transaction(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
         with closing(sqlite3.connect(self._database_path)) as connection, connection:
+            if write:
+                connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield connection
 
@@ -76,7 +88,7 @@ class MarketObservationStore:
     def linked_cards(connection: sqlite3.Connection, file_sha256: str) -> dict[str, UUID]:
         if not _table_exists(connection, "market_observation_card_links"):
             return {}
-        rows = connection.execute(
+        direct = connection.execute(
             """
             SELECT link.posting_id, link.card_key
             FROM market_observation_card_links AS link
@@ -86,7 +98,24 @@ class MarketObservationStore:
             (file_sha256,),
         )
         try:
-            return {posting_id: UUID(card_key) for posting_id, card_key in rows}
+            cards = {posting_id: UUID(card_key) for posting_id, card_key in direct}
+            if _table_exists(connection, "market_observation_card_aliases"):
+                aliases = connection.execute(
+                    """
+                    SELECT a.posting_id, link.card_key
+                    FROM market_observation_card_aliases AS a
+                    JOIN market_observation_card_links AS link
+                        ON link.file_sha256 = a.original_file_sha256 AND link.posting_id = a.posting_id
+                    JOIN posting_cards AS card ON card.card_key = link.card_key
+                    WHERE a.file_sha256 = ?
+                    """,
+                    (file_sha256,),
+                )
+                for posting_id, card_key in aliases:
+                    if posting_id in cards:
+                        raise sqlite3.DataError("Stored Market Card associations overlap")
+                    cards[posting_id] = UUID(card_key)
+            return cards
         except (TypeError, ValueError):
             raise sqlite3.DataError("Stored Market card link is invalid") from None
 
@@ -109,6 +138,122 @@ class MarketObservationStore:
             "INSERT INTO market_observation_card_links (file_sha256, posting_id, card_key) "
             "VALUES (?, ?, ?)",
             (observation.file_sha256, observation.posting_id, str(card_key)),
+        )
+
+    @staticmethod
+    def has_direct_links(connection: sqlite3.Connection, file_sha256: str) -> bool:
+        return _table_exists(connection, "market_observation_card_links") and (
+            connection.execute(
+                "SELECT 1 FROM market_observation_card_links WHERE file_sha256 = ? LIMIT 1",
+                (file_sha256,),
+            ).fetchone()
+            is not None
+        )
+
+    @staticmethod
+    def read_relink_evidence(
+        connection: sqlite3.Connection, file_sha256: str,
+    ) -> tuple[str, bytes | None] | None:
+        if not _table_exists(connection, "market_observation_relink_evidence"):
+            return None
+        return connection.execute(
+            "SELECT payload_json, raw_json FROM market_observation_relink_evidence WHERE file_sha256 = ?",
+            (file_sha256,),
+        ).fetchone()
+
+    @staticmethod
+    def save_relink_evidence(
+        connection: sqlite3.Connection, file_sha256: str, payload_json: str, raw_json: bytes | None,
+    ) -> None:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS market_observation_relink_evidence (
+                file_sha256 TEXT PRIMARY KEY NOT NULL,
+                payload_json TEXT NOT NULL,
+                raw_json BLOB
+            )
+        """)
+        connection.execute(
+            """
+            INSERT INTO market_observation_relink_evidence VALUES (?, ?, ?)
+            ON CONFLICT(file_sha256) DO UPDATE SET raw_json = excluded.raw_json
+            WHERE market_observation_relink_evidence.raw_json IS NULL
+                AND excluded.raw_json IS NOT NULL
+                AND market_observation_relink_evidence.payload_json = excluded.payload_json
+            """,
+            (file_sha256, payload_json, raw_json),
+        )
+
+    @staticmethod
+    def prune_relink_evidence(connection: sqlite3.Connection, active_digest: str) -> None:
+        # Keep the active file and any versions still used by saved Cards.
+        delete = "DELETE FROM market_observation_relink_evidence WHERE file_sha256 <> ?"
+        if _table_exists(connection, "market_observation_card_links"):
+            delete += " AND file_sha256 NOT IN (SELECT file_sha256 FROM market_observation_card_links)"
+        if _table_exists(connection, "market_observation_card_aliases"):
+            delete += " AND file_sha256 NOT IN (SELECT file_sha256 FROM market_observation_card_aliases)"
+        connection.execute(delete, (active_digest,))
+
+    @staticmethod
+    def relink_origins(
+        connection: sqlite3.Connection,
+        reference: MarketObservedPostingReference,
+        existing_origin: str | None,
+    ) -> Iterator[StoredRelinkOrigin]:
+        if not _table_exists(connection, "market_observation_card_links"):
+            return
+        if _table_exists(connection, "market_observation_relink_evidence"):
+            evidence_columns = "evidence.payload_json, evidence.raw_json"
+            evidence_join = """LEFT JOIN market_observation_relink_evidence AS evidence
+                                ON evidence.file_sha256 = link.file_sha256"""
+        else:
+            evidence_columns = "NULL, NULL"
+            evidence_join = ""
+        rows = connection.execute(
+            f"""
+            SELECT link.file_sha256, link.card_key, card.original_payload_json,
+                   receipt.request_hash, {evidence_columns}
+            FROM market_observation_card_links AS link
+            JOIN posting_cards AS card ON card.card_key = link.card_key
+            LEFT JOIN posting_card_creation_receipts AS receipt ON receipt.card_key = link.card_key
+            {evidence_join}
+            WHERE link.posting_id = ? AND link.file_sha256 <> ?
+                AND (? IS NULL OR link.file_sha256 = ?)
+            """,
+            (reference.posting_id, reference.file_sha256, existing_origin, existing_origin),
+        )
+        yield from (StoredRelinkOrigin(*row) for row in rows)
+
+    @staticmethod
+    def alias_origin(
+        connection: sqlite3.Connection, reference: MarketObservedPostingReference,
+    ) -> str | None:
+        if not _table_exists(connection, "market_observation_card_aliases"):
+            return None
+        row = connection.execute(
+            "SELECT original_file_sha256 FROM market_observation_card_aliases "
+            "WHERE file_sha256 = ? AND posting_id = ?",
+            (reference.file_sha256, reference.posting_id),
+        ).fetchone()
+        return row[0] if row else None
+
+    @staticmethod
+    def alias_card(
+        connection: sqlite3.Connection, reference: MarketObservedPostingReference, original_digest: str,
+    ) -> None:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS market_observation_card_aliases (
+                file_sha256 TEXT NOT NULL,
+                posting_id TEXT NOT NULL,
+                original_file_sha256 TEXT NOT NULL,
+                PRIMARY KEY(file_sha256, posting_id),
+                FOREIGN KEY(original_file_sha256, posting_id)
+                    REFERENCES market_observation_card_links(file_sha256, posting_id) ON DELETE CASCADE,
+                CHECK(file_sha256 <> original_file_sha256)
+            )
+        """)
+        connection.execute(
+            "INSERT INTO market_observation_card_aliases VALUES (?, ?, ?)",
+            (reference.file_sha256, reference.posting_id, original_digest),
         )
 
     @staticmethod

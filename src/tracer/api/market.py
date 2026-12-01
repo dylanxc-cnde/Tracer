@@ -1,8 +1,11 @@
 import sqlite3
 from pathlib import Path
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
@@ -10,10 +13,13 @@ from starlette.requests import ClientDisconnect
 from tracer.market.models import (
     ImportedMarketObservation,
     MarketCardDraft,
+    MarketObservedPostingReference,
+    MarketRelinkCandidate,
     MarketTracking,
     SaveMarketTracking,
     SnapshotDigest,
 )
+from tracer.market.relink import MarketRelinkError, MarketRelinkService
 from tracer.market.service import (
     FutureMarketObservation,
     MarketCardDraftPostingMissing,
@@ -26,6 +32,26 @@ from tracer.market.store import MarketObservationStore
 
 _MAX_BODY_BYTES = 1024 * 1024
 _NO_STORE = {"Cache-Control": "no-store"}
+
+
+class _RelinkRoute(APIRoute):
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+
+        async def handle_relink(request: Request) -> Response:
+            try:
+                response = await handle(request)
+            except RequestValidationError:
+                raise HTTPException(
+                    422, detail={"code": "market.relink_invalid_request"}, headers=_NO_STORE,
+                ) from None
+            except HTTPException as error:
+                error.headers = {**(error.headers or {}), **_NO_STORE}
+                raise
+            response.headers.update(_NO_STORE)
+            return response
+
+        return handle_relink
 
 
 def _invalid_observation(issues: list[dict]) -> HTTPException:
@@ -54,9 +80,10 @@ def _validation_issues(error: ValidationError) -> list[dict]:
     return issues
 
 
-async def _json_body(request: Request) -> bytes:
+async def _json_body(request: Request, *, optional: bool = False) -> bytes:
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip()
-    if content_type.lower() != "application/json":
+    json_type = content_type.lower() == "application/json"
+    if not json_type and (not optional or content_type):
         raise HTTPException(415, detail={"code": "market.unsupported_media_type"})
     payload = bytearray()
     try:
@@ -68,6 +95,8 @@ async def _json_body(request: Request) -> bytes:
             payload.extend(chunk)
     except ClientDisconnect:
         raise HTTPException(400, detail={"code": "market.incomplete_upload"}) from None
+    if payload and not json_type:
+        raise HTTPException(415, detail={"code": "market.unsupported_media_type"})
     return bytes(payload)
 
 
@@ -77,7 +106,10 @@ def _storage_unavailable(*, headers: dict[str, str] | None = None) -> HTTPExcept
 
 def create_market_router(*, database_path: Path) -> APIRouter:
     router = APIRouter(prefix="/market", tags=["market"])
-    service = MarketObservationService(MarketObservationStore(database_path))
+    store = MarketObservationStore(database_path)
+    service = MarketObservationService(store)
+    relink_service = MarketRelinkService(store)
+    relinks = APIRouter(route_class=_RelinkRoute)
 
     @router.get("/observation")
     def read_market_observation() -> ImportedMarketObservation | None:
@@ -106,6 +138,60 @@ def create_market_router(*, database_path: Path) -> APIRouter:
             raise _storage_unavailable(headers=_NO_STORE) from None
         response.headers.update(_NO_STORE)
         return draft
+
+    def resolve_relink(
+        file_sha256: str, posting_id: str, *,
+        original_json: bytes | None = None,
+        confirmation: tuple[str, UUID] | None = None,
+    ) -> MarketRelinkCandidate | None:
+        try:
+            reference = MarketObservedPostingReference(file_sha256=file_sha256, posting_id=posting_id)
+            return relink_service.relink(
+                reference, original_json=original_json, confirmation=confirmation,
+            )
+        except MarketRelinkError as error:
+            code = str(error)
+            status = {
+                "market.relink_posting_missing": 404,
+                "market.relink_invalid_request": 422,
+            }.get(code, 409)
+            raise HTTPException(status, detail={"code": code}) from None
+        except (sqlite3.Error, ValidationError):
+            raise _storage_unavailable() from None
+
+    @relinks.get("/observation/relink")
+    def read_market_card_relink(
+        file_sha256: Annotated[SnapshotDigest, Query()],
+        posting_id: Annotated[str, Query(min_length=1, max_length=_MAX_BODY_BYTES)],
+    ) -> MarketRelinkCandidate | None:
+        return resolve_relink(file_sha256, posting_id)
+
+    @relinks.post("/observation/relink")
+    async def review_market_card_relink(
+        file_sha256: Annotated[SnapshotDigest, Query()],
+        posting_id: Annotated[str, Query(min_length=1, max_length=_MAX_BODY_BYTES)],
+        request: Request,
+    ) -> MarketRelinkCandidate | None:
+        payload = await _json_body(request)
+        return await run_in_threadpool(
+            resolve_relink, file_sha256, posting_id, original_json=payload,
+        )
+
+    @relinks.put("/observation/relink")
+    async def save_market_card_relink(
+        file_sha256: Annotated[SnapshotDigest, Query()],
+        posting_id: Annotated[str, Query(min_length=1, max_length=_MAX_BODY_BYTES)],
+        original_file_sha256: Annotated[SnapshotDigest, Query()],
+        card_key: UUID,
+        request: Request,
+    ) -> MarketRelinkCandidate | None:
+        payload = await _json_body(request, optional=True)
+        return await run_in_threadpool(
+            resolve_relink, file_sha256, posting_id,
+            original_json=payload or None, confirmation=(original_file_sha256, card_key),
+        )
+
+    router.include_router(relinks)
 
     @router.put("/observation")
     async def import_market_observation(request: Request) -> ImportedMarketObservation:

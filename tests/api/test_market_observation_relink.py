@@ -1,0 +1,453 @@
+import json
+import sqlite3
+from contextlib import closing
+from hashlib import sha256
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from tracer.api.app import create_app
+
+
+OBSERVATION = "/market/observation"
+RELINK = f"{OBSERVATION}/relink"
+CARDS = "/posting/card"
+IMPORTS = "/posting/import"
+JSON_HEADERS = {"content-type": "application/json"}
+SOURCE_URL = "https://jobs.example.test/berlin-students"
+RECORDS_URL = "https://bulletin.example.test/records"
+
+
+@pytest.fixture
+def database_path(tmp_path):
+    return tmp_path / "tracer.sqlite3"
+
+
+@pytest.fixture
+def client(database_path):
+    with TestClient(create_app(database_path=database_path)) as api:
+        yield api
+
+
+@pytest.fixture
+def batch():
+    return {
+        "schema_version": 1,
+        "observed_on": "2026-11-29",
+        "source": {
+            "name": "Synthetic licensed bulletin",
+            "url": "https://bulletin.example.test/jobs",
+            "reuse_basis": "licensed",
+            "license_url": "https://bulletin.example.test/license",
+            "attribution": "Synthetic publisher",
+            "posting_id_namespace": "demo:students:v1",
+        },
+        "cohort": {
+            "label": "Berlin student transport roles",
+            "method_version": "1",
+            "country_code": "DE",
+        },
+        "previous": {
+            "start_on": "2026-11-15",
+            "end_before": "2026-11-22",
+            "complete": True,
+        },
+        "current": {
+            "start_on": "2026-11-22",
+            "end_before": "2026-11-29",
+            "complete": True,
+        },
+        "jobs": [
+            {
+                "source_posting_id": posting_id,
+                "title": title,
+                "role": "Werkstudent",
+                "employer": "Example Institute",
+                "source_url": SOURCE_URL,
+                "source_record_url": f"{RECORDS_URL}/{posting_id}",
+                "published_on": "2026-11-24",
+                "region": "DE-BE",
+                "work_mode": "onsite",
+                "posted_workplace_address": "Musterstraße 24, 10115 Berlin",
+                "workplace": {
+                    "latitude": 52.52,
+                    "longitude": 13.41,
+                    "label": "Berlin",
+                    "precision": "city",
+                    "source_url": "https://bulletin.example.test/places/berlin",
+                },
+            }
+            for posting_id, title in [
+                ("mobility", "Werkstudent Verkehrsdaten"),
+                ("accessibility", "Werkstudent Barrierefreiheit"),
+            ]
+        ],
+    }
+
+
+def import_batch(client, batch, *, indent=None):
+    raw = json.dumps(batch, indent=indent, ensure_ascii=False).encode()
+    response = client.put(OBSERVATION, content=raw, headers=JSON_HEADERS)
+    assert response.status_code == 200, response.text
+    digest = sha256(raw).hexdigest()
+    assert response.json()["file_sha256"] == digest
+    return digest, raw
+
+
+def create_observed_card(client, digest, posting_id):
+    observed = {"file_sha256": digest, "posting_id": posting_id}
+    draft = client.get(f"{OBSERVATION}/card-draft", params=observed)
+    assert draft.status_code == 200, draft.text
+    source_import = client.post(IMPORTS, json={"kind": "url", "url": SOURCE_URL})
+    assert source_import.status_code == 201, source_import.text
+    request = {
+        "creation_id": str(uuid4()),
+        "import_key": source_import.json()["import_key"],
+        "observed_posting": observed,
+        "posting": draft.json()["draft"]["postings"][0]["details"],
+    }
+    created = client.post(CARDS, json=request)
+    assert created.status_code == 201, created.text
+    card = created.json()
+    assert created.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
+    assert created.headers["Tracer-Card-Creation-Key"] == card["card_key"]
+    return card, request
+
+
+def current_links(client):
+    response = client.get(OBSERVATION)
+    assert response.status_code == 200, response.text
+    jobs = response.json()["jobs"]
+    return {row["source_posting_id"]: row["card_key"] for row in jobs}
+
+
+def market_state(client, cards):
+    paths = [
+        CARDS,
+        IMPORTS,
+        "/home/activity?from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z",
+        *(f"{CARDS}/{card['card_key']}/source-receipt" for card in cards),
+    ]
+    state = []
+    for path in paths:
+        response = client.get(path)
+        assert response.status_code == 200, response.text
+        state.append(response.json())
+    return state
+
+
+def test_relink_reformatted_observation_preserves_exact_same_url_cards_and_receipts(
+    client, database_path, batch
+):
+    original, _ = import_batch(client, batch)
+    mobility, mobility_request = create_observed_card(client, original, "mobility")
+    accessibility, accessibility_request = create_observed_card(
+        client, original, "accessibility"
+    )
+    cards = [mobility, accessibility]
+    state = market_state(client, cards)
+    assert len(state[0]) == len(state[1]) == 2
+    assert [event["kind"] for event in state[2]["events"]] == ["card_saved"] * 2
+    assert mobility["card_key"] != accessibility["card_key"]
+    active, _ = import_batch(client, batch, indent=4)
+    assert active != original
+    assert current_links(client) == {"mobility": None, "accessibility": None}
+
+    candidates = {}
+    for row, card in zip(batch["jobs"], cards, strict=True):
+        params = {"file_sha256": active, "posting_id": row["source_posting_id"]}
+        review = client.get(RELINK, params=params)
+        assert review.status_code == 200, review.text
+        assert review.json() == {
+            **params,
+            "original_file_sha256": original,
+            "card_key": card["card_key"],
+            "observed_on": batch["observed_on"],
+            "original_observed_on": batch["observed_on"],
+            "card_title": row["title"],
+            "equivalence": "formatting_only",
+        }
+        candidates[row["source_posting_id"]] = review.json()
+    assert current_links(client) == {"mobility": None, "accessibility": None}
+    assert market_state(client, cards) == state
+
+    mobility_link = {
+        "file_sha256": active,
+        "posting_id": "mobility",
+        "original_file_sha256": original,
+        "card_key": mobility["card_key"],
+    }
+    assert_relink_error(
+        client.put(
+            RELINK, params={**mobility_link, "card_key": accessibility["card_key"]}
+        ),
+        409,
+        "market.relink_unavailable",
+    )
+    linked = client.put(RELINK, params=mobility_link)
+    assert linked.status_code == 200, linked.text
+    assert linked.json() == candidates["mobility"]
+    assert current_links(client) == {
+        "mobility": mobility["card_key"],
+        "accessibility": None,
+    }
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        replay = reopened.put(RELINK, params=mobility_link)
+        assert replay.status_code == 200, replay.text
+        assert replay.json() == linked.json()
+        accessibility_link = {
+            **mobility_link,
+            "posting_id": "accessibility",
+            "card_key": accessibility["card_key"],
+        }
+        other = reopened.put(RELINK, params=accessibility_link)
+        assert other.status_code == 200, other.text
+        assert other.json() == candidates["accessibility"]
+        expected = {
+            posting_id: value["card_key"] for posting_id, value in candidates.items()
+        }
+        assert current_links(reopened) == expected
+        for original_request, card in [
+            (mobility_request, mobility),
+            (accessibility_request, accessibility),
+        ]:
+            replay = reopened.post(CARDS, json=original_request)
+            assert replay.status_code == 200, replay.text
+            assert replay.json() == card
+            assert (
+                replay.headers["Tracer-Card-Creation-Id"]
+                == original_request["creation_id"]
+            )
+            assert replay.headers["Tracer-Card-Creation-Key"] == card["card_key"]
+        assert market_state(reopened, cards) == state
+
+        reactivated, _ = import_batch(reopened, batch)
+        assert reactivated == original
+        assert current_links(reopened) == expected
+        reactivated, _ = import_batch(reopened, batch, indent=4)
+        assert reactivated == active
+        assert current_links(reopened) == expected
+
+        third, _ = import_batch(reopened, batch, indent=8)
+        third_params = {"file_sha256": third, "posting_id": "mobility"}
+        review = reopened.get(RELINK, params=third_params)
+        assert review.status_code == 200, review.text
+        assert review.json() == {**candidates["mobility"], **third_params}
+        assert current_links(reopened) == {"mobility": None, "accessibility": None}
+
+        deleted = reopened.delete(f"{CARDS}/{mobility['card_key']}")
+        assert deleted.status_code == 204, deleted.text
+        delete_replay = reopened.post(CARDS, json=mobility_request)
+        assert delete_replay.status_code == 410, delete_replay.text
+        assert delete_replay.json() == {"detail": "posting.card_creation_gone"}
+        for indent in (None, 4):
+            import_batch(reopened, batch, indent=indent)
+            assert current_links(reopened) == {
+                "mobility": None,
+                "accessibility": accessibility["card_key"],
+            }
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("posted_workplace_address", "Andere Straße 7, 10115 Berlin"),
+        ("source_record_url", "https://bulletin.example.test/records/new-source"),
+    ],
+)
+def test_relink_rejects_changed_workplace_or_source_evidence(
+    client, batch, field, value
+):
+    original, original_raw = import_batch(client, batch)
+    card, _ = create_observed_card(client, original, "mobility")
+    state = market_state(client, [card])
+    batch["jobs"][0][field] = value
+    active, _ = import_batch(client, batch)
+    review_params = {"file_sha256": active, "posting_id": "mobility"}
+    review = client.get(RELINK, params=review_params)
+    assert review.status_code == 200, review.text
+    assert review.json() is None
+    review = client.post(
+        RELINK, params=review_params, content=original_raw, headers=JSON_HEADERS
+    )
+    assert review.status_code == 200, review.text
+    assert review.json() is None
+    refused = client.put(
+        RELINK,
+        params={
+            **review_params,
+            "original_file_sha256": original,
+            "card_key": card["card_key"],
+        },
+        content=original_raw,
+        headers=JSON_HEADERS,
+    )
+    assert_relink_error(refused, 409, "market.relink_unavailable")
+    assert current_links(client) == {"mobility": None, "accessibility": None}
+    assert market_state(client, [card]) == state
+
+
+def assert_relink_error(response, status, code):
+    assert response.status_code == status, response.text
+    assert response.json() == {"detail": {"code": code}}
+
+
+def test_relink_legacy_review_requires_original_bytes_without_saving_until_link(
+    client, database_path, batch
+):
+    original, original_raw = import_batch(client, batch)
+    card, request = create_observed_card(client, original, "mobility")
+    observed_state = market_state(client, [card])
+    active, active_raw = import_batch(client, batch, indent=4)
+
+    # Reproduce an older workspace that retained original links but no proof.
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute(
+            "DELETE FROM market_observation_relink_evidence WHERE file_sha256 = ?",
+            (original,),
+        )
+
+    params = {"file_sha256": active, "posting_id": "mobility"}
+    review = client.get(RELINK, params=params)
+    assert review.status_code == 200, review.text
+    assert review.json() is None
+    for raw in (active_raw, b" " + original_raw):
+        wrong_checksum = client.post(
+            RELINK, params=params, content=raw, headers=JSON_HEADERS
+        )
+        assert wrong_checksum.status_code == 200, wrong_checksum.text
+        assert wrong_checksum.json() is None
+    correct_file = client.post(
+        RELINK, params=params, content=original_raw, headers=JSON_HEADERS
+    )
+    assert correct_file.status_code == 200, correct_file.text
+    assert correct_file.json() == {
+        **params,
+        "original_file_sha256": original,
+        "card_key": card["card_key"],
+        "original_observed_on": batch["observed_on"],
+        "observed_on": batch["observed_on"],
+        "card_title": batch["jobs"][0]["title"],
+        "equivalence": "formatting_only",
+    }
+    assert client.get(RELINK, params=params).json() is None
+    assert current_links(client) == {"mobility": None, "accessibility": None}
+    assert market_state(client, [card]) == observed_state
+
+    link = {**params, "original_file_sha256": original, "card_key": card["card_key"]}
+    assert_relink_error(
+        client.put(RELINK, params=link, content=active_raw, headers=JSON_HEADERS),
+        409,
+        "market.relink_unavailable",
+    )
+    confirmed = client.put(
+        RELINK, params=link, content=original_raw, headers=JSON_HEADERS
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json() == correct_file.json()
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        assert current_links(reopened) == {
+            "mobility": card["card_key"],
+            "accessibility": None,
+        }
+        replay = reopened.put(RELINK, params=link)
+        assert replay.status_code == 200, replay.text
+        assert replay.json() == confirmed.json()
+        replay = reopened.post(CARDS, json=request)
+        assert replay.status_code == 200, replay.text
+        assert replay.json() == card
+        assert market_state(reopened, [card]) == observed_state
+
+
+def test_relink_rechecks_stale_occupied_and_deleted_targets(client, batch):
+    original, _ = import_batch(client, batch)
+    prior, _ = create_observed_card(client, original, "mobility")
+    before, _ = import_batch(client, batch, indent=2)
+    params = {"file_sha256": before, "posting_id": "mobility"}
+    link = {**params, "original_file_sha256": original, "card_key": prior["card_key"]}
+    review = client.get(RELINK, params=params)
+    assert review.status_code == 200, review.text
+    assert review.json()["card_key"] == prior["card_key"]
+
+    active, _ = import_batch(client, batch, indent=4)
+    assert_relink_error(client.get(RELINK, params=params), 409, "market.relink_stale")
+    assert_relink_error(client.put(RELINK, params=link), 409, "market.relink_stale")
+    assert_relink_error(
+        client.get(RELINK, params={"file_sha256": active, "posting_id": "missing"}),
+        404,
+        "market.relink_posting_missing",
+    )
+    link["file_sha256"] = active
+    occupant, _ = create_observed_card(client, active, "mobility")
+    state = market_state(client, [prior, occupant])
+    assert_relink_error(client.put(RELINK, params=link), 409, "market.relink_occupied")
+    assert current_links(client) == {
+        "mobility": occupant["card_key"],
+        "accessibility": None,
+    }
+    assert market_state(client, [prior, occupant]) == state
+
+    for card in (occupant, prior):
+        deleted = client.delete(f"{CARDS}/{card['card_key']}")
+        assert deleted.status_code == 204, deleted.text
+    assert_relink_error(
+        client.put(RELINK, params=link), 409, "market.relink_unavailable"
+    )
+    assert current_links(client) == {"mobility": None, "accessibility": None}
+    assert client.get(CARDS).json() == []
+
+
+def test_relink_marks_equal_accepted_facts_when_raw_json_values_differ(client, batch):
+    original, _ = import_batch(client, batch)
+    card, _ = create_observed_card(client, original, "mobility")
+
+    # Both an omitted industry and an explicit null accept as an unknown industry.
+    batch["jobs"][0]["industry"] = None
+    active, _ = import_batch(client, batch)
+    params = {"file_sha256": active, "posting_id": "mobility"}
+    review = client.get(RELINK, params=params)
+    assert review.status_code == 200, review.text
+    assert review.json() == {
+        **params,
+        "original_file_sha256": original,
+        "card_key": card["card_key"],
+        "observed_on": batch["observed_on"],
+        "original_observed_on": batch["observed_on"],
+        "card_title": batch["jobs"][0]["title"],
+        "equivalence": "same_accepted_facts",
+    }
+    assert current_links(client) == {"mobility": None, "accessibility": None}
+
+
+def test_relink_refuses_two_equivalent_original_cards_for_one_posting(client, batch):
+    original, original_raw = import_batch(client, batch)
+    first, _ = create_observed_card(client, original, "mobility")
+    second_digest, _ = import_batch(client, batch, indent=2)
+    second, _ = create_observed_card(client, second_digest, "mobility")
+    active, _ = import_batch(client, batch, indent=4)
+    expected = market_state(client, [first, second])
+    params = {"file_sha256": active, "posting_id": "mobility"}
+    review = client.get(RELINK, params=params)
+    assert review.status_code == 200, review.text
+    assert review.json() is None
+    review = client.post(
+        RELINK, params=params, content=original_raw, headers=JSON_HEADERS
+    )
+    assert review.status_code == 200, review.text
+    assert review.json() is None
+    for digest, card in [(original, first), (second_digest, second)]:
+        assert_relink_error(
+            client.put(
+                RELINK,
+                params={
+                    **params,
+                    "original_file_sha256": digest,
+                    "card_key": card["card_key"],
+                },
+            ),
+            409,
+            "market.relink_unavailable",
+        )
+    assert current_links(client) == {"mobility": None, "accessibility": None}
+    assert market_state(client, [first, second]) == expected

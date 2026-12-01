@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { createHash } from 'node:crypto'
 import { answerAppSettings } from './fixtures/app-settings.mjs'
 import { postingFixture } from './fixtures/posting.mjs'
 
@@ -105,6 +106,181 @@ async function openMarket({ page, context, baseURL }, handlers) {
 
 const resultsIn = explorer => explorer.getByRole('list', { name: 'Observed job results', exact: true })
 const postingIn = (container, name) => container.getByRole('article', { name, exact: true })
+
+for (const { width, loseReceipt } of [{ width: 1440 }, { width: 900 }, { width: 900, loseReceipt: true }]) {
+  const scenario = loseReceipt ? 'retries a lost relink receipt for' : 'reviews and explicitly relinks'
+  test(`R049-41 ${scenario} an exact existing Card at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const legacy = width === 900
+    const sharedUrl = `${SOURCE}/jobs/shared-street-project`
+    const job = observedJob('relink-street', 'Werkstudentin für barrierefreie Marktbeobachtung (DEMO)', 'current', {
+      source_url: sharedUrl, region: 'DE-BE', published_on: '2026-11-26', workplace: berlinSite,
+    })
+    const sibling = observedJob('relink-sibling', 'Praktikum für regionale Verkehrsbeobachtung (DEMO)', 'current', {
+      source_url: sharedUrl, region: 'DE-BE', published_on: '2026-11-26',
+      workplace: { ...berlinSite, longitude: 13.6, label: 'Betriebsstätte Berlin-Ost (DEMO)' },
+    })
+    const observation = { ...batch, jobs: [job, sibling] }
+    const original = observationFile(observation)
+    const originalJson = JSON.stringify(original)
+    const currentJson = JSON.stringify(original, null, 2)
+    const digest = raw => createHash('sha256').update(raw).digest('hex')
+    const oldDigest = digest(originalJson)
+    const newDigest = digest(currentJson)
+    const current = { ...observation, file_sha256: newDigest }
+    const candidate = {
+      file_sha256: newDigest, posting_id: job.source_posting_id, original_file_sha256: oldDigest, card_key: CARD_KEY,
+      observed_on: current.observed_on, original_observed_on: observation.observed_on,
+      card_title: SAVED_TITLE, equivalence: 'formatting_only',
+    }
+    const pathFor = (postingId, link = false) => {
+      const params = new URLSearchParams({ file_sha256: newDigest, posting_id: postingId })
+      if (link) {
+        params.set('original_file_sha256', oldDigest)
+        params.set('card_key', CARD_KEY)
+      }
+      return `${OBSERVATION}/relink?${params}`
+    }
+    const lookup = `GET ${pathFor(job.source_posting_id)}`
+    const originalLookup = `POST ${pathFor(job.source_posting_id)}`
+    const siblingLookup = `GET ${pathFor(sibling.source_posting_id)}`
+    const relink = `PUT ${pathFor(job.source_posting_id, true)}`
+    const candidateGate = Promise.withResolvers()
+    const bodies = []
+    const imports = []
+    let reformatted = legacy
+    let linked = false
+    const linkedRows = [{ ...job, card_key: CARD_KEY }, sibling]
+    const { explorer, main, nav, requests, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+      [READ]: route => route.fulfill({ json: reformatted
+        ? { ...current, jobs: linked ? linkedRows : current.jobs }
+        : { ...observation, file_sha256: oldDigest, jobs: linkedRows } }),
+      [WRITE]: (route, request) => {
+        imports.push(request.postData())
+        reformatted = true
+        return route.fulfill({ json: current })
+      },
+      [lookup]: async route => {
+        await candidateGate.promise
+        return route.fulfill({ json: legacy ? null : candidate })
+      },
+      [originalLookup]: (route, request) => {
+        bodies.push({ method: request.method(), raw: request.postData() })
+        return route.fulfill({ json: candidate })
+      },
+      [siblingLookup]: route => route.fulfill({ json: null }),
+      [relink]: (route, request) => {
+        bodies.push({ method: request.method(), raw: request.postData() ?? '' })
+        const firstLink = !linked
+        linked = true
+        if (loseReceipt && firstLink) return route.abort('connectionreset')
+        return route.fulfill({ json: candidate })
+      },
+      [CARD_READ]: route => route.fulfill({ json: saved }),
+    })
+
+    await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+    const list = resultsIn(explorer)
+    const listRow = postingIn(list, job.title)
+    const siblingRow = postingIn(list, sibling.title)
+    if (!legacy) {
+      await expect(listRow.getByRole('button', { name: 'Open saved Card', exact: true })).toBeVisible()
+      await explorer.getByLabel('Observation file', { exact: true }).setInputFiles({
+        name: 'reformatted-market-observation.json', mimeType: 'application/json', buffer: Buffer.from(currentJson),
+      })
+      await explorer.getByRole('button', { name: 'Import observations', exact: true }).press('Enter')
+      await expect(explorer.getByText('Observation imported.', { exact: true })).toBeVisible()
+      await expect(listRow.getByRole('button', { name: 'Open saved Card', exact: true })).toHaveCount(0)
+      expect(requests).not.toContain(relink)
+    }
+    await expect(siblingRow.getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', sharedUrl)
+    let row = listRow
+    if (legacy) {
+      await explorer.getByRole('button', { name: 'Map', exact: true }).press('Enter')
+      await explorer.getByRole('group', { name: 'Map viewport', exact: true })
+        .getByRole('button', { name: `${job.title} · Worksite`, exact: true }).press('Enter')
+      row = postingIn(explorer.getByRole('heading', { name: 'Selected workplace', exact: true }).locator('..'), job.title)
+    }
+    const opener = row.getByRole('button', { name: 'Review existing Card', exact: true })
+    const reviewHeading = main.getByRole('heading', { name: 'Review existing Card', exact: true })
+    const review = reviewHeading.locator('xpath=ancestor::section[1]')
+    const linkCard = review.getByRole('button', { name: 'Link existing Card', exact: true })
+    try {
+      await opener.press('Enter')
+      await expect.poll(() => requests.includes(lookup)).toBe(true)
+      await expect(reviewHeading).toBeFocused()
+      await expect(review.getByRole('status')).toBeVisible()
+      expect(requests).not.toContain(relink)
+    } finally {
+      candidateGate.resolve()
+    }
+    if (legacy) {
+      await review.getByLabel('Original observation file', { exact: true }).setInputFiles({
+        name: 'original-market-observation.json', mimeType: 'application/json', buffer: Buffer.from(originalJson),
+      })
+    }
+    await expect(linkCard).toBeEnabled()
+    await expect(review.getByText('Only JSON formatting changed.', { exact: true })).toBeVisible()
+    await expect(review).toContainText(SAVED_TITLE)
+    await expect(review).toContainText(job.source_posting_id)
+    await expect(review).toContainText(oldDigest)
+    await expect(review).toContainText(newDigest)
+    await expect(review.locator(`time[datetime="${observation.observed_on}"]`)).toHaveCount(2)
+    await expect(row.getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', sharedUrl)
+    await expect(row.getByRole('button', { name: 'Open saved Card', exact: true })).toHaveCount(0)
+    expect(requests).not.toContain(relink)
+    expect(bodies).toEqual(legacy ? [{ method: 'POST', raw: originalJson }] : [])
+    await review.screenshot({ path: testInfo.outputPath('review-existing-card.png'), animations: 'disabled' })
+
+    const dialog = page.getByRole('dialog')
+    const originalCard = review.getByRole('button', { name: 'Open original Card', exact: true })
+    await originalCard.press('Enter')
+    await expect(dialog.getByRole('heading', { name: SAVED_TITLE, exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(originalCard).toBeFocused()
+    expect(requests).not.toContain(relink)
+
+    await linkCard.press('Enter')
+    const savedAction = row.getByRole('button', { name: 'Open saved Card', exact: true })
+    if (loseReceipt) {
+      const retry = review.getByRole('button', { name: 'Retry link', exact: true })
+      await expect(retry).toBeEnabled()
+      await expect(savedAction).toHaveCount(0)
+      expect(requests.filter(request => request.startsWith(`PUT ${OBSERVATION}/relink?`))).toEqual([relink])
+      await retry.press('Enter')
+    }
+    await expect(savedAction).toBeVisible()
+    await expect(savedAction).toBeFocused()
+    await savedAction.press('Enter')
+    await expect(dialog.getByRole('heading', { name: SAVED_TITLE, exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(savedAction).toBeFocused()
+    if (legacy) await row.getByRole('button', { name: 'Show in list', exact: true }).press('Enter')
+    await expect(listRow.getByRole('button', { name: 'Open saved Card', exact: true })).toBeVisible()
+    await expect(siblingRow.getByRole('button', { name: 'Open saved Card', exact: true })).toHaveCount(0)
+    await siblingRow.getByRole('button', { name: 'Review existing Card', exact: true }).press('Enter')
+    await expect.poll(() => requests.includes(siblingLookup)).toBe(true)
+    await expect(review.getByText(/No matching original Card was found/)).toBeVisible()
+    await expect(linkCard).toHaveCount(0)
+    expect(requests.filter(request => request.startsWith(`PUT ${OBSERVATION}/relink?`))).toEqual(loseReceipt ? [relink, relink] : [relink])
+    expect(imports).toEqual(legacy ? [] : [currentJson])
+    const putBody = { method: 'PUT', raw: legacy ? originalJson : '' }
+    expect(bodies).toEqual([
+      ...(legacy ? [{ method: 'POST', raw: originalJson }] : []),
+      putBody,
+      ...(loseReceipt ? [putBody] : []),
+    ])
+    await page.reload()
+    await nav.getByRole('button', { name: 'Market', exact: true }).press('Enter')
+    await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+    await expect(listRow.getByRole('button', { name: 'Open saved Card', exact: true })).toBeVisible()
+    await expect(siblingRow.getByRole('button', { name: 'Open saved Card', exact: true })).toHaveCount(0)
+    expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    expect(unexpected).toEqual([])
+    expect(diagnostics.filter(diagnostic => !(loseReceipt && diagnostic.text.includes('ERR_CONNECTION_RESET')))).toEqual([])
+  })
+}
 
 for (const width of [1440, 900]) {
   test(`R042-05 Market does not resume a pending Observation Card after reopening at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {

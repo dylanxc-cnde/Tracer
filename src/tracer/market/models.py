@@ -264,6 +264,15 @@ class MarketCardDraft(_MarketModel):
     draft: PostingParseResult
 
 
+class MarketRelinkCandidate(MarketObservedPostingReference):
+    original_file_sha256: SnapshotDigest
+    card_key: UUID
+    observed_on: date
+    original_observed_on: date
+    card_title: Text
+    equivalence: Literal["formatting_only", "same_accepted_facts"]
+
+
 class MarketTrackingConditions(_MarketModel):
     region: GermanRegion | Literal["unknown"] | None
     role: Annotated[str, Field(min_length=1, max_length=200)] | None

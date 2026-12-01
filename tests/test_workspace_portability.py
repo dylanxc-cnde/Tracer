@@ -202,6 +202,278 @@ def test_export_rejects_swapped_links_to_two_existing_market_cards(tmp_path):
     assert not archive.exists()
 
 
+def _save_observed_archive_card(client, digest, posting_id):
+    reference = {"file_sha256": digest, "posting_id": posting_id}
+    draft = client.get("/market/observation/card-draft", params=reference)
+    assert draft.status_code == 200, draft.text
+    imported = client.post(
+        "/posting/import", json={"kind": "url", "url": draft.json()["source_url"]}
+    )
+    assert imported.status_code == 201, imported.text
+    request = {
+        "creation_id": str(uuid4()),
+        "import_key": imported.json()["import_key"],
+        "posting": draft.json()["draft"]["postings"][0]["details"],
+        "observed_posting": reference,
+    }
+    saved = client.post("/posting/card", json=request)
+    assert saved.status_code == 201, saved.text
+    return saved.json(), request
+
+
+@pytest.fixture
+def relinked_workspace(tmp_path):
+    source = tmp_path / "relinked.sqlite3"
+    batch = {
+        "schema_version": 1,
+        "observed_on": "2026-11-29",
+        "source": {
+            "name": "Synthetic source",
+            "url": "https://example.test/observation",
+            "reuse_basis": "user-provided",
+        },
+        "cohort": {
+            "label": "Synthetic scope",
+            "method_version": "1",
+            "country_code": "DE",
+        },
+        "previous": {
+            "start_on": "2026-11-15",
+            "end_before": "2026-11-22",
+            "complete": False,
+        },
+        "current": {
+            "start_on": "2026-11-22",
+            "end_before": "2026-11-29",
+            "complete": False,
+        },
+        "jobs": [
+            {
+                "source_posting_id": name,
+                "title": f"Werkstudent {name} (DEMO)",
+                "role": "Werkstudent",
+                "source_url": "https://example.test/two-openings",
+                "workplace": {
+                    "latitude": 52.48,
+                    "longitude": 13.41,
+                    "label": "Berlin",
+                    "precision": "city",
+                    "source_url": "https://example.test/places/berlin",
+                },
+            }
+            for name in ("one", "two")
+        ],
+    }
+    with TestClient(create_app(database_path=source)) as client:
+        original = client.put("/market/observation", json=batch)
+        assert original.status_code == 200, original.text
+        digest = original.json()["file_sha256"]
+        card, request = _save_observed_archive_card(client, digest, "one")
+        target = client.put(
+            "/market/observation",
+            content=json.dumps(batch, indent=2).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        assert target.status_code == 200, target.text
+        link = {
+            "file_sha256": target.json()["file_sha256"],
+            "posting_id": "one",
+            "original_file_sha256": digest,
+            "card_key": card["card_key"],
+        }
+        assert link["file_sha256"] != digest
+        confirmed = client.put("/market/observation/relink", params=link)
+        assert confirmed.status_code == 200, confirmed.text
+    return source, batch, card, request, link
+
+
+@pytest.mark.parametrize("legacy_original", [False, True])
+def test_market_alias_archive_round_trip_preserves_original_receipt(
+    tmp_path, relinked_workspace, legacy_original
+):
+    source, _, card, request, link = relinked_workspace
+    with closing(sqlite3.connect(source)) as database, database:
+        if legacy_original:
+            database.execute(
+                "UPDATE market_observation_relink_evidence SET raw_json = NULL WHERE file_sha256 = ?",
+                (link["original_file_sha256"],),
+            )
+        original_receipt = database.execute(
+            "SELECT creation_id, card_key, request_hash FROM posting_card_creation_receipts"
+        ).fetchone()
+
+    archive = tmp_path / "market.tracer-workspace"
+    exported = command(tmp_path, "export", "--database", source, "--output", archive)
+    assert exported.returncode == 0, exported.stderr
+    destination = tmp_path / "moved"
+    restored = command(
+        tmp_path, "restore", "--archive", archive, "--destination", destination
+    )
+    assert restored.returncode == 0, restored.stderr
+    moved = destination / "tracer.sqlite3"
+    with TestClient(create_app(database_path=moved)) as client:
+        observation = client.get("/market/observation")
+        assert observation.status_code == 200
+        assert observation.json()["file_sha256"] == link["file_sha256"]
+        assert {
+            job["source_posting_id"]: job["card_key"]
+            for job in observation.json()["jobs"]
+        } == {
+            "one": card["card_key"],
+            "two": None,
+        }
+        replay = client.post("/posting/card", json=request)
+        assert replay.status_code == 200 and replay.json() == card
+        assert replay.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
+        assert replay.headers["Tracer-Card-Creation-Key"] == card["card_key"]
+    with closing(sqlite3.connect(moved)) as database:
+        assert database.execute(
+            "SELECT file_sha256, posting_id, card_key FROM market_observation_card_links"
+        ).fetchall() == [(link["original_file_sha256"], "one", card["card_key"])]
+        assert database.execute(
+            "SELECT creation_id, card_key, request_hash FROM posting_card_creation_receipts"
+        ).fetchall() == [original_receipt]
+        assert database.execute(
+            "SELECT file_sha256, posting_id, original_file_sha256 FROM market_observation_card_aliases"
+        ).fetchall() == [(link["file_sha256"], "one", link["original_file_sha256"])]
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    [
+        "missing_evidence",
+        "raw_checksum",
+        "wrong_evidence_column",
+        "wrong_fk",
+        "active_differs",
+        "different_worksite",
+        "forged_legacy_draft",
+        "direct_collision",
+    ],
+)
+def test_export_rejects_inconsistent_market_relink(
+    tmp_path, relinked_workspace, corruption
+):
+    source, batch, _, _, link = relinked_workspace
+    digest = link["file_sha256"]
+    original = link["original_file_sha256"]
+    with closing(sqlite3.connect(source)) as database, database:
+        if corruption == "missing_evidence":
+            database.execute(
+                "DELETE FROM market_observation_relink_evidence WHERE file_sha256 = ?",
+                (original,),
+            )
+        elif corruption == "raw_checksum":
+            database.execute(
+                "UPDATE market_observation_relink_evidence SET raw_json = X'7b7d' WHERE file_sha256 = ?",
+                (original,),
+            )
+        elif corruption == "wrong_evidence_column":
+            database.execute(
+                "ALTER TABLE market_observation_relink_evidence RENAME COLUMN raw_json TO unrelated"
+            )
+        elif corruption == "wrong_fk":
+            database.execute(
+                "ALTER TABLE market_observation_card_aliases RENAME TO invalid_old_aliases"
+            )
+            database.execute("""
+                CREATE TABLE market_observation_card_aliases (
+                    file_sha256 TEXT NOT NULL,
+                    posting_id TEXT NOT NULL,
+                    original_file_sha256 TEXT NOT NULL,
+                    PRIMARY KEY (file_sha256, posting_id),
+                    FOREIGN KEY (original_file_sha256, posting_id)
+                        REFERENCES market_observation_card_links (file_sha256, posting_id)
+                )
+                """)
+            database.execute(
+                "INSERT INTO market_observation_card_aliases SELECT * FROM invalid_old_aliases"
+            )
+            database.execute("DROP TABLE invalid_old_aliases")
+        elif corruption == "active_differs":
+            database.execute(
+                "UPDATE market_observation SET payload_json = json_set(payload_json, '$.jobs[0].title', 'Altered (DEMO)')"
+            )
+        elif corruption == "direct_collision":
+            database.execute("DELETE FROM market_observation_card_aliases")
+
+    if corruption in {"different_worksite", "forged_legacy_draft", "direct_collision"}:
+        if corruption == "different_worksite":
+            batch["jobs"][0]["workplace"]["latitude"] = 52.77
+        elif corruption == "forged_legacy_draft":
+            batch["jobs"][0]["title"] = "Forged title (DEMO)"
+        with TestClient(create_app(database_path=source)) as client:
+            if corruption == "direct_collision":
+                _save_observed_archive_card(client, digest, "one")
+            else:
+                changed = client.put("/market/observation", json=batch)
+                assert changed.status_code == 200, changed.text
+                digest = changed.json()["file_sha256"]
+        with closing(sqlite3.connect(source)) as database, database:
+            if corruption == "forged_legacy_draft":
+                database.execute(
+                    """
+                    UPDATE market_observation_relink_evidence SET raw_json = NULL,
+                    payload_json = (SELECT payload_json FROM market_observation_relink_evidence WHERE file_sha256 = ?)
+                    WHERE file_sha256 = ?
+                    """,
+                    (digest, original),
+                )
+            if corruption == "direct_collision":
+                database.execute(
+                    "INSERT INTO market_observation_card_aliases VALUES (?, 'one', ?)",
+                    (digest, original),
+                )
+            else:
+                database.execute(
+                    "UPDATE market_observation_card_aliases SET file_sha256 = ?",
+                    (digest,),
+                )
+
+    archive = tmp_path / "refused.tracer-workspace"
+    with closing(sqlite3.connect(source)) as database:
+        assert database.execute("PRAGMA integrity_check(1)").fetchone() == ("ok",)
+    exported = command(tmp_path, "export", "--database", source, "--output", archive)
+    assert exported.returncode == 2, exported.stdout
+    assert exported.stderr.splitlines()[-1].endswith(
+        "error: The database contains inconsistent Market Card links."
+    )
+    assert not archive.exists()
+
+
+def test_restore_rejects_market_alias_without_original_evidence(
+    tmp_path, relinked_workspace
+):
+    source, _, _, _, link = relinked_workspace
+    archive = tmp_path / "tampered.tracer-workspace"
+    with closing(sqlite3.connect(source)) as database, database:
+        database.execute(
+            "DELETE FROM market_observation_relink_evidence WHERE file_sha256 = ?",
+            (link["original_file_sha256"],),
+        )
+    content = source.read_bytes()
+    with ZipFile(archive, "w") as zipped:
+        zipped.writestr("tracer.sqlite3", content)
+        zipped.writestr(
+            "manifest.json",
+            json.dumps(
+                {
+                    "format": "tracer-workspace",
+                    "version": 1,
+                    "database_sha256": hashlib.sha256(content).hexdigest(),
+                }
+            ),
+        )
+
+    destination = tmp_path / "not-restored"
+    restored = command(
+        tmp_path, "restore", "--archive", archive, "--destination", destination
+    )
+    assert restored.returncode == 2, restored.stdout
+    assert "The database contains inconsistent Market Card links." in restored.stderr
+    assert not destination.exists()
+
+
 @pytest.mark.parametrize("occupied", [False, True])
 def test_export_interrupt_exits_while_the_database_is_still_locked(tmp_path, occupied):
     source = tmp_path / "source.sqlite3"

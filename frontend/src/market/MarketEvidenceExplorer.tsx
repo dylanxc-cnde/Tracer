@@ -7,6 +7,7 @@ import type { MarketObservation, ObservedJob, ObservedPeriod } from './observati
 import type { MarketObservationReturn, ObservationPeriodSelection, ObservationReturnFocus, ObservationView,
   ObservedPostingReference, TrackedPostingReturn } from './observationNavigation'
 import type { TrackingConditions } from './marketTracking'
+import type { MarketRelinkCandidate } from './marketCardRelink'
 import type { MarketJobRead } from '../pages/marketJobs'
 import './MarketEvidenceExplorer.css'
 
@@ -48,6 +49,11 @@ function matchesObservationScope(job: ObservedJob, conditions: ObservationView['
     (!conditions.role || conditions.role === job.role) && (!industry || industry === job.industry)
 }
 
+function applyRelink(batch: MarketObservation | null, link: MarketRelinkCandidate) {
+  if (batch?.file_sha256 !== link.file_sha256) return batch
+  return { ...batch, jobs: batch.jobs.map(job => job.source_posting_id === link.posting_id ? { ...job, card_key: link.card_key } : job) }
+}
+
 export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTrackingCard, onReviewSource, returnTo, cardRead, missingCardKeys }: {
   onOpenCard: (key: string, trigger: HTMLButtonElement) => void
   onDismissCard: () => void
@@ -77,6 +83,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const refreshObservations = useRef<HTMLButtonElement>(null)
   const selectedFile = useRef<File | null>(null)
   const activeRequest = useRef<AbortController | null>(null)
+  const relinksDuringRead = useRef<MarketRelinkCandidate[]>([])
   const firstRead = useRef(false)
   const summary = useRef<HTMLElement>(null)
   const mapRegion = useRef<HTMLDivElement>(null)
@@ -123,12 +130,14 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     if (activeRequest.current) return
     const request = new AbortController()
     activeRequest.current = request
+    relinksDuringRead.current = []
     setAction(nextFile ? 'import' : 'read')
     setError(null)
     setMessage('')
     try {
-      const batch = nextFile ? await importMarketObservation(nextFile, request.signal) : await getMarketObservation(request.signal)
+      const loaded = nextFile ? await importMarketObservation(nextFile, request.signal) : await getMarketObservation(request.signal)
       if (request.signal.aborted) return
+      const batch = relinksDuringRead.current.reduce(applyRelink, loaded)
       if (observation?.file_sha256 !== batch?.file_sha256) {
         const activeElement = document.activeElement
         // A tracked visit can start or end while the batch read is in flight.
@@ -164,6 +173,11 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
         if (!request.signal.aborted) setAction(null)
       }
     }
+  }
+
+  function handleRelink(candidate: MarketRelinkCandidate) {
+    if (activeRequest.current) relinksDuringRead.current.push(candidate)
+    setObservation(current => applyRelink(current, candidate))
   }
 
   function handleSaveConditions() {
@@ -345,6 +359,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
                 opening={cardRead?.status === 'loading' && cardRead.cardKey === job.card_key}
                 linkedCardUnavailable={job.card_key !== null && missingCardKeys.has(job.card_key)}
                 onShowMap={index => handleShowWorkplace(job, index)} onOpenCard={onOpenCard}
+                relinkReference={{ fileSha256: observation.file_sha256, postingId: job.source_posting_id, observedOn: observation.observed_on }}
+                onRelink={handleRelink}
                 onReviewSource={() => handleReviewSource(job, { target: 'posting', id: job.source_posting_id })} /></li>)}
             </ul> : <p>No observed postings match these filters.</p>}
             {visibleJobs.length > limit && <button type="button" onClick={() => setLimit(value => value + pageSize)}>Show more postings</button>}
@@ -357,6 +373,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
               <h3 tabIndex={-1} ref={selectedTitle}>Selected workplace</h3>
               <MarketObservedJob job={selected.job} places={[selected.place]} opening={cardRead?.status === 'loading' && cardRead.cardKey === selected.job.card_key}
                 linkedCardUnavailable={selected.job.card_key !== null && missingCardKeys.has(selected.job.card_key)}
+                relinkReference={{ fileSha256: observation.file_sha256, postingId: selected.job.source_posting_id, observedOn: observation.observed_on }}
+                onRelink={handleRelink}
                 onOpenCard={onOpenCard} onReviewSource={() => handleReviewSource(selected.job, { target: 'selection' })} onShowInList={handleShowList} />
               {expanded && <Suspense fallback={null}><MarketCommute key={observation.file_sha256 + selected.id}
                 batch={observation.file_sha256} selection={selected} observationRecheck={observationRecheck}

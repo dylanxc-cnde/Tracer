@@ -4,12 +4,21 @@ import os
 import shutil
 import sqlite3
 from contextlib import closing, suppress
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from tracer.home.models import ApplicationCreation
-from tracer.market.models import MarketObservedPostingReference
+from tracer.market.models import (
+    ImportedMarketObservation,
+    MarketObservedPostingReference,
+)
+from tracer.market.relink import (
+    accepted_observation,
+    decode_relink_evidence,
+    matches_original_card,
+)
 from tracer.postings.models.posting_card import PostingCard
 from tracer.postings.services.create_posting_card import confirmation_request_hash
 from tracer.settings.models import AppSettings
@@ -27,6 +36,9 @@ INVALID_APPLICATION_MATERIALS = (
     "The database contains incompatible application materials."
 )
 INVALID_MARKET_CARD_LINKS = "The database contains inconsistent Market Card links."
+_MARKET_RELINK_EVIDENCE = "market_observation_relink_evidence"
+_MARKET_CARD_ALIASES = "market_observation_card_aliases"
+_MARKET_CARD_LINKS = "market_observation_card_links"
 
 
 class WorkspaceArchiveError(ValueError):
@@ -133,7 +145,7 @@ def _verify_market_card_links(database: sqlite3.Connection) -> None:
     try:
         foreign_keys = database.execute(
             'SELECT "table", "from", "to", on_delete FROM pragma_foreign_key_list(?)',
-            ("market_observation_card_links",),
+            (_MARKET_CARD_LINKS,),
         ).fetchall()
         card_reference = ("posting_cards", "card_key", "card_key", "CASCADE")
         broken_links = database.execute(
@@ -159,6 +171,173 @@ def _verify_market_card_links(database: sqlite3.Connection) -> None:
             expected_hash = confirmation_request_hash(card, reference)
             if str(card.card_key) != card_key or request_hash != expected_hash:
                 raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS)
+    except WorkspaceArchiveError:
+        raise
+    except (sqlite3.Error, TypeError, ValueError):
+        raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS) from None
+
+
+def _verify_market_relink_schema(
+    database: sqlite3.Connection, tables: set[str]
+) -> None:
+    columns = {
+        _MARKET_RELINK_EVIDENCE: [
+            ("file_sha256", "TEXT", 1, 1, 0),
+            ("payload_json", "TEXT", 1, 0, 0),
+            ("raw_json", "BLOB", 0, 0, 0),
+        ],
+        _MARKET_CARD_ALIASES: [
+            ("file_sha256", "TEXT", 1, 1, 0),
+            ("posting_id", "TEXT", 1, 2, 0),
+            ("original_file_sha256", "TEXT", 1, 0, 0),
+        ],
+    }
+    for table, expected in columns.items():
+        if table not in tables:
+            continue
+        actual = database.execute(
+            'SELECT name, type, "notnull", pk, hidden FROM pragma_table_xinfo(?) ORDER BY cid',
+            (table,),
+        ).fetchall()
+        if actual != expected:
+            raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS)
+
+    if (
+        _MARKET_RELINK_EVIDENCE in tables
+        and database.execute(
+            "PRAGMA foreign_key_list(market_observation_relink_evidence)"
+        ).fetchone()
+        is not None
+    ):
+        raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS)
+
+    if _MARKET_CARD_ALIASES not in tables:
+        return
+    if not {_MARKET_RELINK_EVIDENCE, _MARKET_CARD_LINKS} <= tables:
+        raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS)
+
+    keys = database.execute(
+        'SELECT id, seq, "table", "from", "to", on_update, on_delete, "match" '
+        "FROM pragma_foreign_key_list(?) ORDER BY id, seq",
+        (_MARKET_CARD_ALIASES,),
+    ).fetchall()
+    if (
+        keys
+        != [
+            (
+                0,
+                0,
+                _MARKET_CARD_LINKS,
+                "original_file_sha256",
+                "file_sha256",
+                "NO ACTION",
+                "CASCADE",
+                "NONE",
+            ),
+            (
+                0,
+                1,
+                _MARKET_CARD_LINKS,
+                "posting_id",
+                "posting_id",
+                "NO ACTION",
+                "CASCADE",
+                "NONE",
+            ),
+        ]
+        or database.execute(
+            "PRAGMA foreign_key_check(market_observation_card_aliases)"
+        ).fetchone()
+        is not None
+    ):
+        raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS)
+
+
+def _verify_market_relink_evidence(
+    database: sqlite3.Connection, tables: set[str]
+) -> None:
+    active = None
+    active_digest = None
+    if "market_observation" in tables:
+        row = database.execute(
+            "SELECT file_sha256, payload_json FROM market_observation WHERE singleton = 1"
+        ).fetchone()
+        if row is not None:
+            imported = ImportedMarketObservation.model_validate_json(row[1])
+            active_digest = row[0]
+            if active_digest != imported.file_sha256:
+                raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS)
+            active = accepted_observation(imported)
+
+    rows = database.execute(
+        "SELECT file_sha256, payload_json, raw_json FROM market_observation_relink_evidence"
+    )
+    for digest, payload, raw in rows:
+        snapshot = decode_relink_evidence(digest, payload, raw)
+        if digest == active_digest and snapshot != active:
+            raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS)
+        if _MARKET_CARD_LINKS not in tables:
+            continue
+        direct_cards = database.execute(
+            """
+            SELECT link.posting_id, card.original_payload_json
+            FROM market_observation_card_links AS link
+            JOIN posting_cards AS card ON card.card_key = link.card_key
+            WHERE link.file_sha256 = ?
+            """,
+            (digest,),
+        )
+        for posting_id, original in direct_cards:
+            if not matches_original_card(
+                snapshot, posting_id, PostingCard.model_validate_json(original), digest
+            ):
+                raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS)
+
+
+def _verify_market_card_aliases(database: sqlite3.Connection) -> None:
+    # Many rows from one reimport can share a pair of verified snapshots.
+    @lru_cache(maxsize=16)
+    def equivalent(target: str, origin: str) -> bool:
+        rows = database.execute(
+            "SELECT file_sha256, payload_json, raw_json FROM market_observation_relink_evidence "
+            "WHERE file_sha256 IN (?, ?)",
+            (target, origin),
+        )
+        snapshots = [decode_relink_evidence(*row) for row in rows]
+        return len(snapshots) == 2 and snapshots[0] == snapshots[1]
+
+    aliases = database.execute(
+        """
+        SELECT alias.file_sha256, alias.posting_id, alias.original_file_sha256,
+               card.card_key, direct.file_sha256
+        FROM market_observation_card_aliases AS alias
+        JOIN market_observation_card_links AS source
+          ON source.file_sha256 = alias.original_file_sha256 AND source.posting_id = alias.posting_id
+        LEFT JOIN posting_cards AS card ON card.card_key = source.card_key
+        LEFT JOIN market_observation_card_links AS direct
+          ON direct.file_sha256 = alias.file_sha256 AND direct.posting_id = alias.posting_id
+        ORDER BY alias.file_sha256, alias.original_file_sha256
+        """
+    )
+    for digest, posting_id, origin_digest, card_key, direct_digest in aliases:
+        reference = MarketObservedPostingReference(
+            file_sha256=digest, posting_id=posting_id
+        )
+        if (
+            card_key is None
+            or direct_digest is not None
+            or not equivalent(reference.file_sha256, origin_digest)
+        ):
+            raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS)
+
+
+def _verify_market_card_relinks(database: sqlite3.Connection, tables: set[str]) -> None:
+    try:
+        _verify_market_relink_schema(database, tables)
+        if _MARKET_RELINK_EVIDENCE in tables:
+            _verify_market_relink_evidence(database, tables)
+        if _MARKET_CARD_ALIASES in tables:
+            _verify_market_card_aliases(database)
     except WorkspaceArchiveError:
         raise
     except (sqlite3.Error, TypeError, ValueError):
@@ -207,10 +386,8 @@ def verify_workspace(path: Path) -> None:
         materials = "home_application_materials"
         has_materials = materials in table_names
         has_applications = "home_applications" in table_names
-        market_card_links = "market_observation_card_links"
-        has_market_card_links = market_card_links in table_names
-        if has_market_card_links:
-            required[market_card_links] = {"file_sha256", "posting_id", "card_key"}
+        if _MARKET_CARD_LINKS in table_names:
+            required[_MARKET_CARD_LINKS] = {"file_sha256", "posting_id", "card_key"}
         if has_materials:
             required[materials] = {"application_id", "cv_text", "cover_letter_text"}
         if has_applications or has_materials:
@@ -246,8 +423,10 @@ def verify_workspace(path: Path) -> None:
                 raise WorkspaceArchiveError(INVALID_APPLICATION_MATERIALS)
         if has_applications:
             _verify_application_material_receipts(database, has_materials=has_materials)
-        if has_market_card_links:
+        if _MARKET_CARD_LINKS in table_names:
             _verify_market_card_links(database)
+        if {_MARKET_RELINK_EVIDENCE, _MARKET_CARD_ALIASES} & table_names:
+            _verify_market_card_relinks(database, table_names)
 
         settings = database.execute(
             "SELECT payload_json FROM app_settings WHERE settings_key='app'"
