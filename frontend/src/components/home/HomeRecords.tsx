@@ -291,7 +291,7 @@ function isLaterStatusRevision(next: string, previous: string) {
 }
 
 function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, interviewRefreshToken, interviewNotice,
-  onScheduleInterview, hidden, onViewActivity, activityActionRef, returnTitleRef, hiddenFocusTarget, onStatusConfirmed }: {
+  onScheduleInterview, hidden, onViewActivity, activityActionRef, returnTitleRef, hiddenFocusTarget, onStatusConfirmed, workspaceFile }: {
   record: ApplicationRecord; title: string; refresh: HomeRecordsRefresh; linkedJobAction: ReactNode; hidden: boolean
   interviewRefreshToken: number
   interviewNotice?: string
@@ -302,6 +302,7 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
   returnTitleRef?: RefObject<HTMLElement | null>
   hiddenFocusTarget: RefObject<HTMLSelectElement | null>
   onStatusConfirmed: (receipt: ApplicationStatusReceipt) => void
+  workspaceFile?: string
 }) {
   const [draft, setDraft] = useState<{ initial: ApplicationStatus; status: ApplicationStatus } | null>(null)
   const latestRecord = useRef(record)
@@ -412,10 +413,11 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
       </div>
     </form>}
     <WriteFeedback write={write} onCheckStart={focusEditor} />
-    {(record.has_cv_text || record.has_cover_letter_text) && <RecordedApplicationMaterials record={record} titleId={titleId} />}
+    {(record.has_cv_text || record.has_cover_letter_text) &&
+      <RecordedApplicationMaterials record={record} titleId={titleId} workspaceFile={workspaceFile} />}
     {record.assessment && <RecordedApplicationAssessment key={`${record.assessment.match_id}:${record.assessment.revision}`}
       applicationId={record.application_id} cardKey={record.card_key} appliedOn={record.applied_on}
-      assessment={record.assessment} titleId={titleId} />}
+      assessment={record.assessment} titleId={titleId} workspaceFile={workspaceFile} />}
     <ApplicationInterviews applicationId={record.application_id} refreshToken={interviewRefreshToken}
       notice={interviewNotice} onSchedule={onScheduleInterview} onReturnToApplication={() => titleTarget.current?.focus()} />
   </li>
@@ -857,6 +859,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
         const rowTitle = card_missing ? 'Job deleted' : title ?? 'Saved job'
         const savedStatus = getSavedStatus(record)
         return <ApplicationRow key={record.application_id} record={record} title={rowTitle} savedStatus={savedStatus} refresh={refresh}
+          workspaceFile={workspaceFile}
           hidden={matchingApplications !== null && !matchingApplications.has(record.application_id)}
           hiddenFocusTarget={matchesStatus(savedStatus) ? applicationDateRangeInput : applicationStatusInput}
           onStatusConfirmed={handleApplicationStatusConfirmed}

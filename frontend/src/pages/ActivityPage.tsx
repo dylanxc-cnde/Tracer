@@ -141,7 +141,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
   const linkedJobs = new Map(activity?.linked_jobs?.map(job => [job.card_key, job]))
   const applicationStatuses = new Map(activity?.application_statuses?.map(item => [item.event_id, item]))
   const interviewOrigins = new Map(activity?.interview_origins?.map(item => [item.activity_id, item]))
-  const workspaceFile = snapshot?.workspaceFile
+  const workspaceFile = snapshot?.workspaceFile ?? undefined
   const interviewProofNeeded = !workspaceFile && rows?.some(({ event }) => interviewOrigins.has(event.event_id))
   const maskedReturnCardKey = returnStatus ? marketReturn?.cardKey : undefined
   const maskedScope = scopedJob?.cardKey === maskedReturnCardKey
@@ -464,7 +464,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                   {read?.error === null ? 'Opening job…' : 'Open job'}
                 </button>}
                 {applicationId && cardKey && <button type="button" aria-describedby={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
-                  onClick={() => onOpenOriginalApplication(applicationId, cardKey, applicationWorkspaceFile)}>
+                  onClick={() => onOpenOriginalApplication(applicationId, cardKey, workspaceFile)}>
                   Open recorded application
                 </button>}
                 {interview && cardKey && workspaceFile &&
@@ -480,10 +480,10 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                       })
                     }}>Open saved interview</button>}
                 {applicationId && assessment && cardKey && <div className="activity-page__assessment">
-                  <RecordedApplicationAssessment key={`${applicationId}:${assessment.match_id}:${assessment.revision}`}
+                  <RecordedApplicationAssessment key={`${workspaceFile ?? ''}:${applicationId}:${assessment.match_id}:${assessment.revision}`}
                     applicationId={applicationId} cardKey={cardKey} appliedOn={materials?.applied_on} assessment={assessment}
-                    titleId={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
-                    onOpenApplication={() => onOpenOriginalApplication(applicationId, cardKey, applicationWorkspaceFile)} />
+                    titleId={jobLabelId ? `${entryId} ${jobLabelId}` : entryId} workspaceFile={workspaceFile}
+                    onOpenApplication={() => onOpenOriginalApplication(applicationId, cardKey, workspaceFile)} />
                 </div>}
                 {read?.error && <p role="alert">{read.error}</p>}
               </li>
@@ -509,7 +509,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
           setOpenedInterview(null)
           restoreOpenerFocus()
         }}
-        onOpenApplicationInHome={(applicationId, cardKey) => onOpenOriginalApplication(applicationId, cardKey, applicationWorkspaceFile)} />}
+        onOpenApplicationInHome={(applicationId, cardKey) => onOpenOriginalApplication(applicationId, cardKey, openedInterview.workspaceFile)} />}
     </section>
   )
 }

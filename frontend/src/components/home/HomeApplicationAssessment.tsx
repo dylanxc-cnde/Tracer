@@ -115,11 +115,12 @@ export function ApplicationAssessmentChoice({ cardKey, appliedOn, chosen, reject
   </div>
 }
 
-export function RecordedApplicationAssessment({ applicationId, cardKey, appliedOn, assessment, titleId, onOpenApplication }: {
+export function RecordedApplicationAssessment({ applicationId, cardKey, appliedOn, assessment, titleId, onOpenApplication, workspaceFile }: {
   applicationId: string; cardKey: string; appliedOn?: string; assessment: ApplicationAssessment; titleId: string
   onOpenApplication?: () => void
+  workspaceFile?: string
 }) {
-  const reader = useHomeRecordRead(signal => getApplicationAssessment(applicationId, cardKey, assessment, signal),
+  const reader = useHomeRecordRead(signal => getApplicationAssessment(applicationId, cardKey, assessment, signal, workspaceFile),
     'Could not read the recorded assessment. Try again.')
   const match = reader.state.kind === 'ready' ? reader.state.value : null
   const reviewTitle = match ? visiblePostingText(match.posting_snapshot.identity?.position_title?.value) : null

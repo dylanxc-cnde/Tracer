@@ -187,6 +187,128 @@ function savedMatchFixture() {
   return { current, stale, label, reason, evidence, quotedPosting }
 }
 
+async function openVerifiedApplicationActivity({ page, context, baseURL, width }) {
+  await page.setViewportSize({ width, height: 1000 })
+  const originalFile = 'e'.repeat(64)
+  const copiedFile = 'f'.repeat(64)
+  const requestFile = route => route.request().headers()[EXPECTED_WORKSPACE_HEADER]
+  const applicationId = 'a0000000-0000-4000-8000-000000000094'
+  const { current, reason } = savedMatchFixture()
+  const originalCV = 'CV from the original workspace (DEMO)'
+  const originalLetter = 'Cover letter from the original workspace (DEMO)'
+  const copiedCV = 'CV from the copied workspace (DEMO)'
+  const copiedReason = 'Assessment evidence from the copied workspace (DEMO)'
+  const copiedMatch = structuredClone(current.match)
+  copiedMatch.posting_snapshot.identity.position_title.value = 'Assessment posting from the copied workspace (DEMO)'
+  copiedMatch.judgments[0].reason = copiedReason
+  const event = { ...operation(94, 'application_recorded', '2026-12-31T23:15:00.000Z', CARD_KEY),
+    subject_key: `application_recorded:${applicationId}` }
+  const assessment = { match_id: current.match.match_id, revision: current.match.revision }
+  const original = { application_id: applicationId, card_key: CARD_KEY, applied_on: '2027-01-01', status: 'applied',
+    created_at: event.occurred_at, updated_at: event.occurred_at, cv_version: originalCV, cover_letter_version: originalLetter, assessment }
+  const activityScopes = []
+  const overviewScopes = []
+  const assessmentReads = []
+  let useCopy = false
+
+  const { navigation, unexpected } = await openWorkspace({ page, context, baseURL }, {
+    readActivity: (route, query) => {
+      activityScopes.push({ file: requestFile(route), inActivity: query.include_linked_jobs === 'true' })
+      return route.fulfill({ headers: workspaceReceipt(useCopy ? copiedFile : originalFile), json: {
+        events: [event], recording_started_at: event.occurred_at,
+        linked_jobs: [{ card_key: CARD_KEY, card_title: JOB_TITLE, card_missing: false }],
+        application_statuses: [{ ...original, event_id: event.event_id }],
+      } })
+    },
+    readOverview: route => {
+      overviewScopes.push(requestFile(route))
+      if (useCopy && width === 1440 && requestFile(route) === originalFile) {
+        return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+      }
+      return route.fulfill({ headers: workspaceReceipt(useCopy ? copiedFile : originalFile), json: {
+        today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] },
+        upcoming: { tasks: [], events: [] },
+        your_search: { active: 1, awaiting_reply: 1, interviews: 0 }, recent_jobs: [], recent_activity: [],
+        applications: [{ record: useCopy ? { ...original, cv_version: copiedCV } : original, card_title: JOB_TITLE, card_missing: false }],
+        ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+      } })
+    },
+    readAssessment: (route, path) => {
+      assessmentReads.push({ path, file: requestFile(route) })
+      const headers = useCopy && width === 900 ? undefined : workspaceReceipt(useCopy ? copiedFile : originalFile)
+      return route.fulfill({ headers, json: useCopy ? copiedMatch : current.match })
+    },
+  })
+  await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+  const main = page.getByRole('main')
+  const row = main.getByRole('listitem').filter({ hasText: originalCV })
+  await expect(row).toBeVisible()
+  expect(activityScopes).toEqual([{ file: undefined, inActivity: true }])
+  return { main, row, applicationId, originalCV, originalLetter, originalFile, copiedCV, copiedReason, reason,
+    copiedTitle: copiedMatch.posting_snapshot.identity.position_title.value, overviewScopes, assessmentReads, activityScopes, unexpected,
+    putCopyInPlace() { useCopy = true }, restoreOriginal() { useCopy = false } }
+}
+
+async function expectVerifiedApplicationReturn(fixture, trigger) {
+  fixture.putCopyInPlace()
+  await trigger.press('Enter')
+  const { main, applicationId, originalCV, originalLetter, copiedCV, overviewScopes, originalFile } = fixture
+  const retry = main.getByRole('button', { name: 'Retry Home', exact: true })
+  const record = main.locator(`[data-home-record="application:${applicationId}"]`)
+  await expect(retry).toBeFocused()
+  await expect(main.getByRole('alert').filter({ hasText: /original workspace/i })).toBeVisible()
+  await expect(record).toHaveCount(0)
+  await expect(main.getByText(`CV version: ${copiedCV}`, { exact: true })).toHaveCount(0)
+  expect(new Set(overviewScopes)).toEqual(new Set([originalFile]))
+
+  fixture.restoreOriginal()
+  await retry.press('Enter')
+  await expect(record.getByRole('button', { name: 'View application activity', exact: true })).toBeFocused()
+  await expect(record.getByText(`CV version: ${originalCV}`, { exact: true })).toBeVisible()
+  await expect(record.getByText(`Cover letter version: ${originalLetter}`, { exact: true })).toBeVisible()
+  await expect(main.getByText(`CV version: ${copiedCV}`, { exact: true })).toHaveCount(0)
+  expect(new Set(overviewScopes)).toEqual(new Set([originalFile]))
+  const annualScopes = () => new Set(fixture.activityScopes.filter(({ inActivity }) => !inActivity).map(({ file }) => file))
+  await expect.poll(annualScopes).toEqual(new Set([originalFile]))
+  expect(fixture.unexpected).toEqual([])
+}
+
+for (const width of [1440, 900]) {
+  test(`R052 direct Activity opens the original workspace application at ${width}×1000`, async ({ page, context, baseURL }) => {
+    const fixture = await openVerifiedApplicationActivity({ page, context, baseURL, width })
+    await expectVerifiedApplicationReturn(fixture, fixture.row.getByRole('button', { name: 'Open recorded application', exact: true }))
+    expect(fixture.assessmentReads).toEqual([])
+  })
+
+  test(`R052 direct Activity reads attached assessment evidence only in its workspace at ${width}×1000`, async ({ page, context, baseURL }) => {
+    const fixture = await openVerifiedApplicationActivity({ page, context, baseURL, width })
+    const { row, applicationId, assessmentReads, originalFile, copiedTitle, copiedReason, reason } = fixture
+    const matchRead = { path: `/home/applications/${applicationId}/assessment`, file: originalFile }
+    expect(assessmentReads).toEqual([])
+    fixture.putCopyInPlace()
+    await row.getByRole('button', { name: 'View attached assessment', exact: true }).press('Enter')
+    const panel = row.getByRole('region', { name: 'Assessment attached to this application', exact: true })
+    const openApplication = panel.getByRole('button', { name: 'Open original application', exact: true })
+    const retry = panel.getByRole('button', { name: 'Retry recorded assessment', exact: true })
+    await expect(panel.getByRole('alert')).toContainText(/original workspace/i)
+    await expect(panel.getByText(copiedTitle, { exact: false })).toHaveCount(0)
+    await expect(panel.getByText(copiedReason, { exact: false })).toHaveCount(0)
+    await expect(openApplication).toHaveCount(0)
+    expect(assessmentReads).toEqual([matchRead])
+
+    fixture.restoreOriginal()
+    await retry.press('Enter')
+    await expect(panel.getByRole('heading', { level: 3 })).toBeFocused()
+    await expect(panel.getByText(`Saved posting · ${JOB_TITLE}`, { exact: true })).toBeVisible()
+    await panel.getByText('Review saved evidence', { exact: true }).press('Enter')
+    await panel.locator('summary').filter({ hasText: 'kommunale Datenanalyse' }).press('Enter')
+    await expect(panel.getByText(`User-confirmed judgment — ${reason}`, { exact: true })).toBeVisible()
+    await expect(panel.getByText(copiedReason, { exact: false })).toHaveCount(0)
+    expect(assessmentReads).toEqual([matchRead, matchRead])
+    await expectVerifiedApplicationReturn(fixture, openApplication)
+  })
+}
+
 for (const width of [1440, 900]) {
   test(`Activity reopens a recorded assessment and its original application at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })

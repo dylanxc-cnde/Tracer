@@ -67,8 +67,10 @@ export function ApplicationMaterialFields({ draft, errors, inputs, onChange }: {
   </>
 }
 
-export function RecordedApplicationMaterials({ record, titleId }: { record: ApplicationRecord; titleId: string }) {
-  const reader = useApplicationMaterialRead(record, 'Could not read saved material versions. Try again.')
+export function RecordedApplicationMaterials({ record, titleId, workspaceFile }: {
+  record: ApplicationRecord; titleId: string; workspaceFile?: string
+}) {
+  const reader = useApplicationMaterialRead(record, 'Could not read saved material versions. Try again.', workspaceFile)
   const { shown } = reader
   const materials = shown?.kind === 'ready' ? shown.value : null
 
