@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import sqlite3
+import zlib
 from contextlib import closing, suppress
 from functools import lru_cache
 from pathlib import Path
@@ -509,7 +510,7 @@ def _read_archive(source: Path, snapshot: Path) -> None:
                 snapshot.open("wb") as restored,
             ):
                 shutil.copyfileobj(data, restored)
-    except BadZipFile:
+    except (BadZipFile, zlib.error):
         raise WorkspaceArchiveError(
             "The archive is not a supported Tracer workspace archive."
         ) from None

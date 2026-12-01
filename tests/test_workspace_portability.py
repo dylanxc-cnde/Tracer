@@ -12,7 +12,7 @@ from unittest.mock import Mock
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 from fastapi.testclient import TestClient
@@ -662,6 +662,7 @@ def test_export_restore_reopens_saved_workspace_with_uncheckpointed_records(
     ("defect", "message"),
     [
         ("not_zip", "The archive is not a supported Tracer workspace archive."),
+        ("damaged_stream", "The archive is not a supported Tracer workspace archive."),
         ("malformed_manifest", "The archive contains an unreadable workspace manifest."),
         ("wrong_digest", "The archive format or database checksum does not match."),
         ("not_sqlite", "The archived database is not a readable Tracer workspace."),
@@ -687,9 +688,15 @@ def test_verify_rejects_invalid_archive_without_installing_it(
         }
         packed_manifest = b"{" if defect == "malformed_manifest" else json.dumps(manifest)
         packed_content = content + b"changed" if defect == "wrong_digest" else content
-        with ZipFile(archive, "w") as zipped:
+        with ZipFile(archive, "w", compression=ZIP_DEFLATED) as zipped:
             zipped.writestr("manifest.json", packed_manifest)
             zipped.writestr("tracer.sqlite3", packed_content)
+            member = zipped.getinfo("tracer.sqlite3")
+        if defect == "damaged_stream":
+            with archive.open("r+b") as data:
+                data.seek(member.header_offset + len(member.FileHeader()))
+                # A reserved DEFLATE block type makes the compressed stream unreadable.
+                data.write(b"\x07")
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     monkeypatch.setenv("TMPDIR", str(scratch))
@@ -701,9 +708,21 @@ def test_verify_rejects_invalid_archive_without_installing_it(
     assert verified.returncode == 2, verified.stdout
     assert not verified.stdout
     assert verified.stderr.splitlines()[-1].endswith(f"error: {message}")
+    assert "Traceback" not in verified.stderr
     assert archive.read_bytes() == before
     assert set(tmp_path.iterdir()) == files_before
     assert not list(scratch.iterdir())
+
+    destination = tmp_path / "not-restored"
+    restored = command(
+        tmp_path, "restore", "--archive", archive, "--destination", destination
+    )
+    assert restored.returncode == 2, restored.stderr
+    assert restored.stderr.splitlines()[-1].endswith(f"error: {message}")
+    assert "Traceback" not in restored.stderr
+    assert not destination.exists()
+    assert set(tmp_path.iterdir()) == files_before
+    assert archive.read_bytes() == before
 
 
 def test_export_and_restore_refuse_overwrite_and_reject_a_changed_archive(tmp_path):
