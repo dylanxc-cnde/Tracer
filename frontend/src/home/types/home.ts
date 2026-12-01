@@ -7,6 +7,7 @@ export type ApplicationHistoryStatusFilter = 'all' | ApplicationStatus
 export type HomeApplicationHistoryReturn = {
   applicationId: string; versionFilter: string; dateRange: ApplicationHistoryDateRange; statusFilter: ApplicationHistoryStatusFilter
   expectedCardKey?: string
+  workspaceFile?: string
 }
 export type ApplicationActivityIntent = {
   kind: 'application'; cardKey: string; title: string | null; missing: boolean; returnTo: HomeApplicationHistoryReturn

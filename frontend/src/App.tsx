@@ -153,11 +153,11 @@ function App() {
     }
   }
 
-  function handleOpenOriginalApplication(applicationId: string, expectedCardKey?: string) {
+  function handleOpenOriginalApplication(applicationId: string, expectedCardKey?: string, workspaceFile?: string) {
     setLocation(current => ({
       ...(current.page === 'home' ? current : undefined),
       page: 'home',
-      applicationHistoryReturn: { applicationId, versionFilter: '', dateRange: 'all', statusFilter: 'all', expectedCardKey },
+      applicationHistoryReturn: { applicationId, versionFilter: '', dateRange: 'all', statusFilter: 'all', expectedCardKey, workspaceFile },
     }))
   }
 
@@ -252,7 +252,7 @@ function App() {
       {/* Recreate only the page container so its scroll position starts at the top. */}
       <main key={currentPage} className={`app-shell__content app-shell__content--${currentPage}`}>
         {currentPage === 'home' && <Suspense fallback={<p role="status">Loading Home…</p>}>
-          <HomePage key={location.homeIntent?.workspaceFile} homeIntent={location.homeIntent}
+          <HomePage key={location.homeIntent?.workspaceFile ?? location.applicationHistoryReturn?.workspaceFile} homeIntent={location.homeIntent}
             refreshAnchor={homeActionAnchor} onViewApplicationActivity={handleOpenActivity}
             applicationHistoryReturn={location.applicationHistoryReturn} onOpenMarketBrief={handleOpenMarketBrief}
             onBackToMarketObservation={location.marketReturn ? () => navigate('market') : undefined}

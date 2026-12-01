@@ -93,9 +93,10 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
   initialIntent?: ActivityIntent; marketReturn?: ActivityCardReturn
   onReturnToApplications?: () => void; onPlanFollowUp: (card: PostingCard) => void
   onOpenMatchInLibrary: (cardKey: string, workspaceFile?: string) => void
-  onOpenOriginalApplication: (applicationId: string, cardKey: string) => void
+  onOpenOriginalApplication: (applicationId: string, cardKey: string, workspaceFile?: string) => void
   onOpenMarketObservation: (origin: MarketCardOrigin, returnTo: ActivityCardReturn) => void
 }) {
+  const applicationWorkspaceFile = initialIntent?.kind === 'application' ? initialIntent.returnTo.workspaceFile : undefined
   const [handedOffJob, setHandedOffJob] = useState<ActivityScope | undefined>(() => {
     if (!initialIntent) return undefined
     if (initialIntent.kind === 'application') {
@@ -173,6 +174,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
       try {
         const result = await getHomeActivityInWindow(requestedWindow.from, requestedWindow.to, {
           signal: request.signal, includeLinkedJobs: true, includeApplicationStatuses: true, includeInterviewOrigins: true,
+          workspaceFile: applicationWorkspaceFile,
         })
         if (request.signal.aborted) return
         const focused = document.activeElement
@@ -191,8 +193,9 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
           for (const job of restored) remaining.delete(job.card_key)
           return remaining
         })
-      } catch {
-        if (!request.signal.aborted) setError('Activity could not be loaded. Please retry.')
+      } catch (caught) {
+        if (!request.signal.aborted) setError(applicationWorkspaceFile && caught instanceof PostingCardEditWorkspaceError
+          ? marketReturnNotice(caught.issue) : 'Activity could not be loaded. Please retry.')
       } finally {
         if (!request.signal.aborted) setIsLoading(false)
       }
@@ -203,7 +206,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
       request.abort()
       if (activityRequest.current === request) activityRequest.current = null
     }
-  }, [requestedWindow])
+  }, [requestedWindow, applicationWorkspaceFile])
 
   useEffect(() => () => cardRequest.current?.abort(), [])
 
@@ -461,7 +464,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                   {read?.error === null ? 'Opening job…' : 'Open job'}
                 </button>}
                 {applicationId && cardKey && <button type="button" aria-describedby={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
-                  onClick={() => onOpenOriginalApplication(applicationId, cardKey)}>
+                  onClick={() => onOpenOriginalApplication(applicationId, cardKey, applicationWorkspaceFile)}>
                   Open recorded application
                 </button>}
                 {interview && cardKey && workspaceFile &&
@@ -480,7 +483,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                   <RecordedApplicationAssessment key={`${applicationId}:${assessment.match_id}:${assessment.revision}`}
                     applicationId={applicationId} cardKey={cardKey} appliedOn={materials?.applied_on} assessment={assessment}
                     titleId={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
-                    onOpenApplication={() => onOpenOriginalApplication(applicationId, cardKey)} />
+                    onOpenApplication={() => onOpenOriginalApplication(applicationId, cardKey, applicationWorkspaceFile)} />
                 </div>}
                 {read?.error && <p role="alert">{read.error}</p>}
               </li>
@@ -506,7 +509,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
           setOpenedInterview(null)
           restoreOpenerFocus()
         }}
-        onOpenApplicationInHome={onOpenOriginalApplication} />}
+        onOpenApplicationInHome={(applicationId, cardKey) => onOpenOriginalApplication(applicationId, cardKey, applicationWorkspaceFile)} />}
     </section>
   )
 }

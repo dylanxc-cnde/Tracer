@@ -47,7 +47,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   onBackToMarketObservation?: () => void
   onOpenMarketObservation?: (origin: MarketCardOrigin) => void
 }) {
-  const workspaceFile = homeIntent?.workspaceFile
+  const workspaceFile = homeIntent?.workspaceFile ?? applicationHistoryReturn?.workspaceFile
   const [hasScrolledDiscover, setHasScrolledDiscover] = useState(false)
   const [displayName, setDisplayName] = useState<string | null>(null)
   const [settingsError, setSettingsError] = useState<string | null>(null)

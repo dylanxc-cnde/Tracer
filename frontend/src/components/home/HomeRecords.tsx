@@ -428,7 +428,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   applicationHistoryReturn?: HomeApplicationHistoryReturn
   onOpenMarketObservation?: (origin: MarketCardOrigin) => void
 }) {
-  const workspaceFile = homeIntent?.workspaceFile
+  const workspaceFile = homeIntent?.workspaceFile ?? applicationHistoryReturn?.workspaceFile
   const currentCards = useSyncExternalStore(subscribeCurrentPostingCards, readCurrentPostingCards)
   const [eventEditor, setEventEditor] = useState<EventEditor | null>(() =>
     homeIntent?.kind === 'follow-up' ? { kind: 'create', initialJob: homeIntent.card } : null)
@@ -871,6 +871,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
             returnTo: {
               applicationId: record.application_id, versionFilter: applicationVersionFilter,
               dateRange: applicationDateRange, statusFilter: applicationStatusFilter,
+              ...(workspaceFile && { workspaceFile, expectedCardKey: record.card_key }),
             },
           })} />
       })}</ul></details>}

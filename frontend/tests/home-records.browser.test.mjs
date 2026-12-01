@@ -4989,6 +4989,144 @@ for (const viewport of VIEWPORTS) {
     expect(state.unexpected).toEqual([])
   })
 
+  test(`R052 verified application activity and its Home return reject a same-key copy at ${dimensions}`, async ({ page, context, baseURL }) => {
+    const file = '8'.repeat(64)
+    const copyFile = '9'.repeat(64)
+    const header = 'Tracer-Card-Edit-Workspace-File'
+    const expectedFile = (request) => request.headers()['tracer-expected-card-edit-workspace-file']
+    const receipt = (resource) => ({ [header]: resource, 'Access-Control-Expose-Headers': header })
+    const copyVersion = 'Material belonging only to the copied workspace (DEMO)'
+    const savedVersion = 'Berlin rail application draft (DEMO)'
+    const peerApplication = { application_id: uuid(895), card_key: peer.card_key, status: 'applied',
+      applied_on: dateOf(-5), created_at: iso(-5), updated_at: iso(-5), cv_version: 'Another CV (DEMO)' }
+    const peerActivity = activity(55, 'application_recorded', iso(-5), `application_recorded:${peerApplication.application_id}`, peer.card_key)
+    const state = makeState({ cards: [corrected, { ...peer, posting_alias: 'Another archived role (DEMO)' }],
+      applications: [peerApplication], activities: [peerActivity] })
+    const activityScopes = []
+    const overviewScopes = []
+    const annualScopes = []
+    let useCopy = false
+    const respondInWorkspace = (route, request, data) => {
+      if (useCopy && viewport.width === 1440 && expectedFile(request) === file) {
+        return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+      }
+      return route.fulfill({ headers: receipt(useCopy ? copyFile : file), json: data })
+    }
+    await installHome({ context, baseURL, state, routes: {
+      [listPath]: route => route.fulfill({ headers: receipt(file), json: state.cards }),
+      [detailPath]: (route, request) => respondInWorkspace(route, request, corrected),
+      'POST /home/applications/workspace-create': (route, request) => {
+        const result = state.createApplication(request.postDataJSON())
+        return route.fulfill({ ...result, headers: receipt(file) })
+      },
+      'GET /home/overview': (route, request) => {
+        overviewScopes.push(expectedFile(request))
+        const data = state.overview(new URL(request.url()).searchParams)
+        if (useCopy) data.applications = data.applications.map(({ record, ...view }) => ({ ...view,
+          record: { ...record, cv_version: copyVersion, status: 'rejected' },
+        }))
+        return respondInWorkspace(route, request, data)
+      },
+      'GET /home/activity': (route, request) => {
+        const query = new URL(request.url()).searchParams
+        if (!query.has('include_linked_jobs')) {
+          annualScopes.push(expectedFile(request))
+          return respondInWorkspace(route, request, state.activityData())
+        }
+        activityScopes.push(expectedFile(request))
+        const events = state.activities.map(entry => {
+          const application = state.applications.find(record => record.card_key === entry.card_key)
+          return { ...entry, subject_key: `application_recorded:${application.application_id}` }
+        })
+        const statuses = events.map(entry => {
+          const application = state.applications.find(record => record.card_key === entry.card_key)
+          return { event_id: entry.event_id, application_id: application.application_id, applied_on: application.applied_on,
+            status: useCopy ? 'rejected' : application.status, cv_version: useCopy ? copyVersion : application.cv_version }
+        })
+        return respondInWorkspace(route, request, { events, recording_started_at: iso(-5), application_statuses: statuses })
+      },
+    } })
+    await page.setViewportSize(viewport)
+    await page.goto('/')
+    await mainNavigation(page).getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+    await page.getByRole('button', { name: `View details: ${SMALL_TITLE} at ${LONG_COMPANY}`, exact: true }).press('Enter')
+    await page.getByRole('dialog').getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+    const form = page.getByRole('form', { name: 'Record application', exact: true })
+    await form.getByLabel('CV version used (optional)', { exact: true }).fill(savedVersion)
+    await form.getByLabel('Application date', { exact: true }).fill(dateOf(-2))
+    await form.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
+    await expect(form).toHaveCount(0)
+    const main = page.getByRole('main')
+    const history = region(page, 'Your search').locator('details.home-page__application-history')
+    const version = history.getByRole('textbox', { name: 'Filter by CV or cover letter version', exact: true })
+    const date = history.getByRole('combobox', { name: 'Application date range', exact: true })
+    const status = history.getByRole('combobox', { name: 'Application status', exact: true })
+    const open = history.getByRole('listitem').filter({ hasText: `CV version: ${savedVersion}` })
+      .getByRole('button', { name: 'View application activity', exact: true })
+    const summary = history.getByText('Recorded applications (2)', { exact: true })
+    if (await history.getAttribute('open') === null) await summary.press('Enter')
+    await version.fill('Berlin rail')
+    await date.selectOption('30')
+    await status.selectOption('applied')
+    await expect(history.getByRole('status')).toHaveText('1 matching application')
+
+    useCopy = true
+    await open.press('Enter')
+    const retryActivity = main.getByRole('button', { name: 'Retry activity', exact: true })
+    await expect(retryActivity).toBeVisible()
+    await expect(main.getByRole('alert')).toContainText(/original workspace/i)
+    expect(activityScopes).toEqual([file])
+    await expect(main.getByText(`CV version: ${copyVersion}`, { exact: true })).toHaveCount(0)
+    useCopy = false
+    await retryActivity.press('Enter')
+    await expect(main.getByRole('checkbox', { name: 'Application activity only', exact: true })).toBeChecked()
+    await expect(main.getByText(`Activity for ${SMALL_TITLE}`, { exact: true })).toBeVisible()
+    const activityRows = main.getByRole('listitem')
+    await expect(activityRows).toHaveCount(1)
+    await expect(activityRows).toContainText(`CV version: ${savedVersion}`)
+    await expect(activityRows.getByRole('button', { name: 'Open recorded application', exact: true })).toBeVisible()
+    expect(activityScopes).toEqual([file, file])
+
+    const beforeBackOverview = overviewScopes.length
+    const beforeBackAnnual = annualScopes.length
+    useCopy = true
+    await main.getByRole('button', { name: 'Back to recorded applications', exact: true }).press('Enter')
+    const retryHome = main.getByRole('button', { name: 'Retry Home', exact: true })
+    await expect(retryHome).toBeFocused()
+    await expect(history).toHaveCount(0)
+    await expect(main.getByText(`CV version: ${copyVersion}`, { exact: true })).toHaveCount(0)
+    useCopy = false
+    await page.keyboard.press('Enter')
+    await expect(history).toHaveAttribute('open', '')
+    await expect(version).toHaveValue('Berlin rail')
+    await expect(date).toHaveValue('30')
+    await expect(status).toHaveValue('applied')
+    await expect(open).toBeFocused()
+    await expect(open).toBeInViewport()
+    expect(new Set(overviewScopes.slice(beforeBackOverview))).toEqual(new Set([file]))
+    await expect.poll(() => new Set(annualScopes.slice(beforeBackAnnual))).toEqual(new Set([file]))
+    if (viewport.width === 900) {
+      await open.press('Enter')
+      const direct = activityRows.getByRole('button', { name: 'Open recorded application', exact: true })
+      await expect(direct).toBeVisible()
+      const beforeDirectOverview = overviewScopes.length
+      useCopy = true
+      await direct.press('Enter')
+      await expect(retryHome).toBeFocused()
+      await expect(history).toHaveCount(0)
+      useCopy = false
+      await page.keyboard.press('Enter')
+      await expect(open).toBeFocused()
+      await expect(version).toHaveValue('')
+      await expect(date).toHaveValue('all')
+      await expect(status).toHaveValue('all')
+      expect(new Set(overviewScopes.slice(beforeDirectOverview))).toEqual(new Set([file]))
+      expect(activityScopes).toEqual([file, file, file])
+    }
+    expect(state.writes.map(write => write.key)).toEqual(['POST /home/applications/workspace-create'])
+    expect(state.unexpected).toEqual([])
+  })
+
   test(`R045 current workplace survives a held list during an open follow-up at ${dimensions}`, async ({ page, context, baseURL }, testInfo) => {
     const application = { application_id: uuid(890), card_key: old.card_key, status: 'applied', applied_on: dateOf(-2), created_at: iso(-2), updated_at: iso(-2) }
     const state = makeState({ cards: [old, peer], applications: [application] })
