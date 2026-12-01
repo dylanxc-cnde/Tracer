@@ -65,6 +65,46 @@ def check_request(result="listed"):
 
 
 @pytest.mark.parametrize(
+    "trigger",
+    [
+        "BEFORE INSERT ON posting_source_checks BEGIN SELECT RAISE(IGNORE); END",
+        "AFTER INSERT ON posting_source_checks BEGIN "
+        "UPDATE posting_source_checks SET result = 'not_listed' WHERE check_id = NEW.check_id; END",
+    ],
+    ids=["ignored", "rewritten"],
+)
+def test_scoped_check_requires_the_exact_persisted_row(client, database_path, trigger):
+    card_path, _ = save_card(client, URL_SOURCE)
+    proof_header = "Tracer-Card-Edit-Workspace-File"
+    file_scope = client.get(card_path).headers[proof_header]
+    headers = {"Tracer-Expected-Card-Edit-Workspace-File": file_scope}
+    history_path = f"{card_path}/source-checks"
+    record_path = f"{history_path}/workspace-record"
+    attempt = check_request()
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute(f"CREATE TRIGGER invalid_test_write {trigger}")
+
+    rejected = client.post(record_path, json=attempt, headers=headers)
+    assert (rejected.status_code, rejected.json()) == (503, {"detail": "posting.card_storage_unavailable"})
+    assert rejected.headers["Cache-Control"] == "no-store"
+    assert proof_header not in rejected.headers
+    recovery = client.get(history_path, headers=headers)
+    assert (recovery.status_code, recovery.json()) == (200, [])
+    assert recovery.headers[proof_header] == file_scope
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        assert connection.execute("SELECT COUNT(*) FROM posting_source_checks").fetchone() == (0,)
+        connection.execute("DROP TRIGGER invalid_test_write")
+
+    recorded = client.post(record_path, json=attempt, headers=headers)
+    assert recorded.status_code == 201
+    assert recorded.headers[proof_header] == file_scope
+    assert recorded.json() == {**attempt, "recorded_at": recorded.json()["recorded_at"]}
+    replayed = client.post(record_path, json=attempt, headers=headers)
+    assert (replayed.status_code, replayed.json()) == (200, recorded.json())
+    assert client.get(history_path, headers=headers).json() == [recorded.json()]
+
+
+@pytest.mark.parametrize(
     "source",
     [URL_SOURCE, {**TEXT_SOURCE, "source_url": SUBMITTED_LINK}],
     ids=["submitted-link", "text-with-submitted-link"],

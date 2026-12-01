@@ -539,6 +539,14 @@ def create_postings_router(
             raise HTTPException(status.HTTP_409_CONFLICT, detail="posting.source_check_conflict", headers=headers) from None
         except SourceCheckUnavailable:
             raise HTTPException(status.HTTP_409_CONFLICT, detail="posting.source_check_unavailable", headers=headers) from None
+        except (sqlite3.Error, ValidationError):
+            if workspace is None:
+                raise
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="posting.card_storage_unavailable",
+                headers={"Cache-Control": "no-store"},
+            ) from None
         if saved is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Posting card not found", headers=headers)
 

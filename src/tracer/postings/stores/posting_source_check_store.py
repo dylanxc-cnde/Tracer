@@ -73,7 +73,7 @@ class PostingSourceCheckStore:
         card_key: UUID,
         check: PostingSourceCheck,
     ) -> None:
-        connection.execute(
+        inserted = connection.execute(
             "INSERT INTO posting_source_checks (check_id, card_key, recorded_at, result) "
             "VALUES (?, ?, ?, ?)",
             (
@@ -83,3 +83,8 @@ class PostingSourceCheckStore:
                 check.result,
             ),
         )
+        if (
+            inserted.rowcount != 1
+            or PostingSourceCheckStore.read_by_id(connection, check.check_id) != (card_key, check)
+        ):
+            raise sqlite3.IntegrityError("Could not persist the exact source check")
