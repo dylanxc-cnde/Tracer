@@ -6,7 +6,7 @@ import { SearchResultViewer } from '../components/search/SearchResultViewer'
 import { activityLabels } from '../home/activityLabels'
 import { applicationStatusLabels } from '../home/applicationStatuses'
 import { getHomeActivityInWindow, localDate } from '../home/api/home'
-import type { ActivityEvent, ActivityIntent, ActivityLinkedJob, HomeActivityData } from '../home/types/home'
+import type { ActivityApplicationStatus, ActivityEvent, ActivityIntent, ActivityLinkedJob, HomeActivityData } from '../home/types/home'
 import type { MarketCardOrigin } from '../market/observationCardOrigin'
 import { getPostingCard, MissingPostingCardError, PostingCardEditWorkspaceError } from '../postings/api/postings'
 import { postingCardEditWorkspace } from '../postings/cardEditWorkspace'
@@ -50,6 +50,16 @@ type ActivityRow = { key: string; index: number; event: ActivityEvent }
 
 function isApplicationEvent(event: ActivityEvent) {
   return event.kind === 'application_recorded' || event.kind === 'application_status_changed'
+}
+
+function activityApplicationId(event: ActivityEvent, application?: ActivityApplicationStatus) {
+  if (!event.card_key) return undefined
+  if (event.kind === 'application_recorded' && application?.application_id &&
+    event.subject_key === `application_recorded:${application.application_id}`) return application.application_id
+  const transition = application?.transition_origin
+  if (event.kind === 'application_status_changed' && transition &&
+    event.subject_key === `application_status_changed:${transition.transition_id}`) return transition.application_id
+  return undefined
 }
 
 function activityRows(events: ActivityEvent[]): ActivityRow[] {
@@ -143,6 +153,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
   const interviewOrigins = new Map(activity?.interview_origins?.map(item => [item.activity_id, item]))
   const workspaceFile = snapshot?.workspaceFile ?? undefined
   const interviewProofNeeded = !workspaceFile && rows?.some(({ event }) => interviewOrigins.has(event.event_id))
+  const applicationProofNeeded = !workspaceFile && rows?.some(({ event }) => activityApplicationId(event, applicationStatuses.get(event.event_id)))
   const maskedReturnCardKey = returnStatus ? marketReturn?.cardKey : undefined
   const maskedScope = scopedJob?.cardKey === maskedReturnCardKey
   const returnNotice = marketReturnNotice(returnStatus)
@@ -395,6 +406,9 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
       {!isLoading && interviewProofNeeded && <p role="status">
         Refresh activity to verify the original workspace before opening a saved interview.
       </p>}
+      {!isLoading && applicationProofNeeded && <p role="status">
+        Refresh activity to verify the workspace before opening a recorded application or its assessment.
+      </p>}
       {(returnNotice || canRetryReturn || returnStatus === 'continue') && <div className="activity-page__market-return">
         {returnNotice && <p role="alert">{returnNotice}</p>}
         {(canRetryReturn || returnStatus === 'continue') && <button ref={retryReturnButton} type="button"
@@ -426,13 +440,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
               const recordedAt = interview?.recorded_starts_at
                 ? interviewScheduleFormat.format(new Date(interview.recorded_starts_at)) : null
               const currentInterviewStatus = interview?.cancelled === undefined ? null : interview.cancelled ? 'Cancelled' : 'Scheduled'
-              const originalApplicationId = materials?.application_id
-              const recordedApplicationId = originalApplicationId && event.subject_key === `application_recorded:${originalApplicationId}`
-                ? originalApplicationId : undefined
-              const transition = event.kind === 'application_status_changed' ? application?.transition_origin : undefined
-              const transitionApplicationId = transition && event.subject_key === `application_status_changed:${transition.transition_id}`
-                ? transition.application_id : undefined
-              const applicationId = recordedApplicationId ?? transitionApplicationId
+              const applicationId = activityApplicationId(event, application)
               const assessment = materials?.assessment
               const cvVersion = visiblePostingText(materials?.cv_version)
               const coverLetterVersion = visiblePostingText(materials?.cover_letter_version)
@@ -470,7 +478,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                   aria-describedby={jobLabelId} aria-haspopup="dialog" onClick={e => void handleOpenJob(row, e.currentTarget)}>
                   {read?.error === null ? 'Opening job…' : 'Open job'}
                 </button>}
-                {applicationId && cardKey && <button type="button" aria-describedby={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
+                {applicationId && cardKey && workspaceFile && <button type="button" aria-describedby={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
                   onClick={() => onOpenOriginalApplication(applicationId, cardKey, workspaceFile)}>
                   Open recorded application
                 </button>}
@@ -486,8 +494,8 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                         workspaceFile,
                       })
                     }}>Open saved interview</button>}
-                {applicationId && assessment && cardKey && <div className="activity-page__assessment">
-                  <RecordedApplicationAssessment key={`${workspaceFile ?? ''}:${applicationId}:${assessment.match_id}:${assessment.revision}`}
+                {applicationId && assessment && cardKey && workspaceFile && <div className="activity-page__assessment">
+                  <RecordedApplicationAssessment key={`${workspaceFile}:${applicationId}:${assessment.match_id}:${assessment.revision}`}
                     applicationId={applicationId} cardKey={cardKey} appliedOn={materials?.applied_on} assessment={assessment}
                     titleId={jobLabelId ? `${entryId} ${jobLabelId}` : entryId} workspaceFile={workspaceFile}
                     onOpenApplication={() => onOpenOriginalApplication(applicationId, cardKey, workspaceFile)} />

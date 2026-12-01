@@ -7,6 +7,7 @@ const ACTIVITY_PATH = '/home/activity'
 const RECEIPT_HEADER = 'Tracer-Card-Edit-Workspace-File'
 const EXPECTED_WORKSPACE_HEADER = 'tracer-expected-card-edit-workspace-file'
 const INTERVIEW_WORKSPACE_FILE = 'a'.repeat(64)
+const APPLICATION_WORKSPACE_FILE = 'e'.repeat(64)
 const workspaceReceipt = file => ({ [RECEIPT_HEADER]: file, 'Access-Control-Expose-Headers': RECEIPT_HEADER })
 const NOW = new Date('2026-12-31T23:20:00.000Z')
 const RANGE = {
@@ -187,9 +188,9 @@ function savedMatchFixture() {
   return { current, stale, label, reason, evidence, quotedPosting }
 }
 
-async function openVerifiedApplicationActivity({ page, context, baseURL, width }) {
+async function openVerifiedApplicationActivity({ page, context, baseURL, width, legacyFirstRead = false }) {
   await page.setViewportSize({ width, height: 1000 })
-  const originalFile = 'e'.repeat(64)
+  const originalFile = APPLICATION_WORKSPACE_FILE
   const copiedFile = 'f'.repeat(64)
   const requestFile = route => route.request().headers()[EXPECTED_WORKSPACE_HEADER]
   const applicationId = 'a0000000-0000-4000-8000-000000000094'
@@ -203,6 +204,9 @@ async function openVerifiedApplicationActivity({ page, context, baseURL, width }
   copiedMatch.judgments[0].reason = copiedReason
   const event = { ...operation(94, 'application_recorded', '2026-12-31T23:15:00.000Z', CARD_KEY),
     subject_key: `application_recorded:${applicationId}` }
+  const transitionId = 'a0000000-0000-4000-8000-000000000096'
+  const transition = { ...operation(95, 'application_status_changed', '2026-12-31T23:16:00.000Z', CARD_KEY),
+    subject_key: `application_status_changed:${transitionId}` }
   const assessment = { match_id: current.match.match_id, revision: current.match.revision }
   const original = { application_id: applicationId, card_key: CARD_KEY, applied_on: '2027-01-01', status: 'applied',
     created_at: event.occurred_at, updated_at: event.occurred_at, cv_version: originalCV, cover_letter_version: originalLetter, assessment }
@@ -214,10 +218,14 @@ async function openVerifiedApplicationActivity({ page, context, baseURL, width }
   const { navigation, unexpected } = await openWorkspace({ page, context, baseURL }, {
     readActivity: (route, query) => {
       activityScopes.push({ file: requestFile(route), inActivity: query.include_linked_jobs === 'true' })
-      return route.fulfill({ headers: workspaceReceipt(useCopy ? copiedFile : originalFile), json: {
-        events: [event], recording_started_at: event.occurred_at,
+      const headers = legacyFirstRead && activityScopes.length === 1 ? undefined : workspaceReceipt(useCopy ? copiedFile : originalFile)
+      return route.fulfill({ headers, json: {
+        events: legacyFirstRead ? [event, transition] : [event], recording_started_at: event.occurred_at,
         linked_jobs: [{ card_key: CARD_KEY, card_title: JOB_TITLE, card_missing: false }],
-        application_statuses: [{ ...original, event_id: event.event_id }],
+        application_statuses: [
+          { ...original, event_id: event.event_id },
+          ...(legacyFirstRead ? [{ event_id: transition.event_id, status: 'interviewing', transition_origin: { application_id: applicationId, transition_id: transitionId } }] : []),
+        ],
       } })
     },
     readOverview: route => {
@@ -271,6 +279,59 @@ async function expectVerifiedApplicationReturn(fixture, trigger) {
   const annualScopes = () => new Set(fixture.activityScopes.filter(({ inActivity }) => !inActivity).map(({ file }) => file))
   await expect.poll(annualScopes).toEqual(new Set([originalFile]))
   expect(fixture.unexpected).toEqual([])
+}
+
+for (const width of [1440, 900]) {
+  test(`R053-31 Activity verifies a legacy original application before opening it at ${width}×1000`, async ({ page, context, baseURL }) => {
+    const fixture = await openVerifiedApplicationActivity({ page, context, baseURL, width, legacyFirstRead: true })
+    const { main, row, applicationId, originalFile, overviewScopes, assessmentReads, activityScopes, copiedTitle } = fixture
+    const direct = row.getByRole('button', { name: 'Open recorded application', exact: true })
+    const transition = main.getByRole('listitem').filter({ hasText: 'Application status changed · Interviewing' })
+    const fromTransition = transition.getByRole('button', { name: 'Open recorded application', exact: true })
+    const assessment = row.getByRole('button', { name: 'View attached assessment', exact: true })
+    const refresh = main.getByRole('button', { name: 'Refresh activity', exact: true })
+
+    fixture.putCopyInPlace()
+    await expect(row.getByText('Application recorded · Applied', { exact: true })).toBeVisible()
+    await expect(direct).toHaveCount(0)
+    await expect(transition).toBeVisible()
+    await expect(fromTransition).toHaveCount(0)
+    await expect(assessment).toHaveCount(0)
+    await expect(main.getByRole('status')).toHaveText('Refresh activity to verify the workspace before opening a recorded application or its assessment.')
+    expect(overviewScopes).toEqual([])
+    expect(assessmentReads).toEqual([])
+
+    fixture.restoreOriginal()
+    await refresh.press('Enter')
+    await expect(direct).toBeVisible()
+    await expect(fromTransition).toBeVisible()
+    await expect(assessment).toBeVisible()
+    await expect(refresh).toBeFocused()
+    expect(activityScopes).toEqual(Array(2).fill({ file: undefined, inActivity: true }))
+    expect(overviewScopes).toEqual([])
+    expect(assessmentReads).toEqual([])
+
+    if (width === 1440) {
+      await expectVerifiedApplicationReturn(fixture, fromTransition)
+      expect(assessmentReads).toEqual([])
+      return
+    }
+
+    fixture.putCopyInPlace()
+    await assessment.press('Enter')
+    const panel = row.getByRole('region', { name: 'Assessment attached to this application', exact: true })
+    await expect(panel.getByRole('alert')).toContainText(/original workspace/i)
+    await expect(panel.getByText(copiedTitle, { exact: false })).toHaveCount(0)
+    const openOriginal = panel.getByRole('button', { name: 'Open original application', exact: true })
+    await expect(openOriginal).toHaveCount(0)
+
+    fixture.restoreOriginal()
+    await panel.getByRole('button', { name: 'Retry recorded assessment', exact: true }).press('Enter')
+    await expect(panel.getByRole('heading', { level: 3 })).toBeFocused()
+    await expect(panel.getByText(`Saved posting · ${JOB_TITLE}`, { exact: true })).toBeVisible()
+    expect(assessmentReads).toEqual(Array(2).fill({ path: `/home/applications/${applicationId}/assessment`, file: originalFile }))
+    await expectVerifiedApplicationReturn(fixture, openOriginal)
+  })
 }
 
 for (const width of [1440, 900]) {
@@ -337,6 +398,7 @@ for (const width of [1440, 900]) {
     const assessmentReads = []
     const { navigation, activityReads, cardListReads, cardReads, matchReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
       events: [event, prior, transition, legacy],
+      activityWorkspaceFile: APPLICATION_WORKSPACE_FILE,
       applicationStatuses: [
         { event_id: event.event_id, application_id: applicationId, status: 'applied', applied_on: appliedOn, assessment, ...materials },
         { event_id: prior.event_id, status: 'applied' },
@@ -348,11 +410,11 @@ for (const width of [1440, 900]) {
         assessmentReads.push(path)
         if (assessmentReads.length === 1) return route.fulfill({ status: 503, json: { detail: 'Synthetic read failed' } })
         if (assessmentReads.length === 2) {
-          return route.fulfill({ json: { ...current.match, revision: current.match.revision + 1 } })
+          return route.fulfill({ headers: workspaceReceipt(APPLICATION_WORKSPACE_FILE), json: { ...current.match, revision: current.match.revision + 1 } })
         }
-        return route.fulfill({ json: current.match })
+        return route.fulfill({ headers: workspaceReceipt(APPLICATION_WORKSPACE_FILE), json: current.match })
       },
-      readOverview: route => route.fulfill({ json: {
+      readOverview: route => route.fulfill({ headers: workspaceReceipt(APPLICATION_WORKSPACE_FILE), json: {
         today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] },
         upcoming: { tasks: [], events: [] },
         your_search: { active: 0, awaiting_reply: 0, interviews: 0 }, recent_jobs: [], recent_activity: [],
@@ -443,6 +505,7 @@ for (const width of [1440, 900]) {
     let retriedOverviews = 0
     const { navigation, cardReads, cardListReads, matchReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
       events: [target, other, invalid, changed],
+      activityWorkspaceFile: APPLICATION_WORKSPACE_FILE,
       applicationStatuses: [
         { event_id: target.event_id, application_id: targetId, status: 'applied', applied_on: appliedOn, cv_version: cv },
         { event_id: other.event_id, application_id: otherId, status: 'applied', applied_on: appliedOn, cv_version: 'Other CV' },
@@ -459,7 +522,7 @@ for (const width of [1440, 900]) {
           return route.fulfill({ status: 503, json: { detail: 'Synthetic overview unavailable' } })
         }
         if (rejectedOverviews) retriedOverviews += 1
-        return route.fulfill({ json: {
+        return route.fulfill({ headers: workspaceReceipt(APPLICATION_WORKSPACE_FILE), json: {
           today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] },
           upcoming: { tasks: [], events: [] },
           your_search: { active: 2, awaiting_reply: 1, interviews: 1 }, recent_jobs: [], recent_activity: [],
@@ -522,10 +585,11 @@ test('Activity reveals the original application after it leaves the prior status
   }
   const { navigation, unexpected } = await openWorkspace({ page, context, baseURL }, {
     events: [event],
+    activityWorkspaceFile: APPLICATION_WORKSPACE_FILE,
     applicationStatuses: [{ event_id: event.event_id, application_id: applicationId, status: 'applied', assessment }],
     readLinkedJobs: () => [{ card_key: CARD_KEY, card_title: null, card_missing: true }],
-    readAssessment: route => route.fulfill({ json: current.match }),
-    readOverview: route => route.fulfill({ json: {
+    readAssessment: route => route.fulfill({ headers: workspaceReceipt(APPLICATION_WORKSPACE_FILE), json: current.match }),
+    readOverview: route => route.fulfill({ headers: workspaceReceipt(APPLICATION_WORKSPACE_FILE), json: {
       today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] },
       upcoming: { tasks: [], events: [] },
       your_search: { active: 1, awaiting_reply: 0, interviews: 0 }, recent_jobs: [], recent_activity: [],
@@ -863,14 +927,15 @@ test('NS-06 Activity reopens the exact application from a recent status change',
   }
   const { navigation, activityReads, cardReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
     readActivity: (route, query) => {
-      if (query.include_application_statuses !== 'true') return route.fulfill({ json: { events, recording_started_at: recorded.occurred_at } })
+      const headers = workspaceReceipt(APPLICATION_WORKSPACE_FILE)
+      if (query.include_application_statuses !== 'true') return route.fulfill({ headers, json: { events, recording_started_at: recorded.occurred_at } })
       const visible = events.filter(event => event.occurred_at >= query.from)
-      return route.fulfill({ json: {
+      return route.fulfill({ headers, json: {
         events: visible, recording_started_at: recorded.occurred_at, linked_jobs: linkedJobs,
         application_statuses: statuses.filter(status => visible.some(event => event.event_id === status.event_id)),
       } })
     },
-    readOverview: route => route.fulfill({ json: {
+    readOverview: route => route.fulfill({ headers: workspaceReceipt(APPLICATION_WORKSPACE_FILE), json: {
       today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] },
       upcoming: { tasks: [], events: [] }, your_search: { active: 1, awaiting_reply: 1, interviews: 0 },
       recent_jobs: [], recent_activity: [],
