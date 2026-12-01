@@ -1269,6 +1269,10 @@ for (const width of [1440, 900]) {
       readHome: async (route, path) => {
         if (!kinds.some(kind => path === `${noteRoute}/${kind}`)) return false
         reads.push(path)
+        if (reads.length === 1) {
+          await route.fulfill({ status: 503, json: { detail: 'Synthetic temporary preparation failure' } })
+          return true
+        }
         const text = Array.from({ length: 84 }, (_, index) =>
           `Abschnitt ${index + 1}: Rückfragen zur praktischen Arbeitszeit und Zuständigkeit klären.`).join('\n')
         await route.fulfill({ json: { application_id: applicationId, event_id: EVENT_ID, text, revision: 1 } })
@@ -1284,16 +1288,56 @@ for (const width of [1440, 900]) {
       const view = record.getByRole('button', { name: `View saved ${kind}`, exact: true })
       await view.press('Enter')
       const panel = record.getByRole('region', { name: `Saved interview ${kind}`, exact: true })
+      const returnAction = record.getByRole('button', { name: `Back from ${kind} to interview`, exact: true })
+      await expect(returnAction).toBeInViewport()
+      if (kind === 'preparation') {
+        await expect(panel.getByRole('alert')).toBeVisible()
+        const retry = panel.getByRole('button', { name: 'Retry preparation', exact: true })
+        if (width === 1440) {
+          const sample = record.evaluate(async dialog => {
+            for (let frame = 0; frame < 120; frame++) {
+              await new Promise(resolve => requestAnimationFrame(resolve))
+              const body = dialog.querySelector('.search-record__preparation-text')
+              const animation = body?.closest('.information-height')?.getAnimations()
+                .find(value => value.playState === 'running')
+              if (!animation) continue
+              animation.pause()
+              animation.currentTime = Number(animation.effect.getTiming().duration) * 0.65
+              dialog.scrollTop = dialog.scrollHeight
+              const buttons = [...dialog.querySelectorAll('.search-record__header button')]
+              const visible = buttons.every(button => {
+                const rect = button.getBoundingClientRect()
+                return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest('button') === button
+              })
+              const scroll = dialog.scrollTop
+              animation.finish()
+              return { visible, scroll }
+            }
+            return null
+          })
+          await retry.press('Enter')
+          const duringReveal = await sample
+          expect(duringReveal).not.toBeNull()
+          expect(duringReveal.scroll).toBeGreaterThan(450)
+          expect(duringReveal.visible).toBe(true)
+        } else {
+          await retry.press('Enter')
+        }
+      }
       await expect(panel.locator(`.search-record__${kind}-text`)).toContainText('Abschnitt 84')
-      const returnAction = record.getByRole('button', { name: `Close saved ${kind}`, exact: true })
       await record.evaluate(dialog => { dialog.scrollTop = dialog.scrollHeight })
       await expect(returnAction).toBeInViewport()
       const bounds = await returnAction.evaluate(button => {
         const rect = button.getBoundingClientRect()
         const modal = button.closest('dialog').getBoundingClientRect()
-        return { height: rect.height, width: rect.width, withinDialog: rect.top >= modal.top && rect.bottom <= modal.bottom }
+        const x = rect.x + rect.width / 2
+        const y = rect.y + rect.height / 2
+        return { x, y, height: rect.height, width: rect.width,
+          withinDialog: rect.top >= modal.top && rect.bottom <= modal.bottom,
+          hittable: document.elementFromPoint(x, y)?.closest('button') === button }
       })
-      expect(bounds).toMatchObject({ withinDialog: true })
+      expect(bounds).toMatchObject({ withinDialog: true, hittable: true })
+      await expect(record.getByRole('button', { name: 'Close record', exact: true })).toBeInViewport()
       expect(bounds.height).toBeGreaterThanOrEqual(44)
       expect(bounds.width).toBeGreaterThanOrEqual(44)
       await page.screenshot({ path: testInfo.outputPath(`long-${kind}-return.png`) })
@@ -1306,8 +1350,10 @@ for (const width of [1440, 900]) {
         await expect(original).toBeInViewport()
         await expect(returnAction).toBeInViewport()
       }
-      await returnAction.press('Enter')
+      if (kind === 'preparation') await page.mouse.click(bounds.x, bounds.y)
+      else await returnAction.press('Enter')
       await expect(view).toBeFocused()
+      await expect(view).toBeInViewport()
       await expect(panel).toHaveCount(0)
       if (kind === 'reflection') {
         await view.press('Enter')
@@ -1317,10 +1363,26 @@ for (const width of [1440, 900]) {
         await expect(panel).toHaveCount(0)
       }
     }
+    const preparationView = record.getByRole('button', { name: 'View saved preparation', exact: true })
+    const reflectionView = record.getByRole('button', { name: 'View saved reflection', exact: true })
+    await preparationView.press('Enter')
+    await reflectionView.press('Enter')
+    await expect(record.locator('.search-record__reflection-text')).toContainText('Abschnitt 84')
+    await record.evaluate(dialog => { dialog.scrollTop = dialog.scrollHeight })
+    const backFromPreparation = record.getByRole('button', { name: 'Back from preparation to interview', exact: true })
+    const backFromReflection = record.getByRole('button', { name: 'Back from reflection to interview', exact: true })
+    await expect(backFromPreparation).toBeInViewport()
+    await expect(backFromReflection).toBeInViewport()
+    await backFromPreparation.press('Escape')
+    await expect(preparationView).toBeFocused()
+    await expect(preparationView).toBeInViewport()
+    await expect(record.locator('.search-record__reflection-text')).toContainText('Abschnitt 84')
+    await backFromReflection.press('Enter')
+    await expect(reflectionView).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(input).toBeFocused()
     expect(recordReads).toEqual([EVENT_PATH, applicationPath])
-    expect(reads).toEqual([...kinds, 'reflection'].map(kind => `${noteRoute}/${kind}`))
+    expect(reads).toEqual(['preparation', ...kinds, 'reflection', ...kinds].map(kind => `${noteRoute}/${kind}`))
     expect(unexpected).toEqual([])
   })
 }

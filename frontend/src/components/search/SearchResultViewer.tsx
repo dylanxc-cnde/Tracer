@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { MouseEvent, ReactNode, RefObject } from 'react'
+import type { KeyboardEvent, MouseEvent, ReactNode, RefObject } from 'react'
 import { getSavedInterviewPreparation, getSavedInterviewReflection } from '../../home/api/interviews'
 import type { InterviewNote, InterviewNoteKind } from '../../home/api/interviews'
 import type { MarketCardOrigin } from '../../market/observationCardOrigin'
@@ -13,6 +13,15 @@ import { useInformationHeight } from '../motion/useInformationHeight'
 import { useModalSurface } from '../motion/useModalSurface'
 import { useHomeRecordRead } from '../home/useHomeRecordRead'
 
+type NoteReturnAction = { kind: InterviewNoteKind; close: () => void }
+
+function closeNoteOnEscape(event: KeyboardEvent<HTMLElement>, close: () => void) {
+  if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+  event.preventDefault()
+  event.stopPropagation()
+  close()
+}
+
 type RecordDialogProps = {
   children: (dismiss: (finish: () => void) => void) => ReactNode
   initialFocusRef?: RefObject<HTMLElement | null>
@@ -21,11 +30,13 @@ type RecordDialogProps = {
   dialogLabel: string
   closeLabel: string
   closeActionRef: RefObject<HTMLButtonElement | null>
+  noteReturns: NoteReturnAction[]
   onClose: () => void
   onCloseStart: () => void
 }
 
-function RecordDialog({ children, initialFocusRef, contentState, homeRead, dialogLabel, closeLabel, closeActionRef, onClose, onCloseStart }: RecordDialogProps) {
+function RecordDialog({ children, initialFocusRef, contentState, homeRead, dialogLabel, closeLabel, closeActionRef,
+  noteReturns, onClose, onCloseStart }: RecordDialogProps) {
   const { dialog, close } = useModalSurface(initialFocusRef)
   // Individual note panels animate in flow. The dialog follows those frames.
   const { frameRef, contentRef, animateHeight } = useInformationHeight(false)
@@ -43,7 +54,15 @@ function RecordDialog({ children, initialFocusRef, contentState, homeRead, dialo
     event.preventDefault()
     handleClose()
   }}>
-    <div className="search-record__header"><span>Saved local record</span><button ref={closeActionRef} type="button" onClick={() => handleClose()}>{closeLabel}</button></div>
+    <div className="search-record__header">
+      {noteReturns.length ? <div className="search-record__note-returns">
+        {noteReturns.map(({ kind, close: closeNote }) => <button key={kind} type="button"
+          aria-label={`Back from ${kind} to interview`} onClick={closeNote} onKeyDown={event => closeNoteOnEscape(event, closeNote)}>
+          Back from {kind}
+        </button>)}
+      </div> : <span>Saved local record</span>}
+      <button ref={closeActionRef} type="button" onClick={() => handleClose()}>{closeLabel}</button>
+    </div>
     <div className="information-height" ref={frameRef}><div ref={contentRef}>{children(handleClose)}</div></div>
   </dialog>
 }
@@ -55,6 +74,10 @@ function SavedInterviewNote({ kind, note, children }: {
 }) {
   const { frameRef, contentRef, animateHeight } = useInformationHeight(false)
   useLayoutEffect(animateHeight, [animateHeight, note.state])
+  useLayoutEffect(() => {
+    const opener = note.opener.current
+    if (!note.open && opener && document.activeElement === opener) opener.scrollIntoView({ block: 'nearest' })
+  }, [note.open, note.opener])
   return <div className="search-record__interview-note">
     <button ref={note.opener} type="button" aria-expanded={note.open}
       aria-controls={note.open ? note.panelId : undefined}
@@ -62,12 +85,8 @@ function SavedInterviewNote({ kind, note, children }: {
       {note.open ? `Close saved ${kind}` : `View saved ${kind}`}
     </button>
     <div className="information-height" ref={frameRef}><div ref={contentRef}>
-      {note.open && <section className="information-reveal" id={note.panelId} aria-labelledby={`${note.panelId}-title`} onKeyDown={event => {
-        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
-        event.preventDefault()
-        event.stopPropagation()
-        note.close()
-      }}>
+      {note.open && <section className="information-reveal" id={note.panelId} aria-labelledby={`${note.panelId}-title`}
+        onKeyDown={event => closeNoteOnEscape(event, note.close)}>
         <h3 id={`${note.panelId}-title`} ref={note.heading} tabIndex={-1}>Saved interview {kind}</h3>
         {note.state.kind === 'loading' && <p role="status">Reading saved {kind}…</p>}
         {note.state.kind === 'error' && <>
@@ -223,6 +242,9 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
     onClose={onClose} onOpenMarketObservation={onOpenMarketObservation}
     onUpdate={async () => { throw new Error('Edit this job in Card library.') }} />
   const linkedJobReturnTarget = record?.card_missing ? recordHeading : linkedJobButton
+  const noteReturns: NoteReturnAction[] = []
+  if (preparation.open) noteReturns.push({ kind: 'preparation', close: preparation.close })
+  if (reflection.open) noteReturns.push({ kind: 'reflection', close: reflection.close })
   return <RecordDialog
     initialFocusRef={returningTo === 'card' ? linkedJobReturnTarget : returningTo === 'application' ? originalApplicationButton : undefined}
     contentState={error ? 'error' : record ? 'ready' : 'loading'}
@@ -230,6 +252,7 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
     dialogLabel={expectedInterviewApplication ? 'Saved interview' : 'Search record'}
     closeLabel={closeLabel}
     closeActionRef={closeAction}
+    noteReturns={noteReturns}
     onClose={onClose}
     onCloseStart={() => {
       const pendingHome = homeRequest.current
