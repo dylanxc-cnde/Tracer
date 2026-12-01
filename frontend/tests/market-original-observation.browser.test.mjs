@@ -217,6 +217,7 @@ async function readHistoryMotion(inner, sample = false) {
     const summary = element.querySelector(':scope > summary')
     const sourceChecks = element.closest('.posting-card-import-source')
       .querySelector('.posting-card-import-source__checks > summary')
+    const content = element.querySelector(':scope > .information-height')
     const offset = () => sourceChecks.getBoundingClientRect().top - summary.getBoundingClientRect().top
     const animations = element.getAnimations({ subtree: true }).filter(animation =>
       animation.effect?.getKeyframes().some(frame => ['blockSize', 'height', 'gridTemplateRows'].some(property => property in frame)))
@@ -229,7 +230,8 @@ async function readHistoryMotion(inner, sample = false) {
       }
       for (const animation of animations) animation.currentTime = Number(animation.effect.getTiming().duration) / 2
     }
-    return { count: animations.length, offset: offset(), frames }
+    const openingGap = Math.abs(content.getBoundingClientRect().bottom - element.getBoundingClientRect().bottom)
+    return { count: animations.length, offset: offset(), frames, openingGap }
   }, sample)
 }
 
@@ -259,7 +261,11 @@ for (const width of [1440, 900]) {
       await expect.poll(() => reads(historyPath(first))).toBe(1)
       await expect(inner.getByRole('status')).toHaveText('Reading original Market observation…')
       await expect.poll(async () => (await readHistoryMotion(inner)).offset - closed).toBeGreaterThan(10)
-      await expect.poll(async () => (await readHistoryMotion(inner)).count).toBe(0)
+      // The native disclosure transition can still clip the loading row after the inner animation ends.
+      await expect.poll(async () => {
+        const { count, openingGap } = await readHistoryMotion(inner)
+        return count === 0 && openingGap < 0.05
+      }).toBe(true)
       const loading = (await readHistoryMotion(inner)).offset
 
       // Give the browser time to expose its real transitions before sampling their timeline.
