@@ -2,6 +2,7 @@ import {
   isObservationCohort, isObservationDay, isObservationSource, isObservationWorkplace, isObservedJob, regions, webUrl, workModes,
 } from './observations'
 import type { ObservationCohort, ObservationSource, ObservedJob, Workplace } from './observations'
+import { EXPECTED_CARD_EDIT_WORKSPACE_HEADER, readPostingCardEditWorkspace } from '../postings/cardEditWorkspace'
 
 export type TrackingConditions = { region: keyof typeof regions | 'unknown' | null; role: string | null }
 export type TrackingChoice = { state: 'active' | 'paused'; conditions: TrackingConditions }
@@ -117,22 +118,36 @@ export function sameTrackingConditions(left: TrackingConditions, right: Tracking
 
 export class MarketTrackingError extends Error {}
 
+export class MarketTrackingWorkspaceError extends MarketTrackingError {
+  constructor() {
+    super('Could not verify the original workspace. Reopen it and read saved tracking.')
+  }
+}
+
 async function readValue(response: Response): Promise<MarketTracking> {
   const value: unknown = await response.json().catch(() => null)
   if (response.ok && isTracking(value)) return value
   throw new Error('Could not read valid observation tracking. Try again.')
 }
 
-export async function getMarketTracking(signal: AbortSignal) {
-  return readValue(await fetch(trackingUrl, { signal, cache: 'no-store' }))
+export async function getMarketTracking(signal: AbortSignal, workspaceFile?: string) {
+  const response = await fetch(trackingUrl, { signal, cache: 'no-store', ...(workspaceFile && {
+    headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile }, redirect: 'error',
+  }) })
+  if (workspaceFile && (response.status === 409 || (response.ok && readPostingCardEditWorkspace(response) !== workspaceFile))) {
+    throw new MarketTrackingWorkspaceError()
+  }
+  return readValue(response)
 }
 
-export async function saveMarketTracking(body: SaveMarketTracking, signal: AbortSignal) {
+export async function saveMarketTracking(body: SaveMarketTracking, signal: AbortSignal, workspaceFile?: string) {
   const uncertain = 'Could not confirm the tracking change. Read saved tracking before another save.'
   let response: Response
   try {
-    response = await fetch(trackingUrl, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
+    response = await fetch(workspaceFile ? `${trackingUrl}/workspace-save` : trackingUrl, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json',
+        ...(workspaceFile && { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile }),
+      }, body: JSON.stringify(body), signal, ...(workspaceFile && { redirect: 'error' }),
     })
   } catch {
     throw new MarketTrackingError(uncertain)
@@ -141,6 +156,7 @@ export async function saveMarketTracking(body: SaveMarketTracking, signal: Abort
     const value: unknown = await response.json().catch(() => null)
     const detail = record(value) ? value.detail : null
     const code = record(detail) ? detail.code : detail
+    if (workspaceFile && code === 'market.tracking_workspace_changed') throw new MarketTrackingWorkspaceError()
     if (code === 'market.tracking_revision_conflict') {
       throw new MarketTrackingError('Saved tracking changed. Read the saved settings before trying again.')
     }
@@ -148,6 +164,9 @@ export async function saveMarketTracking(body: SaveMarketTracking, signal: Abort
       throw new MarketTrackingError('The baseline observation changed or is ineligible. Refresh observations and read saved tracking before trying again.')
     }
     throw new MarketTrackingError(uncertain)
+  }
+  if (workspaceFile && (response.status === 404 || (response.ok && readPostingCardEditWorkspace(response) !== workspaceFile))) {
+    throw new MarketTrackingWorkspaceError()
   }
   if (response.status === 422) throw new MarketTrackingError('Check the tracking conditions and try again.')
   try {

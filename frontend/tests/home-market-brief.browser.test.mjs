@@ -5,6 +5,8 @@ import { answerAppSettings } from './fixtures/app-settings.mjs'
 const api = 'http://127.0.0.1:8000'
 const observationPath = '/market/observation'
 const workspaceImportPath = `${observationPath}/workspace-import`
+const trackingPath = `${observationPath}/tracking`
+const workspaceSaveTrackingPath = `${trackingPath}/workspace-save`
 const workspaceHeader = 'Tracer-Card-Edit-Workspace-File'
 const expectedWorkspaceHeader = 'tracer-expected-card-edit-workspace-file'
 const workspaceProof = file => ({ [workspaceHeader]: file, 'Access-Control-Expose-Headers': workspaceHeader })
@@ -48,7 +50,7 @@ const overview = {
   ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
 }
 
-async function openHome({ page, context, baseURL }, readObservation, workspaceFile, writeObservation) {
+async function openHome({ page, context, baseURL }, readObservation, workspaceFile, writeObservation, tracking) {
   const requests = []
   const unexpected = []
   const diagnostics = []
@@ -71,6 +73,9 @@ async function openHome({ page, context, baseURL }, readObservation, workspaceFi
   await context.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
+    if (url.origin === api && tracking && request.method() === 'GET' && url.pathname === trackingPath) return tracking.read(route)
+    if (url.origin === api && tracking && request.method() === 'PUT' &&
+        [trackingPath, workspaceSaveTrackingPath].includes(url.pathname)) return tracking.write(route, url.pathname)
     if (url.origin === api && request.method() === 'PUT' && writeObservation &&
         [observationPath, workspaceImportPath].includes(url.pathname)) return writeObservation(route, url)
     if (url.origin === api && request.method() === 'GET') {
@@ -422,6 +427,153 @@ for (const width of [1440, 900]) {
       { method: 'PUT', path: workspaceImportPath, scope: file, expectedBatch: latest.file_sha256, content: bytes },
       { method: 'GET', scope: file }, { method: 'GET', scope: file },
     ])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
+  test(`NS-13 verified Market tracking reads and recovers changes only in its original workspace at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const file = '4'.repeat(64)
+    const copyFile = '5'.repeat(64)
+    const saveConditions = width === 1440
+    const batch = { ...observation, source: { ...observation.source, posting_id_namespace: 'demo-mobility-postings' } }
+    const initial = { settings: { revision: 3, state: 'active', conditions: { region: null, role: null },
+      source: batch.source, cohort: batch.cohort }, comparison: null,
+    latest: { file_sha256: batch.file_sha256, observed_on: batch.observed_on, imported_at: batch.imported_at } }
+    const copiedSource = { ...batch.source, name: 'Fremde Quelle für die Beobachtungsverfolgung (DEMO)', url: `${source}/copied-tracking` }
+    const copiedCohort = 'Verfolgung aus der anderen Arbeitsumgebung (DEMO)'
+    const copied = { ...initial, settings: { ...initial.settings, source: copiedSource, cohort: { ...batch.cohort, label: copiedCohort } } }
+    const choice = saveConditions ? { state: 'active', conditions: { region: 'DE-BE', role: 'Werkstudent' } }
+      : { state: 'paused', conditions: { region: null, role: null } }
+    const observationScopes = []
+    const snapshotReads = []
+    const writes = []
+    const writeEffects = []
+    let useCopy = false
+    let current = initial
+    let copiedConfirmation = false
+    const tracking = {
+      read: route => {
+        const expected = route.request().headers()[expectedWorkspaceHeader]
+        snapshotReads.push(expected)
+        if (useCopy && saveConditions && !copiedConfirmation && expected === file) {
+          return route.fulfill({ status: 409, json: { detail: { code: 'market.tracking_workspace_changed' } } })
+        }
+        return route.fulfill({ headers: workspaceProof(useCopy ? copyFile : file),
+          json: useCopy ? (copiedConfirmation ? current : copied) : current })
+      },
+      write: (route, path) => {
+        const request = route.request()
+        const expected = request.headers()[expectedWorkspaceHeader]
+        const body = request.postDataJSON()
+        writes.push({ path, file: expected, body })
+        if (useCopy && path === workspaceSaveTrackingPath) {
+          return route.fulfill({ status: 409, json: { detail: { code: 'market.tracking_workspace_changed' } } })
+        }
+        writeEffects.push(useCopy ? 'copy' : 'original')
+        if (!useCopy) current = { ...current, settings: { ...current.settings, state: body.state,
+          conditions: body.conditions, revision: body.expected_revision + 1 } }
+        return writeEffects.length === 1 ? route.abort('connectionreset')
+          : route.fulfill({ headers: workspaceProof(file), json: current })
+      },
+    }
+    const { brief, unexpected, diagnostics } = await openHome({ page, context, baseURL }, route => {
+      observationScopes.push(route.request().headers()[expectedWorkspaceHeader])
+      return route.fulfill({ headers: workspaceProof(useCopy ? copyFile : file), json: batch })
+    }, file, undefined, tracking)
+    await brief.getByRole('button', { name: 'Read market brief', exact: true }).press('Enter')
+    await expectWholeBatch(brief)
+    await brief.getByRole('button', { name: 'Open observation in Market', exact: true }).press('Enter')
+    const explorer = await expectFilteredMarket(page, cohort)
+    const panel = explorer.locator('.market-tracking')
+    const summary = panel.getByText('Observation tracking', { exact: true })
+    const noCopiedTracking = async () => {
+      await expect(panel.getByText(copiedCohort, { exact: false })).toHaveCount(0)
+      await expect(panel.getByRole('link', { name: copiedSource.name, exact: true })).toHaveCount(0)
+    }
+    useCopy = true
+    await summary.press('Enter')
+    await expect(panel.getByRole('alert')).toBeVisible()
+    await noCopiedTracking()
+    expect(snapshotReads).toEqual([file])
+
+    useCopy = false
+    await panel.getByRole('button', { name: 'Retry loading tracking', exact: true }).press('Enter')
+    await expect(panel.getByRole('link', { name: batch.source.name, exact: true })).toHaveAttribute('href', batch.source.url)
+    await expect(panel.getByText(/Tracking active/)).toBeVisible()
+    await expect(panel.getByRole('heading', { name: 'All roles · All regions', exact: true })).toBeVisible()
+    await expect(panel.getByRole('alert')).toHaveCount(0)
+    expect(snapshotReads).toEqual([file, file])
+    expect(writes).toEqual([])
+
+    useCopy = true
+    await panel.getByRole('button', { name: saveConditions ? 'Save tracking conditions' : 'Pause tracking', exact: true }).press('Enter')
+    const retained = panel.getByText(saveConditions ? 'Retained change · Werkstudent · Berlin · active'
+      : 'Retained change · All roles · All regions · paused', { exact: true })
+    const read = panel.getByRole('button', { name: 'Read saved tracking', exact: true })
+    const apply = panel.getByRole('button', { name: 'Apply retained tracking change', exact: true })
+    await expect(panel.getByRole('alert')).toContainText(/original workspace/i)
+    await expect(retained).toBeVisible()
+    await expect(apply).toHaveCount(0)
+    expect(writeEffects).toEqual([])
+    expect(current).toBe(initial)
+
+    if (saveConditions) {
+      await explorer.getByRole('button', { name: 'Refresh observations', exact: true }).press('Enter')
+      await expect(explorer.getByRole('alert')).toContainText(/original workspace/i)
+      await expect(panel).toBeHidden()
+      await expect(retained).toHaveCount(1)
+      expect(snapshotReads).toEqual([file, file])
+      useCopy = false
+      await explorer.getByRole('button', { name: 'Retry observation read', exact: true }).press('Enter')
+      await expectFilteredMarket(page, cohort)
+      await expect(retained).toBeVisible()
+      await expect.poll(() => snapshotReads).toEqual([file, file, file])
+      await expect(read).toBeEnabled()
+      expect(writes).toHaveLength(1)
+    }
+    useCopy = false
+    await read.press('Enter')
+    await expect(apply).toBeEnabled()
+    await expect(retained).toBeVisible()
+    expect(writes).toHaveLength(1)
+    await apply.press('Enter')
+    await expect(panel.getByRole('alert')).toContainText('Could not confirm the tracking change.')
+    await expect(retained).toBeVisible()
+    expect(writeEffects).toEqual(['original'])
+    const save = { path: workspaceSaveTrackingPath, file, body: { ...choice, expected_revision: 3 } }
+    expect(writes).toEqual([save, save])
+
+    useCopy = true
+    copiedConfirmation = true
+    await read.press('Enter')
+    await expect(panel.getByRole('alert')).toBeVisible()
+    await expect(retained).toBeVisible()
+    await expect(apply).toBeDisabled()
+    const confirmed = panel.getByText('Saved tracking matches your pending change.', { exact: true })
+    await expect(confirmed).toHaveCount(0)
+    expect(writes).toHaveLength(2)
+
+    useCopy = false
+    await read.press('Enter')
+    await expect(confirmed).toBeVisible()
+    await expect(summary).toBeFocused()
+    await expect(retained).toHaveCount(0)
+    await expect(panel.getByRole('heading', { name: saveConditions ? 'Werkstudent · Berlin' : 'All roles · All regions', exact: true })).toBeVisible()
+    await expect(panel.getByRole('alert')).toHaveCount(0)
+    expect(snapshotReads).toEqual(Array(saveConditions ? 6 : 5).fill(file))
+    expect(observationScopes).toEqual(Array(saveConditions ? 4 : 2).fill(file))
+    expect(writes).toHaveLength(2)
+    expect(writeEffects).toEqual(['original'])
+    if (!saveConditions) {
+      await panel.getByRole('button', { name: 'Resume tracking', exact: true }).press('Enter')
+      await expect(panel.getByText('Tracking resumed.', { exact: true })).toBeVisible()
+      expect(writes[2]).toEqual({ path: workspaceSaveTrackingPath, file, body: { ...choice, state: 'active', expected_revision: 4 } })
+      expect(writeEffects).toEqual(['original', 'original'])
+    }
+    await noCopiedTracking()
     expect(unexpected).toEqual([])
     expect(diagnostics).toEqual([])
   })

@@ -86,6 +86,10 @@ class _ObservationRoute(_NoStoreMarketRoute):
     invalid_request_code = "market.observation_invalid_request"
 
 
+class _TrackingRoute(_NoStoreMarketRoute):
+    invalid_request_code = "market.invalid_tracking"
+
+
 class _CardHistoryRoute(_NoStoreMarketRoute):
     invalid_request_code = "market.card_history_invalid_request"
 
@@ -146,6 +150,10 @@ def _storage_unavailable(*, headers: dict[str, str] | None = None) -> HTTPExcept
 
 def _observation_workspace_changed() -> HTTPException:
     return HTTPException(409, detail={"code": "market.observation_workspace_changed"}, headers=_NO_STORE)
+
+
+def _tracking_workspace_changed() -> HTTPException:
+    return HTTPException(409, detail={"code": "market.tracking_workspace_changed"}, headers=_NO_STORE)
 
 
 def create_market_router(*, database_path: Path) -> APIRouter:
@@ -343,15 +351,26 @@ def create_market_router(*, database_path: Path) -> APIRouter:
         route_class_override=_ObservationRoute,
     )
 
-    @router.get("/observation/tracking")
-    def read_market_tracking() -> MarketTracking:
+    def read_market_tracking(
+        response: Response, expected_workspace_file: _ExpectedWorkspaceFile = None,
+    ) -> MarketTracking:
         try:
-            return service.read_tracking()
+            workspace = expected_workspace(expected_workspace_file)
+            tracking = service.read_tracking(workspace_file=workspace)
+        except UserSettingsWorkspaceChanged:
+            raise _tracking_workspace_changed() from None
         except sqlite3.Error:
             raise _storage_unavailable() from None
+        if workspace is not None:
+            response.headers[CARD_EDIT_WORKSPACE_FILE_HEADER] = workspace.scope
+        return tracking
 
-    @router.put("/observation/tracking")
-    async def save_market_tracking(request: Request) -> MarketTracking:
+    router.add_api_route("/observation/tracking", read_market_tracking, methods=["GET"],
+                         route_class_override=_TrackingRoute)
+
+    async def save_tracking(
+        request: Request, *, workspace: ProfileWorkspaceFile | None = None,
+    ) -> MarketTracking:
         payload = await _json_body(request)
         try:
             settings = SaveMarketTracking.model_validate_json(payload)
@@ -360,12 +379,40 @@ def create_market_router(*, database_path: Path) -> APIRouter:
                 422, detail={"code": "market.invalid_tracking"}
             ) from None
         try:
-            return await run_in_threadpool(service.save_tracking, settings)
+            return await run_in_threadpool(service.save_tracking, settings, workspace_file=workspace)
+        except UserSettingsWorkspaceChanged:
+            raise _tracking_workspace_changed() from None
         except MarketTrackingError as error:
             code = str(error)
             status = 422 if code == "market.invalid_tracking" else 409
             raise HTTPException(status, detail={"code": code}) from None
         except sqlite3.Error:
             raise _storage_unavailable() from None
+
+    @router.put("/observation/tracking")
+    async def save_market_tracking(
+        request: Request,
+        expected_workspace_file: Annotated[str | None, Header(alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER)] = None,
+    ) -> MarketTracking:
+        if expected_workspace_file is not None:
+            raise _tracking_workspace_changed()
+        return await save_tracking(request)
+
+    async def save_market_tracking_in_workspace(
+        request: Request, response: Response, expected_workspace_file: _RequiredWorkspaceFile,
+    ) -> MarketTracking:
+        try:
+            workspace = expected_workspace(expected_workspace_file)
+            await run_in_threadpool(workspace_file.check_identity)
+        except UserSettingsWorkspaceChanged:
+            raise _tracking_workspace_changed() from None
+        tracking = await save_tracking(request, workspace=workspace)
+        response.headers[CARD_EDIT_WORKSPACE_FILE_HEADER] = workspace_file.scope
+        return tracking
+
+    router.add_api_route(
+        "/observation/tracking/workspace-save", save_market_tracking_in_workspace, methods=["PUT"],
+        route_class_override=_TrackingRoute,
+    )
 
     return router

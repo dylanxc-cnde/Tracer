@@ -217,12 +217,14 @@ class MarketObservationService:
                 )
             return self._with_card_links(connection, accepted)
 
-    def read_tracking(self) -> MarketTracking:
-        with self._store.transaction() as connection:
+    def read_tracking(self, *, workspace_file: ProfileWorkspaceFile | None = None) -> MarketTracking:
+        with self._store.transaction(workspace_file=workspace_file) as connection:
             return self._tracking_view(self._store.get_tracking(connection))
 
-    def save_tracking(self, request: SaveMarketTracking) -> MarketTracking:
-        with self._store.transaction(write=True) as connection:
+    def save_tracking(
+        self, request: SaveMarketTracking, *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> MarketTracking:
+        with self._store.transaction(write=True, workspace_file=workspace_file) as connection:
             tracked = self._store.get_tracking(connection)
             revision = tracked.settings.revision if tracked is not None else 0
             if request.expected_revision != revision:
@@ -274,6 +276,12 @@ class MarketObservationService:
                     tracked = StoredMarketTracking(
                         settings, tracked.latest, tracked.comparison
                     )
+            if (
+                workspace_file is not None
+                and tracked.settings.revision != revision
+                and self._store.get_tracking(connection) != tracked
+            ):
+                raise DataError("Market tracking settings were not saved")
             return self._tracking_view(tracked)
 
     def _with_card_links(

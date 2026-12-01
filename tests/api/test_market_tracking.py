@@ -1,4 +1,5 @@
 import json
+import shutil
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -14,6 +15,9 @@ from tracer.workspace_archive import export_workspace, restore_workspace
 
 OBSERVATION = "/market/observation"
 TRACKING = f"{OBSERVATION}/tracking"
+WORKSPACE_SAVE = f"{TRACKING}/workspace-save"
+EXPECTED_WORKSPACE = "Tracer-Expected-Card-Edit-Workspace-File"
+WORKSPACE_RECEIPT = "Tracer-Card-Edit-Workspace-File"
 FIRST = date(2024, 1, 29)
 SECOND = date(2024, 2, 12)
 THIRD = date(2024, 2, 26)
@@ -834,3 +838,120 @@ def test_concurrent_batches_cannot_rewind_tracking_tip(tmp_path):
             FIRST.isoformat(),
             earlier["observed_on"],
         )
+
+
+def test_scoped_tracking_guards_reads_and_writes_across_workspace_replacement(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    original = tmp_path / "original.sqlite3"
+    replacement = tmp_path / "replacement.sqlite3"
+    empty = {"settings": None, "latest": None, "comparison": None}
+    update = {"expected_revision": 1, "state": "paused", "conditions": CONDITIONS}
+    with TestClient(create_app(database_path=database)) as client:
+        proof = client.get("/posting/card-creation-workspace").json()["workspace_file"]
+        headers = {EXPECTED_WORKSPACE: proof}
+        scoped_empty = client.get(TRACKING, headers=headers)
+        assert (scoped_empty.status_code, scoped_empty.json()) == (200, empty)
+        assert scoped_empty.headers[WORKSPACE_RECEIPT] == proof
+        assert scoped_empty.headers["Cache-Control"] == "no-store"
+
+        without_proof = client.put(WORKSPACE_SAVE, json=update)
+        malformed_read = client.get(TRACKING, headers={EXPECTED_WORKSPACE: "bad"})
+        assert [response.status_code for response in (without_proof, malformed_read)] == [422, 422]
+
+        first = accept(client, snapshot(FIRST, posting("original")))
+        baseline = {
+            **update,
+            "expected_revision": 0,
+            "state": "active",
+            "baseline_file_sha256": first["file_sha256"],
+        }
+        wrong_baseline = client.put(
+            WORKSPACE_SAVE,
+            json={**baseline, "baseline_file_sha256": "0" * 64},
+            headers=headers,
+        )
+        assert (wrong_baseline.status_code, wrong_baseline.json()) == (
+            409, {"detail": {"code": "market.tracking_baseline_conflict"}},
+        )
+        started = client.put(WORKSPACE_SAVE, json=baseline, headers=headers)
+        assert (started.status_code, started.headers[WORKSPACE_RECEIPT]) == (200, proof)
+        assert started.headers["Cache-Control"] == "no-store"
+        assert started.json()["settings"]["revision"] == 1
+        assert started.json()["latest"] == ref(first)
+        shutil.copyfile(database, replacement)
+        with TestClient(create_app(database_path=replacement)) as other:
+            latest = accept(other, snapshot(SECOND, posting("other-workspace")))
+            saved = other.get(TRACKING).json()
+            assert saved["settings"]["revision"] == 1
+            assert saved["latest"] == ref(latest)
+
+        original_before = database.read_bytes()
+        replacement_before = replacement.read_bytes()
+        database.rename(original)
+        replacement.rename(database)
+        try:
+            with TestClient(create_app(database_path=database)) as reopened:
+                for current in (client, reopened):
+                    legacy = current.get(TRACKING)
+                    assert legacy.status_code == 200 and legacy.json() == saved
+                    blocked_read = current.get(TRACKING, headers=headers)
+                    blocked_write = current.put(WORKSPACE_SAVE, json=update, headers=headers)
+                    legacy_write = current.put(TRACKING, content=b"not-json", headers=headers)
+                    for denied in (blocked_read, blocked_write, legacy_write):
+                        assert (denied.status_code, denied.json()) == (
+                            409, {"detail": {"code": "market.tracking_workspace_changed"}},
+                        )
+                        assert denied.headers["Cache-Control"] == "no-store"
+                        assert WORKSPACE_RECEIPT not in denied.headers
+                    assert original.read_bytes() == original_before
+                    assert database.read_bytes() == replacement_before
+        finally:
+            database.rename(replacement)
+            original.rename(database)
+
+        receipt = client.put(WORKSPACE_SAVE, json=update, headers=headers)
+        assert (receipt.status_code, receipt.headers[WORKSPACE_RECEIPT]) == (200, proof)
+        assert receipt.headers["Cache-Control"] == "no-store"
+        assert receipt.json()["settings"]["state"] == "paused"
+        assert receipt.json()["settings"]["revision"] == 2
+        assert receipt.json()["latest"] == ref(first)
+        old_update = client.put(WORKSPACE_SAVE, json=update, headers=headers)
+        assert (old_update.status_code, old_update.json()) == (
+            409, {"detail": {"code": "market.tracking_revision_conflict"}},
+        )
+        with TestClient(create_app(database_path=database)) as reopened:
+            latest_receipt = reopened.get(TRACKING, headers=headers)
+            assert (latest_receipt.status_code, latest_receipt.headers[WORKSPACE_RECEIPT]) == (200, proof)
+            assert latest_receipt.json() == receipt.json()
+            before_repeating = database.read_bytes()
+            no_op = reopened.put(WORKSPACE_SAVE, json={**update, "expected_revision": 2}, headers=headers)
+            assert no_op.status_code == 200 and no_op.json() == receipt.json()
+            assert database.read_bytes() == before_repeating
+        assert replacement.read_bytes() == replacement_before
+
+
+def test_scoped_tracking_rejects_a_receipt_when_sqlite_ignores_the_change(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    with TestClient(create_app(database_path=database)) as client:
+        _, started = start_tracking(client, snapshot(FIRST))
+        proof = client.get("/posting/card-creation-workspace").json()["workspace_file"]
+        headers = {EXPECTED_WORKSPACE: proof}
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute("""
+                CREATE TRIGGER ignore_tracking_write BEFORE UPDATE ON market_observation_tracking
+                BEGIN SELECT RAISE(IGNORE); END
+            """)
+        before = database.read_bytes()
+        paused = client.put(
+            WORKSPACE_SAVE,
+            headers=headers,
+            json={"expected_revision": 1, "state": "paused", "conditions": CONDITIONS},
+        )
+        assert (paused.status_code, paused.json()) == (
+            503, {"detail": {"code": "market.storage_unavailable"}},
+        )
+        assert paused.headers["Cache-Control"] == "no-store"
+        assert WORKSPACE_RECEIPT not in paused.headers
+        scoped = client.get(TRACKING, headers=headers)
+        assert (scoped.status_code, scoped.json()) == (200, started)
+        assert database.read_bytes() == before

@@ -424,7 +424,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
           {industry && <button type="button" onClick={() => { setIndustry(''); setLimit(pageSize) }}>Clear industry filter {industry}</button>}
         </div>
       </>}
-      {!workspaceUnavailable && !(initialReadPending && returnTo?.recheckBeforeFocus) && <MarketTrackingPanel observation={observation}
+      {!(initialReadPending && returnTo?.recheckBeforeFocus) && <MarketTrackingPanel observation={observation}
+        workspaceFile={workspaceFile} suspended={workspaceUnavailable}
         conditions={{ region: trackingRegion, role: trackingConditions.role || null }}
         onOpenCard={onOpenCard} onDismissCard={onDismissTrackingCard} cardRead={cardRead} missingCardKeys={missingCardKeys}
         disclosure={trackingDisclosure} initiallyOpen={Boolean(returnTo?.trackedPosting)} onShowCurrent={handleShowTrackedPosting} />}

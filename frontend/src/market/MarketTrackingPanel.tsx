@@ -4,7 +4,8 @@ import { MarketJobSourceLinks } from './MarketObservedJob'
 import { MarketTrackedFieldEvidence } from './MarketTrackedFieldEvidence'
 import { formatDay, regions } from './observations'
 import type { MarketObservation } from './observations'
-import { changedFieldLabels, getMarketTracking, MarketTrackingError, sameTrackingConditions, sameTrackingScope, saveMarketTracking } from './marketTracking'
+import { changedFieldLabels, getMarketTracking, MarketTrackingError, MarketTrackingWorkspaceError,
+  sameTrackingConditions, sameTrackingScope, saveMarketTracking } from './marketTracking'
 import type {
   MarketTracking, ObservationChange, SaveMarketTracking, TrackingChoice, TrackingConditions, TrackingScope,
 } from './marketTracking'
@@ -62,7 +63,7 @@ function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing, onSho
 }
 
 export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDismissCard, cardRead, missingCardKeys,
-  disclosure, initiallyOpen, onShowCurrent }: {
+  disclosure, initiallyOpen, onShowCurrent, workspaceFile, suspended }: {
   observation: MarketObservation | null
   conditions: TrackingConditions
   onOpenCard: (key: string, trigger: HTMLButtonElement) => void
@@ -71,13 +72,15 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
   missingCardKeys: ReadonlySet<string>
   disclosure: RefObject<HTMLDetailsElement | null>
   initiallyOpen: boolean
+  workspaceFile?: string
+  suspended: boolean
   onShowCurrent: (fileSha256: string, postingId: string, trigger: HTMLButtonElement) => void
 }) {
   const [open, setOpen] = useState(initiallyOpen)
   const [tracking, setTracking] = useState<MarketTracking | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [readFailed, setReadFailed] = useState(false)
+  const [readError, setReadError] = useState<string | null>(null)
   const [recovery, setRecovery] = useState<Recovery | null>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [limit, setLimit] = useState(15)
@@ -88,6 +91,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
   const recoveryFocus = useRef<HTMLButtonElement | null>(null)
   const settings = tracking?.settings
   const candidate = observation?.comparable && observation.source.posting_id_namespace ? observation : null
+  const readFailed = readError !== null
 
   useEffect(() => () => { readRequest.current?.abort(); writeRequest.current?.abort() }, [])
   useEffect(() => {
@@ -99,6 +103,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
   }, [recovery])
 
   async function read(forRecovery = false, trigger?: HTMLButtonElement) {
+    if (suspended) return
     if (writeRequest.current) { reloadAfterWrite.current = true; return }
     readRequest.current?.abort()
     const request = new AbortController()
@@ -106,10 +111,10 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
     const previous = recovery
     setRecovery(current => current?.checked ? { ...current, checked: false } : current)
     setLoading(true)
-    setReadFailed(false)
+    setReadError(null)
     if (forRecovery) setFeedback(null)
     try {
-      const result = await getMarketTracking(request.signal)
+      const result = await getMarketTracking(request.signal, workspaceFile)
       if (request.signal.aborted || readRequest.current !== request) return
       setTracking(result)
       setLimit(15)
@@ -122,8 +127,10 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
         setRecovery({ draft: previous.draft, checked: true, previouslyChecked: true })
         setFeedback({ error: false, text: 'Saved tracking read. Review it before applying your retained change.' })
       }
-    } catch {
-      if (!request.signal.aborted && readRequest.current === request) setReadFailed(true)
+    } catch (error) {
+      if (!request.signal.aborted && readRequest.current === request) {
+        setReadError(error instanceof MarketTrackingWorkspaceError ? error.message : 'Could not read saved tracking. Try again.')
+      }
     } finally {
       if (readRequest.current === request) {
         readRequest.current = null
@@ -133,10 +140,10 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
   }
 
   const onLatestObservation = useEffectEvent(() => { void read() })
-  useEffect(() => { if (open) onLatestObservation() }, [open, observation])
+  useEffect(() => { if (open && !suspended) onLatestObservation() }, [open, observation, suspended])
 
   async function save(draft: Draft, trigger: HTMLButtonElement, fromRecovery = false) {
-    if (readRequest.current || writeRequest.current || !tracking || readFailed) return
+    if (suspended || readRequest.current || writeRequest.current || !tracking || readFailed) return
     if (settings ? !sameTrackingScope(settings, draft.scope) : !candidate || candidate.file_sha256 !== draft.baseline) return
     const body: SaveMarketTracking = { ...desiredChoice(draft, settings ?? null), expected_revision: settings?.revision ?? 0,
       ...(!settings && draft.baseline ? { baseline_file_sha256: draft.baseline } : {}) }
@@ -145,7 +152,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
     setSaving(true)
     setFeedback(null)
     try {
-      const result = await saveMarketTracking(body, request.signal)
+      const result = await saveMarketTracking(body, request.signal, workspaceFile)
       if (request.signal.aborted || writeRequest.current !== request) return
       if (!result.settings || !sameTrackingScope(result.settings, draft.scope)) {
         throw new MarketTrackingError('Could not confirm this tracking scope. Read saved tracking before another save.')
@@ -183,7 +190,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
     ? sameTrackingScope(settings, draft.scope)
     : !!candidate && sameTrackingScope(candidate, draft.scope))
 
-  return <details ref={disclosure} className="market-tracking" open={open} onToggle={event => {
+  return <details ref={disclosure} className="market-tracking" hidden={suspended} open={open} onToggle={event => {
     if (event.currentTarget !== event.target) return
     const expanded = event.currentTarget.open
     if (!expanded || event.oldState === 'open') onDismissCard(event.currentTarget)
@@ -202,7 +209,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
       {!tracking && !readFailed && <p role="status">Reading saved tracking…</p>}
       {tracking && loading && <p role="status">Reading saved tracking…</p>}
       {saving && <p role="status">Saving tracking…</p>}
-      {readFailed && <p role="alert" className="market-evidence__error">Could not read saved tracking. Try again.</p>}
+      {readError && <p role="alert" className="market-evidence__error">{readError}{settings && ' The last verified tracking is still shown.'}</p>}
       {feedback && <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'market-evidence__error' : undefined}>{feedback.text}</p>}
       {!settings && tracking && <p>Tracking compares complete observations from one source with stable posting IDs.{' '}
         {candidate ? <>The baseline was observed <time dateTime={candidate.observed_on}>{formatDay(candidate.observed_on)}</time>.</> : 'Import an eligible batch to start.'}</p>}
