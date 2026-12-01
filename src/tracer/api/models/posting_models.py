@@ -43,6 +43,7 @@ class CreatePostingCardRequest(BaseModel):
     user_notes: str | None = None
     tags: tuple[str, ...] = ()
     creation_id: UUID | None = None
+    expected_workspace_id: UUID | None = None
     observed_posting: MarketObservedPostingReference | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

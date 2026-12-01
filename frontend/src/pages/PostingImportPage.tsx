@@ -54,6 +54,8 @@ export function PostingImportPage({ marketSource, onDismissMarketSource, onBackT
     canCreateCard,
     isCreatingCard,
     isCardCreationUncertain,
+    isCheckingCardRecovery,
+    recoveredPosting,
     cardCreationRecoveryTitle,
     createdCard,
     isDeletingCreatedCard,
@@ -89,8 +91,8 @@ export function PostingImportPage({ marketSource, onDismissMarketSource, onBackT
   useLayoutEffect(() => () => observedRequest.current?.abort(), [marketSource])
 
   useLayoutEffect(() => {
-    if (isCardCreationUncertain && !isCreatingCard && document.activeElement === document.body) saveButton.current?.focus()
-  }, [isCardCreationUncertain, isCreatingCard])
+    if (isCardCreationUncertain && !isCheckingCardRecovery && !isCreatingCard && document.activeElement === document.body) saveButton.current?.focus()
+  }, [isCardCreationUncertain, isCheckingCardRecovery, isCreatingCard])
 
   function handleDismissMarketSource(focus: 'source' | 'candidate') {
     observedRequest.current?.abort()
@@ -124,6 +126,7 @@ export function PostingImportPage({ marketSource, onDismissMarketSource, onBackT
   function getSaveButtonLabel() {
     if (createdCard) return 'Saved'
     if (isCreatingCard) return 'Saving…'
+    if (isCheckingCardRecovery) return 'Checking previous save…'
     if (isCardCreationUncertain) return 'Retry same request'
     return 'Confirm and save'
   }
@@ -254,7 +257,22 @@ export function PostingImportPage({ marketSource, onDismissMarketSource, onBackT
         </section>
       )}
 
-      {isCardCreationUncertain && <p id={recoveryMessage} role="alert">
+      {recoveredPosting && (
+        <section className="posting-import-page__candidate-list">
+          <h2 className="page-section-title">Previously confirmed posting</h2>
+          <PostingCandidateCard
+            posting={{ details: recoveredPosting.posting, parse_ambiguities: [] }}
+            isSelected
+            isObservedReview={recoveredPosting.observed_posting !== undefined}
+            isSelectionDisabled
+            onSelect={() => {}}
+            onCompensationCorrection={() => {}}
+          />
+        </section>
+      )}
+
+      {isCheckingCardRecovery && <p id={recoveryMessage} role="status">Checking the previous Card save…</p>}
+      {isCardCreationUncertain && !isCheckingCardRecovery && <p id={recoveryMessage} role="alert">
         Save outcome unknown. Retry the same request to recover the Card.
         {cardCreationRecoveryTitle && <> Retry applies to {cardCreationRecoveryTitle}.</>}
       </p>}

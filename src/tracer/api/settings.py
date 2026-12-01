@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
 from typing import Annotated
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Response
 from fastapi.responses import JSONResponse
@@ -64,7 +64,7 @@ def _profile_response(
 
 
 def create_settings_router(
-    *, database_path: Path, api_key_store: ApiKeyStore | None = None
+    *, database_path: Path, profile_workspace: str, api_key_store: ApiKeyStore | None = None
 ) -> APIRouter:
     """Create settings routes backed by the supplied SQLite database."""
     settings_store = SettingsStore(database_path)
@@ -79,8 +79,6 @@ def create_settings_router(
     # Share one lock across complete read-modify-save operations in this router.
     # It does not coordinate other app instances or backend processes.
     settings_write_lock = Lock()
-    # A restored database can have a lower revision on the same local port.
-    profile_workspace = str(uuid4())
 
     router = APIRouter(prefix="/settings", tags=["settings"])
 

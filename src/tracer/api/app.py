@@ -1,5 +1,5 @@
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -24,6 +24,7 @@ from .postings import (
     CARD_CREATION_ID_HEADER,
     CARD_CREATION_INVALID_DETAIL,
     CARD_CREATION_KEY_HEADER,
+    CARD_CREATION_WORKSPACE_HEADER,
     create_postings_router,
 )
 from .profiles import create_profiles_router
@@ -57,6 +58,8 @@ def create_app(
     database_path.parent.mkdir(parents=True, exist_ok=True)
 
     app = FastAPI()
+    # A restored database on the same local port starts a different app instance.
+    workspace_id = str(uuid4())
     credentials = api_key_store if api_key_store is not None else ApiKeyStore()
     home_store = HomeStore(database_path)
 
@@ -122,6 +125,7 @@ def create_app(
             PROFILE_WORKSPACE_HEADER,
             CARD_CREATION_ID_HEADER,
             CARD_CREATION_KEY_HEADER,
+            CARD_CREATION_WORKSPACE_HEADER,
         ],
     )
 
@@ -132,13 +136,16 @@ def create_app(
     app.include_router(
         create_postings_router(
             database_path=database_path,
+            workspace_id=workspace_id,
             posting_parser=posting_parser,
             api_key_store=credentials,
             activity_hook=home_store.record_card_activity,
         )
     )
     app.include_router(
-        create_settings_router(database_path=database_path, api_key_store=credentials)
+        create_settings_router(
+            database_path=database_path, profile_workspace=workspace_id, api_key_store=credentials
+        )
     )
     # New local entities are lazy: registration and unrelated Settings requests
     # must not create their tables or confirm empty personal facts.

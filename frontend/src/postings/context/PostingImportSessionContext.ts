@@ -1,7 +1,7 @@
 import { createContext } from 'react'
 import type { ObservedPostingReference } from '../../market/observationNavigation'
 import type { CompensationCorrections, CompensationRangeDraft } from '../postingCompensationCorrection'
-import type { PostingCard } from '../types/postingCard'
+import type { CreatePostingCardRequest, PostingCard } from '../types/postingCard'
 import type { PostingImportSource } from '../types/postingImport'
 import type { PostingParseResult } from '../types/postingParse'
 
@@ -17,6 +17,8 @@ export type PostingImportSession = {
   canCreateCard: boolean
   isCreatingCard: boolean
   isCardCreationUncertain: boolean
+  isCheckingCardRecovery: boolean
+  recoveredPosting: CreatePostingCardRequest | null
   cardCreationRecoveryTitle: string | null
   createdCard: PostingCard | null
   isDeletingCreatedCard: boolean

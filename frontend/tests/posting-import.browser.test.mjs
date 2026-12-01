@@ -11,6 +11,8 @@ const OLD_CARD_KEY = 'a0000000-0000-4000-8000-000000000036'
 const OLD_SAVED_TITLE = 'Gespeichertes Praktikum in der Verkehrsplanung (DEMO)'
 const oldCardPath = `/posting/card/${OLD_CARD_KEY}`
 const OTHER_CREATION_ID = 'a0000000-0000-4000-8000-000000000041'
+const WORKSPACE = 'a0000000-0000-4000-8000-000000000044'
+const OTHER_WORKSPACE = 'a0000000-0000-4000-8000-000000000045'
 const creationReceiptHeaders = (id, cardKey) => ({
   'Tracer-Card-Creation-Id': id,
   ...(cardKey && { 'Tracer-Card-Creation-Key': cardKey }),
@@ -141,23 +143,63 @@ const MULTIPLE = {
 const fixtures = [A, B, LINK, REVIEW, FIELD_PATH_REVIEW, MULTIPLE]
 const parsePath = (posting) => `/posting/import/${posting.importKey}/parse-results`
 
+const observedPosting = {
+  source_posting_id: 'mobility-student', title: LINK.title, role: 'Werkstudent', employer: null, industry: null,
+  source_url: LINK.importSource.url, published_on: null, region: null, work_mode: null,
+  workplace: null, card_key: null, period: 'unknown',
+}
+const observedBatch = {
+  schema_version: 1, file_sha256: 'a'.repeat(64), observed_on: '2026-11-27', imported_at: CREATED_AT, comparable: true,
+  source: { name: 'Synthetic mobility jobs', url: 'https://tracer-fixture.invalid/observations',
+    reuse_basis: 'user-provided', license_url: null, attribution: null },
+  cohort: { label: 'Synthetic mobility jobs', method_version: '2026-11', country_code: 'DE' },
+  previous: { start_on: '2026-11-13', end_before: '2026-11-20', complete: true },
+  current: { start_on: '2026-11-20', end_before: '2026-11-27', complete: true }, jobs: [observedPosting],
+}
+const observedReference = { file_sha256: observedBatch.file_sha256, posting_id: observedPosting.source_posting_id }
+const observedPath = '/market/observation'
+const observedDraftPath = `${observedPath}/card-draft?${new URLSearchParams(observedReference)}`
+const observedDetails = {
+  ...LINK.details,
+  identity: {
+    ...LINK.details.identity,
+    canonical_posting_url: { origin: 'source', value: observedPosting.source_url },
+    source: { excerpts: [], source_urls: [observedBatch.source.url, observedPosting.source_url] },
+  },
+}
+const observedDraft = {
+  ...observedReference, source_url: observedPosting.source_url,
+  draft: { status: 'complete', refinement_reason: null, refinement_suggestions: [],
+    postings: [{ details: observedDetails, parse_ambiguities: [] }] },
+}
+
 async function openImport(
   { page, context, baseURL },
   {
     releaseA, releaseCard, releaseDelete, resultA, failFirstParse, failFirstCard = false,
-    uncertainFirstCard, cardReply, replaceMissingA, updateSavedCard, mismatchFirstLink,
+    uncertainFirstCard, cardReply, handleCard, replaceMissingA, updateSavedCard, mismatchFirstLink,
+    getWorkspace, enableObserved = false,
   } = {},
 ) {
   const imports = []
   const parses = []
   const cards = []
   const deletes = []
+  const observedReads = []
   const unexpected = []
   const savedFixtures = replaceMissingA ? [...fixtures, REPLACEMENT_A] : fixtures
 
   await context.route('**/*', async (route) => {
     const request = route.request()
     const url = new URL(request.url())
+    if (url.origin === API && request.method() === 'GET' && enableObserved) {
+      if (url.pathname === observedPath) return route.fulfill({ json: observedBatch })
+      if (url.pathname + url.search === observedDraftPath) {
+        observedReads.push(url.pathname + url.search)
+        return route.fulfill({ json: observedDraft })
+      }
+      if (url.pathname === '/posting/card') return route.fulfill({ json: [] })
+    }
     if (url.origin === API && request.method() === 'POST') {
       if (url.pathname === '/posting/import') {
         const body = request.postDataJSON()
@@ -173,9 +215,14 @@ async function openImport(
             } })
             return
           }
-          await route.fulfill({ status: 201, json: {
-            import_key: savedPosting.importKey, schema_version: 1, submitted_at: CREATED_AT, source: savedPosting.importSource,
-          } })
+          await route.fulfill({
+            status: 201,
+            ...(getWorkspace && { headers: {
+              'Tracer-Card-Creation-Workspace': getWorkspace(),
+              'Access-Control-Expose-Headers': 'Tracer-Card-Creation-Workspace',
+            } }),
+            json: { import_key: savedPosting.importKey, schema_version: 1, submitted_at: CREATED_AT, source: savedPosting.importSource },
+          })
           return
         }
       }
@@ -202,6 +249,7 @@ async function openImport(
       if (url.pathname === '/posting/card') {
         const body = request.postDataJSON()
         cards.push(body)
+        if (handleCard) return handleCard(route, body)
         const savedPosting = savedFixtures.find(({ importKey }) => importKey === body.import_key)
         if (savedPosting) {
           await releaseCard
@@ -250,6 +298,19 @@ async function openImport(
     await route.abort('blockedbyclient')
   })
   await answerAppSettings(context)
+  if (getWorkspace) {
+    await context.route(`${API}/settings`, route => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      return route.fulfill({
+        headers: {
+          'X-Tracer-Profile-Workspace': getWorkspace(),
+          'X-Tracer-Profile-Revision': '0',
+          'Access-Control-Expose-Headers': 'X-Tracer-Profile-Workspace, X-Tracer-Profile-Revision',
+        },
+        json: { user: { display_name: null }, ai: { providers: [], tasks: [] } },
+      })
+    })
+  }
   await context.routeWebSocket('**/*', (socket) => {
     const url = new URL(socket.url())
     if (url.origin === baseURL.replace('http:', 'ws:') && url.pathname === '/') {
@@ -266,7 +327,7 @@ async function openImport(
     input: page.getByPlaceholder('Paste a job posting here'),
     analyze: page.getByRole('button', { name: 'Analyze', exact: true }),
     confirm: page.getByRole('button', { name: 'Confirm and save', exact: true }),
-    imports, parses, cards, deletes, unexpected,
+    imports, parses, cards, deletes, unexpected, observedReads,
   }
 }
 
@@ -903,6 +964,125 @@ for (const [width, uncertainty] of [[1440, 'transport'], [900, 'mismatched recei
     expect(cards).toEqual([cards[0], cards[0]])
     expect(imports).toEqual([MULTIPLE.importSource])
     expect(parses).toEqual([MULTIPLE.importKey])
+    expect(unexpected).toEqual([])
+  })
+}
+
+for (const { width, observed, replacesWorkspace, inFlight, scenario } of [
+  { width: 1440, scenario: 'after losing a text save receipt' },
+  { width: 900, observed: true, scenario: 'after losing an observed save receipt' },
+  { width: 900, replacesWorkspace: true, scenario: 'in another workspace' },
+  { width: 1440, inFlight: true, scenario: 'while the original save response is in flight' },
+]) {
+  test(`R049-12 reloads ${scenario} at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const attempts = []
+    const receipts = new Map()
+    const responseGate = Promise.withResolvers()
+    let workspace = WORKSPACE
+    const { input, analyze, confirm, imports, parses, cards, observedReads, unexpected } = await openImport(
+      { page, context, baseURL }, {
+        getWorkspace: () => workspace,
+        enableObserved: observed,
+        async handleCard(route, body) {
+          attempts.push(route.request().postData())
+          const previous = receipts.get(body.creation_id)
+          if (previous) return route.fulfill({ status: 200, headers: creationReceiptHeaders(body.creation_id, CARD_KEY), json: previous })
+          receipts.set(body.creation_id, {
+            card_key: CARD_KEY, created_at: CREATED_AT, schema_version: 1, revision: 0,
+            import_key: body.import_key, posting: body.posting, posting_alias: null, user_notes: null, tags: [],
+          })
+          if (inFlight) await responseGate.promise
+          // The server committed before delivery of its 201 failed.
+          return route.abort('connectionreset')
+        },
+      },
+    )
+    if (observed) {
+      const nav = page.getByRole('navigation', { name: 'Main navigation' })
+      await nav.getByRole('button', { name: 'Market', exact: true }).press('Enter')
+      const explorer = page.locator('.market-evidence')
+      await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+      await explorer.getByRole('combobox', { name: 'Publication period', exact: true }).selectOption('all')
+      await explorer.getByRole('article', { name: LINK.title, exact: true })
+        .getByRole('button', { name: 'Review source for a Card', exact: true }).press('Enter')
+      await page.getByRole('button', { name: 'Review observed facts', exact: true }).press('Enter')
+    } else {
+      await input.fill(A.importSource.text)
+      await analyze.press('Enter')
+    }
+    const fixture = observed ? LINK : A
+    const candidate = page.getByRole('article', { name: fixture.title, exact: true })
+    if (observed) await expect(candidate.getByText('Published date unknown', { exact: true })).toBeVisible()
+    await candidate.getByRole('button', { name: 'Select', exact: true }).press('Enter')
+    await confirm.press('Enter')
+    const retry = page.getByRole('button', { name: 'Retry same request', exact: true })
+    const originalRequest = {
+      creation_id: creationId(), expected_workspace_id: WORKSPACE,
+      import_key: fixture.importKey, posting: observed ? observedDetails : fixture.details,
+      posting_alias: null, user_notes: null, tags: [], ...(observed && { observed_posting: observedReference }),
+    }
+
+    try {
+      if (inFlight) {
+        await expect.poll(() => receipts.size).toBe(1)
+        await expect(page.getByRole('button', { name: 'Saving…', exact: true })).toBeVisible()
+      } else {
+        await expect(retry).toBeEnabled()
+      }
+      if (replacesWorkspace) workspace = OTHER_WORKSPACE
+      await page.reload()
+    } finally {
+      responseGate.resolve()
+    }
+    if (replacesWorkspace) {
+      await expect(page.getByRole('main').getByRole('alert')).toContainText(/workspace/i)
+      await expect(retry).toHaveCount(0)
+      await expect(input).toBeEditable()
+      await expect(input).toHaveValue('')
+      await expect(candidate).toHaveCount(0)
+      expect(cards).toEqual([originalRequest])
+      expect(imports).toEqual([fixture.importSource])
+      expect(parses).toEqual([fixture.importKey])
+      expect(unexpected).toEqual([])
+      return
+    }
+    await expect(retry).toBeEnabled()
+    await expect(retry).toHaveAccessibleDescription(/Save outcome unknown/)
+    await expect(page.getByRole('main').getByRole('alert')).toContainText(fixture.title)
+    await expect(analyze).toBeDisabled()
+    await expect(candidate.getByRole('button', { name: 'Selected', exact: true })).toBeDisabled()
+    if (observed) {
+      await expect(candidate.getByText('Published date unknown', { exact: true })).toBeVisible()
+      await expect(candidate.getByText('Unknown work mode', { exact: true })).toBeVisible()
+      const evidence = candidate.getByText('View observation sources', { exact: true })
+      await evidence.press('Enter')
+      await expect(candidate.getByRole('link', { name: observedPosting.source_url, exact: true })).toHaveAttribute('href', observedPosting.source_url)
+    } else {
+      await expect(input).toHaveValue('')
+    }
+    expect(cards).toEqual([originalRequest])
+    expect(imports).toEqual([fixture.importSource])
+    expect(parses).toEqual(observed ? [] : [fixture.importKey])
+    expect(observedReads).toEqual(observed ? [observedDraftPath] : [])
+    await retry.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('card-recovery-after-reload.png'), animations: 'disabled' })
+    await retry.press('Enter')
+    await expect(page.getByRole('button', { name: 'View details', exact: true })).toBeVisible()
+    await expect(retry).toHaveCount(0)
+    expect(receipts.size).toBe(1)
+    expect(cards).toEqual([cards[0], cards[0]])
+    expect(attempts).toEqual([attempts[0], attempts[0]])
+    expect(imports).toEqual([fixture.importSource])
+    expect(parses).toEqual(observed ? [] : [fixture.importKey])
+    expect(observedReads).toEqual(observed ? [observedDraftPath] : [])
+    await Promise.all([
+      page.waitForResponse(response => response.url() === `${API}/settings` && response.ok()),
+      page.reload(),
+    ])
+    await expect(analyze).toBeVisible()
+    await expect(retry).toHaveCount(0)
+    expect(cards).toHaveLength(2)
     expect(unexpected).toEqual([])
   })
 }

@@ -21,17 +21,25 @@ def database(tmp_path):
     return tmp_path / "tracer.db"
 
 
-def create_request(client):
+def create_request(client, *, bind_workspace=False):
     imported = client.post(
         "/posting/import",
         json={"kind": "text", "text": "Werkstudent:in Verkehr (DEMO)"},
+        headers={"Origin": "http://127.0.0.1:5173"} if bind_workspace else None,
     )
     assert imported.status_code == 201, imported.text
-    return {
+    request = {
         "import_key": imported.json()["import_key"],
         "posting": make_posting_details().model_dump(mode="json"),
         "creation_id": str(uuid4()),
     }
+    if bind_workspace:
+        workspace_header = "Tracer-Card-Creation-Workspace"
+        assert workspace_header in imported.headers["Access-Control-Expose-Headers"]
+        request["expected_workspace_id"] = imported.headers[workspace_header]
+        settings = client.get("/settings")
+        assert request["expected_workspace_id"] == settings.headers["X-Tracer-Profile-Workspace"]
+    return request
 
 
 def saved_activity(client):
@@ -102,6 +110,67 @@ def test_create_and_replay_responses_identify_their_own_attempt(database):
             assert replay.headers[header] == request["creation_id"]
             assert replay.headers[key_header] == response.json()["card_key"]
             assert replay.json()["card_key"] == response.json()["card_key"]
+
+
+def test_workspace_bound_creation_replays_once_in_the_same_app(database):
+    with TestClient(create_app(database_path=database)) as client:
+        request = create_request(client, bind_workspace=True)
+        created = client.post("/posting/card", json=request)
+        replay = client.post("/posting/card", json=request)
+        unbound_request = {key: value for key, value in request.items() if key != "expected_workspace_id"}
+        unbound_replay = client.post("/posting/card", json=unbound_request)
+
+        assert created.status_code == 201, created.text
+        card = created.json()
+        for response in (replay, unbound_replay):
+            assert response.status_code == 200, response.text
+            assert response.json() == card
+        for response in (created, replay, unbound_replay):
+            assert response.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
+            assert response.headers["Tracer-Card-Creation-Key"] == card["card_key"]
+        assert client.get("/posting/card").json() == [card]
+        assert saved_activity(client) == [card["card_key"]]
+
+
+def test_workspace_bound_creation_rejects_a_restored_app_before_writes(database):
+    with TestClient(create_app(database_path=database)) as original:
+        request = create_request(original, bind_workspace=True)
+
+    archive = database.parent / "original.tracer-workspace"
+    restored = database.parent / "restored"
+    export_workspace(database, archive)
+    restore_workspace(archive, restored)
+
+    with TestClient(create_app(database_path=restored / DATABASE_FILENAME)) as client:
+        current_workspace = client.get("/settings").headers["X-Tracer-Profile-Workspace"]
+        assert current_workspace != request["expected_workspace_id"]
+        assert client.get(f"/posting/import/{request['import_key']}").status_code == 200
+
+        conflict = client.post("/posting/card", json=request)
+        assert (conflict.status_code, conflict.json()) == (
+            409,
+            {"detail": "posting.card_creation_workspace_changed"},
+        )
+        assert conflict.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
+        assert "Tracer-Card-Creation-Key" not in conflict.headers
+
+        without_receipt = {key: value for key, value in request.items() if key != "creation_id"}
+        missing_import = client.post(
+            "/posting/card", json={**without_receipt, "import_key": str(uuid4())}
+        )
+        assert (missing_import.status_code, missing_import.json()) == (
+            409,
+            {"detail": "posting.card_creation_workspace_changed"},
+        )
+        assert "Tracer-Card-Creation-Id" not in missing_import.headers
+        assert client.get("/posting/card").json() == []
+        assert saved_activity(client) == []
+
+        retried = client.post(
+            "/posting/card", json={**request, "expected_workspace_id": current_workspace}
+        )
+        assert retried.status_code == 201, retried.text
+        assert saved_activity(client) == [retried.json()["card_key"]]
 
 
 def test_attempt_mismatch_and_deleted_receipt_never_create_another_card(database):

@@ -49,6 +49,10 @@ export class PostingCardCreationUncertainError extends Error {
   constructor() { super('Save outcome unknown. Retry the same request to recover the Card.') }
 }
 
+export class PostingCardCreationWorkspaceChangedError extends Error {
+  constructor() { super('The local workspace changed. Check the Card Library in the original workspace for the previous save.') }
+}
+
 export class PostingSourceCheckUncertainError extends Error {
   constructor() { super('Save outcome unknown. Read source checks before trying again.') }
 }
@@ -82,7 +86,7 @@ function matchesPostingImportSource(candidate: unknown, source: PostingImportSou
 
 export async function createPostingImport(
     source: PostingImportSource,
-): Promise<PostingImportRequest> {
+): Promise<PostingImportRequest & { workspaceId: string | null }> {
     const response = await fetch(`${API_BASE_URL}/posting/import`, {
             method: 'POST',
             headers: {
@@ -108,7 +112,10 @@ export async function createPostingImport(
         !('source' in receipt) || !matchesPostingImportSource(receipt.source, source)) {
         throw new Error('Could not verify the imported posting source. Try again.')
     }
-    return { import_key: receipt.import_key, schema_version: receipt.schema_version, submitted_at: receipt.submitted_at, source: receipt.source }
+    const workspaceId = response.headers.get('Tracer-Card-Creation-Workspace')
+    return { import_key: receipt.import_key, schema_version: receipt.schema_version, submitted_at: receipt.submitted_at, source: receipt.source,
+      workspaceId: workspaceId && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(workspaceId) ? workspaceId : null,
+    }
 }
 
 export async function listPostingImports(): Promise<PostingImportRequest[]> {
@@ -204,6 +211,9 @@ export async function createPostingCard(
 
   const detail = typeof body === 'object' && body !== null && 'detail' in body ? body.detail : null
   if (!matchesCreationId) throw new PostingCardCreationUncertainError()
+  if (response.status === 409 && detail === 'posting.card_creation_workspace_changed') {
+    throw new PostingCardCreationWorkspaceChangedError()
+  }
   if (request.observed_posting) {
     if (response.status === 409 && detail === 'market.observed_posting_stale') {
       throw new Error('These observed facts are no longer current. Return to Market and review the posting again.')

@@ -1,14 +1,16 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { getObservedCardDraft } from '../../market/observedCardDraft'
 import type { ObservedPostingReference } from '../../market/observationNavigation'
 import {
   MissingPostingImportError,
   PostingCardCreationUncertainError,
+  PostingCardCreationWorkspaceChangedError,
   createPostingCard,
   createPostingImport,
   deletePostingCard,
   parsePostingImport,
 } from '../api/postings'
+import { getInitialSettings, getProfileWorkspace } from '../../settings/api/settings'
 import type { CreatePostingCardRequest, PostingCard } from '../types/postingCard'
 import type { PostingImportSource } from '../types/postingImport'
 import type { PostingParseResult } from '../types/postingParse'
@@ -18,6 +20,7 @@ import {
   PostingImportSessionContext,
   type PostingImportSession,
 } from './PostingImportSessionContext'
+import { clearPendingCardCreation, readPendingCardCreation, storePendingCardCreation } from './pendingCardCreation'
 
 type PostingImportReview = {
   importKey: string | null
@@ -28,7 +31,7 @@ type PostingImportReview = {
 
 type PostingImportReceipt =
   | { phase: 'creating'; deletedImportKeys: Set<string> }
-  | { phase: 'unparsed' | 'parsed'; importKey: string }
+  | { phase: 'unparsed' | 'parsed'; importKey: string; workspaceId: string | null }
 
 type PostingImportSessionProviderProps = {
   children: ReactNode
@@ -48,6 +51,11 @@ function getImportSource(kind: PostingImportSource['kind'], value: string): Post
   return null
 }
 
+function recoveryTitle(request: CreatePostingCardRequest) {
+  const title = request.posting.identity.position_title?.value.trim() || 'the previously confirmed posting'
+  return request.observed_posting && request.expected_workspace_id ? `${title} (from Market)` : title
+}
+
 export function PostingImportSessionProvider({
   children,
 }: PostingImportSessionProviderProps) {
@@ -59,15 +67,18 @@ export function PostingImportSessionProvider({
   const [selectedPostingIndex, setSelectedPostingIndex] = useState<number | null>(null)
   const [compensationCorrections, setCompensationCorrections] = useState<PostingImportSession['compensationCorrections']>({})
   const [isCreatingCard, setIsCreatingCard] = useState(false)
+  const [restoredRequest] = useState(readPendingCardCreation)
+  const [recoveredPosting, setRecoveredPosting] = useState<CreatePostingCardRequest | null>(null)
+  const [isCheckingCardRecovery, setIsCheckingCardRecovery] = useState(restoredRequest !== null)
   const [cardCreationRecoveryTitle, setCardCreationRecoveryTitle] = useState<string | null>(null)
   const [createdCard, setCreatedCard] = useState<PostingCard | null>(null)
   const [isDeletingCreatedCard, setIsDeletingCreatedCard] = useState(false)
   const sourceRevision = useRef(0)
   const importActionPending = useRef(false)
   const importReceipt = useRef<PostingImportReceipt | null>(null)
-  const uncertainCardRequest = useRef<CreatePostingCardRequest | null>(null)
+  const uncertainCardRequest = useRef<CreatePostingCardRequest | null>(restoredRequest)
 
-  const isCardCreationUncertain = cardCreationRecoveryTitle !== null
+  const isCardCreationUncertain = isCheckingCardRecovery || cardCreationRecoveryTitle !== null
   const sourceValue = sourceValues[sourceKind]
   const importSource = getImportSource(sourceKind, sourceValue)
   const parseResult = review?.result ?? null
@@ -75,6 +86,29 @@ export function PostingImportSessionProvider({
   const postingToSave = selectedPosting && selectedPostingIndex !== null
     ? correctPostingCompensation(selectedPosting.details, compensationCorrections[selectedPostingIndex] ?? {})
     : null
+
+  useEffect(() => {
+    if (!restoredRequest) return
+    let active = true
+    void getInitialSettings().then(settings => {
+      if (!active) return
+      if (getProfileWorkspace(settings) === restoredRequest.expected_workspace_id) {
+        setRecoveredPosting(restoredRequest)
+        setCardCreationRecoveryTitle(recoveryTitle(restoredRequest))
+      } else {
+        clearPendingCardCreation()
+        uncertainCardRequest.current = null
+        setImportSessionError(new PostingCardCreationWorkspaceChangedError().message)
+      }
+      setIsCheckingCardRecovery(false)
+    }, () => {
+      if (!active) return
+      // The guarded request can be retried without exposing the saved title.
+      setCardCreationRecoveryTitle('the previously confirmed posting')
+      setIsCheckingCardRecovery(false)
+    })
+    return () => { active = false }
+  }, [restoredRequest])
 
   function clearReview() {
     setReview(null)
@@ -167,24 +201,25 @@ export function PostingImportSessionProvider({
 
     try {
       const receipt = importReceipt.current
-      let importKey = receipt?.phase === 'unparsed' ? receipt.importKey : null
-      if (importKey === null) {
+      let savedImport = receipt?.phase === 'unparsed' ? receipt : null
+      if (!savedImport) {
         const pendingReceipt: PostingImportReceipt = { phase: 'creating', deletedImportKeys: new Set() }
         importReceipt.current = pendingReceipt
         const postingImport = await createPostingImport(importSource)
         if (submittedRevision !== sourceRevision.current) return
 
-        importKey = postingImport.import_key
+        const importKey = postingImport.import_key
         if (pendingReceipt.deletedImportKeys.has(importKey)) throw new MissingPostingImportError()
         // A manual retry can reuse this saved source if parsing fails.
-        importReceipt.current = { phase: 'unparsed', importKey }
+        savedImport = { phase: 'unparsed', importKey, workspaceId: postingImport.workspaceId }
+        importReceipt.current = savedImport
       }
 
-      const result = await parsePostingImport(importKey)
+      const result = await parsePostingImport(savedImport.importKey)
       if (submittedRevision !== sourceRevision.current) return
 
-      importReceipt.current = { phase: 'parsed', importKey }
-      setReview({ importKey, observedSource: null, result, sourceRevision: submittedRevision })
+      importReceipt.current = { ...savedImport, phase: 'parsed' }
+      setReview({ importKey: savedImport.importKey, observedSource: null, result, sourceRevision: submittedRevision })
     } catch (caughtError: unknown) {
       if (submittedRevision !== sourceRevision.current) return
       if (importReceipt.current?.phase === 'creating' || caughtError instanceof MissingPostingImportError) {
@@ -205,10 +240,10 @@ export function PostingImportSessionProvider({
     const pendingReceipt: PostingImportReceipt = { phase: 'creating', deletedImportKeys: new Set() }
     importReceipt.current = pendingReceipt
     try {
-      const { import_key: importKey } = await createPostingImport({ kind: 'url', url })
+      const { import_key: importKey, workspaceId } = await createPostingImport({ kind: 'url', url })
       if (pendingReceipt.deletedImportKeys.has(importKey)) throw new MissingPostingImportError()
       if (sourceRevision.current === revision) {
-        importReceipt.current = { phase: 'unparsed', importKey }
+        importReceipt.current = { phase: 'unparsed', importKey, workspaceId }
         setReview(current => current?.sourceRevision === revision ? { ...current, importKey } : current)
       }
       return importKey
@@ -219,7 +254,7 @@ export function PostingImportSessionProvider({
   }
 
   async function createCardFromSelectedPosting() {
-    if (importActionPending.current || createdCard !== null) return
+    if (importActionPending.current || createdCard !== null || isCheckingCardRecovery) return
     const pending = uncertainCardRequest.current
     if (!pending && (!review || review.sourceRevision !== sourceRevision.current || !postingToSave)) return
 
@@ -233,6 +268,8 @@ export function PostingImportSessionProvider({
         const importKey = review.importKey ?? (review.observedSource
           ? await storeObservedImport(review.observedSource.url, review.sourceRevision) : null)
         if (!importKey || review.sourceRevision !== sourceRevision.current) return
+        const receipt = importReceipt.current
+        const workspaceId = receipt?.phase !== 'creating' && receipt?.importKey === importKey ? receipt.workspaceId : null
         request = {
           creation_id: crypto.randomUUID(),
           import_key: importKey,
@@ -241,19 +278,25 @@ export function PostingImportSessionProvider({
           user_notes: null,
           tags: [],
           ...(review.observedSource ? { observed_posting: review.observedSource.reference } : {}),
+          ...(workspaceId ? { expected_workspace_id: workspaceId } : {}),
         }
+        storePendingCardCreation(request)
       }
       if (!request) return
       const card = await createPostingCard(request, pending !== null)
       setCreatedCard(card)
       uncertainCardRequest.current = null
+      if (request.expected_workspace_id) clearPendingCardCreation()
+      setRecoveredPosting(null)
       setCardCreationRecoveryTitle(null)
     } catch (caughtError: unknown) {
       if (caughtError instanceof PostingCardCreationUncertainError && request) {
         uncertainCardRequest.current = request
-        setCardCreationRecoveryTitle(request.posting.identity.position_title?.value.trim() || 'the previously confirmed posting')
+        setCardCreationRecoveryTitle(recoveryTitle(request))
       } else {
         uncertainCardRequest.current = null
+        if (request?.expected_workspace_id) clearPendingCardCreation()
+        setRecoveredPosting(null)
         setCardCreationRecoveryTitle(null)
         const receipt = importReceipt.current
         if (request && caughtError instanceof MissingPostingImportError && receipt?.phase !== 'creating'
@@ -336,9 +379,11 @@ export function PostingImportSessionProvider({
     importSessionError,
     selectedPostingIndex,
     compensationCorrections,
-    canCreateCard: (postingToSave !== null || isCardCreationUncertain) && !isCreatingCard && createdCard === null,
+    canCreateCard: (postingToSave !== null || isCardCreationUncertain) && !isCheckingCardRecovery && !isCreatingCard && createdCard === null,
     isCreatingCard,
     isCardCreationUncertain,
+    isCheckingCardRecovery,
+    recoveredPosting,
     cardCreationRecoveryTitle,
     createdCard,
     isDeletingCreatedCard,

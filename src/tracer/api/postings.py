@@ -60,12 +60,14 @@ from .models.posting_models import (
 
 CARD_CREATION_ID_HEADER = "Tracer-Card-Creation-Id"
 CARD_CREATION_KEY_HEADER = "Tracer-Card-Creation-Key"
+CARD_CREATION_WORKSPACE_HEADER = "Tracer-Card-Creation-Workspace"
 CARD_CREATION_INVALID_DETAIL = "posting.card_content_invalid"
 
 
 def create_postings_router(
     *,
     database_path: Path,
+    workspace_id: str,
     posting_parser: OpenAIPostingParser | None = None,
     api_key_store: ApiKeyStore | None = None,
     activity_hook: Callable[[Literal["card_saved", "card_updated"], PostingCard], None] | None = None,
@@ -74,6 +76,7 @@ def create_postings_router(
 
     Args:
         database_path: The SQLite database file to use.
+        workspace_id: The identifier for the active app instance.
         posting_parser: An optional parser supplied by tests or the caller.
         api_key_store: Optional shared, lazily initialized credential storage.
         activity_hook: Optional best-effort recorder, called after committed Card writes.
@@ -134,12 +137,14 @@ def create_postings_router(
     )
     def create_posting_import(
         source: PostingImportSource,
+        response: Response,
     ) -> PostingImportRequest:
         request = PostingImportRequest(
             import_key=uuid4(),
             source=source,
         )
         posting_import_request_store.add(request)
+        response.headers[CARD_CREATION_WORKSPACE_HEADER] = workspace_id
 
         return request
 
@@ -203,7 +208,9 @@ def create_postings_router(
         status_code=status.HTTP_201_CREATED,
         responses={
             status.HTTP_200_OK: {"model": PostingCard},
-            status.HTTP_409_CONFLICT: {"description": "Confirmation does not match the saved creation ID."},
+            status.HTTP_409_CONFLICT: {
+                "description": "The workspace changed or the confirmation conflicts with saved data."
+            },
             status.HTTP_410_GONE: {"description": "The card for this creation ID was deleted."},
         },
     )
@@ -214,7 +221,13 @@ def create_postings_router(
         receipt_headers = {}
         if request.creation_id is not None:
             receipt_headers[CARD_CREATION_ID_HEADER] = str(request.creation_id)
-        elif request.observed_posting is None:
+        if request.expected_workspace_id is not None and str(request.expected_workspace_id) != workspace_id:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail="posting.card_creation_workspace_changed",
+                headers=receipt_headers,
+            )
+        if request.creation_id is None and request.observed_posting is None:
             get_posting_import(request.import_key)
 
         try:
