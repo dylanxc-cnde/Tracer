@@ -37,6 +37,8 @@ type PostingImportSessionProviderProps = {
   children: ReactNode
 }
 
+const unnamedRecoveryPosting = 'the previously confirmed posting'
+
 function getImportSource(kind: PostingImportSource['kind'], value: string): PostingImportSource | null {
   const trimmed = value.trim()
   if (!trimmed) return null
@@ -52,7 +54,7 @@ function getImportSource(kind: PostingImportSource['kind'], value: string): Post
 }
 
 function recoveryTitle(request: CreatePostingCardRequest) {
-  const title = request.posting.identity.position_title?.value.trim() || 'the previously confirmed posting'
+  const title = request.posting.identity.position_title?.value.trim() || unnamedRecoveryPosting
   return request.observed_posting && request.expected_workspace_id ? `${title} (from Market)` : title
 }
 
@@ -104,7 +106,7 @@ export function PostingImportSessionProvider({
     }, () => {
       if (!active) return
       // The guarded request can be retried without exposing the saved title.
-      setCardCreationRecoveryTitle('the previously confirmed posting')
+      setCardCreationRecoveryTitle(unnamedRecoveryPosting)
       setIsCheckingCardRecovery(false)
     })
     return () => { active = false }
@@ -292,7 +294,8 @@ export function PostingImportSessionProvider({
     } catch (caughtError: unknown) {
       if (caughtError instanceof PostingCardCreationUncertainError && request) {
         uncertainCardRequest.current = request
-        setCardCreationRecoveryTitle(recoveryTitle(request))
+        setCardCreationRecoveryTitle(request === restoredRequest && !recoveredPosting
+          ? unnamedRecoveryPosting : recoveryTitle(request))
       } else {
         uncertainCardRequest.current = null
         if (request?.expected_workspace_id) clearPendingCardCreation()

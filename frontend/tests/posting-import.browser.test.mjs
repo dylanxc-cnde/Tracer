@@ -301,9 +301,11 @@ async function openImport(
   if (getWorkspace) {
     await context.route(`${API}/settings`, route => {
       if (route.request().method() !== 'GET') return route.fallback()
+      const workspace = getWorkspace()
+      if (workspace === null) return route.fulfill({ status: 503, json: { detail: 'Synthetic settings unavailable' } })
       return route.fulfill({
         headers: {
-          'X-Tracer-Profile-Workspace': getWorkspace(),
+          'X-Tracer-Profile-Workspace': workspace,
           'X-Tracer-Profile-Revision': '0',
           'Access-Control-Expose-Headers': 'X-Tracer-Profile-Workspace, X-Tracer-Profile-Revision',
         },
@@ -968,11 +970,12 @@ for (const [width, uncertainty] of [[1440, 'transport'], [900, 'mismatched recei
   })
 }
 
-for (const { width, observed, replacesWorkspace, inFlight, scenario } of [
+for (const { width, observed, replacesWorkspace, inFlight, settingsUnavailable, scenario } of [
   { width: 1440, scenario: 'after losing a text save receipt' },
   { width: 900, observed: true, scenario: 'after losing an observed save receipt' },
   { width: 900, replacesWorkspace: true, scenario: 'in another workspace' },
   { width: 1440, inFlight: true, scenario: 'while the original save response is in flight' },
+  { width: 900, observed: true, settingsUnavailable: true, scenario: 'without revealing a pending Card when settings are unavailable' },
 ]) {
   test(`R049-12 reloads ${scenario} at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
@@ -987,6 +990,7 @@ for (const { width, observed, replacesWorkspace, inFlight, scenario } of [
         async handleCard(route, body) {
           attempts.push(route.request().postData())
           const previous = receipts.get(body.creation_id)
+          if (previous && settingsUnavailable && attempts.length === 2) return route.abort('connectionreset')
           if (previous) return route.fulfill({ status: 200, headers: creationReceiptHeaders(body.creation_id, CARD_KEY), json: previous })
           receipts.set(body.creation_id, {
             card_key: CARD_KEY, created_at: CREATED_AT, schema_version: 1, revision: 0,
@@ -1031,6 +1035,7 @@ for (const { width, observed, replacesWorkspace, inFlight, scenario } of [
         await expect(retry).toBeEnabled()
       }
       if (replacesWorkspace) workspace = OTHER_WORKSPACE
+      if (settingsUnavailable) workspace = null
       await page.reload()
     } finally {
       responseGate.resolve()
@@ -1049,6 +1054,36 @@ for (const { width, observed, replacesWorkspace, inFlight, scenario } of [
     }
     await expect(retry).toBeEnabled()
     await expect(retry).toHaveAccessibleDescription(/Save outcome unknown/)
+    if (settingsUnavailable) {
+      const main = page.getByRole('main')
+      const alert = main.getByRole('alert')
+      const assertConcealed = async () => {
+        await expect(alert).toContainText('the previously confirmed posting')
+        await expect(main).not.toContainText(fixture.title)
+        await expect(main.getByRole('heading', { name: 'Previously confirmed posting', exact: true })).toHaveCount(0)
+        await expect(candidate).toHaveCount(0)
+        await expect(main.locator(`a[href="${observedPosting.source_url}"]`)).toHaveCount(0)
+        await expect(input).toHaveValue('')
+      }
+      await assertConcealed()
+      expect(cards).toEqual([originalRequest])
+      await retry.press('Enter')
+      await expect.poll(() => cards.length).toBe(2)
+      await expect(retry).toBeEnabled()
+      await assertConcealed()
+      expect(attempts).toEqual([attempts[0], attempts[0]])
+      await retry.press('Enter')
+      const exactCard = main.getByRole('article').filter({ has: page.getByRole('heading', { name: fixture.title, exact: true, level: 2 }) })
+      await expect(exactCard.getByRole('button', { name: 'View details', exact: true })).toBeVisible()
+      await expect(retry).toHaveCount(0)
+      expect(receipts.size).toBe(1)
+      expect(attempts).toEqual([attempts[0], attempts[0], attempts[0]])
+      expect(imports).toEqual([fixture.importSource])
+      expect(parses).toEqual([])
+      expect(observedReads).toEqual([observedDraftPath])
+      expect(unexpected).toEqual([])
+      return
+    }
     await expect(page.getByRole('main').getByRole('alert')).toContainText(fixture.title)
     await expect(analyze).toBeDisabled()
     await expect(candidate.getByRole('button', { name: 'Selected', exact: true })).toBeDisabled()
