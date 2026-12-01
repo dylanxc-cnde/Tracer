@@ -27,6 +27,7 @@ from tracer.home.models import (
     SaveInterviewPreparationRequest,
     ScheduleEvent,
     Task,
+    WorkspaceAdjustEventRequest,
     WorkspaceApplicationStatusRequest,
 )
 from tracer.home.store import HomeError, HomeStore
@@ -228,7 +229,7 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
 
     @router.patch("/events/{event_id}/workspace-adjust", response_model=ScheduleEvent)
     def adjust_event_in_workspace(
-        event_id: UUID, request: AdjustEventRequest, response: Response,
+        event_id: UUID, request: WorkspaceAdjustEventRequest, response: Response,
         expected_workspace_file: RequiredWorkspaceFile,
     ) -> ScheduleEvent:
         return perform_workspace(

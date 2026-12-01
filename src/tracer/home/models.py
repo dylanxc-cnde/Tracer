@@ -166,6 +166,11 @@ class AdjustEventRequest(HomeModel):
         return self
 
 
+class WorkspaceAdjustEventRequest(AdjustEventRequest):
+    expected_revision: int = Field(strict=True, ge=0)
+    adjustment_id: UUID
+
+
 class ApplicationAssessmentReference(HomeModel):
     match_id: UUID
     revision: int = Field(strict=True, ge=1)

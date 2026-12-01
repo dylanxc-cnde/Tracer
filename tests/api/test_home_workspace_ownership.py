@@ -763,3 +763,31 @@ def test_scoped_event_adjustment_rolls_back_all_records_if_workspace_moves_at_co
         assert committed.json() == {**event, "revision": 1, "cancelled": True}
         assert client.get(recovered_path, headers=headers).json() == committed.json()
     assert replacement.read_bytes() == alternate
+
+
+@pytest.mark.parametrize("field", ["adjustment_id", "expected_revision"])
+@pytest.mark.parametrize("missing", [True, False], ids=["omitted", "null"])
+def test_scoped_adjustment_requires_complete_identity_without_leaving_writes(tmp_path, field, missing):
+    database = tmp_path / "tracer.sqlite3"
+    with open_workspace(database) as client:
+        application = save_application(client)
+        event = schedule(client, interview(application))
+        route = f"/home/events/{event['event_id']}"
+        scope = client.get(route).headers[RECEIPT]
+        headers = {EXPECTED: scope}
+        change_id = str(uuid4())
+        request = {"adjustment_id": change_id, "expected_revision": 0, "cancelled": True}
+        if missing:
+            request.pop(field)
+        else:
+            request[field] = None
+        before = database.read_bytes()
+        activity = rows(database, "home_activity_events")
+        response = client.patch(f"{route}/workspace-adjust", json=request, headers=headers)
+        assert response.status_code == 422, response.text
+        assert RECEIPT not in response.headers
+        assert_receipt(client.get(f"{route}/adjustments/{change_id}", headers=headers), scope, 404)
+        assert client.get(route, headers=headers).json() == event
+        assert rows(database, "home_activity_events") == activity
+        assert rows(database, "home_event_adjustments") == []
+        assert database.read_bytes() == before

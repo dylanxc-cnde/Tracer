@@ -62,6 +62,11 @@ export function useEventAdjustment(event: ScheduleEvent | null, refresh: HomeRec
   async function save(changes: AdjustEventRequest) {
     if (!base || operation.current || (recovery && recovery.kind !== 'retry')) return
     if (!recovery && !fields.some(field => Object.hasOwn(changes, field))) return
+    if (!recovery && workspaceFile && base.revision === undefined) {
+      setRecovery({ kind: 'read', attempt: { base, body: changes }, conflict: true })
+      setFeedback({ kind: 'error', text: 'Read the saved event before saving this draft.' })
+      return
+    }
     const attempt = recovery?.kind === 'retry' ? recovery.attempt : {
       base,
       body: base.revision === undefined ? changes : {
@@ -114,6 +119,7 @@ export function useEventAdjustment(event: ScheduleEvent | null, refresh: HomeRec
       if (operation.current !== request) return
       if ((current.application_id ?? null) !== (base.application_id ?? null) ||
         (base.application_id && current.card_key !== base.card_key) ||
+        (workspaceFile && current.revision === undefined) ||
         (base.revision !== undefined && (current.revision === undefined || current.revision < base.revision)) ||
         (receipt && (!confirmsAdjustment(receipt, attempt) || receipt.revision === undefined || current.revision === undefined ||
           current.revision < receipt.revision || (current.revision === receipt.revision && !sameEventFields(current, receipt))))) {
