@@ -1,8 +1,10 @@
 import { expect, test } from '@playwright/test'
+import { createHash } from 'node:crypto'
 import { answerAppSettings } from './fixtures/app-settings.mjs'
 
 const api = 'http://127.0.0.1:8000'
 const observationPath = '/market/observation'
+const workspaceImportPath = `${observationPath}/workspace-import`
 const workspaceHeader = 'Tracer-Card-Edit-Workspace-File'
 const expectedWorkspaceHeader = 'tracer-expected-card-edit-workspace-file'
 const workspaceProof = file => ({ [workspaceHeader]: file, 'Access-Control-Expose-Headers': workspaceHeader })
@@ -46,7 +48,7 @@ const overview = {
   ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
 }
 
-async function openHome({ page, context, baseURL }, readObservation, workspaceFile) {
+async function openHome({ page, context, baseURL }, readObservation, workspaceFile, writeObservation) {
   const requests = []
   const unexpected = []
   const diagnostics = []
@@ -61,7 +63,7 @@ async function openHome({ page, context, baseURL }, readObservation, workspaceFi
   page.on('pageerror', error => diagnostics.push(error.message))
   page.on('console', entry => {
     if (!['warning', 'error'].includes(entry.type())) return
-    if (entry.location().url === api + observationPath && /status of (409|503)/.test(entry.text())) return
+    if (entry.location().url.startsWith(api + observationPath) && /status of (409|503)|net::ERR_(FAILED|CONNECTION_RESET)/.test(entry.text())) return
     diagnostics.push(entry.text())
   })
   await page.addInitScript(({ filterKey, persistedFilters }) => localStorage.setItem(filterKey, persistedFilters),
@@ -69,6 +71,8 @@ async function openHome({ page, context, baseURL }, readObservation, workspaceFi
   await context.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
+    if (url.origin === api && request.method() === 'PUT' && writeObservation &&
+        [observationPath, workspaceImportPath].includes(url.pathname)) return writeObservation(route, url)
     if (url.origin === api && request.method() === 'GET') {
       requests.push(url.pathname)
       if (url.pathname === '/home/overview') {
@@ -294,6 +298,130 @@ for (const width of [1440, 900]) {
       await expect(changed).toHaveCount(0)
     }
     expect(reads(observationPath)).toHaveLength(5)
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
+  test(`NS-08 a verified Market observation import needs the original file and batch at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const file = '2'.repeat(64)
+    const copyFile = '3'.repeat(64)
+    const initial = width === 1440 ? observation : null
+    const initialDigest = initial?.file_sha256 ?? 'empty'
+    const importedCohort = 'Für diesen Import vorgesehene Stellenbeobachtung (DEMO)'
+    const importedSource = { ...observation.source, name: 'Verifizierter Import der Originalumgebung (DEMO)', url: `${source}/import` }
+    const uploaded = {
+      schema_version: 1, observed_on: '2026-11-29', source: importedSource,
+      cohort: { ...observation.cohort, label: importedCohort }, previous: observation.previous, current: observation.current,
+      jobs: observation.jobs.map(({ card_key: _, period: _period, ...job }) => job),
+    }
+    const bytes = Buffer.from(`${JSON.stringify(uploaded, null, 2)}\n`)
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    const imported = { ...observation, source: importedSource, cohort: uploaded.cohort, file_sha256: digest }
+    const copiedBatch = structuredClone(imported)
+    const requests = []
+    const writeEffects = []
+    let active = 'original'
+    let current = initial
+    const { brief, unexpected, diagnostics } = await openHome({ page, context, baseURL }, route => {
+      const scope = route.request().headers()[expectedWorkspaceHeader]
+      requests.push({ method: 'GET', scope })
+      const batch = active === 'original' ? current : copiedBatch
+      return route.fulfill({ headers: workspaceProof(active === 'original' ? file : copyFile), json: batch })
+    }, file, (route, url) => {
+      const request = route.request()
+      const scope = request.headers()[expectedWorkspaceHeader]
+      const expectedBatch = url.searchParams.get('expected_file_sha256')
+      requests.push({ method: 'PUT', path: url.pathname, scope, expectedBatch, content: request.postDataBuffer() })
+      if (url.pathname === workspaceImportPath && active === 'copy') {
+        return route.fulfill({ status: 409, json: { detail: { code: 'market.observation_workspace_changed' } } })
+      }
+      if (url.pathname === workspaceImportPath && expectedBatch !== (current?.file_sha256 ?? 'empty')) {
+        return route.fulfill({ status: 409, json: { detail: { code: 'market.observation_changed' } } })
+      }
+      writeEffects.push(active)
+      if (active === 'original') current = imported
+      if (width === 1440) return route.abort('connectionreset')
+      return route.fulfill({ headers: workspaceProof(file), json: { ...imported, file_sha256: '9'.repeat(64) } })
+    })
+    await brief.getByRole('button', { name: 'Read market brief', exact: true }).press('Enter')
+    if (initial) await expectWholeBatch(brief)
+    else await expect(brief.getByText('No saved observation batch.', { exact: true })).toBeVisible()
+    await brief.getByRole('button', { name: 'Open observation in Market', exact: true }).press('Enter')
+    const explorer = page.locator('.market-evidence')
+    if (initial) await expectFilteredMarket(page, cohort)
+    else await expect(explorer.getByText(/Import a dated batch of job observations/)).toBeVisible()
+    const upload = explorer.getByLabel('Observation file', { exact: true })
+    const submit = explorer.getByRole('button', { name: 'Import observations', exact: true })
+    const refresh = explorer.getByRole('button', { name: 'Refresh observations', exact: true })
+    const alert = explorer.getByRole('alert')
+    const selectedFile = /original-observations\.json$/
+    await upload.setInputFiles({ name: 'original-observations.json', mimeType: 'application/json', buffer: bytes })
+    await expect(submit).toBeEnabled()
+
+    active = 'copy'
+    await submit.press('Enter')
+    await expect(alert).toContainText(/original workspace/i)
+    await expect(upload).toHaveValue(selectedFile)
+    await expect(submit).toBeDisabled()
+    expect(writeEffects).toEqual([])
+    expect(current).toBe(initial)
+    active = 'original'
+    await refresh.press('Enter')
+    await expect(alert).toHaveCount(0)
+    await expect(upload).toHaveValue(selectedFile)
+    await expect(submit).toBeEnabled()
+    expect(requests.filter(request => request.method === 'PUT')).toHaveLength(1)
+
+    current = latest
+    await submit.press('Enter')
+    await expect(alert).toContainText(/observation.*changed/i)
+    await expect(upload).toHaveValue(selectedFile)
+    await expect(submit).toBeDisabled()
+    await expect(explorer.getByText(updatedCohort, { exact: false })).toHaveCount(0)
+    expect(writeEffects).toEqual([])
+    await refresh.press('Enter')
+    await expectFilteredMarket(page, updatedCohort)
+    await expect(upload).toHaveValue(selectedFile)
+    await expect(submit).toBeEnabled()
+    expect(requests.filter(request => request.method === 'PUT')).toHaveLength(2)
+
+    await submit.press('Enter')
+    await expect(alert).toContainText('Could not confirm the import. Refresh the saved observation before importing again.')
+    await expect(upload).toHaveValue(selectedFile)
+    await expect(submit).toBeDisabled()
+    await expect(explorer.getByText('Saved observation confirmed.', { exact: true })).toHaveCount(0)
+    expect(writeEffects).toEqual(['original'])
+    await expect(explorer.getByText(importedCohort, { exact: false })).toHaveCount(0)
+
+    active = 'copy'
+    await refresh.press('Enter')
+    await expect(alert).toContainText(/original workspace/i)
+    await expect(upload).toHaveValue(selectedFile)
+    await expect(submit).toBeDisabled()
+    await expect(explorer.getByText(importedCohort, { exact: false })).toHaveCount(0)
+    expect(requests.filter(request => request.method === 'PUT')).toHaveLength(3)
+
+    active = 'original'
+    await refresh.press('Enter')
+    await expect(explorer.getByText('Saved observation confirmed.', { exact: true })).toBeVisible()
+    await expectFilteredMarket(page, importedCohort)
+    await expect(explorer.getByRole('link', { name: importedSource.name, exact: true })).toHaveAttribute('href', importedSource.url)
+    await expect(upload).toHaveValue('')
+    await expect(submit).toBeDisabled()
+    await expect(alert).toHaveCount(0)
+    expect(writeEffects).toEqual(['original'])
+    expect(requests).toEqual([
+      { method: 'GET', scope: file }, { method: 'GET', scope: file },
+      { method: 'PUT', path: workspaceImportPath, scope: file, expectedBatch: initialDigest, content: bytes },
+      { method: 'GET', scope: file },
+      { method: 'PUT', path: workspaceImportPath, scope: file, expectedBatch: initialDigest, content: bytes },
+      { method: 'GET', scope: file },
+      { method: 'PUT', path: workspaceImportPath, scope: file, expectedBatch: latest.file_sha256, content: bytes },
+      { method: 'GET', scope: file }, { method: 'GET', scope: file },
+    ])
     expect(unexpected).toEqual([])
     expect(diagnostics).toEqual([])
   })

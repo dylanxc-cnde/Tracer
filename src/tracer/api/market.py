@@ -26,6 +26,7 @@ from tracer.market.service import (
     FutureMarketObservation,
     MarketCardDraftPostingMissing,
     MarketCardDraftStale,
+    MarketObservationChanged,
     MarketObservationService,
     MarketTrackingError,
 )
@@ -44,6 +45,11 @@ _NO_STORE = {"Cache-Control": "no-store"}
 _ExpectedWorkspaceFile = Annotated[str | None, Header(
     alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER, pattern=CARD_EDIT_WORKSPACE_FILE_PATTERN,
 )]
+
+_RequiredWorkspaceFile = Annotated[str, Header(
+    alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER, pattern=CARD_EDIT_WORKSPACE_FILE_PATTERN,
+)]
+_ExpectedObservationDigest = Annotated[str, Query(pattern=r"^(?:[0-9a-f]{64}|empty)$")]
 
 
 class _NoStoreMarketRoute(APIRoute):
@@ -76,7 +82,7 @@ class _CardOriginRoute(_NoStoreMarketRoute):
     invalid_request_code = "market.card_origin_invalid_request"
 
 
-class _ObservationReadRoute(_NoStoreMarketRoute):
+class _ObservationRoute(_NoStoreMarketRoute):
     invalid_request_code = "market.observation_invalid_request"
 
 
@@ -138,6 +144,10 @@ def _storage_unavailable(*, headers: dict[str, str] | None = None) -> HTTPExcept
     return HTTPException(503, detail={"code": "market.storage_unavailable"}, headers=headers)
 
 
+def _observation_workspace_changed() -> HTTPException:
+    return HTTPException(409, detail={"code": "market.observation_workspace_changed"}, headers=_NO_STORE)
+
+
 def create_market_router(*, database_path: Path) -> APIRouter:
     router = APIRouter(prefix="/market", tags=["market"])
     store = MarketObservationStore(database_path)
@@ -160,7 +170,7 @@ def create_market_router(*, database_path: Path) -> APIRouter:
             workspace = expected_workspace(expected_workspace_file)
             observation = service.read(workspace_file=workspace)
         except UserSettingsWorkspaceChanged:
-            raise HTTPException(409, detail={"code": "market.observation_workspace_changed"}) from None
+            raise _observation_workspace_changed() from None
         except sqlite3.Error:
             raise _storage_unavailable() from None
         if workspace is not None:
@@ -168,7 +178,7 @@ def create_market_router(*, database_path: Path) -> APIRouter:
         return observation
 
     router.add_api_route("/observation", read_market_observation, methods=["GET"],
-                         route_class_override=_ObservationReadRoute)
+                         route_class_override=_ObservationRoute)
 
     def read_market_card_origin(
         card_key: UUID,
@@ -281,19 +291,57 @@ def create_market_router(*, database_path: Path) -> APIRouter:
 
     router.include_router(relinks)
 
-    @router.put("/observation")
-    async def import_market_observation(request: Request) -> ImportedMarketObservation:
+    async def save_observation(
+        request: Request, *, workspace: ProfileWorkspaceFile | None = None,
+        expected_file_sha256: str | None = None,
+    ) -> ImportedMarketObservation:
         payload = await _json_body(request)
         try:
-            return await run_in_threadpool(service.import_json, payload)
+            return await run_in_threadpool(
+                service.import_json, payload, workspace_file=workspace, expected_file_sha256=expected_file_sha256,
+            )
         except ValidationError as error:
             raise _invalid_observation(_validation_issues(error)) from None
         except FutureMarketObservation:
             raise _invalid_observation(
                 [{"path": ["observed_on"], "code": "market.future_observation"}]
             ) from None
+        except UserSettingsWorkspaceChanged:
+            raise _observation_workspace_changed() from None
+        except MarketObservationChanged:
+            raise HTTPException(409, detail={"code": "market.observation_changed"}) from None
         except sqlite3.Error:
             raise _storage_unavailable() from None
+
+    @router.put("/observation")
+    async def import_market_observation(
+        request: Request,
+        expected_workspace_file: Annotated[str | None, Header(alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER)] = None,
+    ) -> ImportedMarketObservation:
+        if expected_workspace_file is not None:
+            raise _observation_workspace_changed()
+        return await save_observation(request)
+
+    async def import_market_observation_in_workspace(
+        request: Request, response: Response, expected_workspace_file: _RequiredWorkspaceFile,
+        expected_file_sha256: _ExpectedObservationDigest,
+    ) -> ImportedMarketObservation:
+        try:
+            workspace = expected_workspace(expected_workspace_file)
+            await run_in_threadpool(workspace_file.check_identity)
+        except UserSettingsWorkspaceChanged:
+            raise _observation_workspace_changed() from None
+        observation = await save_observation(
+            request, workspace=workspace,
+            expected_file_sha256=None if expected_file_sha256 == "empty" else expected_file_sha256,
+        )
+        response.headers[CARD_EDIT_WORKSPACE_FILE_HEADER] = workspace_file.scope
+        return observation
+
+    router.add_api_route(
+        "/observation/workspace-import", import_market_observation_in_workspace, methods=["PUT"],
+        route_class_override=_ObservationRoute,
+    )
 
     @router.get("/observation/tracking")
     def read_market_tracking() -> MarketTracking:

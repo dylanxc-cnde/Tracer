@@ -150,6 +150,15 @@ export class MarketObservationWorkspaceError extends Error {
   }
 }
 
+export class MarketObservationImportNeedsRead extends Error {
+  readonly fileSha256: string
+
+  constructor(fileSha256: string, message: string) {
+    super(message)
+    this.fileSha256 = fileSha256
+  }
+}
+
 export async function getMarketObservation(signal: AbortSignal, workspaceFile?: string) {
   const response = await fetch(api, {
     signal, cache: 'no-store',
@@ -164,12 +173,42 @@ export async function getMarketObservation(signal: AbortSignal, workspaceFile?: 
   return readResponse(response, true)
 }
 
-export async function importMarketObservation(file: File, signal: AbortSignal) {
+export async function importMarketObservation(file: File, signal: AbortSignal, scope?: {
+  workspaceFile: string; expectedFileSha256: string | null
+}) {
   if (file.size > 1024 * 1024) throw new Error('Choose an observation file of 1 MB or less.')
-  const observation = await readResponse(await fetch(api, {
-    method: 'PUT', signal, body: file, headers: { 'Content-Type': 'application/json' },
-  }), false)
-  if (!observation) throw new Error('The saved observation could not be verified.')
+  if (!scope) {
+    const observation = await readResponse(await fetch(api, {
+      method: 'PUT', signal, body: file, headers: { 'Content-Type': 'application/json' },
+    }), false)
+    if (!observation) throw new Error('The saved observation could not be verified.')
+    return observation
+  }
+  const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer())
+  signal.throwIfAborted()
+  const fileSha256 = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
+  const unconfirmed = 'Could not confirm the import. Refresh the saved observation before importing again.'
+  const query = new URLSearchParams({ expected_file_sha256: scope.expectedFileSha256 ?? 'empty' })
+  const response = await fetch(`${api}/workspace-import?${query}`, {
+    method: 'PUT', signal, body: file, redirect: 'error',
+    headers: { 'Content-Type': 'application/json', [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: scope.workspaceFile },
+  }).catch(() => { throw new MarketObservationImportNeedsRead(fileSha256, unconfirmed) })
+  if (response.status === 409) {
+    const body: unknown = await response.json().catch(() => null)
+    const code = record(body) && record(body.detail) ? body.detail.code : null
+    if (code === 'market.observation_workspace_changed') throw new MarketObservationWorkspaceError()
+    throw new MarketObservationImportNeedsRead(fileSha256, code === 'market.observation_changed'
+      ? 'The saved observation changed. Refresh it before importing again.' : unconfirmed)
+  }
+  if (response.status === 404) throw new MarketObservationWorkspaceError()
+  if (response.status >= 500 || (response.ok && readPostingCardEditWorkspace(response) !== scope.workspaceFile)) {
+    throw new MarketObservationImportNeedsRead(fileSha256, unconfirmed)
+  }
+  const observation = await readResponse(response, false).catch(error => {
+    if (response.ok) throw new MarketObservationImportNeedsRead(fileSha256, unconfirmed)
+    throw error
+  })
+  if (observation?.file_sha256 !== fileSha256) throw new MarketObservationImportNeedsRead(fileSha256, unconfirmed)
   return observation
 }
 

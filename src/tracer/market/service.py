@@ -41,6 +41,10 @@ class FutureMarketObservation(ValueError):
     """A supplied observation date is later than the server date."""
 
 
+class MarketObservationChanged(ValueError):
+    """The active observation changed before a guarded import."""
+
+
 class MarketCardDraftStale(ValueError):
     """The requested observation is no longer current."""
 
@@ -137,7 +141,10 @@ class MarketObservationService:
                 card_key=card_key, evidence=evidence,
             )
 
-    def import_json(self, payload: bytes) -> ImportedMarketObservation:
+    def import_json(
+        self, payload: bytes, *, workspace_file: ProfileWorkspaceFile | None = None,
+        expected_file_sha256: str | None = None,
+    ) -> ImportedMarketObservation:
         source = MarketObservation.model_validate_json(payload)
         imported_at = datetime.now(UTC)
         if source.observed_on > imported_at.date():
@@ -166,8 +173,14 @@ class MarketObservationService:
             imported_at=imported_at,
             comparable=comparable,
         )
-        with self._store.transaction(write=True) as connection:
+        with self._store.transaction(write=True, workspace_file=workspace_file) as connection:
             previous_snapshot = self._store.get(connection)
+            if workspace_file is not None:
+                active_file_sha256 = previous_snapshot.file_sha256 if previous_snapshot is not None else None
+                if active_file_sha256 != expected_file_sha256:
+                    if previous_snapshot is not None and previous_snapshot.file_sha256 == observation.file_sha256:
+                        return self._with_card_links(connection, self._refresh_periods(previous_snapshot))
+                    raise MarketObservationChanged
             if (
                 previous_snapshot is not None
                 and previous_snapshot.file_sha256 != observation.file_sha256
@@ -180,6 +193,8 @@ class MarketObservationService:
             accepted = self._refresh_periods(
                 self._store.replace(connection, observation)
             )
+            if workspace_file is not None and accepted.file_sha256 != observation.file_sha256:
+                raise DataError("Market observation was not replaced")
             self._store.save_relink_evidence(
                 connection, accepted.file_sha256, source.model_dump_json(), payload,
             )

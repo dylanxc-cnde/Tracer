@@ -20,7 +20,7 @@ from .models import (
 )
 
 
-_SELECT = "SELECT payload_json FROM market_observation WHERE singleton = 1"
+_SELECT = "SELECT file_sha256, payload_json FROM market_observation WHERE singleton = 1"
 
 
 def _decode[T: BaseModel](model: type[T], payload: str) -> T:
@@ -28,6 +28,14 @@ def _decode[T: BaseModel](model: type[T], payload: str) -> T:
         return model.model_validate_json(payload)
     except ValidationError:
         raise sqlite3.DataError("Stored Market observation is invalid") from None
+
+
+def _decode_observation(row: tuple[str, str]) -> ImportedMarketObservation:
+    digest, payload = row
+    observation = _decode(ImportedMarketObservation, payload)
+    if observation.file_sha256 != digest:
+        raise sqlite3.DataError("Stored Market observation does not match its digest")
+    return observation
 
 
 def _table_exists(connection: sqlite3.Connection, table: str) -> bool:
@@ -99,10 +107,7 @@ class MarketObservationStore:
             row = connection.execute(f"{_SELECT} AND file_sha256 = ?", (file_sha256,)).fetchone()
         if row is None:
             return None
-        observation = _decode(ImportedMarketObservation, row[0])
-        if file_sha256 is not None and observation.file_sha256 != file_sha256:
-            raise sqlite3.DataError("Stored Market observation does not match its evidence")
-        return observation
+        return _decode_observation(row)
 
     @staticmethod
     def linked_cards(connection: sqlite3.Connection, file_sha256: str) -> dict[str, UUID]:
@@ -325,8 +330,10 @@ class MarketObservationStore:
         )
         if written.rowcount:
             return observation
-        (payload,) = connection.execute(_SELECT).fetchone()
-        return _decode(ImportedMarketObservation, payload)
+        existing = connection.execute(_SELECT).fetchone()
+        if existing is None:
+            raise sqlite3.DataError("Market observation was not recorded")
+        return _decode_observation(existing)
 
     @staticmethod
     def get_tracking(connection: sqlite3.Connection) -> StoredMarketTracking | None:

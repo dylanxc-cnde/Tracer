@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, use
 import { MarketObservedJob } from './MarketObservedJob'
 import { MarketObservationTrends } from './MarketObservationTrends'
 import { MarketTrackingPanel } from './MarketTrackingPanel'
-import { formatDay, getMarketObservation, importMarketObservation, MarketObservationWorkspaceError,
+import { formatDay, getMarketObservation, importMarketObservation, MarketObservationImportNeedsRead, MarketObservationWorkspaceError,
   matchesObservationRegion, observedWorkplaceChoices, regions } from './observations'
 import type { MarketObservation, ObservedJob, ObservedPeriod } from './observations'
 import type { MarketObservationReturn, ObservationPeriodSelection, ObservationReturnFocus, ObservationView,
@@ -91,6 +91,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const [workspaceUnavailable, setWorkspaceUnavailable] = useState(false)
   const [message, setMessage] = useState('')
   const [file, setFile] = useState<File | null>(null)
+  const [unverifiedImport, setUnverifiedImport] = useState<{ file: File; fileSha256: string } | null>(null)
   const [conditions, setConditions] = useState(() => returnTo?.conditions ?? readConditions())
   const [period, setPeriod] = useState<ObservationPeriodSelection>(returnTo?.period ?? 'current')
   const [industry, setIndustry] = useState(returnTo?.industry ?? '')
@@ -197,7 +198,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     setError(null)
     setMessage('')
     try {
-      const loaded = nextFile ? await importMarketObservation(nextFile, request.signal)
+      const loaded = nextFile ? await importMarketObservation(nextFile, request.signal, workspaceFile
+        ? { workspaceFile, expectedFileSha256: observation?.file_sha256 ?? null } : undefined)
         : await getMarketObservation(request.signal, workspaceFile)
       if (request.signal.aborted) return
       setWorkspaceUnavailable(false)
@@ -243,19 +245,25 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
           setFocusRequest({ target: 'posting', id: matchingJob.source_posting_id })
         }
       }
-      if (nextFile && selectedFile.current === nextFile) {
+      const confirmedImport = !nextFile && unverifiedImport !== null && selectedFile.current === unverifiedImport.file &&
+        unverifiedImport.fileSha256 === batch?.file_sha256
+      if (!nextFile) setUnverifiedImport(null)
+      if ((nextFile && selectedFile.current === nextFile) || confirmedImport) {
         selectedFile.current = null
         setFile(null)
         if (fileInput.current) fileInput.current.value = ''
       }
       if (origin && !matchingJob) setMessage('The Card no longer links to this Market observation.')
       else if (originChanged) setMessage('The Market observation changed while you were away.')
+      else if (confirmedImport) setMessage('Saved observation confirmed.')
       else if (batch) setMessage(nextFile ? 'Observation imported.' : 'Saved observation loaded.')
     } catch (reason) {
       if (!request.signal.aborted) {
         if (reason instanceof MarketObservationWorkspaceError) {
           setWorkspaceUnavailable(true)
           onDismissCard()
+        } else if (nextFile && reason instanceof MarketObservationImportNeedsRead) {
+          setUnverifiedImport({ file: nextFile, fileSha256: reason.fileSha256 })
         } else if (awaitingReturn.current) setHasRead(true)
         setError(reason instanceof Error ? reason.message : 'Could not read the observation batch. Try again.')
       }
@@ -359,6 +367,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const showBatch = hasRead && !workspaceUnavailable
   const mappedJobs = visiblePlaces.filter(({ places }) => places.length > 0).length
   const initialReadPending = !hasRead && !error
+  const canImport = file !== null && action === null && !initialReadPending &&
+    (!workspaceFile || (hasRead && !workspaceUnavailable && unverifiedImport === null))
   const briefChanged = hasRead && !action && !error && briefFileSha256 != null
     && briefFileSha256 !== (observation?.file_sha256 ?? null)
   const trackingConditions = trackedPosting?.previous.conditions ?? conditions
@@ -380,13 +390,13 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     <div className="market-evidence__content">
       <form className="market-evidence__import" onSubmit={event => {
         event.preventDefault()
-        if (file && !initialReadPending) void handleObservation(file)
+        if (file && canImport) void handleObservation(file)
       }}>
         <label>Observation file<input ref={fileInput} type="file" accept="application/json,.json" onChange={event => {
           selectedFile.current = event.target.files?.[0] ?? null
           setFile(selectedFile.current)
         }} /></label>
-        <button type="submit" aria-disabled={!file || action !== null || initialReadPending}>Import observations</button>
+        <button type="submit" aria-disabled={!canImport}>Import observations</button>
         <button ref={refreshObservations} type="button" aria-disabled={action !== null}
           onClick={() => void handleObservation(undefined, true)}>{error && !file ? 'Retry observation read' : 'Refresh observations'}</button>
         <a href="/market-observation-template.json" download>Download JSON template</a>

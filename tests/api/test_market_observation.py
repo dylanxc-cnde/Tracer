@@ -1,15 +1,19 @@
 import json
 import socket
 import sqlite3
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from shutil import copyfile
+from threading import Barrier
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tracer.api.app import create_app
+from tracer.market.store import MarketObservationStore
 from tracer.postings.services.resolve_posting_parser import (
     ResolvePostingParserService,
 )
@@ -17,6 +21,9 @@ from tracer.postings.services.resolve_posting_parser import (
 
 PATH = "/market/observation"
 CARD_DRAFT = f"{PATH}/card-draft"
+WORKSPACE_IMPORT = f"{PATH}/workspace-import"
+EXPECTED_WORKSPACE = "Tracer-Expected-Card-Edit-Workspace-File"
+WORKSPACE_RECEIPT = "Tracer-Card-Edit-Workspace-File"
 JSON_HEADERS = {"content-type": "application/json"}
 MAX_FILE_BYTES = 1024 * 1024
 
@@ -1203,3 +1210,152 @@ def test_observed_card_link_failure_rolls_back_card_and_retries_the_same_key(
         market_card_keys(client.get(PATH).json())["current"]
         == healed.json()["card_key"]
     )
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["running-api", "restarted-api"])
+def test_scoped_market_import_rejects_replacement_and_only_replays_current_bytes(
+    database_path, observation, restart,
+):
+    with TestClient(create_app(database_path=database_path)) as scoped_client:
+        # A matched guarded read of an empty workspace carries proof.
+        scope = scoped_client.get("/posting/card-creation-workspace").json()["workspace_file"]
+        headers = {**JSON_HEADERS, EXPECTED_WORKSPACE: scope}
+        raw = json.dumps(observation).encode()
+        other = json.dumps({**observation, "jobs": []}).encode()
+        scoped_empty = scoped_client.get(PATH, headers=headers)
+        assert scoped_empty.status_code == 200 and scoped_empty.json() is None
+        assert scoped_empty.headers[WORKSPACE_RECEIPT] == scope
+
+        missing = scoped_client.put(WORKSPACE_IMPORT, content=raw, headers=headers)
+        assert_card_draft_error(missing, 422, "market.observation_invalid_request")
+        for malformed in ("", "A" * 64, "unknown"):
+            result = scoped_client.put(WORKSPACE_IMPORT, params={"expected_file_sha256": malformed}, content=raw, headers=headers)
+            assert_card_draft_error(result, 422, "market.observation_invalid_request")
+        missing_proof = scoped_client.put(WORKSPACE_IMPORT, params={"expected_file_sha256": "empty"}, content=raw, headers=JSON_HEADERS)
+        assert_card_draft_error(missing_proof, 422, "market.observation_invalid_request")
+        rejected_legacy = scoped_client.put(PATH, content=b"not-json", headers={**headers, EXPECTED_WORKSPACE: "legacy-unscoped"})
+        assert_card_draft_error(rejected_legacy, 409, "market.observation_workspace_changed")
+
+        alternate = database_path.with_name("alternate.sqlite3")
+        parked = database_path.with_name("original.sqlite3")
+        copyfile(database_path, alternate)
+        with TestClient(create_app(database_path=alternate)) as copy_client:
+            alternate_import = copy_client.put(PATH, content=other, headers=JSON_HEADERS)
+            assert alternate_import.status_code == 200
+        source_before, alternate_before = database_path.read_bytes(), alternate.read_bytes()
+        database_path.replace(parked)
+        alternate.replace(database_path)
+        try:
+            current_client = TestClient(create_app(database_path=database_path)) if restart else nullcontext(scoped_client)
+            with current_client as current:
+                denied = current.put(WORKSPACE_IMPORT, params={"expected_file_sha256": "empty"}, content=b"not-json", headers=headers)
+                assert_card_draft_error(denied, 409, "market.observation_workspace_changed")
+                assert WORKSPACE_RECEIPT not in denied.headers
+            assert database_path.read_bytes() == alternate_before
+            assert parked.read_bytes() == source_before
+        finally:
+            database_path.replace(alternate)
+            parked.replace(database_path)
+
+        first = scoped_client.put(WORKSPACE_IMPORT, params={"expected_file_sha256": "empty"}, content=raw, headers=headers)
+        assert first.status_code == 200 and first.headers[WORKSPACE_RECEIPT] == scope
+        assert first.headers["cache-control"] == "no-store"
+        saved = first.json()
+        assert saved["file_sha256"] == sha256(raw).hexdigest()
+
+        # A historical observation could retain its metadata without its original bytes.
+        with closing(sqlite3.connect(database_path)) as database, database:
+            database.execute("UPDATE market_observation_relink_evidence SET raw_json=NULL")
+        before_replay = database_path.read_bytes()
+        exact_retry = scoped_client.put(WORKSPACE_IMPORT, params={"expected_file_sha256": "empty"}, content=raw, headers=headers)
+        assert exact_retry.status_code == 200 and exact_retry.json() == saved
+        assert exact_retry.headers[WORKSPACE_RECEIPT] == scope
+        assert database_path.read_bytes() == before_replay
+        competing = scoped_client.put(WORKSPACE_IMPORT, params={"expected_file_sha256": "empty"}, content=other, headers=headers)
+        assert_card_draft_error(competing, 409, "market.observation_changed")
+        assert WORKSPACE_RECEIPT not in competing.headers and database_path.read_bytes() == before_replay
+
+        current = {"expected_file_sha256": saved["file_sha256"]}
+        explicit_same = scoped_client.put(WORKSPACE_IMPORT, params=current, content=raw, headers=headers)
+        assert explicit_same.status_code == 200 and explicit_same.json() == saved
+        with closing(sqlite3.connect(database_path)) as database:
+            assert database.execute("SELECT raw_json FROM market_observation_relink_evidence").fetchone() == (raw,)
+        updated = scoped_client.put(WORKSPACE_IMPORT, params=current, content=other, headers=headers)
+        assert updated.status_code == 200 and updated.headers[WORKSPACE_RECEIPT] == scope
+        assert updated.json()["file_sha256"] == sha256(other).hexdigest()
+        latest_bytes = database_path.read_bytes()
+        rejected = scoped_client.put(WORKSPACE_IMPORT, params={"expected_file_sha256": "empty"}, content=raw, headers=headers)
+        assert_card_draft_error(rejected, 409, "market.observation_changed")
+        assert scoped_client.get(PATH, headers=headers).json() == updated.json()
+        assert database_path.read_bytes() == latest_bytes
+        assert alternate.read_bytes() == alternate_before
+
+
+def test_scoped_market_import_serializes_competing_current_batch_changes(client, database_path, observation):
+    scope = client.get("/posting/card-creation-workspace").json()["workspace_file"]
+    headers = {**JSON_HEADERS, EXPECTED_WORKSPACE: scope}
+    starting = client.put(WORKSPACE_IMPORT, params={"expected_file_sha256": "empty"}, json=observation, headers=headers)
+    assert starting.status_code == 200
+    expected = {"expected_file_sha256": starting.json()["file_sha256"]}
+    drafts = [json.dumps({**observation, "jobs": jobs}).encode() for jobs in ([], observation["jobs"][:1])]
+    barrier = Barrier(2)
+
+    def submit(raw):
+        barrier.wait(timeout=10)
+        return client.put(WORKSPACE_IMPORT, params=expected, content=raw, headers=headers)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        accepted, rejected = sorted(pool.map(submit, drafts), key=lambda response: response.status_code)
+    assert accepted.status_code == 200 and accepted.headers[WORKSPACE_RECEIPT] == scope
+    assert_card_draft_error(rejected, 409, "market.observation_changed")
+    active = accepted.json()
+    selected = next(raw for raw in drafts if sha256(raw).hexdigest() == active["file_sha256"])
+    assert client.get(PATH, headers=headers).json() == active
+    with closing(sqlite3.connect(database_path)) as database:
+        assert database.execute("SELECT file_sha256, raw_json FROM market_observation_relink_evidence").fetchall() == [
+            (active["file_sha256"], selected),
+        ]
+
+
+def test_scoped_market_import_rolls_back_when_workspace_moves_after_writing_evidence(
+    client, database_path, observation, monkeypatch,
+):
+    scope = client.get("/posting/card-creation-workspace").json()["workspace_file"]
+    headers = {**JSON_HEADERS, EXPECTED_WORKSPACE: scope}
+    starting = client.put(WORKSPACE_IMPORT, params={"expected_file_sha256": "empty"}, json=observation, headers=headers)
+    assert starting.status_code == 200
+    expected = {"expected_file_sha256": starting.json()["file_sha256"]}
+    raw = json.dumps({**observation, "jobs": []}).encode()
+    digest = sha256(raw).hexdigest()
+    alternate = database_path.with_name("alternate.sqlite3")
+    parked = database_path.with_name("original.sqlite3")
+    copyfile(database_path, alternate)
+    before = database_path.read_bytes()
+    transaction = MarketObservationStore.transaction
+
+    @contextmanager
+    def move_after_import(store, **options):
+        with transaction(store, **options) as database:
+            yield database
+            assert options["write"] and options["workspace_file"] is not None
+            assert database.execute("SELECT file_sha256 FROM market_observation").fetchone() == (digest,)
+            assert database.execute("SELECT raw_json FROM market_observation_relink_evidence WHERE file_sha256=?", (digest,)).fetchone() == (raw,)
+            database_path.replace(parked)
+            alternate.replace(database_path)
+
+    try:
+        with monkeypatch.context() as move:
+            move.setattr(MarketObservationStore, "transaction", move_after_import)
+            denied = client.put(WORKSPACE_IMPORT, params=expected, content=raw, headers=headers)
+            assert_card_draft_error(denied, 409, "market.observation_workspace_changed")
+        assert database_path.read_bytes() == parked.read_bytes() == before
+    finally:
+        if parked.exists():
+            database_path.replace(alternate)
+            parked.replace(database_path)
+
+    assert client.get(PATH, headers=headers).json() == starting.json()
+    accepted = client.put(WORKSPACE_IMPORT, params=expected, content=raw, headers=headers)
+    assert accepted.status_code == 200 and accepted.headers[WORKSPACE_RECEIPT] == scope
+    assert accepted.json()["file_sha256"] == digest
+    assert alternate.read_bytes() == before
