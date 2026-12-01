@@ -123,15 +123,16 @@ export function EventForm({ editor, refresh, close, unavailableJobKey, workspace
           : 'The receipt did not confirm this follow-up. Refresh to check saved records before retrying.', true)
       }
       return receipt
-    }, saved: receipt => close(true, applicationId !== undefined && receipt !== undefined && !matches(receipt)),
+    }, saved: receipt => close(true, applicationId !== undefined && receipt !== undefined &&
+      ((receipt.revision ?? 0) > 0 || !matches(receipt))),
       matches: data => [...data.today.events, ...data.upcoming.events].some(view => matches(view.event)),
-      readReceipt: workspaceFile ? async () => {
-        const saved = await getScopedScheduleEventReceipt(body.event_id, workspaceFile)
-        return saved && matches(saved) ? saved : null
-      } : applicationId ? async () => {
-        const sessions = await getApplicationInterviews(applicationId)
+      readReceipt: applicationId ? async () => {
+        const sessions = await getApplicationInterviews(applicationId, undefined, workspaceFile)
         const match = sessions.interviews.find(item => matches(item.creation))
         return match?.event ?? null
+      } : workspaceFile ? async () => {
+        const saved = await getScopedScheduleEventReceipt(body.event_id, workspaceFile)
+        return saved && matches(saved) ? saved : null
       } : undefined,
     })
   }

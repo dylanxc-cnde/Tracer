@@ -279,7 +279,8 @@ function canUseCardOpener({ trigger, sourceKey }: CardOpener) {
     (sourceKey === undefined || trigger.dataset.jobSource === sourceKey)
 }
 
-type ApplicationStatusReceipt = { previous: ApplicationRecord; status: ApplicationStatus }
+type SavedApplicationStatus = Pick<ApplicationRecord, 'status' | 'updated_at'>
+type ApplicationStatusReceipt = { previous: ApplicationRecord; saved: SavedApplicationStatus }
 
 function isLaterStatusRevision(next: string, previous: string) {
   const nextTime = Date.parse(next)
@@ -291,13 +292,18 @@ function isLaterStatusRevision(next: string, previous: string) {
   return fractionalSecond(next) > fractionalSecond(previous)
 }
 
-function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, interviewRefreshToken, interviewNotice,
+function appliesStatusReceipt(receipt: ApplicationStatusReceipt | undefined, record: ApplicationRecord) {
+  return receipt?.previous.card_key === record.card_key &&
+    (receipt.previous === record || isLaterStatusRevision(receipt.saved.updated_at, record.updated_at))
+}
+
+function ApplicationRow({ record, title, saved, refresh, linkedJobAction, interviewRefreshToken, interviewNotice,
   onScheduleInterview, hidden, onViewActivity, activityActionRef, returnTitleRef, hiddenFocusTarget, onStatusConfirmed, workspaceFile }: {
   record: ApplicationRecord; title: string; refresh: HomeRecordsRefresh; linkedJobAction: ReactNode; hidden: boolean
   interviewRefreshToken: number
   interviewNotice?: string
   onScheduleInterview?: (trigger: HTMLButtonElement) => void
-  savedStatus: ApplicationStatus
+  saved: SavedApplicationStatus
   onViewActivity: () => void
   activityActionRef?: RefObject<HTMLButtonElement | null>
   returnTitleRef?: RefObject<HTMLElement | null>
@@ -318,8 +324,9 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
   const returnFocus = useRef(false)
   const titleId = useId()
   const changeId = useRef<{ key: string; id: string } | null>(null)
-  const write = useRecordWrite<Pick<ApplicationRecord, 'status' | 'updated_at'>>(refresh)
+  const write = useRecordWrite<SavedApplicationStatus>(refresh)
   const isEditing = draft !== null
+  const savedStatus = saved.status
   const cvVersion = visiblePostingText(record.cv_version)
   const coverLetterVersion = visiblePostingText(record.cover_letter_version)
 
@@ -343,7 +350,7 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
 
   function handleChangeStatus() {
     write.clearFeedback()
-    setDraft({ initial: savedStatus, status: savedStatus, updatedAt: record.updated_at })
+    setDraft({ initial: savedStatus, status: savedStatus, updatedAt: saved.updated_at })
   }
 
   function closeEditor(restoreFocus = editor.current?.contains(document.activeElement) ?? false) {
@@ -408,7 +415,13 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
           const receipt = await getApplicationStatusChangeReceipt(applicationId, record.card_key, operation, workspaceFile)
           return receipt && { status: receipt.status, updated_at: receipt.occurred_at }
         },
-        saved: () => closeEditor(),
+        saved: result => {
+          const currentRecord = latestRecord.current
+          if (result && isLaterStatusRevision(result.updated_at, currentRecord.updated_at)) {
+            onStatusConfirmed({ previous: currentRecord, saved: result })
+          }
+          closeEditor()
+        },
         matches: () => false,
         onRejected: error => {
           if (error instanceof HomeApplicationStatusConflictError) {
@@ -430,7 +443,7 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
       saved: result => {
         const currentRecord = latestRecord.current
         if (result && (currentRecord === record || isLaterStatusRevision(result.updated_at, currentRecord.updated_at))) {
-          onStatusConfirmed({ previous: currentRecord, status: result.status })
+          onStatusConfirmed({ previous: currentRecord, saved: result })
         }
         closeEditor()
       },
@@ -551,17 +564,16 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   function matchesDate(record: ApplicationRecord) {
     return !historyStart || (record.applied_on >= historyStart && record.applied_on <= today)
   }
-  function getSavedStatus(record: ApplicationRecord) {
-    // Share confirmed write status with the row and filter until a new overview arrives.
+  function savedApplicationStatus(record: ApplicationRecord): SavedApplicationStatus {
     const receipt = statusReceipts.get(record.application_id)
-    return receipt?.previous === record ? receipt.status : record.status
+    return receipt && appliesStatusReceipt(receipt, record) ? receipt.saved : record
   }
   function matchesStatus(status: ApplicationStatus) {
     return applicationStatusFilter === 'all' || status === applicationStatusFilter
   }
   const filterCount = [versionQuery, historyStart, applicationStatusFilter !== 'all'].filter(Boolean).length
   const matchingApplications = filterCount ? new Set(data.applications.filter(({ record }) =>
-    matchesVersion(record) && matchesDate(record) && matchesStatus(getSavedStatus(record))).map(({ record }) => record.application_id)) : null
+    matchesVersion(record) && matchesDate(record) && matchesStatus(savedApplicationStatus(record).status)).map(({ record }) => record.application_id)) : null
   const returnedApplications = applicationHistoryReturn
     ? data.applications.filter(({ record }) => record.application_id === applicationHistoryReturn.applicationId) : []
   const searchCardKey = applicationHistoryReturn?.expectedCardKey
@@ -584,8 +596,11 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   useEffect(() => {
     setStatusReceipts(current => {
       if (current.size === 0) return current
-      const currentRecords = new Set(data.applications.map(({ record }) => record))
-      const remaining = new Map([...current].filter(([, receipt]) => currentRecords.has(receipt.previous)))
+      const remaining = new Map<string, ApplicationStatusReceipt>()
+      for (const { record } of data.applications) {
+        const receipt = current.get(record.application_id)
+        if (receipt && appliesStatusReceipt(receipt, record)) remaining.set(record.application_id, receipt)
+      }
       return remaining.size === current.size ? current : remaining
     })
   }, [data.applications])
@@ -660,7 +675,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   function showRecordedApplication(card: PostingCard, record: ApplicationRecord) {
     if (!matchesVersion(record)) handleApplicationVersionFilter('')
     if (!matchesDate(record)) handleApplicationDateRange('all')
-    if (!matchesStatus(getSavedStatus(record))) handleApplicationStatusFilter('all')
+    if (!matchesStatus(savedApplicationStatus(record).status)) handleApplicationStatusFilter('all')
     setAlreadyRecorded(card)
     setApplicationEditor(null)
   }
@@ -915,11 +930,11 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
           data.recent_jobs.find(j => j.card.card_key === record.card_key)?.card ?? jobs?.find(j => j.card_key === record.card_key)
         const title = card_missing ? null : confirmedTitle ?? (card ? jobTitle(card) : null)
         const rowTitle = card_missing ? 'Job deleted' : title ?? 'Saved job'
-        const savedStatus = getSavedStatus(record)
-        return <ApplicationRow key={record.application_id} record={record} title={rowTitle} savedStatus={savedStatus} refresh={refresh}
+        const saved = savedApplicationStatus(record)
+        return <ApplicationRow key={record.application_id} record={record} title={rowTitle} saved={saved} refresh={refresh}
           workspaceFile={workspaceFile}
           hidden={matchingApplications !== null && !matchingApplications.has(record.application_id)}
-          hiddenFocusTarget={matchesStatus(savedStatus) ? applicationDateRangeInput : applicationStatusInput}
+          hiddenFocusTarget={matchesStatus(saved.status) ? applicationDateRangeInput : applicationStatusInput}
           onStatusConfirmed={handleApplicationStatusConfirmed}
           activityActionRef={record.application_id === returnedApplicationId ? returnedApplicationAction : undefined}
           returnTitleRef={record.application_id === returnedApplicationId ? returnedApplicationTitle : undefined}
@@ -945,7 +960,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
         pendingLinkedJob.current = null
         setLinkedJobRead(null)
         setOpenedJob({ card, opener: { trigger: event.currentTarget } })
-      }}>{jobTitle(card)}</button><span>{card.posting.identity.company_name?.value || 'Company not specified'}</span><span>{application ? `Application: ${application.status}` : 'Saved · No application recorded'}</span></div>{!application && <button className="home-page__record-action" type="button" disabled={applicationEditor !== null} onClick={() => void openApplication(card.card_key)}>Record application</button>}</li>)}</ul>}
+      }}>{jobTitle(card)}</button><span>{card.posting.identity.company_name?.value || 'Company not specified'}</span><span>{application ? `Application: ${savedApplicationStatus(application).status}` : 'Saved · No application recorded'}</span></div>{!application && <button className="home-page__record-action" type="button" disabled={applicationEditor !== null} onClick={() => void openApplication(card.card_key)}>Record application</button>}</li>)}</ul>}
       </div></div>
     </section>
     {openedJob && <PostingCardDetails card={openedJob.card} isReadOnly

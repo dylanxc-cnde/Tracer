@@ -425,6 +425,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
               const scheduledAt = interview?.starts_at ? interviewScheduleFormat.format(new Date(interview.starts_at)) : null
               const recordedAt = interview?.recorded_starts_at
                 ? interviewScheduleFormat.format(new Date(interview.recorded_starts_at)) : null
+              const currentInterviewStatus = interview?.cancelled === undefined ? null : interview.cancelled ? 'Cancelled' : 'Scheduled'
               const originalApplicationId = materials?.application_id
               const recordedApplicationId = originalApplicationId && event.subject_key === `application_recorded:${originalApplicationId}`
                 ? originalApplicationId : undefined
@@ -442,6 +443,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                 : job && cardKey !== maskedReturnCardKey ? `Current job: ${job.card_title ?? 'Untitled job'}` : null
               const jobLabelId = jobLabel ? `activity-job-${row.index}` : undefined
               const entryId = `activity-entry-${row.index}`
+              const interviewStatusId = currentInterviewStatus && scheduledAt ? `${entryId}-interview-status` : undefined
               return <li key={row.key}>
                 <time dateTime={event.occurred_at}>{new Date(event.occurred_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</time>
                 <div className="activity-page__entry">
@@ -451,10 +453,15 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                     Recorded interview: {interview.recorded_title} · <time dateTime={interview.recorded_starts_at}>{recordedAt}</time>
                     {interview.recorded_cancelled ? ' · Cancelled' : ' · Scheduled'}
                   </small>}
-                  {interview?.title && scheduledAt && <small>
-                    {originKind === 'event_adjusted' || recordedAt ? 'Current interview' : 'Interview'}: {interview.title} · <time dateTime={interview.starts_at}>{scheduledAt}</time>
-                    {interview.cancelled ? ' · Cancelled' : recordedAt && ' · Scheduled'}
-                  </small>}
+                  {interview?.title && scheduledAt && <>
+                    <small>
+                      {originKind === 'event_adjusted' || recordedAt ? 'Current interview' : 'Interview'}: {interview.title} · <time dateTime={interview.starts_at}>{scheduledAt}</time>
+                      {currentInterviewStatus && ` · ${currentInterviewStatus}`}
+                    </small>
+                    {interviewStatusId && currentInterviewStatus && <span id={interviewStatusId} hidden>
+                      Current interview is {currentInterviewStatus.toLowerCase()}.
+                    </span>}
+                  </>}
                   {cvVersion && <small>CV version: {cvVersion}</small>}
                   {coverLetterVersion && <small>Cover letter version: {coverLetterVersion}</small>}
                 </div>
@@ -470,7 +477,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                 {interview && cardKey && workspaceFile &&
                   <button type="button" className="activity-page__interview-action" aria-haspopup="dialog"
                     aria-label={interview.title && scheduledAt ? `Open saved interview: ${interview.title} · ${scheduledAt}` : undefined}
-                    aria-describedby={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
+                    aria-describedby={[entryId, jobLabelId, interviewStatusId].filter(Boolean).join(' ')}
                     onClick={e => {
                       cancelCardRead()
                       opener.current = e.currentTarget

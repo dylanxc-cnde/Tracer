@@ -2593,7 +2593,9 @@ for (const viewport of VIEWPORTS) {
 const STATUS_PATCH = 'PATCH /home/applications/:id/workspace-status'
 const STATUS_RECEIPT = 'GET /home/applications/:id/status-changes/:change_id'
 
-async function verifiedApplicationStatusEditor({ page, context, baseURL, viewport }, { loseCommit = false, loseResponse = true } = {}) {
+async function verifiedApplicationStatusEditor({ page, context, baseURL, viewport }, {
+  loseCommit = false, loseResponse = true, failFirstSavedOverview = false,
+} = {}) {
   const file = '7'.repeat(64)
   const copyFile = '8'.repeat(64)
   const header = 'Tracer-Card-Edit-Workspace-File'
@@ -2612,6 +2614,7 @@ async function verifiedApplicationStatusEditor({ page, context, baseURL, viewpor
   let copyForWrite = false
   let copyForReceipt = false
   let responseLost = false
+  let savedOverviewFailed = false
 
   function persist(body, occurredAt = homeNow.toISOString()) {
     const receipt = { change_id: body.change_id, application_id: application.application_id,
@@ -2626,6 +2629,10 @@ async function verifiedApplicationStatusEditor({ page, context, baseURL, viewpor
   await installHome({ context, baseURL, state, routes: {
     'GET /home/overview': (route, request) => {
       expect(expectedFile(request)).toBe(file)
+      if (failFirstSavedOverview && receipts.size && !savedOverviewFailed) {
+        savedOverviewFailed = true
+        return route.fulfill({ status: 503, json: { detail: 'home.storage_unavailable' } })
+      }
       return route.fulfill({ headers: proof(), json: state.overview(new URL(request.url()).searchParams) })
     },
     'GET /home/activity': (route, request) => {
@@ -2757,6 +2764,56 @@ for (const viewport of VIEWPORTS) {
     await expect(row.getByText('CV version: Original CV (DEMO)', { exact: true })).toBeVisible()
     expect(state.writes).toHaveLength(2)
     expect(activityScopes).toEqual([undefined, file])
+  })
+}
+
+for (const viewport of VIEWPORTS) {
+  test(`R053-33 verified Offer receipt updates both status filters despite a failed overview at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }) => {
+    const fixture = await verifiedApplicationStatusEditor({ page, context, baseURL, viewport }, {
+      loseResponse: false, failFirstSavedOverview: true,
+    })
+    const { state, application, file, patchScopes, receiptReads, row, form, main, status, save } = fixture
+    const history = region(page, 'Your search').locator('details.home-page__application-history')
+    const filter = history.getByRole('combobox', { name: 'Application status', exact: true })
+    const recent = page.getByRole('list', { name: 'Recent saved jobs', exact: true }).getByRole('listitem')
+    const retryHome = main.getByRole('button', { name: 'Retry Home', exact: true })
+
+    await filter.selectOption('applied')
+    await expect(row).toBeVisible()
+    await status.selectOption('offer')
+    await expect(row).toContainText(`${LONG_TITLE} · applied`)
+    await expect(recent).toContainText('Application: applied')
+    await save.press('Enter')
+    await expect(form).toHaveCount(0)
+    await expect(retryHome).toBeVisible()
+    await expect(main.getByRole('alert')).toContainText('Local storage is unavailable.')
+    expect(state.applications[0].status).toBe('offer')
+    expect(state.writes).toEqual([{ key: STATUS_PATCH, path: `/home/applications/${application.application_id}/workspace-status`, body: {
+      change_id: expect.stringMatching(UUID_PATTERN), expected_updated_at: application.updated_at, status: 'offer',
+    } }])
+    expect(patchScopes).toEqual([file])
+    expect(receiptReads).toEqual([])
+    await expect(row).toBeHidden()
+    await expect(filter).toBeFocused()
+    await expect(history.getByText('No applications match this status.', { exact: true })).toBeVisible()
+    await filter.selectOption('offer')
+    await expect(row).toBeVisible()
+    await expect(row).toContainText(`${LONG_TITLE} · offer`)
+    await expect(history.getByText('1 matching application', { exact: true })).toBeVisible()
+    await expect(recent).toContainText('Application: offer')
+    await expect(row.getByRole('status')).toContainText('Saved, but the updated overview could not be loaded.')
+
+    fixture.updateSavedStatus('interviewing', '2026-11-27T12:00:00.000001Z')
+    await retryHome.press('Enter')
+    await expect(retryHome).toHaveCount(0)
+    await expect(row).toBeHidden()
+    await expect(history.getByText('No applications match this status.', { exact: true })).toBeVisible()
+    await filter.selectOption('interviewing')
+    await expect(row).toBeVisible()
+    await expect(row).toContainText(`${LONG_TITLE} · interviewing`)
+    await expect(recent).toContainText('Application: interviewing')
+    expect(state.writes).toHaveLength(1)
+    expect(state.unexpected).toEqual([])
   })
 }
 
