@@ -83,7 +83,17 @@ def create_app(
                 headers={"Cache-Control": "no-store"},
             )
         if request.url.path == "/home" or request.url.path.startswith("/home/"):
-            return JSONResponse(status_code=422, content={"detail": "home.invalid_request"})
+            route = request.scope.get("route")
+            headers = (
+                {"Cache-Control": "no-store"}
+                if getattr(route, "name", None) == "read_interview_preparation"
+                else None
+            )
+            return JSONResponse(
+                status_code=422,
+                content={"detail": "home.invalid_request"},
+                headers=headers,
+            )
         if request.method == "POST" and request.url.path in {"/posting/card", "/posting/card/creation-receipt"}:
             headers: dict[str, str] = {}
             body = error.body if isinstance(error.body, dict) else {}

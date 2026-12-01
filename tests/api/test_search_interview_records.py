@@ -223,6 +223,25 @@ def test_search_interview_detail_and_scoped_reflection_resolve_the_original_appl
         )
 
 
+@pytest.mark.parametrize(
+    ("application_id", "event_id"),
+    [
+        ("not-a-uuid", "00000000-0000-4000-8000-000000000001"),
+        ("00000000-0000-4000-8000-000000000001", "not-a-uuid"),
+    ],
+)
+def test_preparation_path_errors_use_no_store(tmp_path, application_id, event_id):
+    with TestClient(create_app(database_path=tmp_path / "tracer.sqlite3")) as client:
+        response = client.get(
+            f"/home/applications/{application_id}/interviews/{event_id}/preparation"
+        )
+    assert (response.status_code, response.json()) == (
+        422,
+        {"detail": "home.invalid_request"},
+    )
+    assert response.headers.get("cache-control") == "no-store"
+
+
 def test_exact_saved_preparation_survives_restore_and_shows_only_availability_in_search(
     tmp_path,
 ):
