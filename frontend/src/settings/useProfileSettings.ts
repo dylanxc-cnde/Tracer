@@ -171,7 +171,9 @@ export function useProfileSettings() {
     setError(null)
     setFeedback(null)
     try {
-      const settings = await getSavedUserSettings(fields)
+      // A legacy unscoped backend may return only the display name.
+      const requiredFields = profileWorkspace.current.runtime === null ? ['display_name'] as const : fields
+      const settings = await getSavedUserSettings(requiredFields)
       profileWorkspace.current = getProfileEditingWorkspace(settings)
       setUser(settings.user)
       setDraft(userDraft(settings.user))
