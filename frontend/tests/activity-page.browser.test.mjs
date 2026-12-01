@@ -7,12 +7,12 @@ const ACTIVITY_PATH = '/home/activity'
 const NOW = new Date('2026-12-31T23:20:00.000Z')
 const RANGE = {
   from: '2026-12-02T23:00:00.000Z', to: '2027-01-01T23:00:00.000Z',
-  include_linked_jobs: 'true', include_application_statuses: 'true',
+  include_linked_jobs: 'true', include_application_statuses: 'true', include_application_origins: 'true',
 }
 const SPRING_NOW = new Date('2026-03-29T22:15:00.000Z')
 const SPRING_RANGE = {
   from: '2026-02-28T23:00:00.000Z', to: '2026-03-30T22:00:00.000Z',
-  include_linked_jobs: 'true', include_application_statuses: 'true',
+  include_linked_jobs: 'true', include_application_statuses: 'true', include_application_origins: 'true',
 }
 const WINTER_WEEK = { ...RANGE, from: '2026-12-25T23:00:00.000Z' }
 const WINTER_QUARTER = { ...RANGE, from: '2026-10-03T22:00:00.000Z' }

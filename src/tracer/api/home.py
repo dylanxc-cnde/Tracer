@@ -97,6 +97,7 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
         end: AwareDatetime = Query(alias="to"),
         include_linked_jobs: bool = False,
         include_application_statuses: bool = False,
+        include_application_origins: bool = False,
     ) -> dict:
         if start >= end:
             raise HTTPException(422, detail="home.invalid_request")
@@ -106,6 +107,7 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
                 end,
                 include_linked_jobs=include_linked_jobs,
                 include_application_statuses=include_application_statuses,
+                include_application_origins=include_application_origins,
             )
         )
 

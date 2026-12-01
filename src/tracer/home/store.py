@@ -824,6 +824,7 @@ class HomeStore:
         *,
         include_linked_jobs: bool = False,
         include_application_statuses: bool = False,
+        include_application_origins: bool = False,
     ) -> dict:
         with closing(sqlite3.connect(self.database_path)) as connection:
             connection.execute("BEGIN")
@@ -840,13 +841,19 @@ class HomeStore:
                 activity["linked_jobs"] = self._activity_linked_jobs(connection, in_window)
             if include_application_statuses:
                 activity["application_statuses"] = self._activity_application_statuses(
-                    connection, in_window
+                    connection,
+                    in_window,
+                    include_application_origins=include_application_origins,
                 )
             return activity
 
     @classmethod
     def _activity_application_statuses(
-        cls, connection: sqlite3.Connection, events: tuple[ActivityEvent, ...]
+        cls,
+        connection: sqlite3.Connection,
+        events: tuple[ActivityEvent, ...],
+        *,
+        include_application_origins: bool,
     ) -> tuple[dict[str, object], ...]:
         event_counts = Counter(event.event_id for event in events)
         related = {
@@ -919,7 +926,10 @@ class HomeStore:
             if occurred_at.utcoffset() is None or occurred_at != activity.occurred_at:
                 continue
             entry = cls._verified_activity_status_entry(
-                activity, application_id, payload
+                activity,
+                application_id,
+                payload,
+                include_application_origins=include_application_origins,
             )
             if entry is not None:
                 statuses[key] = entry
@@ -927,7 +937,11 @@ class HomeStore:
 
     @staticmethod
     def _verified_activity_status_entry(
-        activity: ActivityEvent, application_id: str, payload: str
+        activity: ActivityEvent,
+        application_id: str,
+        payload: str,
+        *,
+        include_application_origins: bool,
     ) -> dict[str, object] | None:
         try:
             if activity.kind == "application_recorded":
@@ -940,16 +954,15 @@ class HomeStore:
                     and "status" in request.model_fields_set
                 ):
                     submitted = request.model_dump(
-                        include={
-                            "application_id",
-                            "applied_on",
-                            "status",
-                            "cv_version",
-                            "cover_letter_version",
-                            "assessment",
-                        },
+                        include={"status", "cv_version", "cover_letter_version", "assessment"},
                         exclude_none=True,
                     )
+                    # Legacy clients already receive the origin for assessed applications.
+                    if include_application_origins or request.assessment is not None:
+                        submitted.update(
+                            application_id=request.application_id,
+                            applied_on=request.applied_on,
+                        )
                     return {"event_id": activity.event_id, **submitted}
             else:
                 transition = ApplicationEvent.model_validate_json(payload)

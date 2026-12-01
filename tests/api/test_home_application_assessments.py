@@ -322,14 +322,12 @@ def test_application_reads_the_chosen_revision_after_new_evaluation_and_card_del
         {"record": status.json(), "card_missing": True, "card_title": None}
     ]
 
-    activity = client.get(
-        "/home/activity",
-        params={
-            "from": "2000-01-01T00:00:00Z",
-            "to": "2100-01-01T00:00:00Z",
-            "include_application_statuses": True,
-        },
-    )
+    activity_params = {
+        "from": "2000-01-01T00:00:00Z",
+        "to": "2100-01-01T00:00:00Z",
+        "include_application_statuses": True,
+    }
+    activity = client.get("/home/activity", params=activity_params)
     assert activity.status_code == 200, activity.text
     recorded = next(
         event
@@ -348,6 +346,11 @@ def test_application_reads_the_chosen_revision_after_new_evaluation_and_card_del
     }
     assert set(changed_status) == {"event_id", "status"}
     assert changed_status["status"] == "interviewing"
+    with_origins = client.get(
+        "/home/activity",
+        params={**activity_params, "include_application_origins": True},
+    )
+    assert (with_origins.status_code, with_origins.json()) == (200, activity.json())
 
 
 def test_unavailable_reference_keeps_the_application_retryable(workspace):

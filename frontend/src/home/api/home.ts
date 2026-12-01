@@ -140,7 +140,10 @@ export function getHomeActivityInWindow(start: Date, end: Date, options: {
 } = {}) {
   const query = new URLSearchParams({ from: start.toISOString(), to: end.toISOString() })
   if (options.includeLinkedJobs) query.set('include_linked_jobs', 'true')
-  if (options.includeApplicationStatuses) query.set('include_application_statuses', 'true')
+  if (options.includeApplicationStatuses) {
+    query.set('include_application_statuses', 'true')
+    query.set('include_application_origins', 'true')
+  }
   return request<HomeActivityData>(
     `/activity?${query}`, 'GET', v => record(v) && list(v.events, activity) && nullableText(v.recording_started_at)
       && (v.linked_jobs === undefined || list(v.linked_jobs, job => record(job) && text(job.card_key)

@@ -1096,7 +1096,6 @@ def test_activity_projects_original_application_status_and_exact_transitions(cli
             application_events, ("interviewing", "offer", "rejected"), strict=True
         )
     ]
-    expected[0].update(application_id=application_id, applied_on="2030-06-09")
     links = {**WIDE_RANGE, "include_linked_jobs": True}
     linked = get_activity(client, links)
     assert linked == {
@@ -1110,6 +1109,35 @@ def test_activity_projects_original_application_status_and_exact_transitions(cli
         **linked,
         "application_statuses": expected,
     }
+    assert (
+        get_activity(client, {**links, "include_application_origins": True}) == linked
+    )
+    assert get_activity(
+        client,
+        {
+            **links,
+            "include_application_statuses": True,
+            "include_application_origins": False,
+        },
+    ) == {**linked, "application_statuses": expected}
+    assert get_activity(
+        client,
+        {
+            **links,
+            "include_application_statuses": True,
+            "include_application_origins": True,
+        },
+    ) == {
+        **linked,
+        "application_statuses": [
+            {
+                **expected[0],
+                "application_id": application_id,
+                "applied_on": "2030-06-09",
+            },
+            *expected[1:],
+        ],
+    }
     assert get_overview(client)["applications"] == [
         {"record": rejected.json(), "card_missing": True, "card_title": None}
     ]
@@ -1117,6 +1145,7 @@ def test_activity_projects_original_application_status_and_exact_transitions(cli
         "from": application_events[1]["occurred_at"],
         "to": application_events[2]["occurred_at"],
         "include_application_statuses": True,
+        "include_application_origins": True,
     }
     assert get_activity(client, window) == {
         "events": [application_events[1]],
@@ -1188,6 +1217,7 @@ def test_activity_projects_document_versions_from_the_original_application_recei
                 **WIDE_RANGE,
                 "include_linked_jobs": True,
                 "include_application_statuses": True,
+                "include_application_origins": True,
             },
         )
     assert result == {
@@ -1233,7 +1263,12 @@ def test_activity_omits_original_application_when_its_immutable_identity_is_unve
                 (f"$.{field}", str(uuid4()), application_id),
             )
     assert get_activity(
-        client, {**WIDE_RANGE, "include_application_statuses": True}
+        client,
+        {
+            **WIDE_RANGE,
+            "include_application_statuses": True,
+            "include_application_origins": True,
+        },
     ) == {
         **legacy,
         "application_statuses": [],
@@ -1268,7 +1303,12 @@ def test_activity_identifies_two_same_title_applications_after_archive_restore(
     ) as reopened:
         before = restored_database.read_bytes()
         result = get_activity(
-            reopened, {**WIDE_RANGE, "include_application_statuses": True}
+            reopened,
+            {
+                **WIDE_RANGE,
+                "include_application_statuses": True,
+                "include_application_origins": True,
+            },
         )
         events = {
             event["card_key"]: event["event_id"]
@@ -1345,12 +1385,13 @@ def test_activity_does_not_infer_status_when_historical_source_is_unverified(
             (str(uuid4()), str(uuid4()), "damaged", "damaged"),
         )
 
-    assert get_activity(
-        client, {**WIDE_RANGE, "include_application_statuses": True}
-    ) == {
+    expected = {
         **legacy,
         "application_statuses": [{"event_id": last["event_id"], "status": "withdrawn"}],
     }
+    params = {**WIDE_RANGE, "include_application_statuses": True}
+    assert get_activity(client, params) == expected
+    assert get_activity(client, {**params, "include_application_origins": True}) == expected
 
 
 def test_activity_omits_status_for_ambiguous_ids_and_unverified_activity_times(
