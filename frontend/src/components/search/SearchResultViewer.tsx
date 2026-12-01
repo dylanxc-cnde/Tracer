@@ -4,8 +4,9 @@ import { getSavedInterviewPreparation, getSavedInterviewReflection } from '../..
 import type { InterviewNote, InterviewNoteKind } from '../../home/api/interviews'
 import type { MarketCardOrigin } from '../../market/observationCardOrigin'
 import { getSearchRecord } from '../../search/api/search'
+import type { SearchRecordRead } from '../../search/api/search'
 import type { SearchRecord, SearchTarget } from '../../search/types/search'
-import { getPostingCard, MissingPostingCardError } from '../../postings/api/postings'
+import { getPostingCard, MissingPostingCardError, PostingCardEditWorkspaceError } from '../../postings/api/postings'
 import { rememberMissingPostingCard } from '../../postings/currentPostingCards'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { PostingCardDetails } from '../posting-card/details/PostingCardDetails'
@@ -100,11 +101,12 @@ function SavedInterviewNote({ kind, note, children }: {
   </div>
 }
 
-export function SearchResultViewer({ target, expectedCard, expectedInterviewApplication, closeLabel = 'Close record', onClose, onGoHome,
+export function SearchResultViewer({ target, expectedCard, expectedInterviewApplication, expectedWorkspaceFile, closeLabel = 'Close record', onClose, onGoHome,
   onOpenApplicationInHome, onOpenMarketObservation, onMatchCardMissing }: {
   target: SearchTarget
   expectedCard?: string
   expectedInterviewApplication?: string
+  expectedWorkspaceFile?: string
   closeLabel?: string
   onClose: () => void
   onGoHome?: () => void
@@ -113,7 +115,9 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
   onMatchCardMissing?: (cardKey: string) => void
 }) {
   const [card, setCard] = useState<PostingCard | null>(null)
-  const [record, setRecord] = useState<SearchRecord | null>(null)
+  const [recordRead, setRecordRead] = useState<SearchRecordRead | null>(null)
+  const record = recordRead?.record ?? null
+  const recordWorkspaceFile = recordRead?.workspaceFile ?? undefined
   const [linkedTarget, setLinkedTarget] = useState<SearchTarget | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -131,12 +135,12 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
   const preparationError = 'Could not read the saved preparation. Try again.'
   const preparation = useHomeRecordRead(signal => {
     if (!record?.interview) throw new Error(preparationError)
-    return getSavedInterviewPreparation(record.interview.application_id, record.id, signal)
+    return getSavedInterviewPreparation(record.interview.application_id, record.id, signal, recordWorkspaceFile)
   }, preparationError)
   const reflectionError = 'Could not read the saved reflection. Try again.'
   const reflection = useHomeRecordRead(signal => {
     if (!record?.interview) throw new Error(reflectionError)
-    return getSavedInterviewReflection(record.interview.application_id, record.id, signal)
+    return getSavedInterviewReflection(record.interview.application_id, record.id, signal, recordWorkspaceFile)
   }, reflectionError)
   useEffect(() => () => homeRequest.current?.abort(), [])
   useEffect(() => {
@@ -149,21 +153,26 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
       if (controller.signal.aborted) return
       try {
         if (kind === 'card') {
-          const result = await getPostingCard(id, controller.signal)
+          const result = await getPostingCard(id, controller.signal, expectedWorkspaceFile)
           if (!controller.signal.aborted) setCard(result)
         } else {
-          const result = await getSearchRecord({ kind, id }, controller.signal, expectedCard)
+          const read = await getSearchRecord({ kind, id }, controller.signal, expectedCard, expectedWorkspaceFile)
           if (controller.signal.aborted) return
+          const { record: result } = read
           if (expectedInterviewApplication && result.interview?.application_id !== expectedInterviewApplication) {
             throw new Error('Saved interview application changed')
           }
-          setRecord(result)
+          setRecordRead(read)
           if (result.type === 'application' && expectedCard && result.card_key === expectedCard && result.card_missing) {
             onMatchCardMissing?.(expectedCard)
           }
         }
       } catch (caught) {
         if (controller.signal.aborted) return
+        if (caught instanceof PostingCardEditWorkspaceError) {
+          setError('Could not verify the original workspace. Reopen it and retry opening this record.')
+          return
+        }
         if (kind === 'card' && caught instanceof MissingPostingCardError) {
           rememberMissingPostingCard(id)
           onMatchCardMissing?.(id)
@@ -186,18 +195,22 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
       controller.abort()
       if (recordRequest.current === controller) recordRequest.current = null
     }
-  }, [kind, id, expectedCard, expectedInterviewApplication, attempt, isClosing, card, record, onMatchCardMissing])
+  }, [kind, id, expectedCard, expectedInterviewApplication, expectedWorkspaceFile, attempt, isClosing, card, record, onMatchCardMissing])
 
   const handleLinkedCardMissing = useCallback((cardKey: string) => {
     if (recordCardKey !== cardKey) return
-    setRecord(current => {
-      if (!current || current.card_key !== cardKey || current.card_missing) return current
+    setRecordRead(current => {
+      if (!current || current.record.card_key !== cardKey || current.record.card_missing) return current
+      const { record } = current
       return {
         ...current,
-        card_missing: true,
-        title: current.type === 'application' ? 'Deleted job' : current.title,
-        // Search adds these display fields from the live Card.
-        fields: current.fields.filter(field => field.label !== 'Job' && field.label !== 'Company'),
+        record: {
+          ...record,
+          card_missing: true,
+          title: record.type === 'application' ? 'Deleted job' : record.title,
+          // Search adds these display fields from the live Card.
+          fields: record.fields.filter(field => field.label !== 'Job' && field.label !== 'Company'),
+        },
       }
     })
     onMatchCardMissing?.(cardKey)
@@ -215,8 +228,8 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
     homeRequest.current = controller
     setHomeRead('loading')
     try {
-      const { id: verifiedId, card_key: verifiedCardKey } = await getSearchRecord(
-        { kind: 'application', id: application.id }, controller.signal, application.card_key,
+      const { record: { id: verifiedId, card_key: verifiedCardKey } } = await getSearchRecord(
+        { kind: 'application', id: application.id }, controller.signal, application.card_key, recordWorkspaceFile,
       )
       if (!controller.signal.aborted && verifiedCardKey) {
         dismiss(() => onOpenApplicationInHome(verifiedId, verifiedCardKey))
@@ -232,6 +245,7 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
     const originalApplication = linkedTarget.kind === 'application'
     return <SearchResultViewer key={`${linkedTarget.kind}:${linkedTarget.id}`} target={linkedTarget}
       expectedCard={originalApplication ? record?.card_key ?? undefined : undefined}
+      expectedWorkspaceFile={recordWorkspaceFile}
       closeLabel={originalApplication ? 'Back to interview' : undefined} onClose={() => {
         setReturningTo(originalApplication ? 'application' : 'card')
         setLinkedTarget(null)

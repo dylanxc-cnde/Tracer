@@ -108,12 +108,13 @@ function applicationHistoryStart(today: string, range: ApplicationHistoryDateRan
 }
 
 function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRecord, onAlreadyRecorded,
-  materialSources, materialDrafts, updateMaterialDraft }: {
+  materialSources, materialDrafts, updateMaterialDraft, workspaceFile }: {
   jobs?: PostingCard[]; editor: ApplicationEditor; today: string; refresh: HomeRecordsRefresh; close: (draftCardKey?: string) => void
   confirmedRecord?: ApplicationRecord; onAlreadyRecorded?: (card: PostingCard, record: ApplicationRecord) => void
   materialSources: HomeOverview['applications']
   materialDrafts: ReadonlyMap<string, ApplicationMaterialDraft>
   updateMaterialDraft: (cardKey: string, changes: Partial<ApplicationMaterialDraft>) => void
+  workspaceFile?: string
 }) {
   const fixedJob = editor.kind === 'fixed' ? editor.card : null
   const [key, setKey] = useState(editor.kind === 'fixed' ? editor.card.card_key : editor.cardKey)
@@ -133,7 +134,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   const dateInput = useRef<HTMLInputElement>(null)
   const id = useRef<{ key: string; id: string } | null>(null)
   const write = useRecordWrite(refresh)
-  const unavailable = key !== '' && isCurrentPostingCardMissing(key)
+  const unavailable = !workspaceFile && key !== '' && isCurrentPostingCardMissing(key)
   const selectedJob = unavailable ? undefined : fixedJob ?? jobs.find(card => card.card_key === key)
   // A checked retry replays the original request even if its Card has since disappeared.
   const checkedRetry = write.uncertain && write.checked
@@ -199,7 +200,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
     }
     void write.run({
       send: async () => {
-        const receipt = await createApplication(body)
+        const receipt = await createApplication(body, workspaceFile)
         if (!matchesCreation(receipt)) {
           throw new HomeApiError('Save could not be confirmed. Refresh to check saved records before retrying.', true)
         }
@@ -216,7 +217,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
         if (!recorded) return false
         if (!hasTexts) return matchesCreation(recorded)
         if (!matchesCreation(recorded)) throw new Error('The record could not be verified.')
-        const saved = await getApplicationMaterials(recorded.application_id)
+        const saved = await getApplicationMaterials(recorded.application_id, undefined, workspaceFile)
         if (!applicationMaterialsMatchRecord(saved, recorded) ||
           saved.cv_text !== cvText || saved.cover_letter_text !== coverLetterText) {
           throw new Error('The saved material text could not be verified.')
@@ -241,7 +242,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
         errors={validateMaterials ? materials.errors : {}} inputs={materialInputs}
         onChange={(field, value) => updateMaterials({ [field]: value })} />}
       {selectedJob && <ApplicationMaterialVersionPicker key={`saved-materials:${selectedJob.card_key}`} sources={materialSources}
-        draft={materialDraft} onUse={(changes, field) => {
+        draft={materialDraft} workspaceFile={workspaceFile} onUse={(changes, field) => {
           updateMaterials(changes)
           materialInputs[field].current?.focus()
         }} />}
@@ -252,7 +253,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
       {' · Workplace: '}{workplace ?? 'Not specified'}{externalJobId && ` · Job ID: ${externalJobId}`}
     </p>}
     {selectedJob && <ApplicationAssessmentChoice key={key} cardKey={key} appliedOn={date} chosen={assessment}
-      rejected={rejectedAssessment} disabled={write.locked} onChoose={changeAssessment} />}
+      rejected={rejectedAssessment} disabled={write.locked} onChoose={changeAssessment} workspaceFile={workspaceFile} />}
     {(attachedTooLate || attachedRejected) && !(attachedRejected && write.error) && <p role="alert" className="posting-match__error">
       The attached assessment was saved after the application date. Choose another assessment or remove it to continue.
     </p>}
@@ -427,6 +428,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   applicationHistoryReturn?: HomeApplicationHistoryReturn
   onOpenMarketObservation?: (origin: MarketCardOrigin) => void
 }) {
+  const workspaceFile = homeIntent?.workspaceFile
   const currentCards = useSyncExternalStore(subscribeCurrentPostingCards, readCurrentPostingCards)
   const [eventEditor, setEventEditor] = useState<EventEditor | null>(() =>
     homeIntent?.kind === 'follow-up' ? { kind: 'create', initialJob: homeIntent.card } : null)
@@ -443,9 +445,9 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
     applicationJob && !alreadyRecorded ? { kind: 'fixed', card: applicationJob } : null)
   const [materialDrafts, setMaterialDrafts] = useState(() => new Map<string, ApplicationMaterialDraft>())
   const [jobs, setJobs] = useState<PostingCard[] | null>(null)
-  const currentJobs = jobs?.filter(card => !isCurrentPostingCardMissing(card.card_key))
+  const currentJobs = workspaceFile ? jobs : jobs?.filter(card => !isCurrentPostingCardMissing(card.card_key))
     .map(card => preferCurrentPostingCard(card, currentCards.get(card.card_key)))
-  const availableRecentJobs = data.recent_jobs
+  const availableRecentJobs = workspaceFile ? data.recent_jobs : data.recent_jobs
     .filter(({ card }) => !isCurrentPostingCardMissing(card.card_key))
     .map(({ card, application }) => ({ card: preferCurrentPostingCard(card, currentCards.get(card.card_key)), application }))
   const [jobsError, setJobsError] = useState<string | null>(null)
@@ -478,7 +480,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   const confirmedApplication = applicationEditor?.kind === 'fixed'
     ? data.applications.find(({ record }) => record.card_key === applicationEditor.card.card_key)?.record
     : undefined
-  const currentApplicationEditor = applicationEditor?.kind === 'fixed'
+  const currentApplicationEditor = applicationEditor?.kind === 'fixed' && !workspaceFile
     ? { ...applicationEditor, card: preferCurrentPostingCard(applicationEditor.card, currentCards.get(applicationEditor.card.card_key)) }
     : applicationEditor
   const filterValue = materialVersion(applicationVersionFilter)
@@ -576,7 +578,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
     setJobsError(null)
     setJobsLoading(true)
     jobsGuard.current = true
-    try { const cards = await getApplicationJobs(); if (active.current) setJobs(cards) } catch (e) {
+    try { const cards = await getApplicationJobs(workspaceFile); if (active.current) setJobs(cards) } catch (e) {
       if (active.current) { setJobs(null); setJobsError(e instanceof HomeApiError ? e.message : 'Saved jobs could not be loaded.') }
     } finally { jobsGuard.current = false; if (active.current) setJobsLoading(false) }
   }
@@ -774,7 +776,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
       <section className="home-page__upcoming" aria-labelledby="home-upcoming-title">
         <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-upcoming-title" ref={eventHeading} tabIndex={-1}>Upcoming</h2><span className="home-page__count">Next 14 days</span><button className="home-page__record-action" type="button" disabled={eventEditor !== null} onClick={() => setEventEditor({ kind: 'create', initialJob: null })}><IconPlus aria-hidden="true" />Add event</button></div>
         {eventEditor && <EventForm key={eventEditor.kind === 'create' ? 'new' : eventEditor.event.event_id}
-          editor={eventEditor} refresh={refresh} close={closeEvent} unavailableJobKey={unavailableEventJobKey} />}
+          editor={eventEditor} refresh={refresh} close={closeEvent} unavailableJobKey={unavailableEventJobKey} workspaceFile={workspaceFile} />}
         <div className="information-height" ref={upcomingList}>
           <div ref={upcomingContent}>
             {upcoming.length === 0 ? <p className="home-page__empty">No recorded deadlines or events in the next 14 days.</p> : <ul className="home-page__upcoming-list" aria-label="Upcoming records">{upcoming.map(item => <li className="home-page__upcoming-row home-page__record-upcoming" key={item.key} data-home-record={`${item.event ? 'event' : 'task'}:${item.key}`}>
@@ -797,11 +799,13 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
       </div>}
       {currentApplicationEditor !== null && <div className="home-page__application-editor">
         {currentApplicationEditor.kind === 'fixed' ? <ApplicationForm editor={currentApplicationEditor} today={today} refresh={refresh} materialSources={data.applications}
+            workspaceFile={workspaceFile}
             materialDrafts={materialDrafts} updateMaterialDraft={updateMaterialDraft} close={closeApplication}
             confirmedRecord={confirmedApplication} onAlreadyRecorded={showRecordedApplication} />
           : jobsLoading ? <p role="status">Loading saved jobs…</p>
           : jobsError ? <div><p role="alert">{jobsError}</p><button className="home-page__record-action" type="button" onClick={() => void openApplication(currentApplicationEditor.cardKey)}>Retry loading jobs</button><button className="home-page__record-action" type="button" onClick={() => closeApplication()}>Cancel</button></div>
-          : jobs?.length ? <ApplicationForm jobs={currentJobs} editor={currentApplicationEditor} today={today} refresh={refresh} close={closeApplication}
+          : jobs?.length ? <ApplicationForm jobs={currentJobs ?? undefined} editor={currentApplicationEditor} today={today} refresh={refresh} close={closeApplication}
+            workspaceFile={workspaceFile}
             materialSources={data.applications} materialDrafts={materialDrafts} updateMaterialDraft={updateMaterialDraft} />
           : <p className="home-page__empty">Save a job in Import posting first, then return here to record an application. <button className="home-page__record-action" type="button" onClick={() => closeApplication()}>Close</button></p>}
       </div>}

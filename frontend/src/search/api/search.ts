@@ -1,4 +1,7 @@
 import type { SearchRecord, SearchResults, SearchTarget } from '../types/search'
+import {
+  EXPECTED_CARD_EDIT_WORKSPACE_HEADER, PostingCardEditWorkspaceError, readPostingCardEditWorkspace, requirePostingCardEditWorkspace,
+} from '../../postings/cardEditWorkspace'
 
 const API_BASE_URL = 'http://127.0.0.1:8000'
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -24,8 +27,7 @@ function isHomeRecord(value: unknown): boolean {
       && isRecord(value.interview) && isId(value.interview.application_id) && typeof value.interview.has_saved_reflection === 'boolean'
       && (value.interview.has_saved_preparation === undefined || value.interview.has_saved_preparation === true)))
 }
-async function read<T>(path: string, signal: AbortSignal, validate: (value: unknown) => boolean, cache?: RequestCache): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, { signal, cache })
+async function read<T>(response: Response, validate: (value: unknown) => boolean): Promise<T> {
   if (!response.ok) {
     if (response.status === 404) throw new Error('This record is no longer available. Search again to refresh the results.')
     throw new Error('Local search is unavailable. Please try again.')
@@ -34,12 +36,25 @@ async function read<T>(path: string, signal: AbortSignal, validate: (value: unkn
   if (!validate(value)) throw new Error('Search returned unreadable data. Please try again.')
   return value as T
 }
-export const getSearchResults = (query: string, signal: AbortSignal) => read<SearchResults>(
-  `/search?${new URLSearchParams({ q: query, limit: '20' })}`, signal, isResults,
-)
-export const getSearchRecord = (target: SearchTarget, signal: AbortSignal, expectedCard?: string) => read<SearchRecord>(
-  `/search/records/${encodeURIComponent(target.kind)}/${encodeURIComponent(target.id)}`, signal,
-  value => isHomeRecord(value) && isRecord(value) && value.id === target.id && value.type === target.kind
-    && (expectedCard === undefined || value.card_key === expectedCard),
-  'no-store',
-)
+export async function getSearchResults(query: string, signal: AbortSignal): Promise<SearchResults> {
+  const params = new URLSearchParams({ q: query, limit: '20' })
+  return read<SearchResults>(await fetch(`${API_BASE_URL}/search?${params}`, { signal }), isResults)
+}
+
+export type SearchRecordRead = { record: SearchRecord; workspaceFile: string | null }
+
+export async function getSearchRecord(
+  target: SearchTarget, signal: AbortSignal, expectedCard?: string, expectedWorkspaceFile?: string,
+): Promise<SearchRecordRead> {
+  const response = await fetch(`${API_BASE_URL}/search/records/${encodeURIComponent(target.kind)}/${encodeURIComponent(target.id)}`, {
+    signal, cache: 'no-store', redirect: 'error',
+    ...(expectedWorkspaceFile && { headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: expectedWorkspaceFile } }),
+  })
+  if (expectedWorkspaceFile) await requirePostingCardEditWorkspace(response, expectedWorkspaceFile, signal)
+  const workspaceFile = readPostingCardEditWorkspace(response)
+  if (workspaceFile === undefined) throw new PostingCardEditWorkspaceError('workspace-unverified')
+  const record = await read<SearchRecord>(response,
+    value => isHomeRecord(value) && isRecord(value) && value.id === target.id && value.type === target.kind
+      && (expectedCard === undefined || value.card_key === expectedCard))
+  return { record, workspaceFile }
+}

@@ -1,5 +1,9 @@
 import { listPostingCards } from '../../postings/api/postings'
 import { isPostingCardResponse } from '../../postings/api/postingCardResponse'
+import {
+  EXPECTED_CARD_EDIT_WORKSPACE_HEADER, hasCardEditWorkspaceConflict, PostingCardEditWorkspaceError,
+  readPostingCardEditWorkspace, requirePostingCardEditWorkspace,
+} from '../../postings/cardEditWorkspace'
 import { rememberProjectedPostingCards } from '../../postings/currentPostingCards'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { isApplicationStatus } from '../applicationStatuses'
@@ -98,26 +102,47 @@ function overview(v: unknown): boolean {
       && (p.monthly_budget_usd === null || (typeof p.monthly_budget_usd === 'number' && Number.isFinite(p.monthly_budget_usd) && p.monthly_budget_usd >= 0))
       && ['not_set', 'zero', 'set'].includes(String(p.budget_status)))
 }
-async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', validate: (v: unknown) => boolean, body?: object, signal?: AbortSignal, cache?: RequestCache): Promise<T> {
+async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', validate: (v: unknown) => boolean,
+  body?: object, signal?: AbortSignal, cache?: RequestCache, workspaceFile?: string): Promise<T> {
   const writing = method !== 'GET'
+  const headers = {
+    ...(body && { 'Content-Type': 'application/json' }),
+    ...(workspaceFile && { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile }),
+  }
   let response: Response
   try {
-    response = await fetch(`${API_BASE_URL}/home${path}`, { method, signal, cache, ...(body ? {
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    } : {}) })
+    response = await fetch(`${API_BASE_URL}/home${path}`, { method, signal, cache,
+      ...((body || workspaceFile) && { headers }), ...(body && { body: JSON.stringify(body) }),
+      ...(workspaceFile && { redirect: 'error' }),
+    })
   } catch {
     throw new HomeApiError(writing ? 'Save outcome unknown. Refresh to check saved records before retrying.' : 'Home could not be loaded. Please retry.', writing)
+  }
+  const applicationWrite = writing && (path === '/applications' || path === '/applications/workspace-create')
+  const conflict: unknown = response.status === 409 && (workspaceFile || applicationWrite)
+    ? await response.json().catch(() => null) : null
+  if (workspaceFile && hasCardEditWorkspaceConflict(conflict)) {
+    throw new HomeApiError('The local workspace changed. Reopen the original workspace and try again.')
+  }
+  if (workspaceFile && (response.ok || response.status === 404)) {
+    try {
+      await requirePostingCardEditWorkspace(response, workspaceFile, signal)
+    } catch {
+      if (writing && response.ok) {
+        throw new HomeApiError('Save could not be confirmed in the original workspace. Refresh to check saved records before retrying.', true)
+      }
+      throw new HomeApiError('This service cannot verify the original workspace. Reopen it and try again.')
+    }
   }
   if (!response.ok) {
     // Fixed messages only: never echo backend bodies or record contents.
     if (response.status === 422) throw new HomeApiError('Check the title, dates and selected job. Your draft is still here.')
     if (response.status === 404) throw new HomeApiError('This record or job is no longer available. Refresh to check your records.')
     if (response.status === 409) {
-      const failure: unknown = path === '/applications' ? await response.json().catch(() => null) : null
-      if (record(failure) && failure.detail === 'home.assessment_after_application') {
+      if (applicationWrite && record(conflict) && conflict.detail === 'home.assessment_after_application') {
         throw new HomeAssessmentAfterApplicationError()
       }
-      if (record(failure) && failure.detail === 'home.assessment_unavailable') {
+      if (applicationWrite && record(conflict) && conflict.detail === 'home.assessment_unavailable') {
         throw new HomeApiError('This assessment revision is unavailable. Choose another assessment or remove it. Your draft is still here.')
       }
       throw new HomeApiError('This job already has an application, or the record ID is in use. Use Refresh UI to check. This request was rejected.')
@@ -129,24 +154,29 @@ async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', valida
   if (!validate(value)) throw new HomeApiError(writing ? 'Save response could not be read. Refresh to check saved records before retrying.' : 'Home returned unreadable data. Please retry.', writing)
   return value as T
 }
-export async function getHomeOverview(window: OverviewWindow) {
-  const data = await request<HomeOverview>(`/overview?${new URLSearchParams(window)}`, 'GET', overview, undefined, undefined, 'no-store')
-  rememberProjectedPostingCards(data.recent_jobs.map(({ card }) => card)
+export async function getHomeOverview(window: OverviewWindow, workspaceFile?: string) {
+  const data = await request<HomeOverview>(`/overview?${new URLSearchParams(window)}`, 'GET', overview, undefined, undefined, 'no-store', workspaceFile)
+  if (!workspaceFile) rememberProjectedPostingCards(data.recent_jobs.map(({ card }) => card)
     .filter(card => card.revision !== undefined && isPostingCardResponse(card, card.card_key)))
   return data
 }
-export function getHomeActivityInWindow(start: Date, end: Date, options: {
-  signal?: AbortSignal; includeLinkedJobs?: boolean; includeApplicationStatuses?: boolean; includeInterviewOrigins?: boolean
-} = {}) {
-  const query = new URLSearchParams({ from: start.toISOString(), to: end.toISOString() })
-  if (options.includeLinkedJobs) query.set('include_linked_jobs', 'true')
-  if (options.includeApplicationStatuses) {
-    query.set('include_application_statuses', 'true')
-    query.set('include_application_origins', 'true')
-  }
-  if (options.includeInterviewOrigins) query.set('include_interview_origins', 'true')
-  return request<HomeActivityData>(
-    `/activity?${query}`, 'GET', v => record(v) && list(v.events, activity) && nullableText(v.recording_started_at)
+function activityInterviewSchedule(title: unknown, startsAt: unknown): boolean {
+  return text(title) && title.trim() !== '' && text(startsAt)
+    && /(?:Z|[+-]\d{2}:\d{2})$/.test(startsAt) && Number.isFinite(Date.parse(startsAt))
+}
+function activityInterviewOrigin(item: unknown): boolean {
+  if (!record(item) || !isUuid(item.activity_id) || !isUuid(item.event_id) || !isUuid(item.application_id)) return false
+  const currentSchedule = activityInterviewSchedule(item.title, item.starts_at)
+  if (!currentSchedule && (item.title !== undefined || item.starts_at !== undefined)) return false
+  const hasRecordedSchedule = item.recorded_title !== undefined || item.recorded_starts_at !== undefined || item.recorded_cancelled !== undefined
+  if (item.adjusted_revision === undefined && !hasRecordedSchedule) return item.cancelled === undefined
+  if (!currentSchedule || typeof item.cancelled !== 'boolean') return false
+  if (hasRecordedSchedule) return item.adjusted_revision === undefined
+    && activityInterviewSchedule(item.recorded_title, item.recorded_starts_at) && typeof item.recorded_cancelled === 'boolean'
+  return typeof item.adjusted_revision === 'number' && Number.isSafeInteger(item.adjusted_revision) && item.adjusted_revision > 0
+}
+function isHomeActivityData(v: unknown): v is HomeActivityData {
+  return record(v) && list(v.events, activity) && nullableText(v.recording_started_at)
       && (v.linked_jobs === undefined || list(v.linked_jobs, job => record(job) && text(job.card_key)
         && nullableText(job.card_title) && typeof job.card_missing === 'boolean'))
       && (v.application_statuses === undefined || list(v.application_statuses, item => record(item) && text(item.event_id)
@@ -159,25 +189,54 @@ export function getHomeActivityInWindow(start: Date, end: Date, options: {
         && (item.applied_on === undefined || (isUuid(item.application_id) && isApplicationDate(item.applied_on)))
         && (item.transition_origin === undefined || (record(item.transition_origin)
           && isUuid(item.transition_origin.application_id) && isUuid(item.transition_origin.transition_id)))))
-      && (v.interview_origins === undefined || list(v.interview_origins, item => record(item)
-        && isUuid(item.activity_id) && isUuid(item.event_id) && isUuid(item.application_id)
-        && ((item.title === undefined && item.starts_at === undefined)
-          || (text(item.title) && item.title.trim() !== '' && text(item.starts_at)
-            && /(?:Z|[+-]\d{2}:\d{2})$/.test(item.starts_at) && Number.isFinite(Date.parse(item.starts_at))))
-        && ((item.adjusted_revision === undefined && item.cancelled === undefined)
-          || (text(item.title) && typeof item.adjusted_revision === 'number' && Number.isSafeInteger(item.adjusted_revision)
-            && item.adjusted_revision > 0 && typeof item.cancelled === 'boolean')))), undefined, options.signal,
-  )
+      && (v.interview_origins === undefined || list(v.interview_origins, activityInterviewOrigin))
 }
-export const getHomeActivity = (year: number) => getHomeActivityInWindow(new Date(year, 0, 1), new Date(year + 1, 0, 1))
+export async function getHomeActivityInWindow(start: Date, end: Date, options: {
+  signal?: AbortSignal; includeLinkedJobs?: boolean; includeApplicationStatuses?: boolean; includeInterviewOrigins?: boolean
+  workspaceFile?: string
+} = {}): Promise<HomeActivityData & { workspaceFile: string | null }> {
+  const query = new URLSearchParams({ from: start.toISOString(), to: end.toISOString() })
+  if (options.includeLinkedJobs) query.set('include_linked_jobs', 'true')
+  if (options.includeApplicationStatuses) {
+    query.set('include_application_statuses', 'true')
+    query.set('include_application_origins', 'true')
+  }
+  if (options.includeInterviewOrigins) query.set('include_interview_origins', 'true')
+  const { signal, workspaceFile: expectedFile } = options
+  const response = await fetch(`${API_BASE_URL}/home/activity?${query}`, {
+    signal, cache: 'no-store', redirect: 'error',
+    ...(expectedFile && { headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: expectedFile } }),
+  }).catch(() => { throw new HomeApiError('Activity could not be loaded. Please retry.') })
+  if (expectedFile) await requirePostingCardEditWorkspace(response, expectedFile, signal)
+  if (!response.ok) throw new HomeApiError('Activity could not be loaded. Please retry.')
+  const workspaceFile = readPostingCardEditWorkspace(response)
+  if (workspaceFile === undefined) throw new PostingCardEditWorkspaceError('workspace-unverified')
+  const value: unknown = await response.json().catch(() => undefined)
+  if (!isHomeActivityData(value)) throw new HomeApiError('Activity returned unreadable data. Please retry.')
+  return { ...value, workspaceFile }
+}
+export const getHomeActivity = (year: number, workspaceFile?: string) =>
+  getHomeActivityInWindow(new Date(year, 0, 1), new Date(year + 1, 0, 1), { workspaceFile })
 export const createTask = (body: CreateTaskRequest) => request<Task>('/tasks', 'POST', task, body)
 export const completeTask = (id: string) => request<Task>(`/tasks/${encodeURIComponent(id)}/complete`, 'POST', task)
 export const reopenTask = (id: string) => request<Task>(`/tasks/${encodeURIComponent(id)}/reopen`, 'POST', task)
-export const createEvent = (body: CreateEventRequest) => request<ScheduleEvent>('/events', 'POST', response =>
+export const createEvent = (body: CreateEventRequest, workspaceFile?: string) =>
+  request<ScheduleEvent>(workspaceFile ? '/events/workspace-create' : '/events', 'POST', response =>
   event(response) && (!body.application_id || (record(response) && response.application_id === body.application_id &&
-    response.event_id === body.event_id && response.card_key === body.card_key && response.kind === 'interview')), body)
+    response.event_id === body.event_id && response.card_key === body.card_key && response.kind === 'interview')),
+  body, undefined, undefined, workspaceFile)
 
 const eventPath = (id: string) => `/events/${encodeURIComponent(id)}`
+export async function getScopedScheduleEventReceipt(id: string, workspaceFile: string): Promise<ScheduleEvent | null> {
+  const response = await fetch(`${API_BASE_URL}/home${eventPath(id)}`, {
+    cache: 'no-store', redirect: 'error', headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile },
+  })
+  await requirePostingCardEditWorkspace(response, workspaceFile)
+  const value: unknown = await response.json().catch(() => null)
+  if (response.status === 404 && record(value) && value.detail === 'home.not_found') return null
+  if (!response.ok || !exactEvent(value, id)) throw new HomeApiError('Could not verify this saved event. Please retry.')
+  return value
+}
 export const getScheduleEvent = (id: string, signal?: AbortSignal) => request<ScheduleEvent>(
   eventPath(id), 'GET', value => exactEvent(value, id), undefined, signal, 'no-store',
 )
@@ -215,18 +274,20 @@ export async function adjustEvent(id: string, body: AdjustEventRequest): Promise
   return value
 }
 
-export const createApplication = (body: CreateApplicationRequest) => request<ApplicationRecord>('/applications', 'POST', application, body)
-export function getApplicationMaterials(id: string, signal?: AbortSignal) {
+export const createApplication = (body: CreateApplicationRequest, workspaceFile?: string) =>
+  request<ApplicationRecord>(workspaceFile ? '/applications/workspace-create' : '/applications', 'POST', application,
+    body, undefined, undefined, workspaceFile)
+export function getApplicationMaterials(id: string, signal?: AbortSignal, workspaceFile?: string) {
   const material = (version: unknown, body: unknown) => nullableText(version) && isSavedMaterialText(body) &&
     (body === null || (typeof version === 'string' && materialVersion(version) !== null))
   return request<ApplicationMaterials>(`/applications/${encodeURIComponent(id)}/materials`, 'GET',
     v => record(v) && v.application_id === id && material(v.cv_version, v.cv_text) &&
-      material(v.cover_letter_version, v.cover_letter_text), undefined, signal, 'no-store')
+      material(v.cover_letter_version, v.cover_letter_text), undefined, signal, 'no-store', workspaceFile)
 }
 export const changeApplication = (id: string, status: ApplicationStatus) => request<ApplicationRecord>(`/applications/${encodeURIComponent(id)}`, 'PATCH', application, { status })
-export async function getApplicationJobs(): Promise<PostingCard[]> {
+export async function getApplicationJobs(workspaceFile?: string): Promise<PostingCard[]> {
   try {
-    const cards = await listPostingCards()
+    const cards = await listPostingCards(undefined, workspaceFile)
     if (!Array.isArray(cards) || !cards.every(card => isPostingCardResponse(card, card?.card_key))) {
       throw new Error('The saved jobs response could not be read.')
     }

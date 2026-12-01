@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { createEvent, HomeApiError, localDateTime } from '../../home/api/home'
+import { createEvent, getScopedScheduleEventReceipt, HomeApiError, localDateTime } from '../../home/api/home'
 import { getApplicationInterviews } from '../../home/api/interviews'
 import type { AdjustEventRequest, CreateEventRequest, ScheduleEvent } from '../../home/types/home'
 import type { PostingCard } from '../../postings/types/postingCard'
@@ -23,8 +23,9 @@ function eventTimestamp(value: string) {
   return Number.isFinite(date.getTime()) ? date.toISOString() : null
 }
 
-export function EventForm({ editor, refresh, close, unavailableJobKey }: {
+export function EventForm({ editor, refresh, close, unavailableJobKey, workspaceFile }: {
   editor: EventEditor; refresh: HomeRecordsRefresh; close: (saved?: boolean, laterChange?: boolean) => void; unavailableJobKey?: string
+  workspaceFile?: string
 }) {
   const event = editor.kind === 'adjust' ? editor.event : null
   const initialJob = editor.kind === 'create' ? editor.initialJob : null
@@ -56,7 +57,7 @@ export function EventForm({ editor, refresh, close, unavailableJobKey }: {
   } : {}
   // Existing links may remain on adjusted records. Keep recovery requests intact.
   const mustChangeLink = cardKey !== null && cardKey !== base?.card_key && !recovery && !write.uncertain &&
-    (cardKey === unavailableJobKey || isCurrentPostingCardMissing(cardKey))
+    (cardKey === unavailableJobKey || (!workspaceFile && isCurrentPostingCardMissing(cardKey)))
   useLayoutEffect(() => {
     if (interview || (initialJob && (focusTitle || document.activeElement === document.body))) titleInput.current?.focus()
   }, [initialJob, interview, focusTitle])
@@ -115,14 +116,19 @@ export function EventForm({ editor, refresh, close, unavailableJobKey }: {
         saved.cancelled === cancelled
     }
     void write.run({ send: async () => {
-      const receipt = await createEvent(body)
-      if (applicationId && !matches(receipt)) {
-        throw new HomeApiError('The receipt did not confirm this interview. Read the saved sessions before retrying.', true)
+      const receipt = await createEvent(body, workspaceFile)
+      if ((workspaceFile || applicationId) && !matches(receipt)) {
+        throw new HomeApiError(applicationId
+          ? 'The receipt did not confirm this interview. Read the saved sessions before retrying.'
+          : 'The receipt did not confirm this follow-up. Refresh to check saved records before retrying.', true)
       }
       return receipt
     }, saved: receipt => close(true, applicationId !== undefined && receipt !== undefined && !matches(receipt)),
       matches: data => [...data.today.events, ...data.upcoming.events].some(view => matches(view.event)),
-      readReceipt: applicationId ? async () => {
+      readReceipt: workspaceFile ? async () => {
+        const saved = await getScopedScheduleEventReceipt(body.event_id, workspaceFile)
+        return saved && matches(saved) ? saved : null
+      } : applicationId ? async () => {
         const sessions = await getApplicationInterviews(applicationId)
         const match = sessions.interviews.find(item => matches(item.creation))
         return match?.event ?? null
@@ -146,6 +152,7 @@ export function EventForm({ editor, refresh, close, unavailableJobKey }: {
       {event && <label className="home-page__check-label"><input type="checkbox" checked={cancelled} onChange={e => setCancelled(e.target.checked)} />Cancel this event</label>}
     </fieldset>
     {!applicationId && <HomeEventJobField cardKey={cardKey} initialJob={initialJob} unavailableJobKey={unavailableJobKey} mustChangeLink={mustChangeLink}
+      workspaceFile={workspaceFile}
       onChange={setCardKey} disabled={locked} />}
     {applicationId && mustChangeLink && <p role="alert">This application's saved job is no longer available. Your draft is still here.</p>}
     {validation && <p role="alert">{validation}</p>}

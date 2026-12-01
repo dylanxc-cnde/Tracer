@@ -9,6 +9,7 @@ type HomeEventJobFieldProps = {
   cardKey: string | null
   initialJob?: PostingCard | null
   unavailableJobKey?: string
+  workspaceFile?: string
   mustChangeLink: boolean
   onChange: (cardKey: string | null) => void
   disabled: boolean
@@ -23,7 +24,7 @@ function savedJobLabel(card: PostingCard) {
   return company ? `${title} · ${company}` : title
 }
 
-export function HomeEventJobField({ cardKey, initialJob, unavailableJobKey, mustChangeLink, onChange, disabled }: HomeEventJobFieldProps) {
+export function HomeEventJobField({ cardKey, initialJob, unavailableJobKey, workspaceFile, mustChangeLink, onChange, disabled }: HomeEventJobFieldProps) {
   const currentCards = useSyncExternalStore(subscribeCurrentPostingCards, readCurrentPostingCards)
   const [isOpen, setIsOpen] = useState(false)
   const [read, setRead] = useState<JobRead | null>(null)
@@ -55,7 +56,7 @@ export function HomeEventJobField({ cardKey, initialJob, unavailableJobKey, must
     pendingRead.current = request
     setRead({ status: 'loading', isRetry })
     try {
-      const cards = await getApplicationJobs()
+      const cards = await getApplicationJobs(workspaceFile)
       if (pendingRead.current !== request) return
       if (document.activeElement === trigger) focusFrom.current = trigger
       setJobs(cards)
@@ -81,12 +82,12 @@ export function HomeEventJobField({ cardKey, initialJob, unavailableJobKey, must
   }
 
   const availableJobs = (jobs ?? (initialJob ? [initialJob] : []))
-    .filter(card => card.card_key !== unavailableJobKey && !isCurrentPostingCardMissing(card.card_key))
-    .map(card => preferCurrentPostingCard(card, currentCards.get(card.card_key)))
+    .filter(card => card.card_key !== unavailableJobKey && (workspaceFile || !isCurrentPostingCardMissing(card.card_key)))
+    .map(card => workspaceFile ? card : preferCurrentPostingCard(card, currentCards.get(card.card_key)))
   const distinctions = savedJobDistinctions(availableJobs)
   const selectedJob = availableJobs.find(card => card.card_key === cardKey)
   const identity = selectedJob && savedJobIdentity(selectedJob)
-  const isUnavailable = cardKey !== null && (cardKey === unavailableJobKey || isCurrentPostingCardMissing(cardKey))
+  const isUnavailable = cardKey !== null && (cardKey === unavailableJobKey || (!workspaceFile && isCurrentPostingCardMissing(cardKey)))
   const unknownJob = cardKey !== null && (isUnavailable || jobs !== null && !selectedJob)
   const isLoading = read?.status === 'loading'
 

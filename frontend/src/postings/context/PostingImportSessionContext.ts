@@ -38,7 +38,7 @@ export type PostingImportSession = {
   createCardFromSelectedPosting: () => Promise<boolean | undefined>
   startNewImportAfterRecovery: () => Promise<boolean>
   deleteCreatedCard: (cardKey: string) => Promise<void>
-  syncPostingCardDeletion: (cardKey: string) => void
+  syncPostingCardDeletion: (cardKey: string, workspaceFile?: string | null) => void
   syncPostingCardUpdate: (card: PostingCard) => void
   syncPostingImportDeletion: (importKey: string) => void
 }

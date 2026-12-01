@@ -22,14 +22,15 @@ type Choice = {
 
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 
-function ReviewSavedMaterial({ choice, draft, onUse }: {
+function ReviewSavedMaterial({ choice, draft, onUse, workspaceFile }: {
   choice: Choice
   draft: ApplicationMaterialDraft
   onUse: (material: Partial<ApplicationMaterialDraft>, field: typeof kinds[number]['draftVersion']) => void
+  workspaceFile?: string
 }) {
   const { kind, record } = choice
   const unreadable = 'Could not verify this application’s material. Try again.'
-  const reader = useApplicationMaterialRead(record, unreadable)
+  const reader = useApplicationMaterialRead(record, unreadable, workspaceFile)
   const material = reader.shown?.kind === 'ready' ? reader.shown.value : null
   const version = material?.[kind.version] ?? null
   const savedText = material?.[kind.text] ?? null
@@ -82,10 +83,11 @@ function ReviewSavedMaterial({ choice, draft, onUse }: {
   </div>
 }
 
-export function ApplicationMaterialVersionPicker({ sources, draft, onUse }: {
+export function ApplicationMaterialVersionPicker({ sources, draft, onUse, workspaceFile }: {
   sources: HomeOverview['applications']
   draft: ApplicationMaterialDraft
   onUse: (material: Partial<ApplicationMaterialDraft>, field: typeof kinds[number]['draftVersion']) => void
+  workspaceFile?: string
 }) {
   const [selected, setSelected] = useState('')
   const choices = sources.flatMap(({ record, card_title, card_missing }) => kinds.flatMap(kind => {
@@ -118,6 +120,6 @@ export function ApplicationMaterialVersionPicker({ sources, draft, onUse }: {
         {displayLabel(item)}
       </option>)}
     </select></label>
-    {choice && <ReviewSavedMaterial key={choice.id} choice={choice} draft={draft} onUse={onUse} />}
+    {choice && <ReviewSavedMaterial key={choice.id} choice={choice} draft={draft} onUse={onUse} workspaceFile={workspaceFile} />}
   </div>
 }

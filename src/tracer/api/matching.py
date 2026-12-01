@@ -59,8 +59,28 @@ def create_matching_router(*, database_path: Path) -> APIRouter:
         return view
 
     @router.get("/history", response_model=tuple[MatchView, ...])
-    def read_history(card_key: UUID, include_revisions: bool = False) -> tuple[MatchView, ...]:
-        return perform(lambda: service.history(card_key, include_revisions=include_revisions))
+    def read_history(
+        card_key: UUID,
+        response: Response,
+        include_revisions: bool = False,
+        expected_workspace_file: ExpectedCardEditWorkspaceFile = None,
+    ) -> tuple[MatchView, ...]:
+        if expected_workspace_file is None:
+            return perform(lambda: service.history(card_key, include_revisions=include_revisions))
+        if expected_workspace_file != workspace_file.scope:
+            raise card_edit_workspace_changed()
+        receipt = {
+            "Cache-Control": "no-store",
+            CARD_EDIT_WORKSPACE_FILE_HEADER: workspace_file.scope,
+        }
+        history = perform(
+            lambda: service.history(
+                card_key, include_revisions=include_revisions, workspace_file=workspace_file,
+            ),
+            receipt=receipt,
+        )
+        response.headers.update(receipt)
+        return history
 
     @router.post("/evaluate", response_model=MatchView)
     def evaluate_match(card_key: UUID, request: EvaluateMatchRequest) -> MatchView:
@@ -71,5 +91,40 @@ def create_matching_router(*, database_path: Path) -> APIRouter:
         card_key: UUID, match_id: UUID, target_id: UUID, request: SaveJudgmentRequest,
     ) -> MatchView:
         return perform(lambda: service.save_judgment(card_key, match_id, target_id, request))
+
+    def write_in_workspace(operation, response: Response, expected_workspace_file: str | None):
+        if expected_workspace_file != workspace_file.scope:
+            raise card_edit_workspace_changed()
+        receipt = {
+            "Cache-Control": "no-store",
+            CARD_EDIT_WORKSPACE_FILE_HEADER: workspace_file.scope,
+        }
+        try:
+            view = perform(operation, receipt=receipt)
+        except HTTPException as error:
+            error.headers = {**(error.headers or {}), "Cache-Control": "no-store"}
+            raise
+        response.headers.update(receipt)
+        return view
+
+    @router.post("/evaluate-in-workspace", response_model=MatchView)
+    def evaluate_match_in_workspace(
+        card_key: UUID, request: EvaluateMatchRequest, response: Response,
+        expected_workspace_file: ExpectedCardEditWorkspaceFile,
+    ) -> MatchView:
+        return write_in_workspace(
+            lambda: service.evaluate(card_key, request, workspace_file=workspace_file),
+            response, expected_workspace_file,
+        )
+
+    @router.put("/{match_id}/judgment/{target_id}/workspace-write", response_model=MatchView)
+    def save_judgment_in_workspace(
+        card_key: UUID, match_id: UUID, target_id: UUID, request: SaveJudgmentRequest,
+        response: Response, expected_workspace_file: ExpectedCardEditWorkspaceFile,
+    ) -> MatchView:
+        return write_in_workspace(
+            lambda: service.save_judgment(card_key, match_id, target_id, request, workspace_file=workspace_file),
+            response, expected_workspace_file,
+        )
 
     return router

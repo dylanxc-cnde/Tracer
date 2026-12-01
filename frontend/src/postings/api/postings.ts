@@ -28,6 +28,8 @@ import {
 } from '../currentPostingCards'
 
 const API_BASE_URL = 'http://127.0.0.1:8000'
+const CONFIRM_CARD_EDIT_WORKSPACE_HEADER = 'Tracer-Confirm-Card-Edit-Workspace'
+const EXPECTED_CARD_REVISION_HEADER = 'Tracer-Expected-Card-Revision'
 
 export class MissingPostingImportError extends Error {
     constructor(confirmAgain = false) {
@@ -255,7 +257,7 @@ async function sendCardCreation(path: string, request: CreatePostingCardRequest,
       || body.import_key !== request.import_key || !Number.isFinite(Date.parse(body.created_at))) {
       throw new PostingCardCreationUncertainError()
     }
-    if (isCurrentPostingCardMissing(body.card_key)) {
+    if (isCurrentPostingCardMissing(body.card_key, workspaceFile)) {
       throw new PostingCardCreationGoneError()
     }
     bindPostingCardEditWorkspace(body, workspaceFile)
@@ -296,46 +298,58 @@ async function sendCardCreation(path: string, request: CreatePostingCardRequest,
   throw new PostingCardCreationUncertainError()
 }
 
-export async function listPostingCards(signal?: AbortSignal, expectedWorkspaceFile?: string): Promise<PostingCard[]> {
+async function readPostingCardList(signal?: AbortSignal, expectedWorkspaceFile?: string, confirmWorkspace = false) {
     const response = await fetch(`${API_BASE_URL}/posting/card`,
         {
             method: 'GET',
             cache: 'no-store',
             signal,
-            ...(expectedWorkspaceFile && {
+            ...((expectedWorkspaceFile || confirmWorkspace) && {
               redirect: 'error',
-              headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: expectedWorkspaceFile },
+              headers: expectedWorkspaceFile
+                ? { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: expectedWorkspaceFile }
+                : { [CONFIRM_CARD_EDIT_WORKSPACE_HEADER]: 'true' },
             }),
         }
     )
     if (expectedWorkspaceFile) {
       await requirePostingCardEditWorkspace(response, expectedWorkspaceFile, signal)
-      if (!response.ok) throw new Error('Could not load saved jobs.')
+    } else if (confirmWorkspace && response.status === 409) {
+      const error: unknown = await response.json().catch(() => null)
+      if (hasCardEditWorkspaceConflict(error)) throw new PostingCardEditWorkspaceError('workspace-changed')
+    }
+    if (!response.ok) throw new Error('Could not load saved jobs.')
+    const workspaceFile = expectedWorkspaceFile || confirmWorkspace ? readPostingCardEditWorkspace(response) : null
+    if (workspaceFile === undefined) throw new PostingCardEditWorkspaceError('workspace-unverified')
+    if (workspaceFile !== null) {
       const cards: unknown = await response.json()
       signal?.throwIfAborted()
       if (!Array.isArray(cards) || !cards.every(card => isPostingCardResponse(card, card?.card_key))) {
         throw new Error('Could not read the saved jobs.')
       }
-      for (const card of cards) bindPostingCardEditWorkspace(card, expectedWorkspaceFile)
-      return cards
-    }
-    if (!response.ok) {
-        const errorBody = await response.text()
-
-        throw new Error(
-            `Failed to get posting cards from library (${response.status}): ${errorBody}`
-        )
+      const current = (cards as PostingCard[]).filter(card => !isCurrentPostingCardMissing(card.card_key, workspaceFile))
+      for (const card of current) bindPostingCardEditWorkspace(card, workspaceFile)
+      return { cards: current, workspaceFile }
     }
     const responseBody: PostingCard[] = await response.json()
     signal?.throwIfAborted()
-    if (!Array.isArray(responseBody)) return responseBody
+    if (!Array.isArray(responseBody)) throw new Error('Could not read the saved jobs.')
     const value = responseBody.filter(card => !isCurrentPostingCardMissing(card?.card_key))
     const current = readCurrentPostingCards()
     const usable = new Set(value.filter(card => (card?.revision !== undefined || current.has(card?.card_key)) &&
       isPostingCardResponse(card, card.card_key)))
     rememberProjectedPostingCards(usable)
     const updated = readCurrentPostingCards()
-    return value.map(card => usable.has(card) ? preferCurrentPostingCard(card, updated.get(card.card_key)) : card)
+    const cards = value.map(card => usable.has(card) ? preferCurrentPostingCard(card, updated.get(card.card_key)) : card)
+    return { cards, workspaceFile }
+}
+
+export async function listPostingCards(signal?: AbortSignal, expectedWorkspaceFile?: string): Promise<PostingCard[]> {
+  return (await readPostingCardList(signal, expectedWorkspaceFile)).cards
+}
+
+export function listPostingCardsInLibrary(expectedWorkspaceFile?: string) {
+  return readPostingCardList(undefined, expectedWorkspaceFile, true)
 }
 
 export async function getPostingCard(
@@ -371,7 +385,7 @@ export async function getPostingCard(
     throw new Error('The saved Card response could not be read.')
   }
   signal.throwIfAborted()
-  if (isCurrentPostingCardMissing(cardKey)) throw new MissingPostingCardError()
+  if (isCurrentPostingCardMissing(cardKey, workspaceFile)) throw new MissingPostingCardError()
   bindPostingCardEditWorkspace(card, workspaceFile)
   return rememberCurrentPostingCard(card)
 }
@@ -511,14 +525,21 @@ export async function recordPostingSourceCheck(
 export async function getOriginalPostingCard(
     cardKey: string,
     signal?: AbortSignal,
+    expectedWorkspaceFile?: string,
 ): Promise<PostingCard> {
     const response = await fetch(
         `${API_BASE_URL}/posting/card/${encodeURIComponent(cardKey)}/original`,
         {
             method: 'GET',
             signal,
+            ...(expectedWorkspaceFile && {
+              cache: 'no-store',
+              redirect: 'error',
+              headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: expectedWorkspaceFile },
+            }),
         }
     )
+    if (expectedWorkspaceFile) await requirePostingCardEditWorkspace(response, expectedWorkspaceFile, signal)
 
     if (!response.ok) {
         const errorBody = await response.text()
@@ -550,6 +571,39 @@ export async function deletePostingCard(
         )
     }
     rememberMissingPostingCard(cardKey)
+}
+
+export async function deletePostingCardInWorkspace(card: PostingCard): Promise<void> {
+  const workspaceFile = postingCardEditWorkspace(card)
+  const revision = card.revision
+  if (workspaceFile === null || revision === undefined) throw new PostingCardEditWorkspaceError('workspace-unverified')
+  const unconfirmed = 'Could not confirm deletion. Refresh Card library before retrying.'
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE_URL}/posting/card/${encodeURIComponent(card.card_key)}/workspace-delete`, {
+      method: 'DELETE',
+      cache: 'no-store',
+      redirect: 'error',
+      headers: {
+        [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile,
+        [EXPECTED_CARD_REVISION_HEADER]: String(revision),
+      },
+    })
+  } catch {
+    throw new Error(unconfirmed)
+  }
+  if (response.status === 409) {
+    const error: unknown = await response.json().catch(() => null)
+    if (hasCardEditWorkspaceConflict(error)) throw new PostingCardEditWorkspaceError('workspace-changed')
+    if (readPostingCardEditWorkspace(response) === workspaceFile && typeof error === 'object' && error !== null &&
+      'detail' in error && error.detail === 'posting.card_revision_conflict') {
+      throw new PostingCardRevisionConflictError()
+    }
+  }
+  if (response.status !== 204 && response.status !== 404) throw new Error(unconfirmed)
+  await requirePostingCardEditWorkspace(response, workspaceFile)
+  if (response.status === 404 && !(await confirmsMissingPostingCard(response))) throw new Error(unconfirmed)
+  rememberMissingPostingCard(card.card_key, workspaceFile)
 }
 
 export async function updatePostingCard(
@@ -610,7 +664,7 @@ export async function updatePostingCard(
     !postingCardUpdateReceiptMatches(card, request, expected)) {
     throw new PostingCardUpdateUncertainError()
   }
-  if (isCurrentPostingCardMissing(cardKey)) throw new MissingPostingCardError()
+  if (isCurrentPostingCardMissing(cardKey, workspaceFile)) throw new MissingPostingCardError()
   bindPostingCardEditWorkspace(card, workspaceFile)
   return rememberCurrentPostingCard(card)
 }

@@ -1,4 +1,5 @@
 import type { CreateEventRequest, ScheduleEvent } from '../types/home'
+import { EXPECTED_CARD_EDIT_WORKSPACE_HEADER, PostingCardEditWorkspaceError, requirePostingCardEditWorkspace } from '../../postings/cardEditWorkspace'
 
 const API = 'http://127.0.0.1:8000/home/applications'
 export const maxInterviewNoteLength = 8_000
@@ -84,18 +85,33 @@ export async function getApplicationInterviews(applicationId: string, signal?: A
   return value
 }
 
-export async function getSavedInterviewReflection(applicationId: string, eventId: string, signal: AbortSignal): Promise<InterviewNote> {
-  return getSavedInterviewNote(applicationId, eventId, 'reflection', signal)
+export function getSavedInterviewReflection(applicationId: string, eventId: string, signal: AbortSignal, workspaceFile?: string): Promise<InterviewNote> {
+  return getSavedInterviewNote(applicationId, eventId, 'reflection', signal, workspaceFile)
 }
 
-export async function getSavedInterviewPreparation(applicationId: string, eventId: string, signal: AbortSignal): Promise<InterviewNote> {
-  return getSavedInterviewNote(applicationId, eventId, 'preparation', signal)
+export function getSavedInterviewPreparation(applicationId: string, eventId: string, signal: AbortSignal, workspaceFile?: string): Promise<InterviewNote> {
+  return getSavedInterviewNote(applicationId, eventId, 'preparation', signal, workspaceFile)
 }
 
-async function getSavedInterviewNote(applicationId: string, eventId: string, kind: InterviewNoteKind, signal: AbortSignal): Promise<InterviewNote> {
+async function getSavedInterviewNote(
+  applicationId: string, eventId: string, kind: InterviewNoteKind, signal: AbortSignal, workspaceFile?: string,
+): Promise<InterviewNote> {
   const unavailable = `Could not read the saved ${kind}. Try again.`
-  const response = await fetch(`${interviewsUrl(applicationId)}/${encodeURIComponent(eventId)}/${kind}`, { signal, cache: 'no-store' })
+  const response = await fetch(`${interviewsUrl(applicationId)}/${encodeURIComponent(eventId)}/${kind}`, {
+    signal, cache: 'no-store', redirect: 'error',
+    ...(workspaceFile && { headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile } }),
+  })
     .catch(() => { throw new Error(unavailable) })
+  if (workspaceFile) {
+    try {
+      await requirePostingCardEditWorkspace(response, workspaceFile, signal)
+    } catch (error) {
+      if (error instanceof PostingCardEditWorkspaceError) {
+        throw new Error(`Could not verify the original workspace. Reopen it and retry ${kind}.`)
+      }
+      throw error
+    }
+  }
   if (response.status === 404) throw new Error(`The saved ${kind} is no longer available.`)
   if (!response.ok) throw new Error(unavailable)
   const value: unknown = await response.json().catch(() => null)

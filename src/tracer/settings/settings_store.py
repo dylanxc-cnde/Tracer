@@ -68,6 +68,10 @@ class SettingsStore:
         with closing(sqlite3.connect(self._database_path)) as connection:
             return self._read(connection)
 
+    def read_on(self, connection: sqlite3.Connection) -> AppSettings | None:
+        """Read settings from the caller's SQLite snapshot."""
+        return self._read(connection)
+
     def _read(self, connection: sqlite3.Connection) -> AppSettings | None:
         row = connection.execute(_SELECT_SETTINGS).fetchone()
         if row is None:

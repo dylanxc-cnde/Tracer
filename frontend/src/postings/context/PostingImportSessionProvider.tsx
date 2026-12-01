@@ -10,6 +10,7 @@ import {
   createPostingCard,
   createPostingImport,
   deletePostingCard,
+  deletePostingCardInWorkspace,
   parsePostingImport,
   readCardCreationWorkspace,
   readPostingCardCreationReceipt,
@@ -25,6 +26,7 @@ import {
 } from './PostingImportSessionContext'
 import { clearPendingCardCreation, readPendingCardCreation, storePendingCardCreation } from './pendingCardCreation'
 import { inspectPendingCardWorkspace, pendingCardRecovery } from './cardCreationRecovery'
+import { postingCardEditWorkspace } from '../cardEditWorkspace'
 
 type PostingImportReview = {
   importKey: string | null
@@ -403,6 +405,8 @@ export function PostingImportSessionProvider({
   }
 
   async function deleteCreatedCard(cardKey: string) {
+    if (!createdCard || createdCard.card_key !== cardKey) return
+    const workspaceFile = postingCardEditWorkspace(createdCard)
     const confirmed = window.confirm(
       'Delete this posting card? This cannot be undone.',
     )
@@ -415,8 +419,9 @@ export function PostingImportSessionProvider({
     setImportSessionError(null)
 
     try {
-      await deletePostingCard(cardKey)
-      syncPostingCardDeletion(cardKey)
+      if (workspaceFile === null) await deletePostingCard(cardKey)
+      else await deletePostingCardInWorkspace(createdCard)
+      syncPostingCardDeletion(cardKey, workspaceFile)
     } catch (caughtError: unknown) {
       if (caughtError instanceof Error) {
         setImportSessionError(caughtError.message)
@@ -428,15 +433,16 @@ export function PostingImportSessionProvider({
     }
   }
 
-  function syncPostingCardDeletion(cardKey: string) {
+  function syncPostingCardDeletion(cardKey: string, workspaceFile: string | null = null) {
     setCreatedCard((currentCard) =>
-      currentCard?.card_key === cardKey ? null : currentCard,
+      currentCard?.card_key === cardKey && postingCardEditWorkspace(currentCard) === workspaceFile ? null : currentCard,
     )
   }
 
   function syncPostingCardUpdate(card: PostingCard) {
     setCreatedCard((currentCard) =>
-      currentCard?.card_key === card.card_key ? card : currentCard,
+      currentCard?.card_key === card.card_key && postingCardEditWorkspace(currentCard) === postingCardEditWorkspace(card)
+        ? card : currentCard,
     )
   }
 

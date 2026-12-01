@@ -143,9 +143,11 @@ class MatchService:
             records = MatchStore.read_all(connection, card_key)
             return self._view(inputs, records[0] if records else None)
 
-    def history(self, card_key: UUID, *, include_revisions: bool = False) -> tuple[MatchView, ...]:
-        with closing(sqlite3.connect(self.database_path)) as connection, connection:
-            connection.execute("BEGIN")
+    def history(
+        self, card_key: UUID, *, include_revisions: bool = False,
+        workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> tuple[MatchView, ...]:
+        with posting_transaction(self.database_path, workspace_file) as connection:
             records = MatchStore.read_all(connection, card_key)
             try:
                 inputs, _, _, _ = self._inputs(connection, card_key)
@@ -217,9 +219,11 @@ class MatchService:
                 )])
         return tuple(groups)
 
-    def evaluate(self, card_key: UUID, request: EvaluateMatchRequest) -> MatchView:
-        with closing(sqlite3.connect(self.database_path)) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
+    def evaluate(
+        self, card_key: UUID, request: EvaluateMatchRequest,
+        *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> MatchView:
+        with posting_transaction(self.database_path, workspace_file, write=True) as connection:
             inputs, posting, profile, goal = self._inputs(connection, card_key)
             if request.expected_inputs != inputs.fingerprint:
                 raise RevisionConflict()
@@ -243,9 +247,9 @@ class MatchService:
 
     def save_judgment(
         self, card_key: UUID, match_id: UUID, target_id: UUID, request: SaveJudgmentRequest,
+        *, workspace_file: ProfileWorkspaceFile | None = None,
     ) -> MatchView:
-        with closing(sqlite3.connect(self.database_path)) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with posting_transaction(self.database_path, workspace_file, write=True) as connection:
             inputs, _, profile, goal = self._inputs(connection, card_key)
             records = MatchStore.read_all(connection, card_key)
             if not records or records[0].match_id != match_id:

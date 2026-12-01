@@ -29,7 +29,7 @@ type Props = {
   onActionStart: () => void
   onPlanFollowUp: (card: PostingCard) => void
   onRecordApplication: (card: PostingCard) => void
-  onOpenMatchInLibrary: (cardKey: string) => void
+  onOpenMatchInLibrary: (cardKey: string, workspaceFile?: string) => void
 }
 
 function confirmedBasis(read: MatchRead) {
@@ -221,7 +221,7 @@ export function MarketMatchComparison({ ref, reference, related, revealOnOpen = 
   function handleOpenInLibrary(cardKey: string) {
     cancelAction()
     onActionStart()
-    onOpenMatchInLibrary(cardKey)
+    onOpenMatchInLibrary(cardKey, workspaceFile)
   }
 
   return <section id="market-match-comparison" className="market-comparison posting-match" aria-labelledby="market-match-comparison-title">

@@ -31,12 +31,23 @@ type AppPage =
 type AppLocation = {
   page: AppPage; homeIntent?: HomeCardIntent; activityIntent?: ActivityIntent; applicationHistoryReturn?: HomeApplicationHistoryReturn
   matchReviewCardKey?: string
+  matchReviewWorkspaceFile?: string
   libraryCardReturn?: CardLibraryReturn
   activityCardReturn?: ActivityCardReturn
+  marketWorkspaceFile?: string
   marketBriefFileSha256?: string | null
   marketCardOrigin?: MarketCardOrigin
   marketSource?: ObservedPostingReference
   marketReturn?: MarketObservationReturn
+}
+
+function marketWorkspace(location: AppLocation) {
+  return location.activityCardReturn?.workspaceFile ?? location.libraryCardReturn?.workspaceFile ?? location.marketWorkspaceFile
+}
+
+function marketReturnContext(location: AppLocation) {
+  const { marketWorkspaceFile, activityCardReturn, activityIntent, libraryCardReturn } = location
+  return { marketWorkspaceFile, activityCardReturn, activityIntent, libraryCardReturn }
 }
 
 function App() {
@@ -54,14 +65,14 @@ function App() {
     setLocation((current) => {
       if (current.page === page) return current
       if ((current.page === 'posting-import' || current.page === 'home') && page === 'market' && current.marketReturn) {
-        return { page, marketReturn: current.marketReturn, activityCardReturn: current.activityCardReturn, activityIntent: current.activityIntent }
+        return { page, marketReturn: current.marketReturn, ...marketReturnContext(current) }
       }
       return { page }
     })
   }
 
   function handleReviewObservedSource(source: ObservedPostingReference, returnTo: MarketObservationReturn) {
-    setLocation({ page: 'posting-import', marketSource: source, marketReturn: returnTo })
+    setLocation(current => ({ page: 'posting-import', marketSource: source, marketReturn: returnTo, ...marketReturnContext(current) }))
   }
 
   function handleOpenMarketBrief(fileSha256: string | null) {
@@ -70,12 +81,13 @@ function App() {
 
   function handleOpenMarketObservation(marketCardOrigin: MarketCardOrigin) {
     setLocation(current => {
-      if (current.page !== 'market') return { page: 'market', marketCardOrigin }
+      if (current.page !== 'market') return { page: 'market', marketCardOrigin, marketWorkspaceFile: marketCardOrigin.workspaceFile }
       const previous = current.marketCardOrigin
       const sameOrigin = previous?.cardKey === marketCardOrigin.cardKey &&
         previous.postingId === marketCardOrigin.postingId && previous.fileSha256 === marketCardOrigin.fileSha256
-      if (sameOrigin) return { ...current, marketCardOrigin }
-      return { ...current, marketCardOrigin, libraryCardReturn: undefined, activityCardReturn: undefined, activityIntent: undefined }
+      if (sameOrigin && marketWorkspace(current) === marketCardOrigin.workspaceFile) return { ...current, marketCardOrigin }
+      return { ...current, marketCardOrigin, marketWorkspaceFile: marketCardOrigin.workspaceFile,
+        libraryCardReturn: undefined, activityCardReturn: undefined, activityIntent: undefined }
     })
   }
 
@@ -108,12 +120,13 @@ function App() {
   }
 
   function openHomeCardIntent(homeIntent: HomeCardIntent, marketReturn?: MarketObservationReturn) {
-    setLocation(current => ({
-      page: 'home', homeIntent, marketReturn,
-      ...(marketReturn && current.page === 'market' && current.activityCardReturn
-        ? { activityCardReturn: current.activityCardReturn, activityIntent: current.activityIntent }
-        : undefined),
-    }))
+    setLocation(current => {
+      const workspaceFile = current.page === 'market' ? marketWorkspace(current) : undefined
+      return {
+        page: 'home', homeIntent: workspaceFile ? { ...homeIntent, workspaceFile } : homeIntent, marketReturn,
+        ...(marketReturn && current.page === 'market' ? marketReturnContext(current) : undefined),
+      }
+    })
   }
 
   function handlePlanFollowUp(card: PostingCard, marketReturn?: MarketObservationReturn) {
@@ -128,8 +141,8 @@ function App() {
     setLocation({ page: 'activity', activityIntent: intent })
   }
 
-  function handleOpenMatchInLibrary(cardKey: string) {
-    setLocation({ page: 'card-library', matchReviewCardKey: cardKey })
+  function handleOpenMatchInLibrary(cardKey: string, workspaceFile?: string) {
+    setLocation({ page: 'card-library', matchReviewCardKey: cardKey, matchReviewWorkspaceFile: workspaceFile })
   }
 
   function handleReturnToApplications() {
@@ -237,15 +250,16 @@ function App() {
       {/* Recreate only the page container so its scroll position starts at the top. */}
       <main key={currentPage} className={`app-shell__content app-shell__content--${currentPage}`}>
         {currentPage === 'home' && <Suspense fallback={<p role="status">Loading Home…</p>}>
-          <HomePage homeIntent={location.homeIntent} refreshAnchor={homeActionAnchor} onViewApplicationActivity={handleOpenActivity}
+          <HomePage key={location.homeIntent?.workspaceFile} homeIntent={location.homeIntent}
+            refreshAnchor={homeActionAnchor} onViewApplicationActivity={handleOpenActivity}
             applicationHistoryReturn={location.applicationHistoryReturn} onOpenMarketBrief={handleOpenMarketBrief}
             onBackToMarketObservation={location.marketReturn ? () => navigate('market') : undefined}
             onOpenMarketObservation={handleOpenMarketObservation} />
         </Suspense>}
-        {currentPage === 'market' && <MarketPage key={location.activityCardReturn?.workspaceFile}
+        {currentPage === 'market' && <MarketPage key={marketWorkspace(location)}
           onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
           returnTo={location.marketReturn} briefFileSha256={location.marketBriefFileSha256} cardOrigin={location.marketCardOrigin}
-          observationWorkspaceFile={location.activityCardReturn?.workspaceFile ?? undefined}
+          observationWorkspaceFile={marketWorkspace(location)}
           onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={handleReviewObservedSource}
           onOpenMarketObservation={handleOpenMarketObservation}
           returnAction={location.activityCardReturn ? { label: 'Back to Activity', onReturn: handleReturnToActivity }
@@ -257,6 +271,7 @@ function App() {
         {currentPage === 'card-library' && (
           <CardLibraryPage
             matchReviewCardKey={location.matchReviewCardKey}
+            matchReviewWorkspaceFile={location.matchReviewWorkspaceFile}
             marketReturn={location.libraryCardReturn}
             onPlanFollowUp={handlePlanFollowUp}
             onRecordApplication={handleRecordApplication}

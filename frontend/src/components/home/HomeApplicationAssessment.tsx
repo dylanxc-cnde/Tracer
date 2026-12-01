@@ -37,13 +37,14 @@ function AssessmentFacts({ match }: { match: MatchRecord }) {
   </>
 }
 
-export function ApplicationAssessmentChoice({ cardKey, appliedOn, chosen, rejected, disabled, onChoose }: {
+export function ApplicationAssessmentChoice({ cardKey, appliedOn, chosen, rejected, disabled, onChoose, workspaceFile }: {
   cardKey: string; appliedOn: string; chosen: ChosenAssessment | null; rejected: ApplicationAssessment | null
   disabled: boolean; onChoose: (match: ChosenAssessment | null) => void
+  workspaceFile?: string
 }) {
   const [selected, setSelected] = useState('')
   const reader = useHomeRecordRead(async signal => {
-    const history = await getPostingMatchHistory(cardKey, signal, { includeRevisions: true })
+    const history = await getPostingMatchHistory(cardKey, signal, { includeRevisions: true, workspaceFile })
     if (history.records.some(match => !isApplicationAssessment(match))) {
       throw new Error('Could not verify the saved assessments. Try again.')
     }

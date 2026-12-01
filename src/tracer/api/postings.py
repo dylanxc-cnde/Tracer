@@ -41,6 +41,7 @@ from tracer.postings.services.update_posting_card import (
 from tracer.postings.stores.posting_card_store import (
     PostingCardCreationConflict,
     PostingCardCreationGone,
+    PostingCardDeleteRevisionConflict,
     PostingCardImportNotFound,
     PostingCardStore,
     PostingCardUpdateWriteFailed,
@@ -72,6 +73,8 @@ CARD_CREATION_INVALID_DETAIL = "posting.card_content_invalid"
 CARD_CREATION_WORKSPACE_CHANGED = "posting.card_creation_workspace_changed"
 CARD_EDIT_WORKSPACE_FILE_HEADER = "Tracer-Card-Edit-Workspace-File"
 EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER = "Tracer-Expected-Card-Edit-Workspace-File"
+CONFIRM_CARD_EDIT_WORKSPACE_HEADER = "Tracer-Confirm-Card-Edit-Workspace"
+EXPECTED_CARD_REVISION_HEADER = "Tracer-Expected-Card-Revision"
 CARD_EDIT_WORKSPACE_CHANGED = "posting.card_edit_workspace_changed"
 CARD_EDIT_WORKSPACE_FILE_PATTERN = r"^[a-f0-9]{64}$"
 ExpectedCardEditWorkspaceFile = Annotated[str | None, Header(
@@ -501,24 +504,47 @@ def create_postings_router(
         return check
 
     @router.get("/card/{card_key}/original")
-    def read_original_posting_card(card_key: UUID) -> PostingCard:
-        card = posting_card_store.get_original_by_card_key(card_key)
+    def read_original_posting_card(
+        card_key: UUID,
+        response: Response,
+        expected_workspace_file: ExpectedCardEditWorkspaceFile = None,
+    ) -> PostingCard:
+        if expected_workspace_file is not None and expected_workspace_file != workspace_file.scope:
+            raise card_edit_workspace_changed()
+        headers = card_edit_headers() if expected_workspace_file is not None else {}
+        try:
+            card = posting_card_store.get_original_by_card_key(
+                card_key, workspace_file=workspace_file if expected_workspace_file is not None else None,
+            )
+        except UserSettingsWorkspaceChanged:
+            raise card_edit_workspace_changed() from None
+        except (sqlite3.Error, ValidationError):
+            if expected_workspace_file is None:
+                raise
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="posting.card_storage_unavailable",
+                headers={"Cache-Control": "no-store"},
+            ) from None
         if card is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Posting card not found",
+                headers=headers,
             )
 
+        response.headers.update(headers)
         return card
 
     @router.get("/card")
     def read_posting_cards(
         response: Response,
         expected_workspace_file: ExpectedCardEditWorkspaceFile = None,
+        confirm_workspace: Annotated[bool, Header(alias=CONFIRM_CARD_EDIT_WORKSPACE_HEADER)] = False,
     ) -> tuple[PostingCard, ...]:
-        if expected_workspace_file is None:
+        if expected_workspace_file is None and not confirm_workspace:
             return posting_card_store.get_all()
-        if expected_workspace_file != workspace_file.scope:
+        if expected_workspace_file is not None and expected_workspace_file != workspace_file.scope:
             raise card_edit_workspace_changed()
         try:
             cards = posting_card_store.get_all(workspace_file=workspace_file)
@@ -625,11 +651,54 @@ def create_postings_router(
         "/card/{card_key}",
         status_code=status.HTTP_204_NO_CONTENT,
     )
-    def delete_posting_card(card_key: UUID) -> None:
+    def delete_posting_card(
+        card_key: UUID,
+        expected_workspace_file: Annotated[str | None, Header(
+            alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER,
+        )] = None,
+        expected_revision: Annotated[str | None, Header(alias=EXPECTED_CARD_REVISION_HEADER)] = None,
+    ) -> None:
+        if expected_workspace_file is not None or expected_revision is not None:
+            raise card_edit_workspace_changed()
         if not posting_card_store.delete(card_key):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Posting card not found",
             )
+
+    @router.delete("/card/{card_key}/workspace-delete", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_posting_card_in_workspace(
+        card_key: UUID,
+        response: Response,
+        expected_workspace_file: Annotated[str, Header(
+            alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER,
+            pattern=CARD_EDIT_WORKSPACE_FILE_PATTERN,
+        )],
+        expected_revision: Annotated[int, Header(alias=EXPECTED_CARD_REVISION_HEADER, ge=0)],
+    ) -> None:
+        if expected_workspace_file != workspace_file.scope:
+            raise card_edit_workspace_changed()
+        headers = card_edit_headers()
+        try:
+            deleted = posting_card_store.delete_in_workspace(
+                card_key, expected_revision=expected_revision, workspace_file=workspace_file,
+            )
+        except UserSettingsWorkspaceChanged:
+            raise card_edit_workspace_changed() from None
+        except PostingCardDeleteRevisionConflict:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, detail="posting.card_revision_conflict", headers=headers,
+            ) from None
+        except (sqlite3.Error, ValidationError):
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="posting.card_storage_unavailable",
+                headers={"Cache-Control": "no-store"},
+            ) from None
+        if not deleted:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND, detail="Posting card not found", headers=headers,
+            )
+        response.headers.update(headers)
 
     return router

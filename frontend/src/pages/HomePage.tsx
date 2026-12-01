@@ -47,6 +47,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   onBackToMarketObservation?: () => void
   onOpenMarketObservation?: (origin: MarketCardOrigin) => void
 }) {
+  const workspaceFile = homeIntent?.workspaceFile
   const [hasScrolledDiscover, setHasScrolledDiscover] = useState(false)
   const [displayName, setDisplayName] = useState<string | null>(null)
   const [settingsError, setSettingsError] = useState<string | null>(null)
@@ -138,7 +139,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
     currentActivityRequest.current = request
     setActivityRequest(request)
     try {
-      const result = await getHomeActivity(year)
+      const result = await getHomeActivity(year, workspaceFile)
       if (active.current && generation === activityGeneration.current) { setActivity(result); setActivityError(null) }
     } catch (caught) {
       if (active.current && generation === activityGeneration.current) setActivityError(caught instanceof HomeApiError ? caught.message : 'Activity could not be loaded. Please retry.')
@@ -148,7 +149,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
         setActivityRequest('idle')
       }
     }
-  }, [])
+  }, [workspaceFile])
   const isCurrentOverview = useCallback((generation: number) => active.current && generation === readGeneration.current, [])
   const refreshRecords = useCallback((manual = false) => {
     const now = new Date()
@@ -158,7 +159,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
     setOverviewLoading(true)
     async function readOverview() {
       try {
-        const data = await getHomeOverview(overviewWindow(localDate(now)))
+        const data = await getHomeOverview(overviewWindow(localDate(now)), workspaceFile)
         if (isCurrentOverview(generation)) {
           setOverview(data)
           setOverviewError(null)
@@ -179,7 +180,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
     // is shown independently and never turns a confirmed save into a failed one.
     const result = Promise.all([readOverview(), refreshActivity(now.getFullYear(), manual)]).then(([data]) => data)
     return { generation, result }
-  }, [refreshActivity, isCurrentOverview, searchApplicationReturn])
+  }, [refreshActivity, isCurrentOverview, searchApplicationReturn, workspaceFile])
   useEffect(() => {
     // Midnight/date changes reload records; the per-second clock does not.
     void refreshRecords().result.catch(() => {})

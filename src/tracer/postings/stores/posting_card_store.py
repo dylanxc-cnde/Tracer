@@ -133,6 +133,10 @@ class PostingCardUpdateWriteFailed(RuntimeError):
     """The Card or its Activity could not be written."""
 
 
+class PostingCardDeleteRevisionConflict(ValueError):
+    """The Card changed after the user chose to delete it."""
+
+
 class PostingCardStore:
     """SQLite store for confirmed posting cards.
 
@@ -289,6 +293,8 @@ class PostingCardStore:
     def get_original_by_card_key(
         self,
         card_key: UUID,
+        *,
+        workspace_file: ProfileWorkspaceFile | None = None,
     ) -> PostingCard | None:
         """Get the initial version of a stored card.
 
@@ -298,20 +304,17 @@ class PostingCardStore:
         Returns:
             The initial card, or None if it does not exist.
         """
-        connection = sqlite3.connect(self._database_path)
-
-        try:
+        with posting_transaction(self._database_path, workspace_file) as connection:
             row = connection.execute(
                 _SELECT_ORIGINAL_POSTING_CARD_BY_CARD_KEY,
                 (str(card_key),),
             ).fetchone()
-        finally:
-            connection.close()
-
-        if row is None:
-            return None
-
-        return PostingCard.model_validate_json(row[0])
+            if row is None:
+                return None
+            card = PostingCard.model_validate_json(row[0])
+            if workspace_file is not None and card.card_key != card_key:
+                raise sqlite3.DatabaseError("Original Card does not match its stored key")
+            return card
 
     def get_by_import_key(
         self,
@@ -387,16 +390,43 @@ class PostingCardStore:
 
         try:
             connection.execute("PRAGMA foreign_keys = ON")
-            cursor = connection.execute(
-                _DELETE_POSTING_CARD_BY_CARD_KEY,
-                (str(card_key),),
-            )
+            deleted = self._delete_card(connection, card_key)
             connection.commit()
-            deleted = cursor.rowcount > 0
         finally:
             connection.close()
 
         return deleted
+
+    def delete_in_workspace(
+        self,
+        card_key: UUID,
+        *,
+        expected_revision: int,
+        workspace_file: ProfileWorkspaceFile,
+    ) -> bool:
+        with posting_transaction(
+            self._database_path, workspace_file, write=True, foreign_keys=True,
+        ) as connection:
+            row = connection.execute(
+                _SELECT_POSTING_CARD_BY_CARD_KEY,
+                (str(card_key),),
+            ).fetchone()
+            if row is None:
+                return False
+            current = PostingCard.model_validate_json(row[0])
+            if current.card_key != card_key:
+                raise sqlite3.DatabaseError("Card does not match its stored key")
+            if current.revision != expected_revision:
+                raise PostingCardDeleteRevisionConflict()
+            if not self._delete_card(connection, card_key):
+                raise sqlite3.DatabaseError("Could not delete the selected Card")
+            return True
+
+    @staticmethod
+    def _delete_card(connection: sqlite3.Connection, card_key: UUID) -> bool:
+        return connection.execute(
+            _DELETE_POSTING_CARD_BY_CARD_KEY, (str(card_key),)
+        ).rowcount > 0
 
     @staticmethod
     def read_import_key(connection: sqlite3.Connection, card_key: UUID) -> UUID | None:

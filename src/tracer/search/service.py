@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field
 
 from tracer.home.models import ApplicationRecord, InterviewApplicationLink, ScheduleEvent, Task
 from tracer.home.store import HomeStore
+from tracer.postings.stores.workspace_transaction import posting_transaction
+from tracer.settings.workspace_file import ProfileWorkspaceFile
 
 
 ResultType = Literal["job", "company", "note", "task", "event", "application"]
@@ -155,13 +157,21 @@ class SearchService:
                 result.model_copy(update={"snippet": _snippet(result.snippet, query)}) for result in results
             ), has_more=len(rows) > limit)
 
-    def get_record(self, kind: HomeType, identity: UUID) -> SearchRecord | None:
+    def get_record(
+        self, kind: HomeType, identity: UUID, *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> SearchRecord | None:
         """Open even past/complete records that are outside today's Home window."""
-        if not self.database_path.exists():
+        if workspace_file is None and not self.database_path.exists():
             return None
         table, key, model = _HOME[kind]
-        with closing(self._connect()) as connection:
-            connection.execute("BEGIN")
+        transaction = (
+            posting_transaction(self.database_path, workspace_file)
+            if workspace_file is not None
+            else closing(self._connect())
+        )
+        with transaction as connection:
+            if workspace_file is None:
+                connection.execute("BEGIN")
             tables = self._tables(connection)
             if table not in tables:
                 return None

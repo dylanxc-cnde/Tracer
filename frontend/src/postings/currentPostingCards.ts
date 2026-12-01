@@ -5,7 +5,7 @@ import type { PostingCard } from './types/postingCard'
 
 let knownCards: ReadonlyMap<string, PostingCard> = new Map()
 const listeners = new Set<() => void>()
-const missingCards = new Set<string>()
+const missingCards = new Map<string | null, Set<string>>()
 
 export function preservesKnownCompensationLineage(card: PostingCard, previous?: PostingCard): boolean {
   if (!previous?.compensation_lineage) return true
@@ -19,7 +19,11 @@ export function preservesKnownCompensationLineage(card: PostingCard, previous?: 
 }
 
 export function preferCurrentPostingCard(projected: PostingCard, confirmed?: PostingCard): PostingCard {
-  return confirmed?.card_key === projected.card_key && ((confirmed.revision ?? 0) >= (projected.revision ?? 0) ||
+  if (!confirmed || confirmed.card_key !== projected.card_key) return projected
+  const projectedFile = postingCardEditWorkspace(projected)
+  const confirmedFile = postingCardEditWorkspace(confirmed)
+  if (projectedFile !== null && confirmedFile !== null && projectedFile !== confirmedFile) return projected
+  return ((confirmed.revision ?? 0) >= (projected.revision ?? 0) ||
     !preservesKnownCompensationLineage(projected, confirmed))
     ? confirmed
     : projected
@@ -40,7 +44,7 @@ function publishCurrentPostingCards(cards: ReadonlyMap<string, PostingCard>) {
 }
 
 export function rememberCurrentPostingCard(card: PostingCard): PostingCard {
-  if (missingCards.has(card.card_key)) return card
+  if (isCurrentPostingCardMissing(card.card_key, postingCardEditWorkspace(card))) return card
   const previous = knownCards.get(card.card_key)
   if (previous && postingCardEditWorkspace(previous) === postingCardEditWorkspace(card) &&
     (previous.revision ?? 0) > (card.revision ?? 0)) return previous
@@ -51,7 +55,7 @@ export function rememberCurrentPostingCard(card: PostingCard): PostingCard {
 export function rememberProjectedPostingCards(cards: Iterable<PostingCard>) {
   let updated: Map<string, PostingCard> | undefined
   for (const card of cards) {
-    if (missingCards.has(card.card_key)) continue
+    if (isCurrentPostingCardMissing(card.card_key, postingCardEditWorkspace(card))) continue
     if (card.compensation_lineage !== undefined && !hasValidCompensationLineage(card)) continue
     const previous = (updated ?? knownCards).get(card.card_key)
     if (preferCurrentPostingCard(card, previous) !== card) continue
@@ -61,13 +65,17 @@ export function rememberProjectedPostingCards(cards: Iterable<PostingCard>) {
   if (updated) publishCurrentPostingCards(updated)
 }
 
-export function isCurrentPostingCardMissing(cardKey: string) {
-  return missingCards.has(cardKey)
+export function isCurrentPostingCardMissing(cardKey: string, workspaceFile: string | null = null) {
+  return missingCards.get(workspaceFile)?.has(cardKey) ?? false
 }
 
-export function rememberMissingPostingCard(cardKey: string) {
-  if (missingCards.has(cardKey)) return
-  missingCards.add(cardKey)
+export function rememberMissingPostingCard(cardKey: string, workspaceFile: string | null = null) {
+  if (isCurrentPostingCardMissing(cardKey, workspaceFile)) return
+  const missing = missingCards.get(workspaceFile) ?? new Set<string>()
+  missing.add(cardKey)
+  missingCards.set(workspaceFile, missing)
+  const previouslyKnown = knownCards.get(cardKey)
+  if (previouslyKnown && postingCardEditWorkspace(previouslyKnown) !== workspaceFile) return
   const remaining = new Map(knownCards)
   remaining.delete(cardKey)
   publishCurrentPostingCards(remaining)

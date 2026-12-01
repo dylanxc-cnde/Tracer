@@ -45,7 +45,7 @@ function activityWindow(days: ActivityRange) {
 }
 
 type ActivityWindow = ReturnType<typeof activityWindow>
-type ActivitySnapshot = { window: ActivityWindow; data: HomeActivityData }
+type ActivitySnapshot = { window: ActivityWindow; data: HomeActivityData; workspaceFile: string | null }
 type ActivityRow = { key: string; index: number; event: ActivityEvent }
 
 function isApplicationEvent(event: ActivityEvent) {
@@ -122,7 +122,9 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
   const [openedCard, setOpenedCard] = useState<{
     card: PostingCard; rowKey: string; canPlanFollowUp: boolean; returnedFromMarket: boolean
   } | null>(null)
-  const [openedInterview, setOpenedInterview] = useState<{ eventId: string; applicationId: string; cardKey: string } | null>(null)
+  const [openedInterview, setOpenedInterview] = useState<{
+    eventId: string; applicationId: string; cardKey: string; workspaceFile?: string
+  } | null>(null)
   const [missingMatchCards, setMissingMatchCards] = useState<ReadonlySet<string>>(() => new Set())
   const activityRequest = useRef<AbortController | null>(null)
   const cardRequest = useRef<AbortController | null>(null)
@@ -178,7 +180,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
             refreshButton.current?.focus({ preventScroll: true })
           }
         }
-        setSnapshot({ window: requestedWindow, data: result })
+        setSnapshot({ window: requestedWindow, data: result, workspaceFile: result.workspaceFile })
         setHandedOffJob(scope => updateScope(scope, result.linked_jobs))
         setMissingMatchCards(current => {
           const restored = result.linked_jobs?.filter(job => !job.card_missing && current.has(job.card_key))
@@ -296,7 +298,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
     setCardRead({ row, error: null })
     setReturnStatus(workspaceFile === undefined ? null : 'opening')
     try {
-      const card = await getPostingCard(cardKey, request.signal, workspaceFile)
+      const card = await getPostingCard(cardKey, request.signal, workspaceFile ?? snapshot?.workspaceFile ?? undefined)
       if (request.signal.aborted) return
       setCardRead(null)
       if (workspaceFile !== undefined && !button.isConnected) {
@@ -327,7 +329,9 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
       } else {
         setCardRead({ row, error: missing
           ? 'This saved job is no longer available. Its activity remains here.'
-          : 'Could not open the saved job. Try again.' })
+          : caught instanceof PostingCardEditWorkspaceError
+            ? 'Could not verify the original workspace. Reopen it and try this job again.'
+            : 'Could not open the saved job. Try again.' })
       }
     } finally {
       if (cardRequest.current === request) cardRequest.current = null
@@ -411,6 +415,8 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                 : `event_adjusted:${origin.event_id}:${origin.adjusted_revision}`)
               const interview = cardKey && event.kind === originKind && event.subject_key === originSubject ? origin : undefined
               const scheduledAt = interview?.starts_at ? interviewScheduleFormat.format(new Date(interview.starts_at)) : null
+              const recordedAt = interview?.recorded_starts_at
+                ? interviewScheduleFormat.format(new Date(interview.recorded_starts_at)) : null
               const originalApplicationId = materials?.application_id
               const recordedApplicationId = originalApplicationId && event.subject_key === `application_recorded:${originalApplicationId}`
                 ? originalApplicationId : undefined
@@ -433,9 +439,13 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                 <div className="activity-page__entry">
                   <span id={entryId}>{activityLabels[event.kind]}{application && ` · ${applicationStatusLabels[application.status]}`}</span>
                   {jobLabel && <small id={jobLabelId}>{jobLabel}</small>}
+                  {interview?.recorded_title && recordedAt && <small>
+                    Recorded interview: {interview.recorded_title} · <time dateTime={interview.recorded_starts_at}>{recordedAt}</time>
+                    {interview.recorded_cancelled ? ' · Cancelled' : ' · Scheduled'}
+                  </small>}
                   {interview?.title && scheduledAt && <small>
-                    {originKind === 'event_adjusted' ? 'Current interview' : 'Interview'}: {interview.title} · <time dateTime={interview.starts_at}>{scheduledAt}</time>
-                    {interview.cancelled && ' · Cancelled'}
+                    {originKind === 'event_adjusted' || recordedAt ? 'Current interview' : 'Interview'}: {interview.title} · <time dateTime={interview.starts_at}>{scheduledAt}</time>
+                    {interview.cancelled ? ' · Cancelled' : recordedAt && ' · Scheduled'}
                   </small>}
                   {cvVersion && <small>CV version: {cvVersion}</small>}
                   {coverLetterVersion && <small>Cover letter version: {coverLetterVersion}</small>}
@@ -456,7 +466,10 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                     onClick={e => {
                       cancelCardRead()
                       opener.current = e.currentTarget
-                      setOpenedInterview({ eventId: interview.event_id, applicationId: interview.application_id, cardKey })
+                      setOpenedInterview({
+                        eventId: interview.event_id, applicationId: interview.application_id, cardKey,
+                        workspaceFile: snapshot?.workspaceFile ?? undefined,
+                      })
                     }}>Open saved interview</button>}
                 {applicationId && assessment && cardKey && <div className="activity-page__assessment">
                   <RecordedApplicationAssessment key={`${applicationId}:${assessment.match_id}:${assessment.revision}`}
@@ -482,6 +495,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
         onUpdate={async () => { throw new Error('Edit this job in Card library.') }} />}
       {openedInterview && <SearchResultViewer target={{ kind: 'event', id: openedInterview.eventId }}
         expectedCard={openedInterview.cardKey} expectedInterviewApplication={openedInterview.applicationId}
+        expectedWorkspaceFile={openedInterview.workspaceFile}
         closeLabel="Close interview" onClose={() => {
           setOpenedInterview(null)
           restoreOpenerFocus()

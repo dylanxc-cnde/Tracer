@@ -4,6 +4,7 @@ import { evaluatePostingMatch, getPostingMatch, MissingPostingMatchCardError, Pe
 import { importanceLabels, matchDimensionLabels, statusLabels } from '../../../../profile/types/profileMatch'
 import type { EvidenceReference, Judgment, MatchGroup, MatchRecord, MatchStatus, MatchTarget, MatchView } from '../../../../profile/types/profileMatch'
 import type { RequirementImportance } from '../../../../postings/types/postingDetails'
+import { PostingCardEditWorkspaceError } from '../../../../postings/cardEditWorkspace'
 import { PostingCardMatchEvidence } from './PostingCardMatchEvidence'
 import { PostingCardMatchHistory } from './PostingCardMatchHistory'
 import './PostingCardMatch.css'
@@ -18,13 +19,14 @@ function evidenceOptions(record: MatchRecord, group: MatchGroup, target: MatchTa
 
 type PostingCardMatchProps = {
   cardKey: string
+  workspaceFile?: string
   isReadOnly: boolean
   showHistory?: boolean
   onCardMissing?: (cardKey: string) => void
   onOpenInLibrary?: (trigger: HTMLButtonElement) => void
 }
 
-function MatchReview({ cardKey, isReadOnly, showHistory, cardMissing, onCardMissing, onOpenInLibrary, onClose }: PostingCardMatchProps & { cardMissing: boolean; onClose: () => void }) {
+function MatchReview({ cardKey, workspaceFile, isReadOnly, showHistory, cardMissing, onCardMissing, onOpenInLibrary, onClose }: PostingCardMatchProps & { cardMissing: boolean; onClose: () => void }) {
   const [view, setView] = useState<MatchView | null>(null)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
@@ -55,7 +57,8 @@ function MatchReview({ cardKey, isReadOnly, showHistory, cardMissing, onCardMiss
   }
 
   function handleReadError(caught: unknown, fallback: string) {
-    if (active.current && !reconcileMissingCard(caught)) setError(fallback)
+    if (active.current && !reconcileMissingCard(caught)) setError(caught instanceof PostingCardEditWorkspaceError
+      ? 'Could not verify the original workspace. Reopen it and read the saved review again.' : fallback)
   }
 
   const handleInitialReadError = useEffectEvent((caught: unknown) => {
@@ -74,7 +77,7 @@ function MatchReview({ cardKey, isReadOnly, showHistory, cardMissing, onCardMiss
     } else {
       heading.current?.focus()
     }
-    const request = initialRequest.current ??= getPostingMatch(cardKey)
+    const request = initialRequest.current ??= getPostingMatch(cardKey, undefined, workspaceFile)
     let cancelled = false
     request.then(
       result => { if (!cancelled) setView(result) },
@@ -87,13 +90,13 @@ function MatchReview({ cardKey, isReadOnly, showHistory, cardMissing, onCardMiss
       active.current = false
       if (focusFrame !== undefined) cancelAnimationFrame(focusFrame)
     }
-  }, [cardKey])
+  }, [cardKey, workspaceFile])
 
   async function read() {
     if (inFlight.current || cardMissing) return
     inFlight.current = true; setBusy(true); setError('')
     try {
-      const result = await getPostingMatch(cardKey)
+      const result = await getPostingMatch(cardKey, undefined, workspaceFile)
       if (active.current) {
         setView(result); setHasRead(true)
         if (draft) { setNeedsRead(true); setDraft(current => current ? { ...current, confirmed: false } : null) }
@@ -114,8 +117,12 @@ function MatchReview({ cardKey, isReadOnly, showHistory, cardMissing, onCardMiss
       }
     } catch (caught) {
       if (active.current && !reconcileMissingCard(caught)) {
-        setError(caught instanceof Error ? caught.message : 'Save outcome unknown. Read saved data before another write.')
-        if (!(caught instanceof PersonalApiError) || caught.reconcile) { setNeedsRead(true); setHasRead(false); setDraft(current => current ? { ...current, confirmed: false } : null) }
+        const workspaceRejected = caught instanceof PostingCardEditWorkspaceError && caught.issue === 'workspace-changed'
+        setError(workspaceRejected ? 'The workspace changed. Reopen the original workspace and try again.'
+          : caught instanceof Error ? caught.message : 'Save outcome unknown. Read saved data before another write.')
+        if (!workspaceRejected && (!(caught instanceof PersonalApiError) || caught.reconcile)) {
+          setNeedsRead(true); setHasRead(false); setDraft(current => current ? { ...current, confirmed: false } : null)
+        }
       }
     } finally { inFlight.current = false; if (active.current) setBusy(false) }
   }
@@ -136,7 +143,7 @@ function MatchReview({ cardKey, isReadOnly, showHistory, cardMissing, onCardMiss
       expected_inputs: view.current_inputs!.fingerprint, expected_revision: view.match!.revision,
       status: captured.status, reason: captured.reason.trim() || null, evidence: captured.evidence,
       confirmed_importance: captured.group.dimension === 'qualification' && (captured.priority !== 'unknown' || captured.reason.trim()) ? captured.priority : null,
-    }))
+    }, workspaceFile))
   }
 
   const m = view?.match
@@ -153,7 +160,7 @@ function MatchReview({ cardKey, isReadOnly, showHistory, cardMissing, onCardMiss
   const savedJudgment = draft && m?.judgments.find(j => j.target_id === draft.target.target_id)
 
   if (isHistoryOpen) {
-    return <PostingCardMatchHistory cardKey={cardKey} onCardMissing={onCardMissing} onClose={() => {
+    return <PostingCardMatchHistory cardKey={cardKey} workspaceFile={workspaceFile} onCardMissing={onCardMissing} onClose={() => {
       setIsHistoryOpen(false)
       requestAnimationFrame(() => historyTrigger.current?.focus())
     }} />
@@ -170,7 +177,7 @@ function MatchReview({ cardKey, isReadOnly, showHistory, cardMissing, onCardMiss
     <div className="posting-match__actions"><button type="button" disabled={!onCardMissing && busy} aria-disabled={!!onCardMissing && (busy || cardMissing)} onClick={() => void read()}>Read saved review</button>
       {showHistory && !draft && !needsRead && <button type="button" ref={historyTrigger} aria-disabled={busy}
         onClick={() => { if (!inFlight.current) setIsHistoryOpen(true) }}>View match history</button>}
-      {!isReadOnly && view?.current_inputs && !draft && <button type="button" className="button--primary" disabled={busy || needsRead} onClick={() => void write(() => evaluatePostingMatch(cardKey, view.current_inputs!.fingerprint))}>{m ? view.stale ? 'Re-evaluate current inputs' : 'Review current inputs' : 'Start local review'}</button>}
+      {!isReadOnly && view?.current_inputs && !draft && <button type="button" className="button--primary" disabled={busy || needsRead} onClick={() => void write(() => evaluatePostingMatch(cardKey, view.current_inputs!.fingerprint, workspaceFile))}>{m ? view.stale ? 'Re-evaluate current inputs' : 'Review current inputs' : 'Start local review'}</button>}
     </div>
     {!isReadOnly && needsRead && <div className="posting-match__notice"><p>Writes are locked until you read and compare. No automatic retry. Your correction draft remains below.</p>
       {hasRead && <><p>Saved judgment: {savedJudgment ? `${statusLabels[savedJudgment.status]} — ${savedJudgment.reason ?? 'No reason recorded'}` : 'No corresponding saved judgment in this evaluation'}</p>
@@ -221,7 +228,7 @@ function MatchReview({ cardKey, isReadOnly, showHistory, cardMissing, onCardMiss
   </section>
 }
 
-export function PostingCardMatch({ cardKey, isReadOnly, showHistory, onCardMissing, onOpenInLibrary, initiallyOpen = false }: PostingCardMatchProps & { initiallyOpen?: boolean }) {
+export function PostingCardMatch({ cardKey, workspaceFile, isReadOnly, showHistory, onCardMissing, onOpenInLibrary, initiallyOpen = false }: PostingCardMatchProps & { initiallyOpen?: boolean }) {
   const [panel, setPanel] = useState<'closed' | 'review' | 'history'>(initiallyOpen ? 'review' : 'closed')
   const [cardMissing, setCardMissing] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -243,8 +250,8 @@ export function PostingCardMatch({ cardKey, isReadOnly, showHistory, onCardMissi
       if (canOpenHistoryOnly) setPanel('history')
       else if (!cardMissing) setPanel('review')
     }}>{canOpenHistoryOnly ? 'View match history' : isReadOnly ? 'View saved match' : 'Review match'}</button>}
-    {panel === 'review' && <MatchReview cardKey={cardKey} isReadOnly={isReadOnly} showHistory={showHistory} cardMissing={cardMissing}
+    {panel === 'review' && <MatchReview cardKey={cardKey} workspaceFile={workspaceFile} isReadOnly={isReadOnly} showHistory={showHistory} cardMissing={cardMissing}
       onCardMissing={isReadOnly || onCardMissing ? handleCardMissing : undefined} onOpenInLibrary={onOpenInLibrary} onClose={handleClosePanel} />}
-    {panel === 'history' && <PostingCardMatchHistory cardKey={cardKey} onClose={handleClosePanel} />}
+    {panel === 'history' && <PostingCardMatchHistory cardKey={cardKey} workspaceFile={workspaceFile} onClose={handleClosePanel} />}
   </div>
 }

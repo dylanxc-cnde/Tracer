@@ -124,8 +124,10 @@ async function request<T>(path: string, method: 'GET' | 'PUT' | 'POST', validate
   const writing = method !== 'GET'
   let response: Response
   try {
-    const headers: HeadersInit | undefined = body ? { 'Content-Type': 'application/json' }
-      : expectedWorkspaceFile ? { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: expectedWorkspaceFile } : undefined
+    const headers = body || expectedWorkspaceFile ? {
+      ...(body && { 'Content-Type': 'application/json' }),
+      ...(expectedWorkspaceFile && { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: expectedWorkspaceFile }),
+    } : undefined
     response = await fetch(`${API_BASE_URL}${path}`, {
       method, signal,
       ...(headers && { headers }), ...(body && { body: JSON.stringify(body) }),
@@ -157,16 +159,25 @@ export const saveJobSearchGoal = (body: SaveGoalRequest) => request<JobSearchGoa
 const base = (key: string) => `/matching/card/${encodeURIComponent(key)}`
 export const getPostingMatch = (key: string, signal?: AbortSignal, expectedWorkspaceFile?: string) =>
   request<MatchView>(base(key), 'GET', v => matchForCard(v, key), undefined, signal, expectedWorkspaceFile)
-export async function getPostingMatchHistory(key: string, signal: AbortSignal, { includeRevisions = false } = {}): Promise<{
+export async function getPostingMatchHistory(key: string, signal: AbortSignal, { includeRevisions = false, workspaceFile }: {
+  includeRevisions?: boolean; workspaceFile?: string
+} = {}): Promise<{
   records: MatchRecord[]; cardMissing: boolean; earlierInputs: ReadonlySet<string>
 }> {
   const path = `${base(key)}/history${includeRevisions ? '?include_revisions=true' : ''}`
-  const entries = await request<(MatchView & { match: MatchRecord })[]>(path, 'GET', v => matchHistory(v, key, includeRevisions), undefined, signal)
+  const entries = await request<(MatchView & { match: MatchRecord })[]>(path, 'GET',
+    v => matchHistory(v, key, includeRevisions), undefined, signal, workspaceFile)
   return {
     records: entries.map(entry => entry.match),
     cardMissing: entries[0]?.current_inputs === null,
     earlierInputs: new Set(entries.filter(entry => entry.stale).map(entry => entry.match.match_id)),
   }
 }
-export const evaluatePostingMatch = (key: string, fingerprint: string) => request<MatchView>(`${base(key)}/evaluate`, 'POST', match, { expected_inputs: fingerprint })
-export const savePostingJudgment = (key: string, matchId: string, targetId: string, body: SaveJudgmentRequest) => request<MatchView>(`${base(key)}/${encodeURIComponent(matchId)}/judgment/${encodeURIComponent(targetId)}`, 'PUT', match, body)
+export const evaluatePostingMatch = (key: string, fingerprint: string, workspaceFile?: string) => request<MatchView>(
+  `${base(key)}/${workspaceFile ? 'evaluate-in-workspace' : 'evaluate'}`, 'POST', value => matchForCard(value, key),
+  { expected_inputs: fingerprint }, undefined, workspaceFile,
+)
+export const savePostingJudgment = (key: string, matchId: string, targetId: string, body: SaveJudgmentRequest, workspaceFile?: string) => request<MatchView>(
+  `${base(key)}/${encodeURIComponent(matchId)}/judgment/${encodeURIComponent(targetId)}${workspaceFile ? '/workspace-write' : ''}`,
+  'PUT', value => matchForCard(value, key), body, undefined, workspaceFile,
+)

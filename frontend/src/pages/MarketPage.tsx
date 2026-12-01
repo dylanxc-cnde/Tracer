@@ -50,7 +50,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   observationWorkspaceFile, onReviewObservedSource, onOpenMarketObservation, returnAction }: {
   onPlanFollowUp: (card: PostingCard, returnTo?: MarketObservationReturn) => void
   onRecordApplication: (card: PostingCard, returnTo?: MarketObservationReturn) => void
-  onOpenMatchInLibrary: (cardKey: string) => void
+  onOpenMatchInLibrary: (cardKey: string, workspaceFile?: string) => void
   returnTo?: MarketObservationReturn
   briefFileSha256?: string | null
   cardOrigin?: MarketCardOrigin

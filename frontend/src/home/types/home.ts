@@ -1,6 +1,6 @@
 import type { PostingCard } from '../../postings/types/postingCard'
 
-export type HomeCardIntent = { kind: 'follow-up' | 'application'; card: PostingCard }
+export type HomeCardIntent = { kind: 'follow-up' | 'application'; card: PostingCard; workspaceFile?: string }
 
 export type ApplicationHistoryDateRange = 'all' | 30 | 90
 export type ApplicationHistoryStatusFilter = 'all' | ApplicationStatus
@@ -61,6 +61,7 @@ export type HomeActivityData = {
   application_statuses?: ActivityApplicationStatus[]
   interview_origins?: {
     activity_id: string; event_id: string; application_id: string; title?: string; starts_at?: string; adjusted_revision?: number; cancelled?: boolean
+    recorded_title?: string; recorded_starts_at?: string; recorded_cancelled?: boolean
   }[]
 }
 export type EventView = { event: ScheduleEvent; card_missing: boolean }

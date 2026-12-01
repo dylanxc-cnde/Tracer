@@ -7,6 +7,7 @@ import type {
 } from '../../../postings/types/postingCard'
 import type { PostingDetails } from '../../../postings/types/postingDetails'
 import { getOriginalPostingCard } from '../../../postings/api/postings'
+import { postingCardEditWorkspace } from '../../../postings/cardEditWorkspace'
 import type { MarketCardOrigin } from '../../../market/observationCardOrigin'
 import {
   PostingCardUserArea,
@@ -65,6 +66,7 @@ type PostingCardDetailsProps = {
   onViewActivity?: (card: PostingCard) => void
   onOpenMarketObservation?: (origin: MarketCardOrigin) => void
   expectedMarketWorkspaceFile?: string
+  expectedMatchWorkspaceFile?: string
 }
 
 type SourceInspection = { cardKey: string }
@@ -90,6 +92,7 @@ export function PostingCardDetails({
   onViewActivity,
   onOpenMarketObservation,
   expectedMarketWorkspaceFile,
+  expectedMatchWorkspaceFile,
 }: PostingCardDetailsProps) {
   const initialEditButton = useRef<HTMLButtonElement>(null)
   const { dialog: dialogRef, close: closeDialog } = useModalSurface(focusEditOnOpen ? initialEditButton : 'dialog')
@@ -172,13 +175,13 @@ export function PostingCardDetails({
       }
     }
 
-    getOriginalPostingCard(inspection.cardKey, controller.signal).then(
+    getOriginalPostingCard(inspection.cardKey, controller.signal, expectedMatchWorkspaceFile).then(
       finishComparison,
       () => finishComparison(null),
     )
 
     return () => controller.abort()
-  }, [card.card_key, isOriginalSnapshot, sourceInspection])
+  }, [card.card_key, expectedMatchWorkspaceFile, isOriginalSnapshot, sourceInspection])
 
   function handleDismissSaveError() {
     editor.dismissSaveError()
@@ -362,7 +365,8 @@ export function PostingCardDetails({
               </button>
             )}
             {onOpenMarketObservation && <PostingCardMarketOriginAction key={card.card_key} cardKey={card.card_key}
-              expectedWorkspaceFile={expectedMarketWorkspaceFile} request={marketOriginRequest} onOpen={handleOpenMarketObservation} />}
+              expectedWorkspaceFile={expectedMarketWorkspaceFile ?? postingCardEditWorkspace(card) ?? undefined}
+              request={marketOriginRequest} onOpen={handleOpenMarketObservation} />}
           </div>
         )}
 
@@ -416,7 +420,8 @@ export function PostingCardDetails({
 
       <div className="posting-card-details__content">
         {!isOriginalSnapshot && (!isReadOnly || showSavedMatch) && !editor.isEditing && (
-          <PostingCardMatch key={`${card.card_key}:${JSON.stringify(card.posting)}`} cardKey={card.card_key} isReadOnly={isReadOnly}
+          <PostingCardMatch key={`${card.card_key}:${expectedMatchWorkspaceFile ?? ''}:${JSON.stringify(card.posting)}`}
+            cardKey={card.card_key} workspaceFile={expectedMatchWorkspaceFile} isReadOnly={isReadOnly}
             initiallyOpen={openMatchOnMount} showHistory={showMatchHistory} onCardMissing={onMatchCardMissing}
             onOpenInLibrary={onOpenMatchInLibrary ? trigger => handleCardAction('openMatchInLibrary', trigger) : undefined} />
         )}

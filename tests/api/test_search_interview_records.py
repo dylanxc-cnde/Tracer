@@ -1,6 +1,7 @@
 import sqlite3
 from contextlib import closing
 from hashlib import sha256
+from shutil import copy2
 from uuid import uuid4
 
 import pytest
@@ -83,6 +84,85 @@ def assert_note_missing(response):
         {"detail": "home.not_found"},
     )
     assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_confirmed_interview_detail_and_note_reject_a_same_key_workspace_copy(tmp_path):
+    original = tmp_path / "original.sqlite3"
+    copied = tmp_path / "copied.sqlite3"
+    proof_header = "Tracer-Card-Edit-Workspace-File"
+    request_header = "Tracer-Expected-Card-Edit-Workspace-File"
+    original_date = "2030-06-10T08:00:00+00:00"
+    copied_date = "2030-06-12T12:00:00+00:00"
+    original_note = "Original workspace preparation."
+    copied_note = "Copied workspace preparation."
+
+    with TestClient(create_app(database_path=original)) as client:
+        application = save_application(client)
+        event = save_event(client, application=application)
+        detail_path = f"/search/records/event/{event}"
+        preparation_path = note_url(application, event, "preparation")
+        save_note(client, preparation_path, original_note)
+        detail = client.get(detail_path)
+        assert detail.status_code == 200
+        assert {"label": "Starts at", "value": original_date} in detail.json()["fields"]
+        original_file = detail.headers[proof_header]
+        assert detail.headers["cache-control"] == "no-store"
+        original_digest = sha256(original.read_bytes()).digest()
+
+    copy2(original, copied)
+    with TestClient(create_app(database_path=copied)) as client:
+        response = client.patch(
+            f"/home/events/{event}", json={
+                "starts_at": copied_date,
+                "cancelled": True,
+                "expected_revision": 0,
+                "adjustment_id": str(uuid4()),
+            },
+        )
+        assert response.status_code == 200, response.text
+        save_note(client, preparation_path, copied_note, revision=1)
+        copied_digest = sha256(copied.read_bytes()).digest()
+
+        for path in (detail_path, preparation_path):
+            refusal = client.get(path, headers={request_header: original_file})
+            assert (refusal.status_code, refusal.json()) == (
+                409, {"detail": "posting.card_edit_workspace_changed"},
+            )
+            assert proof_header not in refusal.headers
+            assert refusal.headers["cache-control"] == "no-store"
+
+        current = client.get(detail_path)
+        assert current.headers[proof_header] != original_file
+        assert {"label": "Starts at", "value": copied_date} in current.json()["fields"]
+        assert {"label": "Status", "value": "Cancelled"} in current.json()["fields"]
+        note = client.get(preparation_path, headers={request_header: current.headers[proof_header]})
+        assert note.json()["text"] == copied_note
+        assert note.headers[proof_header] == current.headers[proof_header]
+        activity = client.get("/home/activity", params={
+            "from": "2000-01-01T00:00:00Z", "to": "2100-01-01T00:00:00Z", "include_interview_origins": "true",
+        })
+        assert activity.status_code == 200, activity.text
+        records = activity.json()
+        recording = next(entry for entry in records["events"] if entry["subject_key"] == f"event_recorded:{event}")
+        origin = next(entry for entry in records["interview_origins"] if entry["activity_id"] == recording["event_id"])
+        assert (origin["recorded_title"], origin["recorded_starts_at"], origin["recorded_cancelled"]) == (
+            "Gleiches Gespräch", original_date, False,
+        )
+        assert (origin["starts_at"], origin["cancelled"]) == (copied_date, True)
+        assert sha256(copied.read_bytes()).digest() == copied_digest
+
+    with TestClient(create_app(database_path=original)) as reopened:
+        expected = {request_header: original_file}
+        restored = reopened.get(detail_path, headers=expected)
+        assert restored.headers[proof_header] == original_file
+        assert restored.json() == detail.json()
+        note = reopened.get(preparation_path, headers=expected)
+        assert note.headers[proof_header] == original_file
+        assert note.json()["text"] == original_note
+        missing = reopened.get(f"/search/records/event/{uuid4()}", headers=expected)
+        assert (missing.status_code, missing.json()) == (404, {"detail": "search.not_found"})
+        assert missing.headers[proof_header] == original_file
+        assert sha256(original.read_bytes()).digest() == original_digest
 
 
 def test_reading_unrecorded_reflections_does_not_initialize_home_storage(tmp_path):

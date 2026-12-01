@@ -159,7 +159,7 @@ def test_scoped_comparison_reads_filter_the_workspace_file(database_path, key_st
     card = add_card(database_path, address="Berlin")
     original = database_path.with_name("original.sqlite3")
     replacement = database_path.with_name("replacement.sqlite3")
-    routes = ("/posting/card", match_url(card))
+    routes = ("/posting/card", match_url(card), match_url(card, "/history?include_revisions=true"))
     card_url = f"/posting/card/{card.card_key}"
 
     with TestClient(create_app(database_path=database_path, api_key_store=key_store)) as running:
@@ -207,7 +207,7 @@ def test_scoped_comparison_reads_filter_the_workspace_file(database_path, key_st
         original.replace(database_path)
 
     with TestClient(create_app(database_path=database_path, api_key_store=key_store)) as restored:
-        invalid_details = ("posting.card_edit_invalid_request", "personal.invalid_request")
+        invalid_details = ("posting.card_edit_invalid_request", "personal.invalid_request", "personal.invalid_request")
         for route, original_body, detail in zip(routes, original_bodies, invalid_details, strict=True):
             accepted = restored.get(route, headers={**headers, "Origin": "http://localhost:5173"})
             assert (accepted.status_code, accepted.json()) == (200, original_body)
@@ -230,14 +230,18 @@ def test_scoped_comparison_reads_filter_the_workspace_file(database_path, key_st
     assert replacement.read_bytes() == replacement_bytes
 
 
-@pytest.mark.parametrize("route_kind", ["list", "match"])
+@pytest.mark.parametrize("route_kind", ["list", "match", "history"])
 def test_scoped_comparison_reads_check_the_file_after_loading(
     database_path, key_store, monkeypatch, route_kind,
 ):
     card = add_card(database_path)
     original = database_path.with_name("original.sqlite3")
     replacement = database_path.with_name("replacement.sqlite3")
-    route = "/posting/card" if route_kind == "list" else match_url(card)
+    route = {
+        "list": "/posting/card",
+        "match": match_url(card),
+        "history": match_url(card, "/history?include_revisions=true"),
+    }[route_kind]
     decode_card = PostingCard.model_validate_json
 
     def decode_then_replace(payload):
@@ -275,6 +279,7 @@ def test_scoped_comparison_storage_errors_do_not_prove_the_workspace(client, dat
     for route, detail in (
         ("/posting/card", "posting.card_storage_unavailable"),
         (match_url(card), "match.storage_unavailable"),
+        (match_url(card, "/history?include_revisions=true"), "match.storage_unavailable"),
     ):
         response = client.get(route, headers={EXPECTED_CARD_WORKSPACE: expected_file})
         assert (response.status_code, response.json()) == (503, {"detail": detail})
@@ -1094,3 +1099,57 @@ def test_writes_on_a_wrong_basis_are_rejected_without_changing_or_echoing_anythi
     assert invalid_status.status_code == 422
     assert private not in invalid_status.text + wrong_match.text + unknown_target.text
     assert read_view(client, card) == view
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["live", "restarted"])
+def test_r052_scoped_match_write_rejects_same_key_workspace_copy(database_path, key_store, restart):
+    card = add_card(database_path, groups=[requirement("required", "all_of", "Python")])
+    parked = database_path.with_name("original.sqlite3")
+    copy = database_path.with_name("copy.sqlite3")
+    reason = "Original workspace evidence needs confirmation"
+    with TestClient(create_app(database_path=database_path, api_key_store=key_store)) as running:
+        initial = start_review(running, card)
+        _, target = find_target(initial, "Python")
+        match = initial["match"]
+        header = {EXPECTED_CARD_WORKSPACE: running.get(f"/posting/card/{card.card_key}").headers[CARD_WORKSPACE]}
+        evaluate_url = match_url(card, "/evaluate-in-workspace")
+        judgment_url = match_url(card, f"/{match['match_id']}/judgment/{target['target_id']}/workspace-write")
+        evaluate = {"expected_inputs": initial["current_inputs"]["fingerprint"]}
+        judgment = judge_request(initial, "unknown", reason=reason)
+        before = database_path.read_bytes()
+        copyfile(database_path, copy)
+        database_path.replace(parked)
+        copy.replace(database_path)
+        checked = TestClient(create_app(database_path=database_path, api_key_store=key_store)) if restart else nullcontext(running)
+        try:
+            with checked as other:
+                assert read_view(other, card) == initial
+                for response in (
+                    other.post(evaluate_url, json=evaluate, headers=header),
+                    other.put(judgment_url, json=judgment, headers=header),
+                ):
+                    assert (response.status_code, response.json()) == CARD_WORKSPACE_CHANGED
+                    assert response.headers["Cache-Control"] == "no-store"
+                    assert CARD_WORKSPACE not in response.headers
+                assert read_view(other, card) == initial
+            assert parked.read_bytes() == before
+            assert database_path.read_bytes() == before
+        finally:
+            database_path.replace(copy)
+            parked.replace(database_path)
+
+        missing_proof = running.put(judgment_url, json=judgment)
+        assert (missing_proof.status_code, missing_proof.json()) == (422, {"detail": "personal.invalid_request"})
+        assert missing_proof.headers["Cache-Control"] == "no-store"
+        assert read_view(running, card) == initial
+        checked_evaluate = running.post(evaluate_url, json=evaluate, headers=header)
+        assert (checked_evaluate.status_code, checked_evaluate.json()) == (200, initial)
+        assert checked_evaluate.headers[CARD_WORKSPACE] == header[EXPECTED_CARD_WORKSPACE]
+        response = running.put(judgment_url, json=judgment, headers=header)
+        assert response.status_code == 200, response.text
+        assert response.headers[CARD_WORKSPACE] == header[EXPECTED_CARD_WORKSPACE]
+        assert judgment_of(read_view(running, card), target)["reason"] == reason
+
+    with TestClient(create_app(database_path=copy, api_key_store=key_store)) as other:
+        assert read_view(other, card) == initial
+    assert copy.read_bytes() == before

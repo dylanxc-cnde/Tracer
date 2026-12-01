@@ -7,9 +7,9 @@ type CardLibraryProps = {
   cards: PostingCard[]
   deletingCardKeys: ReadonlySet<string>
   openingCardKey: string | null
-  onDelete: (cardKey: string) => void
+  onDelete: (card: PostingCard, label: string) => void
   onOpen: (cardKey: string, opener: HTMLButtonElement) => void
-  onShowOriginal: (cardKey: string) => void
+  onShowOriginal: (card: PostingCard) => void
 }
 
 export function CardLibrary({
@@ -93,7 +93,7 @@ export function CardLibrary({
               <button
                 className="card-library__action"
                 type="button"
-                onClick={() => onShowOriginal(card.card_key)}
+                onClick={() => onShowOriginal(card)}
                 disabled={isDeleting}
                 aria-label={`Show original: ${secondaryLabel}`}
                 title="Show original"
@@ -104,7 +104,7 @@ export function CardLibrary({
               <button
                 className="card-library__action card-library__action--delete"
                 type="button"
-                onClick={() => onDelete(card.card_key)}
+                onClick={() => onDelete(card, secondaryLabel)}
                 disabled={isDeleting}
                 aria-label={`${isDeleting ? 'Deleting' : 'Delete'}: ${secondaryLabel}`}
                 title={isDeleting ? 'Deleting…' : 'Delete card'}

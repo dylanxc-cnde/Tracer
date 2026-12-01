@@ -1,7 +1,8 @@
 import json
 import sqlite3
 from collections import Counter
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -213,9 +214,10 @@ class HomeStore:
                 self._activity(connection, "task_completed", str(task_id), now)
             return task
 
-    def create_event(self, request: CreateEventRequest) -> ScheduleEvent:
-        with closing(sqlite3.connect(self.database_path)) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
+    def create_event(
+        self, request: CreateEventRequest, *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> ScheduleEvent:
+        with posting_transaction(self.database_path, workspace_file, write=True) as connection:
             self.create_tables(connection)
             saved = self._replay(connection, "home_events", "event_id", request.event_id, request, ScheduleEvent)
             if saved is not None:
@@ -232,7 +234,11 @@ class HomeStore:
             ))
             if event.application_id is not None:
                 self._link_interview(connection, event.event_id, event.application_id)
-            self._activity(connection, "event_recorded", f"event_recorded:{event.event_id}", now, event.card_key)
+            recorded = self._activity(
+                connection, "event_recorded", f"event_recorded:{event.event_id}", now, event.card_key,
+            )
+            if workspace_file is not None and not recorded:
+                raise sqlite3.IntegrityError("Event activity was not recorded")
             return event
 
     @classmethod
@@ -292,9 +298,10 @@ class HomeStore:
             ),
         )
 
-    def read_event(self, event_id: UUID) -> ScheduleEvent:
-        with closing(sqlite3.connect(self.database_path)) as connection, connection:
-            connection.execute("BEGIN")
+    def read_event(
+        self, event_id: UUID, *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> ScheduleEvent:
+        with posting_transaction(self.database_path, workspace_file) as connection:
             return self._schedule_event(connection, event_id)
 
     def read_event_adjustment(
@@ -496,16 +503,29 @@ class HomeStore:
             or None,
         )
 
-    def read_interview_preparation(
-        self,
-        application_id: UUID,
-        event_id: UUID,
-    ) -> ApplicationInterviewPreparation:
+    @contextmanager
+    def _interview_note_read(
+        self, workspace_file: ProfileWorkspaceFile | None,
+    ) -> Iterator[sqlite3.Connection]:
+        if workspace_file is not None:
+            with posting_transaction(self.database_path, workspace_file) as connection:
+                yield connection
+            return
         if not self.database_path.exists():
             raise HomeError("home.not_found")
         uri = self.database_path.resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as connection:
             connection.execute("BEGIN")
+            yield connection
+
+    def read_interview_preparation(
+        self,
+        application_id: UUID,
+        event_id: UUID,
+        *,
+        workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> ApplicationInterviewPreparation:
+        with self._interview_note_read(workspace_file) as connection:
             if self._confirms_interview_application(
                 connection, application_id, event_id
             ):
@@ -526,16 +546,13 @@ class HomeStore:
                         raise HomeError("home.not_found") from None
                     if note.text.strip():
                         return note
-        raise HomeError("home.not_found")
+            raise HomeError("home.not_found")
 
     def read_interview_reflection(
-        self, application_id: UUID, event_id: UUID
+        self, application_id: UUID, event_id: UUID, *,
+        workspace_file: ProfileWorkspaceFile | None = None,
     ) -> ApplicationInterviewReflection:
-        if not self.database_path.exists():
-            raise HomeError("home.not_found")
-        uri = self.database_path.resolve().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True)) as connection:
-            connection.execute("BEGIN")
+        with self._interview_note_read(workspace_file) as connection:
             if self._confirms_interview_application(connection, application_id, event_id):
                 note = self._saved_interview_reflection(connection, event_id)
                 if note is not None:
@@ -543,7 +560,7 @@ class HomeStore:
                         application_id=application_id, event_id=event_id,
                         text=note.text, revision=note.revision,
                     )
-        raise HomeError("home.not_found")
+            raise HomeError("home.not_found")
 
     def application_interviews(self, application_id: UUID) -> ApplicationInterviews:
         with closing(sqlite3.connect(self.database_path)) as connection, connection:
@@ -721,14 +738,16 @@ class HomeStore:
         ))
         return event
 
-    def create_application(self, request: CreateApplicationRequest) -> ApplicationRecord:
+    def create_application(
+        self, request: CreateApplicationRequest, *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> ApplicationRecord:
         creation = ApplicationCreation(
             **request.model_dump(exclude={"cv_text", "cover_letter_text"})
         )
         materials = (request.cv_text, request.cover_letter_text)
-        with closing(sqlite3.connect(self.database_path)) as connection, connection:
-            connection.execute("PRAGMA foreign_keys = ON")
-            connection.execute("BEGIN IMMEDIATE")
+        with posting_transaction(
+            self.database_path, workspace_file, write=True, foreign_keys=True,
+        ) as connection:
             self.create_tables(connection)
             saved = self._replay(
                 connection, "home_applications", "application_id",
@@ -781,7 +800,11 @@ class HomeStore:
             if materials != (None, None):
                 self._insert_application_materials(connection, record.application_id, materials)
             self._application_event(connection, record, now)
-            self._activity(connection, "application_recorded", f"application_recorded:{record.application_id}", now, record.card_key)
+            recorded = self._activity(
+                connection, "application_recorded", f"application_recorded:{record.application_id}", now, record.card_key,
+            )
+            if workspace_file is not None and not recorded:
+                raise sqlite3.IntegrityError("Application activity was not recorded")
             return record
 
     @classmethod
@@ -832,9 +855,10 @@ class HomeStore:
                 return row
         return None, None
 
-    def read_application_materials(self, application_id: UUID) -> ApplicationMaterials:
-        with closing(sqlite3.connect(self.database_path)) as connection:
-            connection.execute("BEGIN")
+    def read_application_materials(
+        self, application_id: UUID, *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> ApplicationMaterials:
+        with posting_transaction(self.database_path, workspace_file) as connection:
             card_key, creation = self._application_creation(connection, application_id)
             if (creation.application_id, str(creation.card_key)) != (
                 application_id, card_key
@@ -851,9 +875,10 @@ class HomeStore:
                 cover_letter_text=cover_letter,
             )
 
-    def read_application_assessment(self, application_id: UUID) -> MatchRecord:
-        with closing(sqlite3.connect(self.database_path)) as connection:
-            connection.execute("BEGIN")
+    def read_application_assessment(
+        self, application_id: UUID, *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> MatchRecord:
+        with posting_transaction(self.database_path, workspace_file) as connection:
             card_key, request = self._application_creation(connection, application_id)
             assessment = request.assessment
             if assessment is None or (request.application_id, str(request.card_key)) != (
@@ -921,9 +946,9 @@ class HomeStore:
         include_application_statuses: bool = False,
         include_application_origins: bool = False,
         include_interview_origins: bool = False,
+        workspace_file: ProfileWorkspaceFile | None = None,
     ) -> dict:
-        with closing(sqlite3.connect(self.database_path)) as connection:
-            connection.execute("BEGIN")
+        with posting_transaction(self.database_path, workspace_file) as connection:
             events = sorted(
                 self._all(connection, "home_activity_events", ActivityEvent),
                 key=lambda event: (event.occurred_at, str(event.event_id)),
@@ -1029,7 +1054,7 @@ class HomeStore:
                 continue
             try:
                 application_id = UUID(application_key)
-                event, _ = cls._verified_linked_interview(
+                event, creation = cls._verified_linked_interview(
                     application_id,
                     str(activity.card_key),
                     event_id,
@@ -1044,7 +1069,7 @@ class HomeStore:
                 or (revision is not None and event.revision < revision)
             ):
                 continue
-            verified[activity_id] = event, application_id
+            verified[activity_id] = event, application_id, creation
             application_ids[application_key] = application_id
         if not verified:
             return ()
@@ -1069,7 +1094,7 @@ class HomeStore:
             origin = verified.get(activity_id)
             if origin is None:
                 continue
-            event, application_id = origin
+            event, application_id, creation = origin
             if verified_cards.get(str(application_id)) != str(activity.card_key):
                 continue
             details: dict[str, UUID | str | int] = {
@@ -1081,6 +1106,15 @@ class HomeStore:
             }
             if revision is not None:
                 details.update(adjusted_revision=revision, cancelled=event.cancelled)
+            elif (event.title, event.starts_at, event.cancelled) != (
+                creation.title, creation.starts_at, creation.cancelled,
+            ):
+                details.update(
+                    recorded_title=creation.title,
+                    recorded_starts_at=creation.starts_at.isoformat(),
+                    recorded_cancelled=creation.cancelled,
+                    cancelled=event.cancelled,
+                )
             origins.append(details)
         return tuple(origins)
 
@@ -1256,11 +1290,14 @@ class HomeStore:
             for key, saved_key, title, alias in rows
         )
 
-    def overview(self, *, today: date, day_start: datetime, day_end: datetime,
-                 upcoming_end: datetime, interviews_end: datetime) -> dict:
-        with closing(sqlite3.connect(self.database_path)) as connection:
+    def overview(
+        self, *, today: date, day_start: datetime, day_end: datetime,
+        upcoming_end: datetime, interviews_end: datetime,
+        read_usage: Callable[[sqlite3.Connection], dict],
+        workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> dict:
+        with posting_transaction(self.database_path, workspace_file) as connection:
             # A read transaction gives all projections the same committed snapshot.
-            connection.execute("BEGIN")
             tasks = self._all(connection, "home_tasks", Task)
             events = self._all(connection, "home_events", ScheduleEvent)
             applications = self._all(connection, "home_applications", ApplicationRecord)
@@ -1303,4 +1340,5 @@ class HomeStore:
                 } for record in application_history),
                 "recent_jobs": tuple({"card": card, "application": application_by_card.get(card.card_key)} for card in recent_cards),
                 "recent_activity": tuple({"event": event, "card_missing": event.card_key is not None and event.card_key not in card_titles} for event in recent_activity),
+                "ai_usage": read_usage(connection),
             }

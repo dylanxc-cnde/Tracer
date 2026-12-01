@@ -1,16 +1,18 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { getPostingMatchHistory, MissingPostingMatchCardError } from '../../../../profile/api/profileMatch'
 import type { MatchRecord } from '../../../../profile/types/profileMatch'
+import { PostingCardEditWorkspaceError } from '../../../../postings/cardEditWorkspace'
 import { PostingCardMatchEvidence } from './PostingCardMatchEvidence'
 
 type HistoryState =
-  | { status: 'loading' | 'error' | 'missing' }
+  | { status: 'loading' | 'missing' }
+  | { status: 'error'; workspace: boolean }
   | { status: 'loaded'; records: MatchRecord[]; cardMissing: boolean }
 
 const savedAt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
-export function PostingCardMatchHistory({ cardKey, onCardMissing, onClose }: {
-  cardKey: string; onCardMissing?: (cardKey: string) => void; onClose: () => void
+export function PostingCardMatchHistory({ cardKey, workspaceFile, onCardMissing, onClose }: {
+  cardKey: string; workspaceFile?: string; onCardMissing?: (cardKey: string) => void; onClose: () => void
 }) {
   const [history, setHistory] = useState<HistoryState>({ status: 'loading' })
   const [readAttempt, setReadAttempt] = useState(0)
@@ -28,7 +30,7 @@ export function PostingCardMatchHistory({ cardKey, onCardMissing, onClose }: {
       await Promise.resolve()
       if (controller.signal.aborted) return
       try {
-        const result = await getPostingMatchHistory(cardKey, controller.signal)
+        const result = await getPostingMatchHistory(cardKey, controller.signal, { workspaceFile })
         if (controller.signal.aborted || !heading.current?.isConnected) return
         setHistory({ status: 'loaded', ...result })
         if (result.cardMissing) reportMissing()
@@ -38,14 +40,14 @@ export function PostingCardMatchHistory({ cardKey, onCardMissing, onClose }: {
           setHistory({ status: 'missing' })
           reportMissing()
         } else {
-          setHistory({ status: 'error' })
+          setHistory({ status: 'error', workspace: caught instanceof PostingCardEditWorkspaceError })
         }
       }
     }
 
     void loadHistory()
     return () => controller.abort()
-  }, [cardKey, readAttempt])
+  }, [cardKey, readAttempt, workspaceFile])
 
   function handleRetry() {
     if (history.status !== 'error') return
@@ -68,7 +70,9 @@ export function PostingCardMatchHistory({ cardKey, onCardMissing, onClose }: {
     </div>
     {history.status === 'loading' && <p role="status">Loading match history…</p>}
     {history.status === 'error' && <>
-      <p className="posting-match__error" role="alert">Could not load match history.</p>
+      <p className="posting-match__error" role="alert">{history.workspace
+        ? 'Could not verify the original workspace. Reopen it and retry match history.'
+        : 'Could not load match history.'}</p>
       <button type="button" onClick={handleRetry}>Retry match history</button>
     </>}
     {history.status === 'missing' && <p className="posting-match__stale" role="status">This job is no longer available.</p>}

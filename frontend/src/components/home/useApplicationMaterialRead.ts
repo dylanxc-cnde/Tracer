@@ -5,9 +5,9 @@ import type { ApplicationRecord } from '../../home/types/home'
 import { useInformationHeight } from '../motion/useInformationHeight'
 import { useHomeRecordRead } from './useHomeRecordRead'
 
-export function useApplicationMaterialRead(record: ApplicationRecord, unreadable: string) {
+export function useApplicationMaterialRead(record: ApplicationRecord, unreadable: string, workspaceFile?: string) {
   const reader = useHomeRecordRead(async signal => {
-    const materials = await getApplicationMaterials(record.application_id, signal)
+    const materials = await getApplicationMaterials(record.application_id, signal, workspaceFile)
     if (!applicationMaterialsMatchRecord(materials, record)) throw new Error(unreadable)
     return materials
   }, unreadable)

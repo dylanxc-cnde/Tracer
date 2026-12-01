@@ -23,7 +23,7 @@ function savedCard(cardKey, importKey, title) {
   }
 }
 
-async function openCardLibrary({ page, context, baseURL }, routes) {
+async function openCardLibrary({ page, context, baseURL }, routes, initialPage = 'Card library') {
   const calls = []
   const unexpected = []
   await context.route('**/*', async (route) => {
@@ -54,7 +54,7 @@ async function openCardLibrary({ page, context, baseURL }, routes) {
   })
   await page.goto('/')
   const navigation = page.getByRole('navigation', { name: 'Main navigation' })
-  await navigation.getByRole('button', { name: 'Card library', exact: true }).click()
+  await navigation.getByRole('button', { name: initialPage, exact: true }).click()
   return { calls, unexpected }
 }
 
@@ -538,16 +538,18 @@ for (const { originalKey, status, label } of [
     const cardB = savedCard(B_KEY, B_IMPORT, B_CURRENT)
     const originalPath = `${LIST_PATH}/${originalKey}/original`
     const isOriginalA = originalKey === A_KEY
+    const headers = { 'Tracer-Card-Edit-Workspace-File': 'a'.repeat(64), 'Access-Control-Expose-Headers': 'Tracer-Card-Edit-Workspace-File' }
+    const deletePath = A_PATH + '/workspace-delete'
     let originalReads = 0
     const { calls, unexpected } = await openCardLibrary({ page, context, baseURL }, {
-      [`GET ${LIST_PATH}`]: route => route.fulfill({ json: [cardA, cardB] }),
+      [`GET ${LIST_PATH}`]: route => route.fulfill({ headers, json: [cardA, cardB] }),
       [`GET ${originalPath}`]: async (route) => {
         originalReads += 1
         await gate.promise
         const original = isOriginalA ? savedCard(A_KEY, A_IMPORT, A_ORIGINAL) : cardB
-        await route.fulfill({ status, json: status === 200 ? original : { detail: 'Synthetic read failure' } })
+        await route.fulfill({ status, headers, json: status === 200 ? original : { detail: 'Synthetic read failure' } })
       },
-      [`DELETE ${A_PATH}`]: route => route.fulfill({ status: 204 }),
+      [`DELETE ${deletePath}`]: route => route.fulfill({ status: 204, headers }),
     })
 
     const showOriginal = page.getByRole('button', { name: `Show original: ${isOriginalA ? A_CURRENT : B_CURRENT}`, exact: true })
@@ -577,7 +579,7 @@ for (const { originalKey, status, label } of [
       await expect(dialog.getByRole('heading', { name: B_CURRENT, exact: true })).toBeVisible()
       await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toHaveCount(0)
     }
-    expect(calls).toEqual([`GET ${LIST_PATH}`, `GET ${originalPath}`, `DELETE ${A_PATH}`])
+    expect(calls).toEqual([`GET ${LIST_PATH}`, `GET ${originalPath}`, `DELETE ${deletePath}`])
     expect(unexpected).toEqual([])
   })
 }
@@ -1098,3 +1100,235 @@ test('Card library shows the accepted latest Card after a delayed valid save rec
   expect(calls).toEqual([`GET ${LIST_PATH}`, `GET ${LIST_PATH}`, `GET ${A_PATH}`, `PATCH ${A_PATH}`])
   expect(unexpected).toEqual([])
 })
+
+const WORKSPACE_CONFIRM = 'tracer-confirm-card-edit-workspace'
+const WORKSPACE_EXPECTED = 'tracer-expected-card-edit-workspace-file'
+const WORKSPACE_RECEIPT = 'Tracer-Card-Edit-Workspace-File'
+const WORKSPACE_REVISION = 'tracer-expected-card-revision'
+const PROTECTED_DELETE = A_PATH + '/workspace-delete'
+
+for (const width of [1440, 900]) {
+  test(`R052-21 Card library confirms the displayed workspace before deleting at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    await page.emulateMedia({ reducedMotion: width === 900 ? 'reduce' : 'no-preference' })
+    const receipt = file => ({ [WORKSPACE_RECEIPT]: file, 'Access-Control-Expose-Headers': WORKSPACE_RECEIPT })
+    const originalFile = '1'.repeat(64)
+    const replacementFile = '2'.repeat(64)
+    const original = { ...savedCard(A_KEY, A_IMPORT, A_CURRENT), posting_alias: 'Original research draft (DEMO)', revision: 8 }
+    const replacement = { ...savedCard(A_KEY, A_IMPORT, A_CURRENT), posting_alias: 'Replacement travel draft (DEMO)', revision: 1 }
+    const workspaces = new Map([[originalFile, original], [replacementFile, replacement]])
+    let active = originalFile
+    let confirmedReads = 0
+    const deletions = []
+    const { unexpected } = await openCardLibrary({ page, context, baseURL }, {
+      [`GET ${LIST_PATH}`]: (route, request) => {
+        if (request.headers()[WORKSPACE_CONFIRM] === 'true') confirmedReads++
+        return route.fulfill({ headers: receipt(active), json: workspaces.has(active) ? [workspaces.get(active)] : [] })
+      },
+      [`GET ${A_PATH}`]: (route, request) => {
+        const expected = request.headers()[WORKSPACE_EXPECTED]
+        if (expected && expected !== active) {
+          return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+        }
+        return route.fulfill({ headers: receipt(active), json: workspaces.get(active) })
+      },
+      [`DELETE ${A_PATH}`]: route => {
+        deletions.push({ active, legacy: true })
+        workspaces.delete(active)
+        return route.fulfill({ status: 204 })
+      },
+      [`DELETE ${PROTECTED_DELETE}`]: (route, request) => {
+        const file = request.headers()[WORKSPACE_EXPECTED]
+        const revision = request.headers()[WORKSPACE_REVISION]
+        deletions.push({ active, file, revision })
+        if (file !== active) {
+          return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+        }
+        expect(revision).toBe(String(workspaces.get(active).revision))
+        workspaces.delete(active)
+        return route.fulfill({ status: 204, headers: receipt(active) })
+      },
+    })
+    const refresh = page.getByRole('button', { name: 'Refresh card library', exact: true })
+    const openOriginal = page.getByRole('button', { name: `View details: ${original.posting_alias} at Unknown company`, exact: true })
+    const deleteOriginal = page.getByRole('button', { name: `Delete: ${original.posting_alias}`, exact: true })
+    const deleteReplacement = page.getByRole('button', { name: `Delete: ${replacement.posting_alias}`, exact: true })
+
+    await openOriginal.press('Enter')
+    await expect(page.getByRole('dialog').getByRole('heading', { name: original.posting_alias })).toBeVisible()
+    await page.keyboard.press('Escape')
+
+    page.once('dialog', dialog => {
+      expect(dialog.message()).toContain(original.posting_alias)
+      return dialog.dismiss()
+    })
+    await deleteOriginal.press('Enter')
+    expect(deletions).toEqual([])
+
+    page.once('dialog', dialog => {
+      active = replacementFile
+      return dialog.accept()
+    })
+    await deleteOriginal.press('Enter')
+    await expect.poll(() => ({ writes: deletions.length, keptBoth: workspaces.size === 2 })).toEqual({ writes: 1, keptBoth: true })
+    expect(deletions[0]).toEqual({ active: replacementFile, file: originalFile, revision: String(original.revision) })
+    await expect(page.getByRole('alert')).toContainText(/workspace/i)
+    await refresh.press('Enter')
+    await expect(deleteReplacement).toBeVisible()
+    await expect(deleteOriginal).toHaveCount(0)
+
+    page.once('dialog', dialog => {
+      expect(dialog.message()).toContain(replacement.posting_alias)
+      return dialog.accept()
+    })
+    await deleteReplacement.press('Enter')
+    await expect(page.getByRole('status')).toHaveText('0 saved jobs')
+    expect(deletions[1]).toEqual({ active: replacementFile, file: replacementFile, revision: String(replacement.revision) })
+    expect(workspaces.get(originalFile)).toEqual(original)
+
+    active = originalFile
+    await refresh.press('Enter')
+    await openOriginal.press('Enter')
+    await expect(page.getByRole('dialog').getByRole('heading', { name: original.posting_alias })).toBeVisible()
+    expect(confirmedReads).toBe(3)
+    expect(unexpected).toEqual([])
+  })
+}
+
+test('R052-21 Card library does not confirm deletion from a list without a workspace receipt', async ({ page, context, baseURL }) => {
+  let openedConfirmation = false
+  page.on('dialog', async dialog => {
+    openedConfirmation = true
+    await dialog.dismiss()
+  })
+  const { calls, unexpected } = await openCardLibrary({ page, context, baseURL }, {
+    [`GET ${LIST_PATH}`]: route => route.fulfill({ json: [savedCard(A_KEY, A_IMPORT, A_CURRENT)] }),
+  })
+  await page.getByRole('button', { name: `Delete: ${A_CURRENT}`, exact: true }).press('Enter')
+  await expect(page.getByRole('alert')).toContainText('Refresh Card library before deleting.')
+  expect(openedConfirmation).toBe(false)
+  expect(calls).toEqual([`GET ${LIST_PATH}`])
+  expect(unexpected).toEqual([])
+})
+
+for (const width of [1440, 900]) {
+  test(`R052-12 Market opens its original compared Card and Match in the library at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    await page.clock.setFixedTime(new Date('2026-11-29T12:00:00Z'))
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const file = 'a'.repeat(64)
+    const copyFile = 'b'.repeat(64)
+    const a = savedCard(A_KEY, A_IMPORT, A_CURRENT)
+    let b = { ...savedCard(B_KEY, B_IMPORT, B_CURRENT), user_notes: 'Original file note (DEMO)' }
+    const other = { ...b, posting_alias: 'Replacement file position (DEMO)', user_notes: 'Replacement file note (DEMO)' }
+    const originalEdit = 'Original file updated note (DEMO)'
+    const receiptHeaders = current => ({ [WORKSPACE_RECEIPT]: current, 'Access-Control-Expose-Headers': WORKSPACE_RECEIPT })
+    let active = file
+    const reads = []
+    const updates = []
+    const modified = []
+    const source = 'https://observations.example.test'
+    const observationPath = '/market/observation'
+    const originPath = `${observationPath}/card-origin/${A_KEY}`
+    const matchPath = key => `/matching/card/${key}`
+    const body = {
+      file_sha256: 'd'.repeat(64), schema_version: 1, observed_on: '2026-11-29', imported_at: '2026-11-29T10:00:00Z', comparable: true,
+      source: { name: 'Market test source', url: `${source}/index`, reuse_basis: 'licensed',
+        license_url: `${source}/license`, attribution: 'Test publisher (DEMO)' },
+      cohort: { label: 'Test market sample (DEMO)', method_version: 'test-1', country_code: 'DE' },
+      previous: { start_on: '2026-11-15', end_before: '2026-11-22', complete: true },
+      current: { start_on: '2026-11-22', end_before: '2026-11-29', complete: true },
+      jobs: [{
+        source_posting_id: 'original-role', title: A_CURRENT, employer: 'Berlin test employer (DEMO)',
+        role: 'Werkstudent', industry: 'Verkehr', source_url: `${source}/jobs/a`, source_record_url: `${source}/record/a`,
+        work_mode: null, workplace: null, region: 'DE-BE', published_on: '2026-11-24', period: 'current', card_key: A_KEY,
+      }],
+    }
+    const marketCard = { file_sha256: body.file_sha256, posting_id: body.jobs[0].source_posting_id, card_key: A_KEY }
+    const match = { current_inputs: { fingerprint: 'current', posting_revision: 'current-card', profile_revision: 1,
+      goal_revision: 1, rule_revision: 'confirmed' }, match: null, stale: false, stale_reasons: [] }
+    function verify(route, select) {
+      const request = route.request()
+      const expected = request.headers()[WORKSPACE_EXPECTED]
+      reads.push([new URL(request.url()).pathname, active, expected])
+      if (expected && expected !== active) {
+        return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+      }
+      return route.fulfill({ headers: receiptHeaders(active), json: select() })
+    }
+    const { unexpected } = await openCardLibrary({ page, context, baseURL }, {
+      ['GET /home/activity']: (route, request) => {
+        const params = new URL(request.url()).searchParams
+        const when = '2026-11-29T09:00:00Z'
+        return route.fulfill({ headers: receiptHeaders(active), json: params.get('include_linked_jobs') === 'true'
+          ? { recording_started_at: when, events: [{ event_id: A_IMPORT, occurred_at: when,
+            kind: 'card_updated', subject_key: 'comparison-a', card_key: A_KEY }],
+            linked_jobs: [{ card_key: A_KEY, card_title: A_CURRENT, card_missing: false }] }
+          : { recording_started_at: null, events: [] } })
+      },
+      [`GET ${LIST_PATH}`]: route => verify(route, () => [a, active === file ? b : other]),
+      [`GET ${A_PATH}`]: route => verify(route, () => a),
+      [`GET ${B_PATH}`]: route => verify(route, () => active === file ? b : other),
+      [`GET ${originPath}`]: route => verify(route, () => marketCard),
+      [`GET ${observationPath}`]: route => verify(route, () => body),
+      [`GET ${matchPath(A_KEY)}`]: route => verify(route, () => match),
+      [`GET ${matchPath(B_KEY)}`]: route => verify(route, () => match),
+      'GET /posting/watchlist': route => route.fulfill({ json: [] }),
+      [`PATCH ${B_PATH}/workspace-edit`]: (route, request) => {
+        const expected = request.headers()[WORKSPACE_EXPECTED]
+        const submitted = request.postDataJSON()
+        updates.push([active, expected, submitted.user_notes])
+        if (expected !== active) return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+        modified.push(active)
+        b = { ...b, revision: b.revision + 1, user_notes: submitted.user_notes }
+        return route.fulfill({ headers: receiptHeaders(active), json: b })
+      },
+    }, 'Activity')
+    const dialog = page.getByRole('dialog')
+    await page.getByRole('button', { name: 'Open job', exact: true }).press('Enter')
+    await dialog.getByRole('button', { name: 'Open Market observation', exact: true }).press('Enter')
+    const observed = page.getByRole('list', { name: 'Observed job results', exact: true })
+    await observed.getByRole('button', { name: 'Open saved Card', exact: true }).press('Enter')
+    await dialog.getByRole('button', { name: 'Compare with a saved job', exact: true }).press('Enter')
+    await page.getByRole('combobox', { name: 'Other saved job', exact: true }).selectOption(B_KEY)
+    await page.getByRole('button', { name: 'Compare selected jobs', exact: true }).press('Enter')
+    const related = page.getByRole('region', { name: 'Saved match comparison', exact: true })
+      .getByRole('article', { name: B_CURRENT, exact: true })
+    const handoff = related.getByRole('button', { name: 'Open match in Card library', exact: true })
+    await expect(handoff).toBeVisible()
+    active = copyFile
+    await handoff.press('Enter')
+    const retry = page.getByRole('button', { name: 'Retry opening match', exact: true })
+    await expect(retry).toBeVisible()
+    await expect(page.getByRole('alert')).toContainText('Reopen the original workspace')
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByText(other.posting_alias)).toHaveCount(0)
+    expect(reads.filter(([, used]) => used === copyFile)).toEqual([[LIST_PATH, copyFile, file], [B_PATH, copyFile, file]])
+
+    active = file
+    await retry.press('Enter')
+    await expect(dialog.getByRole('heading', { name: B_CURRENT, exact: true })).toBeVisible()
+    await expect(dialog.getByText(b.user_notes, { exact: true })).toBeVisible()
+    await expect.poll(() => reads.filter(([path]) => path === matchPath(B_KEY))).toEqual([[matchPath(B_KEY), file, file], [matchPath(B_KEY), file, file]])
+
+    await dialog.getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
+    const note = dialog.getByRole('textbox', { name: 'Notes', exact: true })
+    await note.fill(originalEdit)
+    active = copyFile
+    const save = dialog.getByRole('button', { name: 'Save', exact: true })
+    await save.press('Enter')
+    await expect(dialog.getByRole('alert')).toContainText('workspace changed')
+    await expect(note).toHaveValue(originalEdit)
+    expect(modified).toEqual([])
+    active = file
+    await dialog.getByRole('button', { name: 'Check original workspace', exact: true }).press('Enter')
+    await expect(dialog.getByRole('status')).toContainText('Your draft includes the latest saved changes.')
+    await save.press('Enter')
+    await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toBeVisible()
+    await expect(dialog.getByText(originalEdit, { exact: true })).toBeVisible()
+    expect(updates).toEqual([[copyFile, file, originalEdit], [file, file, originalEdit]])
+    expect(modified).toEqual([file])
+    expect(other.user_notes).toBe('Replacement file note (DEMO)')
+    expect(unexpected).toEqual([])
+  })
+}

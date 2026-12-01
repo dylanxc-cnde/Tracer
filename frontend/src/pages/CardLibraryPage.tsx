@@ -2,11 +2,12 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 're
 import { IconCopy, IconRefresh } from '@tabler/icons-react'
 import { CardLibrary } from '../components/card-library/CardLibrary'
 import {
-  deletePostingCard,
+  deletePostingCardInWorkspace,
   getPostingCard,
-  listPostingCards,
+  listPostingCardsInLibrary,
   MissingPostingCardError,
   PostingCardEditWorkspaceError,
+  PostingCardRevisionConflictError,
   updatePostingCard,
   getOriginalPostingCard,
 } from '../postings/api/postings'
@@ -24,6 +25,7 @@ import './CardLibraryPage.css'
 
 type DetailRequest = { cardKey: string; controller?: AbortController }
 type HandoffStatus = 'retry' | 'missing' | 'continue' | PostingCardEditWorkspaceError['issue']
+type RefreshChange = { workspaceFile: string | null; card: PostingCard | null }
 
 export type CardLibraryReturn = { cardKey: string; workspaceFile: string | null }
 
@@ -37,8 +39,16 @@ function marketReturnMessage(status: HandoffStatus | null) {
   }
 }
 
+function libraryError(error: Error) {
+  if (error instanceof PostingCardRevisionConflictError) {
+    return 'The saved Card changed. Refresh Card library and review it before deleting.'
+  }
+  return (error instanceof PostingCardEditWorkspaceError && marketReturnMessage(error.issue)) || error.message
+}
+
 type CardLibraryPageProps = {
   matchReviewCardKey?: string
+  matchReviewWorkspaceFile?: string
   marketReturn?: CardLibraryReturn
   onPlanFollowUp: (card: PostingCard) => void
   onRecordApplication: (card: PostingCard) => void
@@ -47,7 +57,7 @@ type CardLibraryPageProps = {
 }
 
 export function CardLibraryPage({
-  matchReviewCardKey, marketReturn, onPlanFollowUp, onRecordApplication, onViewActivity, onOpenMarketObservation,
+  matchReviewCardKey, matchReviewWorkspaceFile, marketReturn, onPlanFollowUp, onRecordApplication, onViewActivity, onOpenMarketObservation,
 }: CardLibraryPageProps) {
   const { syncPostingCardDeletion, syncPostingCardUpdate } =
     usePostingImportSession()
@@ -63,9 +73,14 @@ export function CardLibraryPage({
   const [openedFromMarket, setOpenedFromMarket] = useState(false)
   const [matchCardMissing, setMatchCardMissing] = useState(false)
   const [openingCardKey, setOpeningCardKey] = useState<string | null>(null)
-  const initialCardsRequest = useRef<Promise<PostingCard[]> | null>(null)
+  const handoffWorkspaceFile = marketReturn ? marketReturn.workspaceFile ?? undefined : matchReviewWorkspaceFile
+  const initialCardsRequest = useRef<{
+    workspaceFile?: string
+    request: ReturnType<typeof listPostingCardsInLibrary>
+  } | null>(null)
   const pendingDetail = useRef<DetailRequest | null>(null)
-  const pendingRefresh = useRef<Map<string, PostingCard | null> | null>(null)
+  const pendingRefresh = useRef<Map<string, RefreshChange> | null>(null)
+  const currentLibraryFile = useRef<string | null>(null)
   const listRegion = useRef<HTMLDivElement>(null)
   const currentOpener = useRef<HTMLButtonElement>(null)
   const returnAction = useRef<HTMLButtonElement>(null)
@@ -80,28 +95,34 @@ export function CardLibraryPage({
   }, [matchReviewCardKey, marketReturn])
 
   useLayoutEffect(() => {
-    if (marketReturn && handoffStatus && document.activeElement === listRegion.current) {
+    if ((marketReturn || matchReviewWorkspaceFile) && handoffStatus && document.activeElement === listRegion.current) {
       returnAction.current?.focus({ preventScroll: true })
     }
-  }, [handoffStatus, marketReturn])
+  }, [handoffStatus, marketReturn, matchReviewWorkspaceFile])
 
   useEffect(() => {
     let isActive = true
 
     // Reuse the initial request when Strict Mode replays this effect in development.
-    const request = initialCardsRequest.current ??= listPostingCards()
+    if (!initialCardsRequest.current || initialCardsRequest.current.workspaceFile !== handoffWorkspaceFile) {
+      initialCardsRequest.current = {
+        workspaceFile: handoffWorkspaceFile, request: listPostingCardsInLibrary(handoffWorkspaceFile),
+      }
+    }
+    const request = initialCardsRequest.current.request
 
     async function loadInitialCards() {
       try {
-        const storedCards = await request
+        const { cards: storedCards, workspaceFile } = await request
         if (isActive) {
+          currentLibraryFile.current = workspaceFile
           setCards(storedCards)
           setHasLoadedCards(true)
         }
       } catch (caughtError: unknown) {
-        if (isActive) {
+        if (isActive && !(matchReviewWorkspaceFile && caughtError instanceof PostingCardEditWorkspaceError)) {
           setError(caughtError instanceof Error
-            ? caughtError.message
+            ? libraryError(caughtError)
             : 'Something went wrong while loading cards.')
         }
       } finally {
@@ -122,33 +143,47 @@ export function CardLibraryPage({
       pendingDetail.current = null
       pendingRefresh.current = null
     }
-  }, [matchReviewCardKey, marketReturn])
+  }, [handoffWorkspaceFile, matchReviewCardKey, matchReviewWorkspaceFile, marketReturn])
 
   async function handleLoadCards() {
     if (pendingRefresh.current) return
-    const confirmedCards = new Map<string, PostingCard | null>()
+    const confirmedCards = new Map<string, RefreshChange>()
     pendingRefresh.current = confirmedCards
     setIsLoadingCards(true)
     setError(null)
 
     try {
-      const storedCards = await listPostingCards()
+      const { cards: storedCards, workspaceFile } = await listPostingCardsInLibrary(handoffWorkspaceFile)
       if (pendingRefresh.current !== confirmedCards) return
+      const previousFile = currentLibraryFile.current
+      if (previousFile !== null && workspaceFile === null) throw new PostingCardEditWorkspaceError('workspace-unverified')
+      if (previousFile !== workspaceFile) {
+        pendingDetail.current?.controller?.abort()
+        pendingDetail.current = null
+        setOpeningCardKey(null)
+        setOpenedCard(null)
+        setOpenMatchInitially(false)
+        setOpenedFromMarket(false)
+        setMatchCardMissing(false)
+        currentOpener.current = null
+      }
+      currentLibraryFile.current = workspaceFile
       const listedKeys = new Set(storedCards.map(card => card.card_key))
       const reconciledCards = storedCards.flatMap((card) => {
         // A pending list response can predate an accepted detail or mutation.
-        const confirmed = confirmedCards.get(card.card_key)
+        const change = confirmedCards.get(card.card_key)
+        const confirmed = change?.workspaceFile === workspaceFile ? change.card : undefined
         return confirmed === null ? [] : [preferCurrentPostingCard(card, confirmed)]
       })
-      for (const [cardKey, confirmed] of confirmedCards) {
-        if (confirmed && !listedKeys.has(cardKey)) reconciledCards.push(confirmed)
+      for (const [cardKey, change] of confirmedCards) {
+        if (change.workspaceFile === workspaceFile && change.card && !listedKeys.has(cardKey)) reconciledCards.push(change.card)
       }
       setCards(reconciledCards)
       setHasLoadedCards(true)
     } catch (caughtError: unknown) {
       if (pendingRefresh.current !== confirmedCards) return
       if (caughtError instanceof Error) {
-        setError(caughtError.message)
+        setError(libraryError(caughtError))
       } else {
         setError('Something went wrong while loading cards.')
       }
@@ -160,8 +195,11 @@ export function CardLibraryPage({
     }
   }
 
-  function replaceSavedCard(cardKey: string, updatedCard: PostingCard | null, includeIfUnlisted = false) {
-    pendingRefresh.current?.set(cardKey, updatedCard)
+  function replaceSavedCard(cardKey: string, updatedCard: PostingCard | null, includeIfUnlisted = false,
+    workspaceFile = updatedCard ? postingCardEditWorkspace(updatedCard) : currentLibraryFile.current) {
+    const activeFile = currentLibraryFile.current
+    pendingRefresh.current?.set(cardKey, { workspaceFile: activeFile === null ? null : workspaceFile, card: updatedCard })
+    if (activeFile !== null && activeFile !== workspaceFile) return
     setCards((currentCards) => {
       if (updatedCard === null) return currentCards.filter(card => card.card_key !== cardKey)
       if (includeIfUnlisted && !currentCards.some(card => card.card_key === cardKey)) return [...currentCards, updatedCard]
@@ -169,9 +207,15 @@ export function CardLibraryPage({
     })
   }
 
-  async function handleDeleteCard(cardKey: string) {
+  async function handleDeleteCard(card: PostingCard, label: string) {
+    const { card_key: cardKey } = card
+    const workspaceFile = postingCardEditWorkspace(card)
+    if (workspaceFile === null || card.revision === undefined) {
+      setError('Could not verify the workspace for this Card. Refresh Card library before deleting.')
+      return
+    }
     const confirmed = window.confirm(
-      'Delete this posting card? This cannot be undone.',
+      `Delete ${label}? This cannot be undone.`,
     )
 
     if (!confirmed) {
@@ -187,12 +231,12 @@ export function CardLibraryPage({
     setError(null)
 
     try {
-      await deletePostingCard(cardKey)
-      replaceSavedCard(cardKey, null)
-      syncPostingCardDeletion(cardKey)
+      await deletePostingCardInWorkspace(card)
+      replaceSavedCard(cardKey, null, false, workspaceFile)
+      syncPostingCardDeletion(cardKey, workspaceFile)
     } catch (caughtError: unknown) {
       if (caughtError instanceof Error) {
-        setError(caughtError.message)
+        setError(libraryError(caughtError))
       } else {
         setError('Something went wrong while deleting the card.')
       }
@@ -222,9 +266,16 @@ export function CardLibraryPage({
     function isCurrent() {
       return pendingDetail.current === request && (opener ?? listRegion.current)?.isConnected
     }
+    const displayed = opener ? cards.find(card => card.card_key === cardKey) : undefined
+    const listedFile = displayed ? postingCardEditWorkspace(displayed) ?? undefined : undefined
+    const expectedFile = returnTo
+      ? returnTo.workspaceFile
+      : opener
+        ? listedFile
+        : matchReviewWorkspaceFile
 
     try {
-      const card = await getPostingCard(cardKey, request.controller.signal, returnTo?.workspaceFile)
+      const card = await getPostingCard(cardKey, request.controller.signal, expectedFile)
       if (!isCurrent()) return
       if (!opener && document.activeElement !== handoffOpener) {
         replaceSavedCard(cardKey, card, true)
@@ -241,16 +292,19 @@ export function CardLibraryPage({
     } catch (caughtError: unknown) {
       if (!isCurrent()) return
       if (caughtError instanceof MissingPostingCardError) {
-        rememberMissingPostingCard(cardKey)
+        const missingFile = expectedFile ?? currentLibraryFile.current
+        rememberMissingPostingCard(cardKey, missingFile)
         if (document.activeElement === (opener ?? handoffOpener)) listRegion.current?.focus({ preventScroll: true })
-        replaceSavedCard(cardKey, null)
-        syncPostingCardDeletion(cardKey)
+        replaceSavedCard(cardKey, null, false, missingFile)
+        syncPostingCardDeletion(cardKey, missingFile)
         if (opener) setError(caughtError.message)
         else setHandoffStatus('missing')
       } else if (opener) {
-        setError('Could not open the saved card. Try again.')
+        setError(caughtError instanceof PostingCardEditWorkspaceError
+          ? libraryError(caughtError) : 'Could not open the saved card. Try again.')
       } else {
-        setHandoffStatus(returnTo && caughtError instanceof PostingCardEditWorkspaceError ? caughtError.issue : 'retry')
+        setHandoffStatus((returnTo || matchReviewWorkspaceFile) && caughtError instanceof PostingCardEditWorkspaceError
+          ? caughtError.issue : 'retry')
       }
     } finally {
       if (pendingDetail.current === request) {
@@ -294,9 +348,10 @@ export function CardLibraryPage({
       return updatedCard
     } catch (caughtError) {
       if (caughtError instanceof MissingPostingCardError) {
-        rememberMissingPostingCard(cardKey)
-        replaceSavedCard(cardKey, null)
-        syncPostingCardDeletion(cardKey)
+        const missingFile = expected?.workspaceFile ?? currentLibraryFile.current
+        rememberMissingPostingCard(cardKey, missingFile)
+        replaceSavedCard(cardKey, null, false, missingFile)
+        syncPostingCardDeletion(cardKey, missingFile)
         setError(caughtError.message)
       }
       throw caughtError
@@ -305,20 +360,24 @@ export function CardLibraryPage({
 
   function handleSavedVersion(updatedCard: PostingCard, includeIfUnlisted = false) {
     replaceSavedCard(updatedCard.card_key, updatedCard, includeIfUnlisted)
-    setOpenedCard(updatedCard)
+    if (currentLibraryFile.current === null || postingCardEditWorkspace(updatedCard) === currentLibraryFile.current) {
+      setOpenedCard(updatedCard)
+    }
     syncPostingCardUpdate(updatedCard)
   }
 
   function handleMatchCardMissing(cardKey: string) {
     if (openedCard?.card_key !== cardKey) return
-    rememberMissingPostingCard(cardKey)
-    replaceSavedCard(cardKey, null)
-    syncPostingCardDeletion(cardKey)
+    const file = postingCardEditWorkspace(openedCard)
+    rememberMissingPostingCard(cardKey, file)
+    replaceSavedCard(cardKey, null, false, file)
+    syncPostingCardDeletion(cardKey, file)
     setMatchCardMissing(true)
     setHandoffStatus('missing')
   }
 
-  async function handleShowOriginalCard(cardKey: string) {
+  async function handleShowOriginalCard(card: PostingCard) {
+    const { card_key: cardKey } = card
     pendingDetail.current?.controller?.abort()
     const request = { cardKey }
     pendingDetail.current = request
@@ -327,7 +386,7 @@ export function CardLibraryPage({
     setHandoffStatus(null)
 
     try {
-      const originalCard = await getOriginalPostingCard(cardKey)
+      const originalCard = await getOriginalPostingCard(cardKey, undefined, postingCardEditWorkspace(card) ?? undefined)
       if (request !== pendingDetail.current) return
       currentOpener.current = null
       setIsShowingOriginal(true)
@@ -338,7 +397,7 @@ export function CardLibraryPage({
     } catch (caughtError: unknown) {
       if (request !== pendingDetail.current) return
       if (caughtError instanceof Error) {
-        setError(caughtError.message)
+        setError(libraryError(caughtError))
       } else {
         setError("Something went wrong while loading the original card.")
       }
@@ -402,11 +461,13 @@ export function CardLibraryPage({
               </button>}
             </div>}
             {!marketReturn && handoffStatus === 'missing' && <p role="alert">This job is no longer in Card library.</p>}
-            {(handoffStatus === 'retry' || handoffStatus === 'continue') && matchReviewCardKey && <>
+            {handoffStatus && handoffStatus !== 'missing' && matchReviewCardKey && <>
               {handoffStatus === 'retry' && <p role="alert">Could not open this job for match review.</p>}
-              <button type="button" aria-disabled={openingCardKey !== null} onClick={event => {
+              {(handoffStatus === 'workspace-changed' || handoffStatus === 'workspace-unverified') &&
+                <p role="alert">{marketReturnMessage(handoffStatus)}</p>}
+              <button ref={returnAction} type="button" aria-disabled={openingCardKey !== null} onClick={event => {
                 if (openingCardKey === null) void handleOpenCard(matchReviewCardKey, null, event.currentTarget)
-              }}>{handoffStatus === 'retry' ? 'Retry opening match' : 'Open match review'}</button>
+              }}>{handoffStatus === 'continue' ? 'Open match review' : 'Retry opening match'}</button>
             </>}
 
             {cards.length === 0 && !isLoadingCards && (
@@ -439,6 +500,8 @@ export function CardLibraryPage({
           card={openedCard}
           isOriginalSnapshot={isShowingOriginal}
           openMatchInitially={openMatchInitially}
+          expectedMatchWorkspaceFile={openMatchInitially && openedCard.card_key === matchReviewCardKey &&
+            postingCardEditWorkspace(openedCard) === matchReviewWorkspaceFile ? matchReviewWorkspaceFile : undefined}
           focusEditOnOpen={openedFromMarket}
           isReadOnly={matchCardMissing}
           showSavedMatch={openMatchInitially || matchCardMissing}

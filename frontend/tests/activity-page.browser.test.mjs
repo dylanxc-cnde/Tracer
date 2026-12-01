@@ -48,6 +48,7 @@ const OPERATIONS = [
 async function openWorkspace({ page, context, baseURL }, {
   failFirstActivity = false, events = OPERATIONS, now = NOW, readLinkedJobs, applicationStatuses, interviewOrigins, readActivity,
   cards = [], readCards, readCard = route => route.fulfill({ json: CARD }), readOriginalCard, readOverview, writeEvent, readMatch, readAssessment, readSavedRecord,
+  readInterviewNote,
 } = {}) {
   const activityReads = []
   const cardListReads = []
@@ -117,6 +118,10 @@ async function openWorkspace({ page, context, baseURL }, {
       }
       if (readSavedRecord && url.pathname.startsWith('/search/records/')) {
         await readSavedRecord(route, url.pathname)
+        return
+      }
+      if (readInterviewNote && /^\/home\/applications\/[^/]+\/interviews\/[^/]+\/preparation$/.test(url.pathname)) {
+        await readInterviewNote(route, url.pathname)
         return
       }
     }
@@ -493,6 +498,85 @@ test('NS-06 Activity opens a verified interview and returns focus to the same ac
 })
 
 for (const width of [1440, 900]) {
+  test(`R052-01 Activity keeps saved interview preparation in the verified workspace at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const workspaceFile = 'a'.repeat(64)
+    const copiedFile = 'b'.repeat(64)
+    const proof = 'Tracer-Card-Edit-Workspace-File'
+    const responseProof = file => ({ [proof]: file, 'Access-Control-Expose-Headers': proof })
+    const expectedFileHeader = 'tracer-expected-card-edit-workspace-file'
+    const applicationId = 'a0000000-0000-4000-8000-000000000074'
+    const interviewId = 'a0000000-0000-4000-8000-000000000076'
+    const title = 'Gespräch zur kommunalen Verkehrsplanung'
+    const startsAt = '2027-01-04T11:00:00+00:00'
+    const originalNote = 'Original workspace preparation for this interview.'
+    const copiedNote = 'Copied workspace preparation for the same interview key.'
+    const recorded = {
+      ...operation(46, 'event_recorded', '2026-12-31T23:15:00.000Z', MISSING_CARD_KEY),
+      subject_key: `event_recorded:${interviewId}`,
+    }
+    const interviewPath = `/search/records/event/${interviewId}`
+    const notePath = `/home/applications/${applicationId}/interviews/${interviewId}/preparation`
+    const reads = []
+    let copied = false
+    const { navigation, unexpected } = await openWorkspace({ page, context, baseURL }, {
+      readActivity: route => route.fulfill({ headers: responseProof(workspaceFile), json: {
+        events: [recorded], recording_started_at: recorded.occurred_at,
+        interview_origins: [{ activity_id: recorded.event_id, event_id: interviewId, application_id: applicationId, title, starts_at: startsAt }],
+      } }),
+      readSavedRecord: (route, path) => {
+        expect(path).toBe(interviewPath)
+        reads.push({ path, file: route.request().headers()[expectedFileHeader] })
+        if (copied) return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+        return route.fulfill({ headers: responseProof(workspaceFile), json: {
+          type: 'event', id: interviewId, card_key: MISSING_CARD_KEY, card_missing: true,
+          source: 'Home', title, fields: [{ label: 'Starts at', value: startsAt }],
+          interview: { application_id: applicationId, has_saved_reflection: false, has_saved_preparation: true },
+        } })
+      },
+      readInterviewNote: (route, path) => {
+        expect(path).toBe(notePath)
+        reads.push({ path, file: route.request().headers()[expectedFileHeader] })
+        return route.fulfill({
+          headers: copied && width === 900 ? undefined : responseProof(copied ? copiedFile : workspaceFile),
+          json: { application_id: applicationId, event_id: interviewId, text: copied ? copiedNote : originalNote, revision: 1 },
+        })
+      },
+    })
+    await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+    const open = page.getByRole('button', { name: /^Open saved interview:/ })
+    await open.press('Enter')
+
+    const interview = page.getByRole('dialog', { name: 'Saved interview' })
+    await expect(interview.getByText(startsAt)).toBeVisible()
+    expect(reads.map(({ path }) => path)).toEqual([interviewPath])
+    copied = true
+    await interview.getByRole('button', { name: 'View saved preparation', exact: true }).press('Enter')
+    await expect(interview.getByRole('alert')).toContainText(/original workspace/i)
+    await expect(interview.getByText(copiedNote)).toHaveCount(0)
+    await expect(interview.getByText(startsAt)).toBeVisible()
+
+    copied = false
+    await interview.getByRole('button', { name: 'Retry preparation', exact: true }).press('Enter')
+    await expect(interview.getByText(originalNote)).toBeVisible()
+    await interview.getByRole('button', { name: 'Back from preparation to interview', exact: true }).press('Enter')
+    await interview.getByRole('button', { name: 'Close interview', exact: true }).press('Enter')
+    await expect(open).toBeFocused()
+
+    copied = true
+    await open.press('Enter')
+    await expect(interview.getByRole('alert')).toContainText(/original workspace/i)
+    await expect(interview.getByRole('heading', { name: title })).toHaveCount(0)
+    copied = false
+    await interview.getByRole('button', { name: 'Retry opening record', exact: true }).press('Enter')
+    await expect(interview.getByText(startsAt)).toBeVisible()
+    expect(reads).toEqual([interviewPath, notePath, notePath, interviewPath, interviewPath]
+      .map(path => ({ path, file: workspaceFile })))
+    expect(unexpected).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
   test(`NS-06 recent interview adjustments identify the exact saved record at ${width}px`, async ({ page, context, baseURL }) => {
     await page.setViewportSize({ width, height: 1000 })
     const applicationId = 'a0000000-0000-4000-8000-000000000071'
@@ -507,7 +591,7 @@ for (const width of [1440, 900]) {
     const mismatched = { ...operation(56, 'event_adjusted', '2026-12-31T23:12:00.000Z', CARD_KEY),
       subject_key: `event_adjusted:${secondId}:2` }
     const recording = { ...operation(46, 'event_recorded', '2026-12-20T15:00:00.000Z', CARD_KEY),
-      subject_key: `event_recorded:${firstId}` }
+      subject_key: `event_recorded:${secondId}` }
     const events = [recording, first, second, legacy, mismatched]
     const origins = [
       { activity_id: first.event_id, event_id: firstId, application_id: applicationId,
@@ -521,7 +605,10 @@ for (const width of [1440, 900]) {
         events: events.filter(row => row.occurred_at >= query.from),
         recording_started_at: recording.occurred_at,
         interview_origins: [...origins, { ...origins[0], activity_id: legacy.event_id },
-          { ...origins[1], activity_id: mismatched.event_id }],
+          { ...origins[1], activity_id: mismatched.event_id },
+          { activity_id: recording.event_id, event_id: secondId, application_id: applicationId, title,
+            starts_at: origins[1].starts_at, cancelled: true,
+            recorded_title: title, recorded_starts_at: '2027-01-02T09:00:00Z', recorded_cancelled: false }],
       } }),
       readSavedRecord: (route, path) => {
         recordReads.push(path)
@@ -536,6 +623,9 @@ for (const width of [1440, 900]) {
     await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
     const main = page.getByRole('main')
     await expect(main.getByText('Event recorded', { exact: true })).toBeVisible()
+    const recordedRow = main.getByRole('listitem').filter({ hasText: 'Event recorded' })
+    await expect(recordedRow).toContainText(`Recorded interview: ${title} · 2 Jan 2027, 10:00 · Scheduled`)
+    await expect(recordedRow).toContainText(`Current interview: ${title} · 6 Jan 2027, 14:00 · Cancelled`)
     await main.getByRole('combobox', { name: 'Time range', exact: true }).selectOption('7')
     await expect(main.getByText('Event recorded', { exact: true })).toHaveCount(0)
     const firstAction = main.getByRole('button', { name: `Open saved interview: ${title} · 4 Jan 2027, 12:00`, exact: true })

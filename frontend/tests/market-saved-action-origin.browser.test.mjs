@@ -67,8 +67,8 @@ async function openSearchCard(page, company) {
 }
 
 async function openSavedAction({ page, context, baseURL }, {
-  readOrigin, readSiblingOrigin, observation = batch, readObservation, readCard, readSiblingCard, readCards, readMatch, importObservation,
-  today = false, entry = 'home', prepareExplorer, watchedKey = cardKey, readActivity, prepareActivity,
+  readOrigin, readSiblingOrigin, observation = batch, readObservation, readCard, readSiblingCard, readCards, readMatch, readMatchHistory, importObservation,
+  today = false, entry = 'home', prepareExplorer, watchedKey = cardKey, readActivity, readOverview, readEventReceipt, writeHome, prepareActivity,
 }) {
   const requests = []
   const unexpected = []
@@ -85,6 +85,7 @@ async function openSavedAction({ page, context, baseURL }, {
     if (readCard && entry.location().url === `${api}${cards}/${cardKey}` && /status of (409|503)/.test(entry.text())) return
     if (readSiblingCard && entry.location().url === `${api}${cards}/${siblingKey}` && /status of 409/.test(entry.text())) return
     if (readMatch && [cardKey, siblingKey].some(key => entry.location().url === api + matchPath(key)) && /status of 503/.test(entry.text())) return
+    if (writeHome && entry.location().url.startsWith(`${api}/home/`) && /status of (404|409)/.test(entry.text())) return
     diagnostics.push(entry.text())
   })
   await context.route('**/*', async route => {
@@ -93,11 +94,13 @@ async function openSavedAction({ page, context, baseURL }, {
     if (url.origin === api && url.pathname === observations && request.method() === 'PUT' && importObservation) {
       return importObservation(route)
     }
+    if (url.origin === api && url.pathname.startsWith('/home/') && request.method() === 'POST' && writeHome) return writeHome(route, url.pathname)
     if (url.origin === api && request.method() === 'GET') {
       requests.push(url.pathname)
       if (url.pathname === originPath) return readOrigin(route)
       if (url.pathname === siblingOriginPath && readSiblingOrigin) return readSiblingOrigin(route)
-      if (url.pathname === observations) return readObservation ? readObservation(route) : route.fulfill({ json: observation })
+      if (url.pathname === observations) return readObservation ? readObservation(route)
+        : route.fulfill(request.headers()[expectedWorkspaceHeader] ? scopedCard(observation) : { json: observation })
       if (url.pathname === cards) {
         if (readCards) return readCards(route)
         const available = [siblingCard, card]
@@ -108,6 +111,7 @@ async function openSavedAction({ page, context, baseURL }, {
       if (readMatch && [cardKey, siblingKey].some(key => url.pathname === matchPath(key))) {
         return readMatch(route, url.pathname.split('/').at(-1))
       }
+      if (readMatchHistory && url.pathname === `${matchPath(siblingKey)}/history`) return readMatchHistory(route)
       if (url.pathname === '/search') return route.fulfill({ json: {
         results: [[otherEmployer, siblingKey], [employer, cardKey]].map(([company, key]) => ({
           type: 'job', source: 'Card library', title, snippet: company, target: { kind: 'card', id: key }, card_missing: false,
@@ -116,15 +120,21 @@ async function openSavedAction({ page, context, baseURL }, {
       if (url.pathname === '/posting/watchlist') return route.fulfill({ json: [{
         card_key: watchedKey, watch_id: 'a0000000-0000-4000-8000-000000000076', watched_at: now,
       }] })
-      if (url.pathname === '/home/overview') return route.fulfill({ json: {
-        today: { tasks: [], completed_tasks: [], completed_count: 0, events: todayEvents },
-        upcoming: { tasks: [], events: upcomingEvents },
-        your_search: { active: 0, awaiting_reply: 0, interviews: 0 },
-        applications: [], recent_jobs: [], recent_activity: [],
-        ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
-      } })
+      if (url.pathname === '/home/overview') {
+        const data = {
+          today: { tasks: [], completed_tasks: [], completed_count: 0, events: todayEvents },
+          upcoming: { tasks: [], events: upcomingEvents },
+          your_search: { active: 0, awaiting_reply: 0, interviews: 0 },
+          applications: [], recent_jobs: [], recent_activity: [],
+          ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+        }
+        return readOverview ? readOverview(route, data)
+          : route.fulfill(request.headers()[expectedWorkspaceHeader] ? scopedCard(data) : { json: data })
+      }
       if (url.pathname === '/home/activity') return readActivity ? readActivity(route, Object.fromEntries(url.searchParams))
-        : route.fulfill({ json: { events: [], recording_started_at: null } })
+        : route.fulfill(request.headers()[expectedWorkspaceHeader] ? scopedCard({ events: [], recording_started_at: null })
+          : { json: { events: [], recording_started_at: null } })
+      if (readEventReceipt && url.pathname.startsWith('/home/events/')) return readEventReceipt(route)
     }
     if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) return route.continue()
     unexpected.push(`${request.method()} ${request.url()}`)
@@ -479,6 +489,150 @@ function savedComparisonMatch(savedCard, version) {
 }
 
 for (const width of [1440, 900]) {
+  for (const action of ['application', 'follow-up']) {
+    test(`R052-11 saves a compared ${action} only to the verified workspace at ${width}×1000`, async ({ page, context, baseURL }) => {
+      await page.setViewportSize({ width, height: 1000 })
+      if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+      const workplace = { label: 'Arbeitsstätte Berlin (DEMO)', precision: 'worksite', latitude: 52.5186,
+        longitude: 13.4081, source_url: `${source}/workplaces/berlin` }
+      const observed = { ...batch, jobs: [sibling, { ...target, workplace, work_mode: 'hybrid' }] }
+      const otherTitle = 'Vergleich für Fahrplanentwicklung (DEMO)'
+      const other = { ...siblingCard, posting_alias: otherTitle, revision: 0 }
+      const assessment = savedComparisonMatch(other, 4)
+      const isApplication = action === 'application'
+      const writePath = isApplication ? '/home/applications' : '/home/events'
+      const title = 'Rückfrage zur Fahrplanentwicklung (DEMO)'
+      const withUnprovedReceipt = width === 900
+      const scopes = { overview: [], history: [] }
+      const attempts = []
+      const writes = { original: [], replacement: [] }
+      let server = 'original'
+      const requestScope = route => route.request().headers()[expectedWorkspaceHeader]
+      function savedRecord(body) {
+        return isApplication ? { ...body, status: 'applied', created_at: now, updated_at: now }
+          : { ...body, revision: 0, created_at: now }
+      }
+      const { dialog, openOrigin, linkedJob, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+        entry: 'activity',
+        async prepareActivity() {
+          return page.getByRole('main').getByRole('button', { name: 'Open job', exact: true })
+        },
+        readActivity(route, query) {
+          const payload = { recording_started_at: now, events: query.include_linked_jobs ? [{
+            event_id: savedEvent.event_id, occurred_at: now, kind: 'card_updated', subject_key: 'task:comparison', card_key: cardKey,
+          }] : [], linked_jobs: [{ card_key: cardKey, card_title: card.posting.identity.position_title.value, card_missing: false }] }
+          return route.fulfill(requestScope(route) ? scopedCard(payload) : { json: payload })
+        },
+        readOrigin: route => route.fulfill(scopedCard(verified)),
+        readObservation: route => route.fulfill(scopedCard(observed)),
+        readCard: route => route.fulfill(scopedCard({ ...card, revision: 0 })),
+        readCards: route => route.fulfill(scopedCard([{ ...card, revision: 0 }, other])),
+        readSiblingCard: route => route.fulfill(scopedCard(other)),
+        readMatch: (route, key) => route.fulfill(scopedCard(key === siblingKey ? assessment : savedComparisonMatch(card, 2))),
+        readMatchHistory(route) {
+          scopes.history.push(requestScope(route))
+          return route.fulfill(scopedCard([assessment]))
+        },
+        readOverview(route, data) {
+          scopes.overview.push(requestScope(route))
+          if (isApplication && writes.original[0]) {
+            data.applications = [{ record: savedRecord(writes.original[0]), card_title: otherTitle, card_missing: false }]
+          }
+          return route.fulfill(scopedCard(data, server === 'replacement' ? copiedWorkspaceScope : workspaceScope))
+        },
+        readEventReceipt(route) {
+          expect(requestScope(route)).toBe(workspaceScope)
+          expect(new URL(route.request().url()).pathname).toBe(`/home/events/${writes.original[0].event_id}`)
+          return route.fulfill(scopedCard(savedRecord(writes.original[0]),
+            server === 'replacement' ? copiedWorkspaceScope : workspaceScope))
+        },
+        writeHome(route, path) {
+          const body = route.request().postDataJSON()
+          const file = requestScope(route)
+          attempts.push({ path, body, file })
+          if (path.endsWith('/workspace-create')) {
+            if (server === 'legacy') return route.fulfill({ status: 404, json: { detail: 'Not Found' } })
+            if (server === 'replacement' || file !== workspaceScope) {
+              return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+            }
+          }
+          const destination = server === 'original' || server === 'unproved' ? 'original' : 'replacement'
+          writes[destination].push(body)
+          const saved = savedRecord(body)
+          return route.fulfill({ status: 201, ...(server === 'unproved' ? { json: saved }
+            : scopedCard(saved, destination === 'original' ? workspaceScope : copiedWorkspaceScope)) })
+        },
+      })
+      await openOrigin.press('Enter')
+      const explorer = marketExplorer(page)
+      await observedRow(explorer, employer).getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+      const selectedWorkplace = explorer.getByRole('heading', { name: 'Selected workplace', exact: true })
+      await selectedWorkplace.locator('..').getByRole('button', { name: 'Open saved Card', exact: true }).press('Enter')
+      await dialog.getByRole('button', { name: 'Compare with a saved job', exact: true }).press('Enter')
+      await page.getByRole('combobox', { name: 'Other saved job', exact: true }).selectOption(siblingKey)
+      await page.getByRole('button', { name: 'Compare selected jobs', exact: true }).press('Enter')
+      const compared = page.getByRole('region', { name: 'Saved match comparison', exact: true })
+        .getByRole('article', { name: otherTitle, exact: true })
+      await compared.getByRole('button', { name: isApplication ? 'Record application' : 'Plan follow-up', exact: true }).press('Enter')
+      const form = page.getByRole('form', { name: isApplication ? 'Record application' : 'Add event', exact: true })
+      await expect(form.getByText(/^Selected job:/)).toContainText(otherTitle)
+      const edited = isApplication ? form.getByLabel('Application date', { exact: true }) : form.getByLabel('Event title', { exact: true })
+      const draft = isApplication ? '2026-11-29' : title
+      await edited.fill(draft)
+      if (isApplication) {
+        await form.getByRole('button', { name: 'Choose saved assessment (optional)', exact: true }).press('Enter')
+        await form.getByLabel('Saved assessment version').selectOption(`${assessment.match.match_id}:1`)
+        await form.getByRole('button', { name: 'Attach selected assessment', exact: true }).press('Enter')
+      } else {
+        await form.getByLabel('Starts (local time)', { exact: true }).fill('2026-11-30T09:30')
+      }
+      const save = form.getByRole('button', { name: isApplication ? 'Record application' : 'Add event', exact: true })
+      server = 'replacement'
+      await save.press('Enter')
+      await expect.poll(() => attempts.length).toBe(1)
+      expect(writes.replacement).toEqual([])
+      await expect(form.getByRole('alert')).toContainText('original workspace')
+      await expect(edited).toHaveValue(draft)
+      if (isApplication) await expect(form.getByText(/^Assessment attached to this draft/)).toContainText('Review 4')
+      server = 'legacy'
+      await save.press('Enter')
+      await expect(form.getByRole('alert')).toContainText('cannot verify the original workspace')
+      expect(writes.replacement).toEqual([])
+      await expect(edited).toHaveValue(draft)
+      server = withUnprovedReceipt ? 'unproved' : 'original'
+      await save.press('Enter')
+      if (withUnprovedReceipt) {
+        await expect(form.getByRole('alert')).toContainText('could not be confirmed in the original workspace')
+        const check = form.getByRole('button', { name: 'Refresh to check', exact: true })
+        server = 'replacement'
+        await check.press('Enter')
+        await expect(form.getByRole('alert')).toContainText('Refresh failed')
+        await expect(edited).toHaveValue(draft)
+        server = 'original'
+        await check.press('Enter')
+      }
+      await expect(form).toHaveCount(0)
+      expect(writes.original).toHaveLength(1)
+      expect(attempts.map(({ path, file }) => [path, file])).toEqual(Array(3).fill([`${writePath}/workspace-create`, workspaceScope]))
+      expect(attempts.map(({ body }) => body)).toEqual(Array(3).fill(writes.original[0]))
+      expect(writes.original[0]).toMatchObject(isApplication ?
+        { card_key: siblingKey, assessment: { match_id: assessment.match.match_id, revision: 1 } }
+        : { card_key: siblingKey, title })
+      expect(scopes.overview.every(scope => scope === workspaceScope)).toBe(true)
+      expect(scopes.history).toEqual(isApplication ? [workspaceScope] : [])
+      await page.getByRole('button', { name: 'Back to Market observation', exact: true }).press('Enter')
+      await expect(selectedWorkplace).toBeFocused()
+      await page.getByRole('button', { name: 'Back to Activity', exact: true }).press('Enter')
+      await expect(dialog).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(linkedJob).toBeFocused()
+      expect(unexpected).toEqual([])
+      expect(diagnostics).toEqual([])
+    })
+  }
+}
+
+for (const width of [1440, 900]) {
   test(`NS-13 Activity verifies the workspace for Market comparisons at ${width}×1000`, async ({ page, context, baseURL }) => {
     await page.setViewportSize({ width, height: 1000 })
     const tablet = width === 900
@@ -646,7 +800,7 @@ test('R051-12 returns from an exact Market observation to the latest editable li
   const readScopes = []
   const { nav, dialog, linkedJob, openOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
     entry: 'library',
-    readOrigin: route => route.fulfill({ json: verified }),
+    readOrigin: route => route.fulfill(scopedCard(verified)),
     readCard(route) {
       readScopes.push(route.request().headers()[expectedWorkspaceHeader])
       const current = readScopes.length === 1 ? { ...card, revision: 0 } : { ...card, revision: 1, user_notes: newerNote }
@@ -691,7 +845,7 @@ test('R051-12 retries an exact library return, masks mismatched workspace and ab
   const copiedCard = { ...card, revision: 0, posting_alias: copiedTitle }
   const { nav, dialog, openOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
     entry: 'library',
-    readOrigin: route => route.fulfill({ json: verified }),
+    readOrigin: route => route.fulfill(scopedCard(verified)),
     async readCard(route) {
       readScopes.push(route.request().headers()[expectedWorkspaceHeader])
       if (readScopes.length === 2) return route.fulfill({ status: 503, json: { detail: 'Synthetic exact Card read outage' } })
