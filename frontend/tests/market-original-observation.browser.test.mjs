@@ -1,0 +1,213 @@
+import { expect, test } from '@playwright/test'
+import { answerAppSettings } from './fixtures/app-settings.mjs'
+import { postingFixture } from './fixtures/posting.mjs'
+
+const api = 'http://127.0.0.1:8000'
+const cardsPath = '/posting/card'
+const historyPath = card => `/market/observation/card-history/${card.card_key}`
+const source = 'https://observations.example.test'
+const submittedUrl = `${source}/jobs/gemeinsame-ausschreibung-fuer-barrierefreie-fahrgastinformation-und-kommunale-verkehrsplanung`
+const submittedAt = '2026-11-29T12:30:00.000Z'
+const publisher = 'Synthetisches Karriereportal für kommunale Schienenverkehrsentwicklung (DEMO)'
+const earlier = '2026-11-27'
+const firstTitle = 'Werkstudentin für barrierefreie Fahrgastinformation und Schienenverkehrsentwicklung (DEMO)'
+const secondTitle = 'Praktikum für regionale Verkehrsdaten und kommunale Infrastruktur (DEMO)'
+const ordinaryTitle = 'Werkstudent für regionale Klimaforschung (DEMO)'
+const key = number => `a0000000-0000-4000-8000-${String(number).padStart(12, '0')}`
+
+function savedCard(title, number) {
+  const importKey = key(number + 10)
+  const posting = postingFixture(importKey, title, { kind: 'url', url: submittedUrl }).details
+  return { card_key: key(number), import_key: importKey, schema_version: 1, created_at: submittedAt,
+    posting, posting_alias: null, user_notes: null, tags: [] }
+}
+const first = savedCard(firstTitle, 81)
+const second = savedCard(secondTitle, 82)
+const ordinary = savedCard(ordinaryTitle, 83)
+const titles = new Map([[first, firstTitle], [second, secondTitle], [ordinary, ordinaryTitle]])
+
+function history(card, id, publishedOn) {
+  return {
+    file_sha256: 'a'.repeat(64), posting_id: id, card_key: card.card_key,
+    evidence: {
+      observed_on: '2026-11-29', published_on: publishedOn, source_name: publisher,
+      source_url: `${source}/bulletin/licensed-campus-postings`, source_record_url: `${source}/records/${id}`,
+      posting_url: submittedUrl,
+    },
+  }
+}
+const firstHistory = history(first, 'berlin-2026-erstes-werkstudentenangebot', earlier)
+const secondHistory = history(second, 'potsdam-2026-zweites-praktikumsangebot', null)
+
+async function openLibrary({ page, context, baseURL }, handleHistory) {
+  const requests = []
+  const unexpected = []
+  const diagnostics = []
+  page.on('pageerror', error => diagnostics.push(error.message))
+  page.on('console', entry => {
+    if (!['warning', 'error'].includes(entry.type())) return
+    if (entry.location().url === api + historyPath(first) && /status of 503/.test(entry.text())) return
+    diagnostics.push(entry.text())
+  })
+  await context.route('**/*', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.origin === api && request.method() === 'GET') {
+      requests.push(url.pathname)
+      if (url.pathname === cardsPath) return route.fulfill({ json: [first, second, ordinary] })
+      for (const card of titles.keys()) {
+        const detail = `${cardsPath}/${card.card_key}`
+        if ([detail, `${detail}/original`].includes(url.pathname)) return route.fulfill({ json: card })
+        if (url.pathname === `${detail}/source-receipt`) return route.fulfill({ json: {
+          kind: 'url', source_url: submittedUrl, submitted_at: submittedAt,
+        } })
+        if (url.pathname === historyPath(card)) {
+          return handleHistory(route, card, requests.filter(path => path === url.pathname).length)
+        }
+      }
+    }
+    if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) return route.continue()
+    unexpected.push(`${request.method()} ${request.url()}`)
+    return route.abort('blockedbyclient')
+  })
+  await context.routeWebSocket('**/*', socket => {
+    const url = new URL(socket.url())
+    if (url.origin === baseURL.replace('http:', 'ws:') && url.pathname === '/') socket.connectToServer()
+    else { unexpected.push(`WebSocket ${socket.url()}`); socket.close() }
+  })
+  await answerAppSettings(context)
+  await page.goto('/')
+  const nav = page.getByRole('navigation', { name: 'Main navigation' })
+  await nav.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+  return { reads: path => requests.filter(request => request === path).length, requests, unexpected, diagnostics }
+}
+
+async function revealImportSource(page, card, original = false) {
+  const title = titles.get(card)
+  const opener = page.getByRole('button', { name: original ? `Show original: ${title}` : `View details: ${title} at Unknown company`, exact: true })
+  await opener.press('Enter')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+  const outerSummary = dialog.getByText('Import source', { exact: true })
+  const outer = outerSummary.locator('..')
+  await expect(outer).not.toHaveAttribute('open', '')
+  await outerSummary.press('Enter')
+  await expect(outer.getByRole('link', { name: submittedUrl, exact: true })).toHaveAttribute('href', submittedUrl)
+  await expect(outer.locator(`time[datetime="${submittedAt}"]`)).toBeVisible()
+  const summary = outer.getByText('Original Market observation', { exact: true })
+  const inner = summary.locator('..')
+  await expect(inner).not.toHaveAttribute('open', '')
+  return { dialog, opener, outer, outerSummary, inner, summary }
+}
+
+async function expectHistory(inner, historyValue) {
+  const reference = historyValue.evidence
+  await expect(inner.getByText('Posting ID', { exact: true })).toBeVisible()
+  await expect(inner.getByText('Observation file SHA-256', { exact: true })).toBeVisible()
+  await expect(inner.getByText(historyValue.posting_id, { exact: true })).toBeVisible()
+  await expect(inner.getByText(historyValue.file_sha256, { exact: true })).toBeVisible()
+  await expect(inner.getByText('Observation date', { exact: true })).toBeVisible()
+  await expect(inner.getByText('Recorded publication date', { exact: true })).toBeVisible()
+  await expect(inner.locator(`time[datetime="${reference.observed_on}"]`)).toBeVisible()
+  if (reference.published_on) {
+    await expect(inner.locator(`time[datetime="${reference.published_on}"]`)).toBeVisible()
+  } else {
+    await expect(inner.locator('time')).toHaveCount(1)
+    await expect(inner.getByText('Unknown', { exact: true })).toBeVisible()
+  }
+  for (const [name, href] of [[reference.source_name, reference.source_url],
+    ['Open recorded source record', reference.source_record_url], ['Open original posting', reference.posting_url]]) {
+    await expect(inner.getByRole('link', { name, exact: true })).toHaveAttribute('href', href)
+  }
+}
+
+test('NS-08 reads exact observations for two Cards sharing a submitted URL at 1440×1000', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const { reads, requests, unexpected, diagnostics } = await openLibrary({ page, context, baseURL }, (route, card, attempt) => {
+    if (card === first && attempt === 1) return route.fulfill({ status: 503, json: { detail: 'Synthetic historical read failure' } })
+    return route.fulfill({ json: card === first ? firstHistory : secondHistory })
+  })
+  const opened = await revealImportSource(page, first)
+  expect(reads(historyPath(first))).toBe(0)
+  expect((await opened.summary.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+  await opened.summary.press('Enter')
+  await expect(opened.inner.getByRole('alert')).toHaveText('Could not verify the original Market observation. Try again.')
+  const retry = opened.inner.getByRole('button', { name: 'Retry original Market observation', exact: true })
+  expect((await retry.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+  await retry.press('Enter')
+  await expectHistory(opened.inner, firstHistory)
+  await expect(opened.summary).toBeFocused()
+  await expect(opened.inner.getByText(secondHistory.posting_id, { exact: true })).toHaveCount(0)
+  await opened.inner.screenshot({ path: testInfo.outputPath('first-original-observation.png'), animations: 'disabled' })
+  await page.keyboard.press('Escape')
+  await expect(opened.dialog).toHaveCount(0)
+
+  const original = await revealImportSource(page, second, true)
+  expect(reads(historyPath(second))).toBe(0)
+  await original.summary.press('Enter')
+  await expectHistory(original.inner, secondHistory)
+  await expect(original.inner.getByText(firstHistory.posting_id, { exact: true })).toHaveCount(0)
+  await expect(original.inner.locator(`a[href="${firstHistory.evidence.source_record_url}"]`)).toHaveCount(0)
+  await original.inner.screenshot({ path: testInfo.outputPath('second-original-observation.png'), animations: 'disabled' })
+  expect(reads(historyPath(first))).toBe(2)
+  expect(reads(historyPath(second))).toBe(1)
+  expect(requests).toContain(`${cardsPath}/${second.card_key}/original`)
+  expect(requests).not.toContain('/market/observation')
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
+
+test('NS-08 retires pending history on either disclosure closing and handles legacy and ordinary Cards at 900×1000', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const held = [0, 1].map(() => ({ release: Promise.withResolvers(), finished: Promise.withResolvers() }))
+  const { reads, requests, unexpected, diagnostics } = await openLibrary({ page, context, baseURL }, async (route, card, attempt) => {
+    if (card === ordinary) return route.fulfill({ json: null })
+    if (attempt > held.length) return route.fulfill({ json: { ...firstHistory, evidence: null } })
+    const pending = held[attempt - 1]
+    await pending.release.promise
+    try { return await route.fulfill({ json: firstHistory }) }
+    finally { pending.finished.resolve() }
+  })
+  const { dialog, outer, outerSummary, inner, summary } = await revealImportSource(page, first)
+  for (const [index, closing] of [summary, outerSummary].entries()) {
+    const pending = held[index]
+    const failed = page.waitForEvent('requestfailed', {
+      timeout: 5000, predicate: request => request.url() === api + historyPath(first),
+    })
+    try {
+      await summary.press('Enter')
+      await expect.poll(() => reads(historyPath(first))).toBe(index + 1)
+      await expect(inner.getByRole('status')).toHaveText('Reading original Market observation…')
+      await closing.press('Enter')
+      await expect(closing).toBeFocused()
+      await expect(index === 0 ? inner : outer).not.toHaveAttribute('open', '')
+    } finally {
+      pending.release.resolve()
+    }
+    expect((await failed).failure()?.errorText).toBe('net::ERR_ABORTED')
+    await pending.finished.promise
+    await expect(dialog.getByText(publisher)).toHaveCount(0)
+  }
+
+  await outerSummary.press('Enter')
+  await summary.press('Enter')
+  await expect(inner.getByText(firstHistory.posting_id, { exact: true })).toBeVisible()
+  await expect(inner.getByText('The original link is recorded. Its historical observation details are unavailable.', { exact: true })).toBeVisible()
+  await expect(inner.getByRole('link')).toHaveCount(0)
+  await inner.screenshot({ path: testInfo.outputPath('legacy-original-observation.png'), animations: 'disabled' })
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+
+  const normal = await revealImportSource(page, ordinary)
+  expect(reads(historyPath(ordinary))).toBe(0)
+  await normal.summary.press('Enter')
+  await expect(normal.inner.getByText('This Card has no recorded Market observation.', { exact: true })).toBeVisible()
+  await expect(normal.inner.getByRole('link')).toHaveCount(0)
+  await expect(normal.outer.getByRole('link', { name: submittedUrl, exact: true })).toBeVisible()
+  expect(reads(historyPath(first))).toBe(3)
+  expect(reads(historyPath(ordinary))).toBe(1)
+  expect(requests).not.toContain('/market/observation')
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})

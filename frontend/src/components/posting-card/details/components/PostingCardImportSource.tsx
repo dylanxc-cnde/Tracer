@@ -4,6 +4,7 @@ import { getPostingCardSourceReceipt } from '../../../../postings/api/postings'
 import type { PostingSourceObservation } from '../../../../postings/types/postingCard'
 import type { PostingImportReceipt } from '../../../../postings/types/postingImport'
 import { getSafeHttpUrl } from '../PostingCardSanitizers'
+import { PostingCardOriginalMarketObservation } from './PostingCardOriginalMarketObservation'
 import { PostingCardSourceChecks } from './PostingCardSourceChecks'
 import './PostingCardImportSource.css'
 
@@ -15,7 +16,8 @@ export function PostingCardImportSource({ cardKey, isReadOnly, onSourceCheckObse
   isReadOnly: boolean
   onSourceCheckObserved?: (observation: PostingSourceObservation) => void
 }) {
-  const [isOpen, setIsOpen] = useState(false)
+  const [sourceDisclosure, setSourceDisclosure] = useState({ open: false, session: 0 })
+  const isOpen = sourceDisclosure.open
   const disclosure = useRef<HTMLDetailsElement>(null)
   const summary = useRef<HTMLElement>(null)
   const [read, setRead] = useState<ReceiptRead>({ status: 'loading' })
@@ -47,7 +49,8 @@ export function PostingCardImportSource({ cardKey, isReadOnly, onSourceCheckObse
 
   function handleToggle(event: SyntheticEvent<HTMLDetailsElement>) {
     if (event.target !== event.currentTarget) return
-    setIsOpen(event.currentTarget.open)
+    const open = event.currentTarget.open
+    setSourceDisclosure(current => ({ open, session: current.session + 1 }))
     // The browser can combine a quick close and reopen into a single event.
     setRead({ status: 'loading' })
   }
@@ -83,6 +86,7 @@ export function PostingCardImportSource({ cardKey, isReadOnly, onSourceCheckObse
           onClick={() => { if (!isReading) setRead({ status: 'retrying' }) }}
         >Retry</button>}
       </div>}
+      {isOpen && <PostingCardOriginalMarketObservation key={sourceDisclosure.session} cardKey={cardKey} />}
       <PostingCardSourceChecks
         cardKey={cardKey}
         isSourceOpen={isOpen}

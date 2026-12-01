@@ -13,6 +13,7 @@ from .card_draft import create_market_card_draft
 from .models import (
     ImportedMarketObservation,
     MarketObservation,
+    MarketObservationJob,
     MarketObservedPostingReference,
     MarketRelinkCandidate,
 )
@@ -58,11 +59,38 @@ def decode_relink_evidence(
 def matches_original_card(
     snapshot: MarketObservation, posting_id: str, card: PostingCard, file_sha256: str,
 ) -> bool:
+    return original_observation_job(snapshot, posting_id, card, file_sha256) is not None
+
+
+def original_observation_job(
+    snapshot: MarketObservation, posting_id: str, card: PostingCard, file_sha256: str,
+) -> MarketObservationJob | None:
     job = next((job for job in snapshot.jobs if job.source_posting_id == posting_id), None)
     if job is None:
-        return False
+        return None
     draft = create_market_card_draft(job, snapshot.source.url, file_sha256)
-    return card.posting == draft.draft.postings[0].details
+    return job if card.posting == draft.draft.postings[0].details else None
+
+
+def verify_original_card_receipt(
+    origin: StoredRelinkOrigin,
+) -> tuple[MarketObservedPostingReference, PostingCard]:
+    # Creation confirmation imports the Market service. Resolve the shared hash only when needed.
+    from tracer.postings.services.create_posting_card import confirmation_request_hash
+
+    try:
+        reference = MarketObservedPostingReference(
+            file_sha256=origin.file_sha256, posting_id=origin.posting_id,
+        )
+        card = PostingCard.model_validate_json(origin.original_card)
+    except (TypeError, ValueError):
+        raise DataError("Original Market Card linkage is inconsistent") from None
+    if (
+        str(card.card_key) != origin.card_key
+        or origin.request_hash != confirmation_request_hash(card, reference)
+    ):
+        raise DataError("Original Market Card linkage is inconsistent")
+    return reference, card
 
 
 @dataclass(frozen=True)
@@ -220,9 +248,6 @@ def _origin_match(
     origin: StoredRelinkOrigin,
     supplied: tuple[str, MarketObservation, bytes] | None,
 ) -> _RelinkMatch | None:
-    # Creation confirmation imports the Market service. Resolve the shared hash only when needed.
-    from tracer.postings.services.create_posting_card import confirmation_request_hash
-
     original = (
         _read_saved_evidence(origin.file_sha256, origin.payload_json, origin.raw_json)
         if origin.payload_json is not None else None
@@ -236,15 +261,8 @@ def _origin_match(
     if original is None or original != current:
         return None
 
-    original_ref = MarketObservedPostingReference(
-        file_sha256=origin.file_sha256, posting_id=reference.posting_id,
-    )
-    card = PostingCard.model_validate_json(origin.original_card)
-    if (
-        str(card.card_key) != origin.card_key
-        or origin.request_hash != confirmation_request_hash(card, original_ref)
-        or not matches_original_card(original, reference.posting_id, card, origin.file_sha256)
-    ):
+    original_ref, card = verify_original_card_receipt(origin)
+    if not matches_original_card(original, original_ref.posting_id, card, original_ref.file_sha256):
         raise DataError("Original Market Card linkage is inconsistent")
 
     return _RelinkMatch(

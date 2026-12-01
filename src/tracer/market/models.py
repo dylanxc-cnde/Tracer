@@ -273,6 +273,20 @@ class MarketRelinkCandidate(MarketObservedPostingReference):
     equivalence: Literal["formatting_only", "same_accepted_facts"]
 
 
+class MarketCardHistoryEvidence(_MarketModel):
+    observed_on: date
+    published_on: date | None
+    source_name: Text
+    source_url: WebUrl
+    source_record_url: WebUrl | None
+    posting_url: WebUrl
+
+
+class MarketCardHistory(MarketObservedPostingReference):
+    card_key: UUID
+    evidence: MarketCardHistoryEvidence | None
+
+
 class MarketTrackingConditions(_MarketModel):
     region: GermanRegion | Literal["unknown"] | None
     role: Annotated[str, Field(min_length=1, max_length=200)] | None

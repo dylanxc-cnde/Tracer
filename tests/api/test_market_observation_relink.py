@@ -14,6 +14,7 @@ from tracer.market.store import MarketObservationStore
 OBSERVATION = "/market/observation"
 RELINK = f"{OBSERVATION}/relink"
 CARD_ORIGIN = f"{OBSERVATION}/card-origin"
+CARD_HISTORY = f"{OBSERVATION}/card-history"
 CARDS = "/posting/card"
 IMPORTS = "/posting/import"
 JSON_HEADERS = {"content-type": "application/json"}
@@ -218,6 +219,106 @@ def test_card_origin_hides_invalid_parameters_and_observation_read_errors(client
     assert unavailable.status_code == 503
     assert unavailable.json() == {"detail": {"code": "market.storage_unavailable"}}
     assert unavailable.headers["Cache-Control"] == "no-store"
+
+
+def card_history(client, card_key):
+    response = client.get(f"{CARD_HISTORY}/{card_key}")
+    assert response.status_code == 200, response.text
+    assert response.headers["Cache-Control"] == "no-store"
+    return response.json()
+
+
+def test_card_history_reads_exact_original_evidence_after_active_batch_changes(client, database_path, batch):
+    batch["jobs"][1]["title"] = batch["jobs"][0]["title"]
+    batch["jobs"][1]["published_on"] = None
+    original, _ = import_batch(client, batch)
+    first, _ = create_observed_card(client, original, "mobility")
+    sibling, _ = create_observed_card(client, original, "accessibility")
+    active, _ = import_batch(client, batch, indent=4)
+    assert active != original
+    aliased = client.put(RELINK, params={
+        "file_sha256": active, "posting_id": "mobility",
+        "original_file_sha256": original, "card_key": first["card_key"],
+    })
+    assert aliased.status_code == 200, aliased.text
+    assert card_history(client, first["card_key"])["file_sha256"] == original
+
+    batch["observed_on"] = "2026-11-30"
+    batch["source"]["name"] = "Synthetic bulletin, replacement"
+    batch["jobs"][0]["source_record_url"] = f"{RECORDS_URL}/replacement"
+    latest, _ = import_batch(client, batch)
+    assert len({original, active, latest}) == 3
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        before = database_path.read_bytes()
+        for card, posting_id, published_on in (
+            (first, "mobility", "2026-11-24"), (sibling, "accessibility", None),
+        ):
+            card_key = card["card_key"]
+            assert card_origin(reopened, card_key) is None
+            assert card_history(reopened, card_key) == {
+                "file_sha256": original,
+                "posting_id": posting_id,
+                "card_key": card_key,
+                "evidence": {
+                    "observed_on": "2026-11-29",
+                    "published_on": published_on,
+                    "source_name": "Synthetic licensed bulletin",
+                    "source_url": "https://bulletin.example.test/jobs",
+                    "source_record_url": f"{RECORDS_URL}/{posting_id}",
+                    "posting_url": SOURCE_URL,
+                },
+            }
+        assert database_path.read_bytes() == before
+        assert reopened.delete(f"{CARDS}/{sibling['card_key']}").status_code == 204
+        assert card_history(reopened, sibling["card_key"]) is None
+
+
+def test_card_history_distinguishes_legacy_direct_link_from_ordinary_card(client, database_path, batch):
+    assert card_history(client, uuid4()) is None
+    original, _ = import_batch(client, batch)
+    observed_card, body = create_observed_card(client, original, "mobility")
+    ordinary = {key: value for key, value in body.items() if key != "observed_posting"}
+    ordinary["creation_id"] = str(uuid4())
+    created = client.post(CARDS, json=ordinary)
+    assert created.status_code == 201, created.text
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute("DROP TABLE market_observation_relink_evidence")
+
+    observed_key = observed_card["card_key"]
+    assert card_origin(client, observed_key)["file_sha256"] == original
+    assert card_history(client, observed_key) == {
+        "file_sha256": original,
+        "posting_id": "mobility",
+        "card_key": observed_key,
+        "evidence": None,
+    }
+    assert card_history(client, created.json()["card_key"]) is None
+
+
+@pytest.mark.parametrize("corruption", [
+    "UPDATE market_observation_relink_evidence SET raw_json = X'7B7D'",
+    "UPDATE posting_card_creation_receipts SET request_hash = 'incorrect'",
+    "UPDATE posting_cards SET original_payload_json = '{}'",
+    "UPDATE market_observation_card_links SET posting_id = 'different'",
+], ids=["raw-evidence", "receipt-hash", "original-card", "posting-id"])
+def test_card_history_fails_closed_when_original_record_is_inconsistent(client, database_path, batch, corruption):
+    original, _ = import_batch(client, batch)
+    card, _ = create_observed_card(client, original, "mobility")
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute(corruption)
+    before = database_path.read_bytes()
+    unavailable = client.get(f"{CARD_HISTORY}/{card['card_key']}")
+    assert unavailable.status_code == 503
+    assert unavailable.json() == {"detail": {"code": "market.storage_unavailable"}}
+    assert unavailable.headers["Cache-Control"] == "no-store"
+    assert database_path.read_bytes() == before
+
+
+def test_card_history_rejects_an_invalid_uuid_without_caching(client):
+    invalid = client.get(f"{CARD_HISTORY}/not-a-card")
+    assert invalid.status_code == 422
+    assert invalid.json() == {"detail": {"code": "market.card_history_invalid_request"}}
+    assert invalid.headers["Cache-Control"] == "no-store"
 
 
 def test_relink_reformatted_observation_preserves_exact_same_url_cards_and_receipts(

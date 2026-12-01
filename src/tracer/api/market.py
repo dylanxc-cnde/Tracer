@@ -13,6 +13,7 @@ from starlette.requests import ClientDisconnect
 from tracer.market.models import (
     ImportedMarketObservation,
     MarketCardDraft,
+    MarketCardHistory,
     MarketObservedPostingReference,
     MarketRelinkCandidate,
     MarketTracking,
@@ -62,6 +63,10 @@ class _RelinkRoute(_NoStoreMarketRoute):
 
 class _CardOriginRoute(_NoStoreMarketRoute):
     invalid_request_code = "market.card_origin_invalid_request"
+
+
+class _CardHistoryRoute(_NoStoreMarketRoute):
+    invalid_request_code = "market.card_history_invalid_request"
 
 
 class MarketCardOrigin(MarketObservedPostingReference):
@@ -146,6 +151,17 @@ def create_market_router(*, database_path: Path) -> APIRouter:
     router.add_api_route(
         "/observation/card-origin/{card_key}", read_market_card_origin, methods=["GET"],
         route_class_override=_CardOriginRoute,
+    )
+
+    def read_market_card_history(card_key: UUID) -> MarketCardHistory | None:
+        try:
+            return service.read_card_history(card_key)
+        except (sqlite3.Error, ValidationError):
+            raise _storage_unavailable() from None
+
+    router.add_api_route(
+        "/observation/card-history/{card_key}", read_market_card_history, methods=["GET"],
+        route_class_override=_CardHistoryRoute,
     )
 
     @router.get("/observation/card-draft")

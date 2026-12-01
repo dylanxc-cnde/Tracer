@@ -1,6 +1,6 @@
 from datetime import UTC, date, datetime
 from hashlib import sha256
-from sqlite3 import Connection
+from sqlite3 import Connection, DataError
 from uuid import UUID
 
 from .card_draft import create_market_card_draft
@@ -8,6 +8,8 @@ from .models import (
     ImportedMarketObservation,
     ImportedMarketObservationJob,
     MarketCardDraft,
+    MarketCardHistory,
+    MarketCardHistoryEvidence,
     MarketObservation,
     MarketObservedPostingReference,
     MarketSnapshotRef,
@@ -16,7 +18,12 @@ from .models import (
     ObservationPeriod,
     SaveMarketTracking,
 )
-from .relink import accepted_observation
+from .relink import (
+    accepted_observation,
+    decode_relink_evidence,
+    original_observation_job,
+    verify_original_card_receipt,
+)
 from .store import MarketObservationStore, StoredMarketTracking
 from .tracking import (
     compare_snapshots,
@@ -88,6 +95,38 @@ class MarketObservationService:
                 return None
             return MarketObservedPostingReference(
                 file_sha256=observation.file_sha256, posting_id=posting_ids[0],
+            )
+
+    def read_card_history(self, card_key: UUID) -> MarketCardHistory | None:
+        with self._store.transaction() as connection:
+            origin = self._store.original_card_link(connection, card_key)
+            if origin is None:
+                return None
+            reference, card = verify_original_card_receipt(origin)
+            evidence = None
+            if origin.payload_json is None and origin.raw_json is not None:
+                raise DataError("Stored original Market evidence is incomplete")
+            if origin.payload_json is not None:
+                try:
+                    snapshot = decode_relink_evidence(
+                        reference.file_sha256, origin.payload_json, origin.raw_json,
+                    )
+                except (TypeError, ValueError):
+                    raise DataError("Stored original Market evidence is inconsistent") from None
+                job = original_observation_job(snapshot, reference.posting_id, card, reference.file_sha256)
+                if job is None:
+                    raise DataError("Stored original Market evidence does not match the Card")
+                evidence = MarketCardHistoryEvidence(
+                    observed_on=snapshot.observed_on,
+                    published_on=job.published_on,
+                    source_name=snapshot.source.name,
+                    source_url=snapshot.source.url,
+                    source_record_url=job.source_record_url,
+                    posting_url=job.source_url,
+                )
+            return MarketCardHistory(
+                file_sha256=reference.file_sha256, posting_id=reference.posting_id,
+                card_key=card_key, evidence=evidence,
             )
 
     def import_json(self, payload: bytes) -> ImportedMarketObservation:

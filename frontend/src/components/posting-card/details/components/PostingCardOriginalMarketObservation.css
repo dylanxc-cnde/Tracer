@@ -1,0 +1,58 @@
+.posting-card-market-history {
+  min-width: 0;
+  margin-top: 8px;
+}
+
+.posting-card-market-history > summary {
+  width: fit-content;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 12px 0;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.posting-card-market-history__content {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-control);
+  background-color: var(--color-surface-muted);
+}
+
+.posting-card-market-history__content :is(p, dl, dd) { margin: 0; }
+.posting-card-market-history__content dl {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  gap: 5px 14px;
+  align-items: baseline;
+  min-width: 0;
+  width: 100%;
+}
+
+.posting-card-market-history__content :is(dt, dd, a, button) { overflow-wrap: anywhere; }
+.posting-card-market-history__content dt { font-weight: 700; }
+.posting-card-market-history__content a {
+  display: inline-flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+  color: var(--color-action-primary);
+}
+
+.posting-card-market-history__content button {
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+}
+
+.posting-card-market-history :is(summary, a, button):focus-visible {
+  outline: 2px solid var(--color-action-primary);
+  outline-offset: 2px;
+}
+
+.posting-card-market-history__content [role='alert'] { color: var(--color-danger); }
+.posting-card-market-history__content button[aria-disabled='true'] { opacity: 0.65; cursor: wait; }

@@ -47,6 +47,7 @@ class StoredMarketTracking:
 @dataclass(frozen=True)
 class StoredRelinkOrigin:
     file_sha256: str
+    posting_id: str
     card_key: str
     original_card: str
     request_hash: str | None
@@ -199,6 +200,31 @@ class MarketObservationStore:
         reference: MarketObservedPostingReference,
         existing_origin: str | None,
     ) -> Iterator[StoredRelinkOrigin]:
+        return MarketObservationStore._direct_card_origins(
+            connection,
+            """
+            WHERE link.posting_id = ? AND link.file_sha256 <> ?
+                AND (? IS NULL OR link.file_sha256 = ?)
+            """,
+            (reference.posting_id, reference.file_sha256, existing_origin, existing_origin),
+        )
+
+    @staticmethod
+    def original_card_link(
+        connection: sqlite3.Connection, card_key: UUID,
+    ) -> StoredRelinkOrigin | None:
+        origins = MarketObservationStore._direct_card_origins(
+            connection, "WHERE link.card_key = ?", (str(card_key),),
+        )
+        origin = next(origins, None)
+        if next(origins, None) is not None:
+            raise sqlite3.DataError("Stored original Market Card link is ambiguous")
+        return origin
+
+    @staticmethod
+    def _direct_card_origins(
+        connection: sqlite3.Connection, predicate: str, parameters: tuple[str | None, ...],
+    ) -> Iterator[StoredRelinkOrigin]:
         if not _table_exists(connection, "market_observation_card_links"):
             return
         if _table_exists(connection, "market_observation_relink_evidence"):
@@ -210,16 +236,15 @@ class MarketObservationStore:
             evidence_join = ""
         rows = connection.execute(
             f"""
-            SELECT link.file_sha256, link.card_key, card.original_payload_json,
+            SELECT link.file_sha256, link.posting_id, link.card_key, card.original_payload_json,
                    receipt.request_hash, {evidence_columns}
             FROM market_observation_card_links AS link
             JOIN posting_cards AS card ON card.card_key = link.card_key
             LEFT JOIN posting_card_creation_receipts AS receipt ON receipt.card_key = link.card_key
             {evidence_join}
-            WHERE link.posting_id = ? AND link.file_sha256 <> ?
-                AND (? IS NULL OR link.file_sha256 = ?)
+            {predicate}
             """,
-            (reference.posting_id, reference.file_sha256, existing_origin, existing_origin),
+            parameters,
         )
         yield from (StoredRelinkOrigin(*row) for row in rows)
 
