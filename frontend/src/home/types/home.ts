@@ -15,6 +15,10 @@ export type ApplicationActivityIntent = {
 export type ActivityIntent = { kind: 'job'; card: PostingCard } | ApplicationActivityIntent
 
 export type ApplicationStatus = 'applied' | 'interviewing' | 'offer' | 'rejected' | 'withdrawn'
+export type ApplicationStatusChange = { change_id: string; expected_updated_at: string; status: ApplicationStatus }
+export type ApplicationStatusChangeReceipt = {
+  change_id: string; application_id: string; card_key: string; status: ApplicationStatus; occurred_at: string
+}
 export type EventKind = 'interview' | 'deadline' | 'other'
 export type ActivityKind = 'card_saved' | 'card_updated' | 'task_completed' | 'application_recorded'
   | 'application_status_changed' | 'event_recorded' | 'event_adjusted'

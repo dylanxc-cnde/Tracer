@@ -8,8 +8,9 @@ import type { ApplicationMaterialDraft } from '../../home/applicationMaterials'
 import { applicationStatusLabels, isApplicationStatus } from '../../home/applicationStatuses'
 import { assessmentFitsApplicationDate, sameApplicationAssessment } from '../../home/api/applicationAssessment'
 import {
-  changeApplication, completeTask, createApplication, createTask,
-  getApplicationJobs, getApplicationMaterials, HomeApiError, HomeAssessmentAfterApplicationError, localDate,
+  changeApplication, changeApplicationInWorkspace, completeTask, createApplication, createTask,
+  getApplicationJobs, getApplicationMaterials, getApplicationStatusChangeReceipt, HomeApiError,
+  HomeApplicationStatusConflictError, HomeAssessmentAfterApplicationError, localDate,
 } from '../../home/api/home'
 import type {
   ApplicationActivityIntent, ApplicationAssessment, ApplicationHistoryDateRange, ApplicationHistoryStatusFilter, ApplicationRecord, ApplicationStatus,
@@ -304,7 +305,10 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
   onStatusConfirmed: (receipt: ApplicationStatusReceipt) => void
   workspaceFile?: string
 }) {
-  const [draft, setDraft] = useState<{ initial: ApplicationStatus; status: ApplicationStatus } | null>(null)
+  const [draft, setDraft] = useState<{ initial: ApplicationStatus; status: ApplicationStatus; updatedAt: string } | null>(null)
+  const [needsStatusReload, setNeedsStatusReload] = useState(false)
+  const [reloadingStatus, setReloadingStatus] = useState(false)
+  const [statusReloadNotice, setStatusReloadNotice] = useState<{ text: string; error: boolean } | null>(null)
   const latestRecord = useRef(record)
   const action = useRef<HTMLButtonElement>(null)
   const row = useRef<HTMLLIElement>(null)
@@ -313,7 +317,8 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
   const editor = useRef<HTMLFormElement>(null)
   const returnFocus = useRef(false)
   const titleId = useId()
-  const write = useRecordWrite<ApplicationRecord>(refresh)
+  const changeId = useRef<{ key: string; id: string } | null>(null)
+  const write = useRecordWrite<Pick<ApplicationRecord, 'status' | 'updated_at'>>(refresh)
   const isEditing = draft !== null
   const cvVersion = visiblePostingText(record.cv_version)
   const coverLetterVersion = visiblePostingText(record.cover_letter_version)
@@ -338,12 +343,15 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
 
   function handleChangeStatus() {
     write.clearFeedback()
-    setDraft({ initial: savedStatus, status: savedStatus })
+    setDraft({ initial: savedStatus, status: savedStatus, updatedAt: record.updated_at })
   }
 
   function closeEditor(restoreFocus = editor.current?.contains(document.activeElement) ?? false) {
     returnFocus.current = restoreFocus
     setDraft(null)
+    setNeedsStatusReload(false)
+    setStatusReloadNotice(null)
+    changeId.current = null
   }
 
   function handleCancel() {
@@ -355,7 +363,29 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
     editor.current?.focus({ preventScroll: true })
   }
 
-  const canSave = draft !== null && !write.pending && (write.uncertain
+  async function reloadSavedStatus() {
+    if (reloadingStatus) return
+    focusEditor()
+    setReloadingStatus(true)
+    setStatusReloadNotice(null)
+    const { generation, result } = refresh.start()
+    try {
+      const updated = (await result).applications.find(({ record: saved }) =>
+        saved.application_id === record.application_id && saved.card_key === record.card_key)?.record
+      if (!refresh.isCurrent(generation) || !updated) throw new Error('Could not verify the saved application status.')
+      write.clearFeedback()
+      changeId.current = null
+      setDraft(current => current && { ...current, initial: updated.status, updatedAt: updated.updated_at })
+      setNeedsStatusReload(false)
+      setStatusReloadNotice({ text: `Saved status is now ${applicationStatusLabels[updated.status]}. Review your choice before saving.`, error: false })
+    } catch {
+      setStatusReloadNotice({ text: 'Could not reload the saved status. Reopen the original workspace and try again.', error: true })
+    } finally {
+      setReloadingStatus(false)
+    }
+  }
+
+  const canSave = draft !== null && !write.pending && !needsStatusReload && (write.uncertain
     ? write.checked
     : draft.status !== draft.initial && draft.status !== savedStatus)
 
@@ -366,6 +396,29 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
     focusEditor()
     const applicationId = record.application_id
     const requestedStatus = draft.status
+    if (workspaceFile) {
+      const fields = { expected_updated_at: draft.updatedAt, status: requestedStatus }
+      const operation = { ...fields, change_id: creationId(changeId, fields) }
+      void write.run({
+        send: async () => {
+          const receipt = await changeApplicationInWorkspace(applicationId, record.card_key, operation, workspaceFile)
+          return { status: receipt.status, updated_at: receipt.occurred_at }
+        },
+        readReceipt: async () => {
+          const receipt = await getApplicationStatusChangeReceipt(applicationId, record.card_key, operation, workspaceFile)
+          return receipt && { status: receipt.status, updated_at: receipt.occurred_at }
+        },
+        saved: () => closeEditor(),
+        matches: () => false,
+        onRejected: error => {
+          if (error instanceof HomeApplicationStatusConflictError) {
+            setNeedsStatusReload(true)
+            setStatusReloadNotice(null)
+          }
+        },
+      })
+      return
+    }
     void write.run({
       send: async () => {
         const result = await changeApplication(applicationId, requestedStatus)
@@ -403,13 +456,16 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
     </div>
     {isEditing && <form ref={editor} tabIndex={-1} className="home-page__record-form home-page__application-status-form"
       aria-label="Change application status" aria-describedby={titleId} onSubmit={handleSubmit}>
-      <label>Status<select autoFocus value={draft.status} disabled={write.locked}
-        onChange={event => setDraft({ initial: draft.initial, status: event.target.value as ApplicationStatus })}>
+      <label>Status<select autoFocus value={draft.status} disabled={write.locked || reloadingStatus}
+        onChange={event => setDraft({ ...draft, status: event.target.value as ApplicationStatus })}>
         {Object.entries(applicationStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>
+      {statusReloadNotice && <p role={statusReloadNotice.error ? 'alert' : 'status'}>{statusReloadNotice.text}</p>}
       <div className="home-page__record-actions">
+        {needsStatusReload && <button type="button" className="home-page__record-action" disabled={reloadingStatus || write.locked}
+          onClick={() => void reloadSavedStatus()}>{reloadingStatus ? 'Reloading saved status…' : 'Reload saved status'}</button>}
         <button className="home-page__record-primary" disabled={!canSave}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Save status'}</button>
-        <button type="button" className="home-page__record-action" onClick={handleCancel} disabled={write.locked}>Cancel</button>
+        <button type="button" className="home-page__record-action" onClick={handleCancel} disabled={write.locked || reloadingStatus}>Cancel</button>
       </div>
     </form>}
     <WriteFeedback write={write} onCheckStart={focusEditor} />

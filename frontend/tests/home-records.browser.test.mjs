@@ -200,6 +200,7 @@ async function installHome({ context, baseURL, state, routes = {} }) {
     if (url.origin === API) {
       const endpoint = url.pathname.replace(/^(\/home\/(?:tasks|events|applications))\/(?!workspace-create(?:\/|$))[^/]+/, '$1/:id')
         .replace(/^(\/home\/events\/:id\/adjustments)\/[^/]+$/, '$1/:adjustment_id')
+        .replace(/^(\/home\/applications\/:id\/status-changes)\/[^/]+$/, '$1/:change_id')
       const key = `${request.method()} ${endpoint}`
       state.calls.push(key)
       if (request.method() !== 'GET') state.writes.push({ key, path: url.pathname, body: request.postDataJSON() })
@@ -2588,6 +2589,239 @@ for (const viewport of VIEWPORTS) {
     await page.screenshot({ path: testInfo.outputPath('application-status-saved.png') })
   })
 }
+
+const STATUS_PATCH = 'PATCH /home/applications/:id/workspace-status'
+const STATUS_RECEIPT = 'GET /home/applications/:id/status-changes/:change_id'
+
+async function verifiedApplicationStatusEditor({ page, context, baseURL, viewport }, { loseCommit = false, loseResponse = true } = {}) {
+  const file = '7'.repeat(64)
+  const copyFile = '8'.repeat(64)
+  const header = 'Tracer-Card-Edit-Workspace-File'
+  const expectedFile = request => request.headers()['tracer-expected-card-edit-workspace-file']
+  const proof = (workspaceFile = file) => ({ [header]: workspaceFile, 'Access-Control-Expose-Headers': header })
+  const card = { ...cardOf(7, LONG_TITLE, LONG_COMPANY), revision: 1 }
+  const application = { application_id: uuid(810), card_key: card.card_key, status: 'applied',
+    applied_on: dateOf(-2), created_at: iso(-2, 9), updated_at: iso(-2, 9), cv_version: 'Original CV (DEMO)' }
+  const creation = activity(90, 'application_recorded', iso(-2, 9), `application_recorded:${application.application_id}`, card.card_key)
+  const state = makeState({ cards: [card], applications: [application], activities: [creation] })
+  const copiedRow = { ...application, cv_version: 'Copied CV (DEMO)' }
+  const receipts = new Map()
+  const patchScopes = []
+  const receiptReads = []
+  const activityScopes = []
+  let copyForWrite = false
+  let copyForReceipt = false
+  let responseLost = false
+
+  function persist(body, occurredAt = homeNow.toISOString()) {
+    const receipt = { change_id: body.change_id, application_id: application.application_id,
+      card_key: card.card_key, status: body.status, occurred_at: occurredAt }
+    Object.assign(state.applications[0], { status: body.status, updated_at: receipt.occurred_at })
+    state.activities.push(activity(90 + state.activities.length, 'application_status_changed', receipt.occurred_at,
+      `application_status_changed:${body.change_id}`, card.card_key))
+    receipts.set(body.change_id, receipt)
+    return receipt
+  }
+
+  await installHome({ context, baseURL, state, routes: {
+    'GET /home/overview': (route, request) => {
+      expect(expectedFile(request)).toBe(file)
+      return route.fulfill({ headers: proof(), json: state.overview(new URL(request.url()).searchParams) })
+    },
+    'GET /home/activity': (route, request) => {
+      const inActivity = new URL(request.url()).searchParams.has('include_linked_jobs')
+      if (inActivity) activityScopes.push(expectedFile(request))
+      else expect(expectedFile(request)).toBe(file)
+      return route.fulfill({ headers: proof(), json: { ...state.activityData(),
+        linked_jobs: [{ card_key: card.card_key, card_title: LONG_TITLE, card_missing: false }],
+        application_statuses: [{ ...application, event_id: creation.event_id }, ...state.activities.slice(1).map(entry => {
+          const changeId = entry.subject_key.split(':').at(-1)
+          return { event_id: entry.event_id, status: receipts.get(changeId).status,
+            transition_origin: { application_id: application.application_id, transition_id: changeId } }
+        })],
+      } })
+    },
+    [STATUS_PATCH]: (route, request) => {
+      patchScopes.push(expectedFile(request))
+      expect(idOf(request)).toBe(application.application_id)
+      const body = request.postDataJSON()
+      if (copyForWrite && expectedFile(request) === file) {
+        return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+      }
+      if (body.expected_updated_at !== state.applications[0].updated_at) {
+        return route.fulfill({ status: 409, headers: proof(), json: { detail: 'home.application_status_conflict' } })
+      }
+      if (loseResponse && !responseLost) {
+        responseLost = true
+        if (!loseCommit) persist(body)
+        return route.abort('failed')
+      }
+      return route.fulfill({ headers: proof(), json: persist(body) })
+    },
+    'PATCH /home/applications/:id': (route, request) => {
+      Object.assign(copiedRow, request.postDataJSON())
+      return route.fulfill({ headers: proof(copyFile), json: copiedRow })
+    },
+    [STATUS_RECEIPT]: (route, request) => {
+      const changeId = new URL(request.url()).pathname.split('/').at(-1)
+      receiptReads.push({ file: expectedFile(request), changeId })
+      const receipt = receipts.get(changeId)
+      if (copyForReceipt && viewport.width === 1440) return route.fulfill({ headers: proof(copyFile), json: receipt })
+      if (!receipt || copyForReceipt) return route.fulfill({ status: 404, headers: copyForReceipt ? undefined : proof(),
+        json: { detail: 'home.application_status_change_not_found' } })
+      return route.fulfill({ headers: proof(), json: receipt })
+    },
+  } })
+  await page.setViewportSize(viewport)
+  await page.goto('/')
+  await mainNavigation(page).getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+  const main = page.getByRole('main')
+  const recorded = main.getByRole('listitem').filter({ hasText: 'Application recorded · Applied' })
+  await recorded.getByRole('button', { name: 'Open recorded application', exact: true }).press('Enter')
+  const row = main.locator(`[data-home-record="application:${application.application_id}"]`)
+  const viewActivity = row.getByRole('button', { name: 'View application activity', exact: true })
+  await expect(viewActivity).toBeFocused()
+  const change = row.getByRole('button', { name: 'Change status', exact: true })
+  await change.press('Enter')
+  const form = row.getByRole('form', { name: 'Change application status', exact: true })
+  const status = form.getByRole('combobox', { name: 'Status', exact: true })
+  await expect(status).toHaveValue('applied')
+  await status.selectOption('interviewing')
+  expect(state.writes).toEqual([])
+  return { state, main, row, form, status, change, viewActivity, file, application, copiedRow, patchScopes, receiptReads, activityScopes,
+    save: form.getByRole('button', { name: 'Save status', exact: true }), alert: row.getByRole('alert'),
+    retry: form.getByRole('button', { name: 'Retry same request', exact: true }),
+    check: row.getByRole('button', { name: 'Refresh to check', exact: true }),
+    setCopyForWrite(value) { copyForWrite = value }, setCopyForReceipt(value) { copyForReceipt = value },
+    updateSavedStatus(statusName, updatedAt) { persist({ change_id: uuid(811), status: statusName }, updatedAt) } }
+}
+
+for (const viewport of VIEWPORTS) {
+  test(`NS-06 application status keeps the original file and recovers a lost receipt at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }) => {
+    const fixture = await verifiedApplicationStatusEditor({ page, context, baseURL, viewport })
+    const { state, main, row, form, status, change, viewActivity, file, application, copiedRow, patchScopes, receiptReads, activityScopes,
+      save, alert, retry, check } = fixture
+    fixture.setCopyForWrite(true)
+    await save.press('Enter')
+    await expect(alert).toContainText('Reopen the original workspace')
+    await expect(status).toHaveValue('interviewing')
+    await expect(status).toBeEnabled()
+    await expect(save).toBeEnabled()
+    expect(state.applications[0].status).toBe('applied')
+    expect(copiedRow.status).toBe('applied')
+    expect(state.activities).toHaveLength(1)
+    expect(state.writes).toHaveLength(1)
+
+    fixture.setCopyForWrite(false)
+    await save.press('Enter')
+    await expect(alert).toContainText('Save outcome unknown')
+    await expect(status).toHaveValue('interviewing')
+    await expect(retry).toBeDisabled()
+    expect(state.activities).toHaveLength(2)
+    expect(state.applications[0].status).toBe('interviewing')
+    expect(copiedRow.status).toBe('applied')
+    expect(patchScopes).toEqual([file, file])
+    const path = `/home/applications/${application.application_id}/workspace-status`
+    expect(state.writes).toEqual(Array(2).fill({ key: STATUS_PATCH, path, body: {
+      change_id: expect.stringMatching(UUID_PATTERN), expected_updated_at: application.updated_at, status: 'interviewing',
+    } }))
+    const changeId = state.writes[1].body.change_id
+    expect(receiptReads).toEqual([])
+
+    fixture.setCopyForReceipt(true)
+    await check.press('Enter')
+    await expect(alert).toContainText('Refresh failed')
+    await expect(status).toBeDisabled()
+    await expect(retry).toBeDisabled()
+    await expect(check).toBeEnabled()
+    expect(receiptReads).toEqual([{ file, changeId }])
+    expect(state.writes).toHaveLength(2)
+
+    fixture.setCopyForReceipt(false)
+    await check.press('Enter')
+    await expect(form).toHaveCount(0)
+    await expect(change).toBeFocused()
+    await expect(row).toContainText(`${LONG_TITLE} · interviewing`)
+    await expect(row.getByRole('status')).toContainText('Saved record found after refresh.')
+    expect(receiptReads).toEqual([{ file, changeId }, { file, changeId }])
+    expect(state.writes).toHaveLength(2)
+    expect(state.activities).toHaveLength(2)
+    expect(state.unexpected).toEqual([])
+
+    await viewActivity.press('Enter')
+    const resultingActivity = main.getByRole('listitem').filter({ hasText: 'Application status changed · Interviewing' })
+    await expect(resultingActivity).toHaveCount(1)
+    await resultingActivity.getByRole('button', { name: 'Open recorded application', exact: true }).press('Enter')
+    await expect(viewActivity).toBeFocused()
+    await expect(row).toContainText(`${LONG_TITLE} · interviewing`)
+    await expect(row.getByText('CV version: Original CV (DEMO)', { exact: true })).toBeVisible()
+    expect(state.writes).toHaveLength(2)
+    expect(activityScopes).toEqual([undefined, file])
+  })
+}
+
+test('NS-06 application status only retries the exact request after an original-file missing receipt', async ({ page, context, baseURL }) => {
+  const { state, row, form, status, check, save, alert, retry, file, patchScopes, receiptReads } = await verifiedApplicationStatusEditor(
+    { page, context, baseURL, viewport: VIEWPORTS[1] }, { loseCommit: true },
+  )
+  await save.press('Enter')
+  await expect(alert).toContainText('Save outcome unknown')
+  await expect(retry).toBeDisabled()
+  expect(state.activities).toHaveLength(1)
+  await check.press('Enter')
+  await expect(retry).toBeEnabled()
+  await expect(status).toHaveValue('interviewing')
+  await expect(status).toBeDisabled()
+  expect(receiptReads).toEqual([{ file, changeId: state.writes[0].body.change_id }])
+  expect(state.writes).toHaveLength(1)
+  await retry.press('Enter')
+  await expect(form).toHaveCount(0)
+  await expect(row).toContainText(`${LONG_TITLE} · interviewing`)
+  expect(state.writes).toEqual([state.writes[0], state.writes[0]])
+  expect(patchScopes).toEqual([file, file])
+  expect(state.activities).toHaveLength(2)
+  expect(state.unexpected).toEqual([])
+})
+
+test('NS-06 application status reloads a concurrent revision before saving the retained choice', async ({ page, context, baseURL }) => {
+  const fixture = await verifiedApplicationStatusEditor({ page, context, baseURL, viewport: VIEWPORTS[1] }, { loseResponse: false })
+  const { application, file, state, row, form, status, save, alert, change, copiedRow, patchScopes, receiptReads } = fixture
+  const concurrentTime = iso(-1, 11)
+  fixture.updateSavedStatus('offer', concurrentTime)
+
+  await save.press('Enter')
+  await expect(alert).toContainText('The saved application status changed.')
+  await expect(status).toHaveValue('interviewing')
+  await expect(save).toBeDisabled()
+  expect(state.applications[0]).toMatchObject({ status: 'offer', updated_at: concurrentTime })
+  expect(copiedRow.status).toBe('applied')
+  expect(state.activities).toHaveLength(2)
+  expect(state.writes).toHaveLength(1)
+
+  const reload = form.getByRole('button', { name: 'Reload saved status', exact: true })
+  await reload.press('Enter')
+  await expect(form.getByRole('status')).toHaveText('Saved status is now Offer. Review your choice before saving.')
+  await expect(row).toContainText(`${LONG_TITLE} · offer`)
+  await expect(status).toHaveValue('interviewing')
+  await expect(save).toBeEnabled()
+  expect(state.writes).toHaveLength(1)
+  expect(state.activities).toHaveLength(2)
+
+  await save.press('Enter')
+  await expect(form).toHaveCount(0)
+  await expect(change).toBeFocused()
+  await expect(row).toContainText(`${LONG_TITLE} · interviewing`)
+  expect(state.writes).toHaveLength(2)
+  const [stale, fresh] = state.writes.map(write => write.body)
+  expect(stale).toEqual({ change_id: expect.stringMatching(UUID_PATTERN), expected_updated_at: application.updated_at, status: 'interviewing' })
+  expect(fresh).toEqual({ change_id: expect.stringMatching(UUID_PATTERN), expected_updated_at: concurrentTime, status: 'interviewing' })
+  expect(stale.change_id).not.toBe(fresh.change_id)
+  expect(patchScopes).toEqual([file, file])
+  expect(receiptReads).toEqual([])
+  expect(state.activities).toHaveLength(3)
+  expect(copiedRow.status).toBe('applied')
+  expect(state.unexpected).toEqual([])
+})
 
 // ---------------------------------------------------------------------- events
 

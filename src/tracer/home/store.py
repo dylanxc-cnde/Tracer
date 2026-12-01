@@ -28,6 +28,8 @@ from .models import (
     ApplicationInterviews,
     ApplicationMaterials,
     ApplicationRecord,
+    ApplicationStatus,
+    ApplicationStatusChangeReceipt,
     ChangeApplicationRequest,
     CreateApplicationRequest,
     CreateEventRequest,
@@ -39,6 +41,7 @@ from .models import (
     SaveInterviewPreparationRequest,
     ScheduleEvent,
     Task,
+    WorkspaceApplicationStatusRequest,
     has_visible_application_material_text,
     visible_home_text,
 )
@@ -728,14 +731,19 @@ class HomeStore:
             return saved
 
     @staticmethod
-    def _application_event(connection, record, now):
+    def _application_event(
+        connection: sqlite3.Connection, record: ApplicationRecord, now: datetime,
+        *, change_id: UUID | None = None,
+    ) -> ApplicationEvent:
         event = ApplicationEvent(
-            event_id=uuid4(), application_id=record.application_id,
+            event_id=change_id or uuid4(), application_id=record.application_id,
             status=record.status, occurred_at=now,
         )
-        connection.execute("INSERT INTO home_application_events VALUES(?,?,?)", (
+        cursor = connection.execute("INSERT INTO home_application_events VALUES(?,?,?)", (
             str(event.event_id), str(record.application_id), event.model_dump_json(),
         ))
+        if change_id is not None and cursor.rowcount != 1:
+            raise sqlite3.IntegrityError("Application status event was not recorded")
         return event
 
     def create_application(
@@ -892,21 +900,168 @@ class HomeStore:
                 raise HomeError("home.assessment_not_found")
             return record
 
+    @classmethod
+    def _scoped_application(
+        cls, connection: sqlite3.Connection, application_id: UUID,
+    ) -> ApplicationRecord:
+        card_key, creation = cls._application_creation(connection, application_id)
+        record = cls._get(connection, "home_applications", "application_id", application_id, ApplicationRecord)
+        if (
+            creation.application_id != application_id or record.application_id != application_id
+            or str(creation.card_key) != card_key or str(record.card_key) != card_key
+        ):
+            raise HomeError("home.not_found")
+        return record
+
+    @staticmethod
+    def _status_receipt(application: ApplicationRecord, event: ApplicationEvent) -> ApplicationStatusChangeReceipt:
+        return ApplicationStatusChangeReceipt(
+            change_id=event.event_id, application_id=application.application_id, card_key=application.card_key,
+            status=event.status, occurred_at=event.occurred_at,
+        )
+
+    @classmethod
+    def _status_expectation(cls, connection: sqlite3.Connection, change_id: UUID) -> datetime | None:
+        if not cls._exists(connection, "home_application_status_changes"):
+            return None
+        row = connection.execute(
+            "SELECT expected_updated_at FROM home_application_status_changes WHERE change_id=?", (str(change_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            expected = datetime.fromisoformat(row[0])
+            if expected.utcoffset() is None:
+                raise ValueError("Timestamp has no timezone")
+            return expected.astimezone(timezone.utc)
+        except (TypeError, ValueError, OverflowError):
+            raise sqlite3.IntegrityError("Invalid application status expectation") from None
+
+    @staticmethod
+    def _record_status_expectation(connection: sqlite3.Connection, request: WorkspaceApplicationStatusRequest) -> None:
+        # Keep the legacy Activity payload readable after opening the database with an older app.
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS home_application_status_changes (
+                change_id TEXT PRIMARY KEY NOT NULL REFERENCES home_application_events(event_id),
+                expected_updated_at TEXT NOT NULL
+            )
+        """)
+        cursor = connection.execute(
+            "INSERT INTO home_application_status_changes VALUES (?,?)",
+            (str(request.change_id), request.expected_updated_at.isoformat()),
+        )
+        if cursor.rowcount != 1:
+            raise sqlite3.IntegrityError("Application status expectation was not recorded")
+
+    @classmethod
+    def _find_status_receipt(
+        cls, connection: sqlite3.Connection, application: ApplicationRecord, change_id: UUID,
+        *, request: WorkspaceApplicationStatusRequest | None = None,
+    ) -> ApplicationStatusChangeReceipt | None:
+        if not cls._exists(connection, "home_application_events"):
+            return None
+        row = connection.execute(
+            "SELECT application_id, payload_json FROM home_application_events WHERE event_id=?", (str(change_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        if row[0] != str(application.application_id):
+            if request is not None:
+                raise HomeError("home.application_status_change_id_conflict")
+            return None
+        event = ApplicationEvent.model_validate_json(row[1])
+        if event.event_id != change_id or event.application_id != application.application_id:
+            raise sqlite3.IntegrityError("Application status receipt has an invalid identity")
+        expected = cls._status_expectation(connection, change_id)
+        if request is not None and (event.status, expected) != (request.status, request.expected_updated_at):
+            raise HomeError("home.application_status_change_id_conflict")
+        if expected is None:
+            return None
+
+        subject = f"application_status_changed:{change_id}"
+        activity_row = connection.execute(
+            "SELECT event_id, occurred_at, payload_json FROM home_activity_events WHERE subject_key=?", (subject,),
+        ).fetchone()
+        if activity_row is None:
+            raise sqlite3.IntegrityError("Application status receipt was separated from its activity")
+        activity = ActivityEvent.model_validate_json(activity_row[2])
+        if (
+            str(activity.event_id) != activity_row[0]
+            or activity.kind != "application_status_changed"
+            or activity.card_key != application.card_key
+            or activity.occurred_at != event.occurred_at
+            or expected >= event.occurred_at
+            or not cls._activity_recording_matches(activity, subject, activity_row[1])
+        ):
+            raise sqlite3.IntegrityError("Application status activity does not match its receipt")
+        return cls._status_receipt(application, event)
+
+    @classmethod
+    def _apply_application_status(
+        cls, connection: sqlite3.Connection, current: ApplicationRecord, status: ApplicationStatus,
+        *, request: WorkspaceApplicationStatusRequest | None = None,
+    ) -> tuple[ApplicationRecord, ApplicationEvent]:
+        now = datetime.now(timezone.utc)
+        if now <= current.updated_at:
+            try:
+                now = current.updated_at + timedelta(microseconds=1)
+            except OverflowError:
+                raise sqlite3.IntegrityError("Application status time could not advance") from None
+        record = current.model_copy(update={"status": status, "updated_at": now})
+        cursor = connection.execute("UPDATE home_applications SET payload_json=? WHERE application_id=?", (
+            record.model_dump_json(), str(record.application_id),
+        ))
+        if request is not None and cursor.rowcount != 1:
+            raise sqlite3.IntegrityError("Application status was not updated")
+        event = cls._application_event(connection, record, now, change_id=request.change_id if request else None)
+        if request is not None:
+            cls._record_status_expectation(connection, request)
+        recorded = cls._activity(
+            connection, "application_status_changed", f"application_status_changed:{event.event_id}", now, record.card_key,
+        )
+        if request is not None and not recorded:
+            raise sqlite3.IntegrityError("Application status activity was not recorded")
+        return record, event
+
     def change_application(self, application_id: UUID, request: ChangeApplicationRequest) -> ApplicationRecord:
-        with closing(sqlite3.connect(self.database_path)) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with posting_transaction(self.database_path, None, write=True) as connection:
             self.create_tables(connection)
             current = self._get(connection, "home_applications", "application_id", application_id, ApplicationRecord)
+            if current.application_id != application_id:
+                raise HomeError("home.not_found")
             if current.status == request.status:
                 return current
-            now = datetime.now(timezone.utc)
-            record = current.model_copy(update={"status": request.status, "updated_at": now})
-            connection.execute("UPDATE home_applications SET payload_json=? WHERE application_id=?", (
-                record.model_dump_json(), str(application_id),
-            ))
-            event = self._application_event(connection, record, now)
-            self._activity(connection, "application_status_changed", f"application_status_changed:{event.event_id}", now, record.card_key)
+            record, _ = self._apply_application_status(connection, current, request.status)
             return record
+
+    def change_application_in_workspace(
+        self, application_id: UUID, request: WorkspaceApplicationStatusRequest, *, workspace_file: ProfileWorkspaceFile,
+    ) -> ApplicationStatusChangeReceipt:
+        with posting_transaction(self.database_path, workspace_file, write=True, foreign_keys=True) as connection:
+            current = self._scoped_application(connection, application_id)
+            saved = self._find_status_receipt(connection, current, request.change_id, request=request)
+            if saved is not None:
+                return saved
+            if current.updated_at != request.expected_updated_at:
+                raise HomeError("home.application_status_conflict")
+            if current.status == request.status:
+                raise HomeError("home.application_status_unchanged")
+            self.create_tables(connection)
+            updated, event = self._apply_application_status(connection, current, request.status, request=request)
+            return self._status_receipt(updated, event)
+
+    def read_application_status_change(
+        self, application_id: UUID, change_id: UUID, *, workspace_file: ProfileWorkspaceFile,
+    ) -> ApplicationStatusChangeReceipt:
+        with posting_transaction(self.database_path, workspace_file) as connection:
+            try:
+                application = self._scoped_application(connection, application_id)
+            except HomeError:
+                raise HomeError("home.application_status_change_not_found") from None
+            receipt = self._find_status_receipt(connection, application, change_id)
+            if receipt is None:
+                raise HomeError("home.application_status_change_not_found")
+            return receipt
 
     def record_card_activity(
         self,

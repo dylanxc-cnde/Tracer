@@ -16,6 +16,7 @@ from tracer.home.models import (
     ApplicationInterviews,
     ApplicationMaterials,
     ApplicationRecord,
+    ApplicationStatusChangeReceipt,
     ChangeApplicationRequest,
     CreateApplicationRequest,
     CreateEventRequest,
@@ -26,6 +27,7 @@ from tracer.home.models import (
     SaveInterviewPreparationRequest,
     ScheduleEvent,
     Task,
+    WorkspaceApplicationStatusRequest,
 )
 from tracer.home.store import HomeError, HomeStore
 from tracer.matching.models import MatchRecord
@@ -65,6 +67,10 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
                 "home.adjustment_not_found": 404,
                 "home.assessment_not_found": 404,
                 "home.application_exists": 409,
+                "home.application_status_change_not_found": 404,
+                "home.application_status_change_id_conflict": 409,
+                "home.application_status_conflict": 409,
+                "home.application_status_unchanged": 409,
                 "home.assessment_unavailable": 409,
                 "home.assessment_after_application": 409,
                 "home.event_revision_required": 409,
@@ -269,8 +275,33 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
         return perform(lambda: store.read_application_assessment(application_id))
 
     @router.patch("/applications/{application_id}", response_model=ApplicationRecord)
-    def change_application(application_id: UUID, request: ChangeApplicationRequest) -> ApplicationRecord:
+    def change_application(
+        application_id: UUID, request: ChangeApplicationRequest,
+        expected_workspace_file: Annotated[str | None, Header(alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER)] = None,
+    ) -> ApplicationRecord:
+        if expected_workspace_file is not None:
+            raise card_edit_workspace_changed()
         return perform(lambda: store.change_application(application_id, request))
+
+    @router.patch("/applications/{application_id}/workspace-status", response_model=ApplicationStatusChangeReceipt)
+    def change_application_in_workspace(
+        application_id: UUID, request: WorkspaceApplicationStatusRequest, response: Response,
+        expected_workspace_file: RequiredWorkspaceFile,
+    ) -> ApplicationStatusChangeReceipt:
+        return perform_workspace(
+            lambda file: store.change_application_in_workspace(application_id, request, workspace_file=file),
+            response, expected_workspace_file,
+        )
+
+    @router.get("/applications/{application_id}/status-changes/{change_id}", response_model=ApplicationStatusChangeReceipt)
+    def read_application_status_change(
+        application_id: UUID, change_id: UUID, response: Response,
+        expected_workspace_file: RequiredWorkspaceFile,
+    ) -> ApplicationStatusChangeReceipt:
+        return perform_workspace(
+            lambda file: store.read_application_status_change(application_id, change_id, workspace_file=file),
+            response, expected_workspace_file,
+        )
 
     @router.get(
         "/applications/{application_id}/interviews", response_model=ApplicationInterviews

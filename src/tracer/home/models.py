@@ -260,6 +260,30 @@ class ChangeApplicationRequest(HomeModel):
     status: ApplicationStatus
 
 
+class WorkspaceApplicationStatusRequest(ChangeApplicationRequest):
+    change_id: UUID
+    expected_updated_at: datetime
+
+    @field_validator("expected_updated_at", mode="before")
+    @classmethod
+    def parse_expected_time(cls, value: object) -> datetime:
+        parsed = datetime.fromisoformat(value) if isinstance(value, str) else value
+        if not isinstance(parsed, datetime) or parsed.utcoffset() is None:
+            raise ValueError("Use a timestamp with an explicit timezone")
+        try:
+            return parsed.astimezone(timezone.utc)
+        except OverflowError:
+            raise ValueError("Timestamp is outside the supported range") from None
+
+
+class ApplicationStatusChangeReceipt(HomeModel):
+    change_id: UUID
+    application_id: UUID
+    card_key: UUID
+    status: ApplicationStatus
+    occurred_at: datetime
+
+
 class ApplicationEvent(HomeModel):
     event_id: UUID
     application_id: UUID

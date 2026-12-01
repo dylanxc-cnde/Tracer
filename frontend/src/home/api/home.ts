@@ -10,7 +10,8 @@ import { isApplicationStatus } from '../applicationStatuses'
 import { isSavedMaterialText, materialVersion } from '../applicationMaterials'
 import { isApplicationAssessment, isApplicationDate, isUuid } from './applicationAssessment'
 import type {
-  AdjustEventRequest, ApplicationMaterials, ApplicationRecord, ApplicationStatus, CreateApplicationRequest,
+  AdjustEventRequest, ApplicationMaterials, ApplicationRecord, ApplicationStatus, ApplicationStatusChange,
+  ApplicationStatusChangeReceipt, CreateApplicationRequest,
   CreateEventRequest, CreateTaskRequest, HomeActivityData, HomeOverview, OverviewWindow, ScheduleEvent, Task,
 } from '../types/home'
 
@@ -30,6 +31,12 @@ export class HomeEventRevisionConflictError extends HomeApiError {
   constructor(revisionRequired = false) {
     super(revisionRequired ? 'Read the saved event before saving this draft.' :
       'The saved event changed. Read it before saving your draft again.')
+  }
+}
+
+export class HomeApplicationStatusConflictError extends HomeApiError {
+  constructor() {
+    super('The saved application status changed. Reload it and review your choice before saving. Your draft is still here.')
   }
 }
 
@@ -139,6 +146,10 @@ async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', valida
     if (response.status === 422) throw new HomeApiError('Check the title, dates and selected job. Your draft is still here.')
     if (response.status === 404) throw new HomeApiError('This record or job is no longer available. Refresh to check your records.')
     if (response.status === 409) {
+      if (workspaceFile && record(conflict) && (conflict.detail === 'home.application_status_conflict' ||
+        conflict.detail === 'home.application_status_unchanged' || conflict.detail === 'home.application_status_change_id_conflict')) {
+        throw new HomeApplicationStatusConflictError()
+      }
       if (applicationWrite && record(conflict) && conflict.detail === 'home.assessment_after_application') {
         throw new HomeAssessmentAfterApplicationError()
       }
@@ -287,6 +298,31 @@ export function getApplicationMaterials(id: string, signal?: AbortSignal, worksp
       material(v.cover_letter_version, v.cover_letter_text), undefined, signal, 'no-store', workspaceFile)
 }
 export const changeApplication = (id: string, status: ApplicationStatus) => request<ApplicationRecord>(`/applications/${encodeURIComponent(id)}`, 'PATCH', application, { status })
+
+function exactStatusChange(value: unknown, id: string, cardKey: string, operation: ApplicationStatusChange): value is ApplicationStatusChangeReceipt {
+  return record(value) && value.application_id === id && value.card_key === cardKey &&
+    value.change_id === operation.change_id && value.status === operation.status && text(value.occurred_at) &&
+    /(?:Z|[+-]\d{2}:\d{2})$/.test(value.occurred_at) && Number.isFinite(Date.parse(value.occurred_at))
+}
+
+export function changeApplicationInWorkspace(id: string, cardKey: string, body: ApplicationStatusChange, workspaceFile: string) {
+  return request<ApplicationStatusChangeReceipt>(`/applications/${encodeURIComponent(id)}/workspace-status`,
+    'PATCH', value => exactStatusChange(value, id, cardKey, body), body, undefined, undefined, workspaceFile)
+}
+
+export async function getApplicationStatusChangeReceipt(id: string, cardKey: string, body: ApplicationStatusChange, workspaceFile: string) {
+  const response = await fetch(`${API_BASE_URL}/home/applications/${encodeURIComponent(id)}/status-changes/${encodeURIComponent(body.change_id)}`, {
+    cache: 'no-store', redirect: 'error', headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile },
+  })
+  await requirePostingCardEditWorkspace(response, workspaceFile)
+  const value: unknown = await response.json().catch(() => null)
+  if (response.status === 404 && record(value) && value.detail === 'home.application_status_change_not_found') return null
+  if (!response.ok || !exactStatusChange(value, id, cardKey, body)) {
+    throw new HomeApiError('Could not verify this saved application status. Please retry.')
+  }
+  return value
+}
+
 export async function getApplicationJobs(workspaceFile?: string): Promise<PostingCard[]> {
   try {
     const cards = await listPostingCards(undefined, workspaceFile)

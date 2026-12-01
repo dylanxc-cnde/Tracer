@@ -1,7 +1,10 @@
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
+from datetime import datetime
 from shutil import copyfile
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -262,3 +265,250 @@ def test_saved_interview_notes_and_event_share_one_workspace(tmp_path, kind):
         assert_receipt(missing, workspace_file, 404)
         assert active.read_bytes() == current_bytes
         assert copy.read_bytes() == copy_bytes
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["live", "restarted"])
+def test_scoped_application_status_receipt_cannot_adopt_a_replacement_file(tmp_path, restart):
+    active = tmp_path / "tracer.sqlite3"
+    copy = tmp_path / "copy.sqlite3"
+    parked = tmp_path / "original.sqlite3"
+    with open_workspace(active) as client:
+        application = save_application(client)
+        other = save_application(client)
+        scope = client.get(f"/posting/card/{application['card_key']}").headers[RECEIPT]
+        headers = {EXPECTED: scope}
+        path = f"/home/applications/{application['application_id']}"
+        other_path = f"/home/applications/{other['application_id']}"
+        change_id = str(uuid4())
+        request = {
+            "change_id": change_id,
+            "expected_updated_at": application["updated_at"],
+            "status": "interviewing",
+        }
+        receipt_path = f"{path}/status-changes/{change_id}"
+
+        assert client.patch(f"{path}/workspace-status", json=request).status_code == 422
+        assert client.get(receipt_path).status_code == 422
+        assert_changed(client.patch(path, json={"status": "interviewing"}, headers=headers))
+        assert_changed(client.patch(path, json={"status": "interviewing"}, headers={EXPECTED: "legacy-unscoped"}))
+        absent = client.get(receipt_path, headers=headers)
+        assert_receipt(absent, scope, 404)
+        assert absent.json() == {"detail": "home.application_status_change_not_found"}
+
+        copyfile(active, copy)
+        before, copied = active.read_bytes(), copy.read_bytes()
+        with selected_copy(active, copy, parked):
+            use_client = open_workspace(active) if restart else nullcontext(client)
+            with use_client as current:
+                assert_changed(current.patch(f"{path}/workspace-status", json=request, headers=headers))
+                assert_changed(current.get(receipt_path, headers=headers))
+            assert active.read_bytes() == copied
+            assert parked.read_bytes() == before
+
+        committed = client.patch(f"{path}/workspace-status", json=request, headers=headers)
+        assert_receipt(committed, scope)
+        receipt = committed.json()
+        assert receipt == {
+            "change_id": change_id,
+            "application_id": application["application_id"],
+            "card_key": application["card_key"],
+            "status": "interviewing",
+            "occurred_at": receipt["occurred_at"],
+        }
+        assert datetime.fromisoformat(receipt["occurred_at"]) > datetime.fromisoformat(application["updated_at"])
+
+        stale = client.patch(
+            f"{path}/workspace-status", json={**request, "change_id": str(uuid4()), "status": "offer"}, headers=headers,
+        )
+        assert stale.status_code == 409
+        assert stale.json() == {"detail": "home.application_status_conflict"}
+
+        same_status = client.patch(
+            f"{path}/workspace-status",
+            json={**request, "change_id": str(uuid4()), "expected_updated_at": receipt["occurred_at"]}, headers=headers,
+        )
+        assert same_status.status_code == 409
+        assert same_status.json() == {"detail": "home.application_status_unchanged"}
+        assert sum(row["kind"] == "application_status_changed" for row in rows(active, "home_activity_events")) == 1
+
+        conflicting_requests = (
+            (path, {**request, "status": "offer"}),
+            (path, {**request, "expected_updated_at": receipt["occurred_at"]}),
+            (other_path, {**request, "expected_updated_at": other["updated_at"]}),
+        )
+        for target, changed in conflicting_requests:
+            response = client.patch(f"{target}/workspace-status", json=changed, headers=headers)
+            assert response.status_code == 409
+            assert response.json() == {"detail": "home.application_status_change_id_conflict"}
+
+        foreign = client.get(f"{other_path}/status-changes/{change_id}", headers=headers)
+        assert_receipt(foreign, scope, 404)
+        assert foreign.json() == absent.json()
+        later = client.patch(path, json={"status": "offer"})
+        assert later.status_code == 200 and RECEIPT not in later.headers
+        assert later.json()["status"] == "offer"
+        before_replay = active.read_bytes()
+        for replayed in (
+            client.patch(f"{path}/workspace-status", json=request, headers=headers),
+            client.get(receipt_path, headers=headers),
+        ):
+            assert_receipt(replayed, scope)
+            assert replayed.json() == receipt
+        assert active.read_bytes() == before_replay
+        persisted = [row for row in rows(active, "home_applications") if row["application_id"] == application["application_id"]]
+        assert len(persisted) == 1 and persisted[0]["status"] == "offer"
+        events = rows(active, "home_application_events")
+        assert len(events) == 4
+        assert all(set(event) == {"event_id", "application_id", "occurred_at", "status"} for event in events)
+        assert [event["status"] for event in events if event["event_id"] == change_id] == ["interviewing"]
+        with closing(sqlite3.connect(active.as_uri() + "?mode=ro", uri=True)) as connection:
+            assert connection.execute("SELECT change_id, expected_updated_at FROM home_application_status_changes").fetchall() == [
+                (change_id, datetime.fromisoformat(request["expected_updated_at"]).isoformat()),
+            ]
+        activity = client.get("/home/activity", params={
+            **ACTIVITY_WINDOW, "include_application_statuses": "true", "include_application_origins": "true",
+        }, headers=headers)
+        assert_receipt(activity, scope)
+        relevant = [
+            row for row in activity.json()["application_statuses"]
+            if row.get("transition_origin", {}).get("transition_id") == change_id
+        ]
+        assert len(relevant) == 1 and relevant[0]["status"] == "interviewing"
+    assert copy.read_bytes() == copied
+
+
+@pytest.mark.parametrize("replay", [False, True], ids=["different-changes", "exact-replay"])
+def test_concurrent_workspace_status_changes_compare_one_current_baseline(tmp_path, replay):
+    database = tmp_path / "tracer.sqlite3"
+    with open_workspace(database) as client:
+        application = save_application(client)
+        scope = client.get(f"/posting/card/{application['card_key']}").headers[RECEIPT]
+        event = {
+            "change_id": str(uuid4()), "expected_updated_at": application["updated_at"], "status": "interviewing",
+        }
+        another = event if replay else {**event, "change_id": str(uuid4()), "status": "offer"}
+        path = f"/home/applications/{application['application_id']}"
+        barrier = Barrier(2)
+
+        def change(body):
+            with open_workspace(database) as incoming:
+                barrier.wait(timeout=10)
+                return incoming.patch(f"{path}/workspace-status", json=body, headers={EXPECTED: scope})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = tuple(pool.map(change, (event, another)))
+        committed = [response for response in (first, second) if response.status_code == 200]
+        if replay:
+            assert len(committed) == 2
+            assert first.json() == second.json()
+        else:
+            assert len(committed) == 1
+            conflict = next(response for response in (first, second) if response.status_code != 200)
+            assert conflict.status_code == 409
+            assert conflict.json() == {"detail": "home.application_status_conflict"}
+        receipt = committed[0].json()
+        assert_receipt(committed[0], scope)
+        assert rows(database, "home_applications")[0]["status"] == receipt["status"]
+        assert rows(database, "home_applications")[0]["updated_at"] == receipt["occurred_at"]
+        assert len(rows(database, "home_application_events")) == 2
+        assert sum(row["kind"] == "application_status_changed" for row in rows(database, "home_activity_events")) == 1
+
+
+def test_workspace_status_rejects_invalid_times_and_legacy_ledger_ids(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    with open_workspace(database) as client:
+        application = save_application(client)
+        scope = client.get(f"/posting/card/{application['card_key']}").headers[RECEIPT]
+        headers = {EXPECTED: scope}
+        creation, = rows(database, "home_application_events")
+        path = f"/home/applications/{application['application_id']}"
+        body = {"change_id": str(uuid4()), "expected_updated_at": application["updated_at"], "status": "interviewing"}
+        before = database.read_bytes()
+        for invalid in ("2030-06-10T10:00:00", "2030-06-10", "0001-01-01T00:00:00+02:00", 1938823200, "1938823200"):
+            assert client.patch(
+                f"{path}/workspace-status", json={**body, "expected_updated_at": invalid}, headers=headers,
+            ).status_code == 422
+        unknown = client.get(f"{path}/status-changes/{creation['event_id']}", headers=headers)
+        assert_receipt(unknown, scope, 404)
+        collision = client.patch(f"{path}/workspace-status", json={**body, "change_id": creation["event_id"]}, headers=headers)
+        assert collision.status_code == 409
+        assert collision.json() == {"detail": "home.application_status_change_id_conflict"}
+        assert database.read_bytes() == before
+
+
+def test_scoped_application_status_rolls_back_if_workspace_moves_before_commit(tmp_path, monkeypatch):
+    active = tmp_path / "tracer.sqlite3"
+    copy = tmp_path / "copy.sqlite3"
+    parked = tmp_path / "original.sqlite3"
+    with open_workspace(active) as client:
+        application = save_application(client)
+        scope = client.get(f"/posting/card/{application['card_key']}").headers[RECEIPT]
+        path = f"/home/applications/{application['application_id']}"
+        body = {"change_id": str(uuid4()), "expected_updated_at": application["updated_at"], "status": "offer"}
+        copyfile(active, copy)
+        before, copied = active.read_bytes(), copy.read_bytes()
+        record_activity = HomeStore._activity
+
+        def move_after_status_change(connection, kind, *args):
+            recorded = record_activity(connection, kind, *args)
+            assert kind == "application_status_changed" and recorded
+            assert connection.execute("SELECT json_extract(payload_json, '$.status') FROM home_applications").fetchone() == ("offer",)
+            assert connection.execute("SELECT count(*) FROM home_application_events").fetchone() == (2,)
+            assert connection.execute("SELECT count(*) FROM home_application_status_changes").fetchone() == (1,)
+            assert connection.execute(
+                "SELECT count(*) FROM home_activity_events WHERE subject_key LIKE 'application_status_changed:%'",
+            ).fetchone() == (1,)
+            active.replace(parked)
+            copy.replace(active)
+            return recorded
+
+        try:
+            with monkeypatch.context() as move:
+                move.setattr(HomeStore, "_activity", staticmethod(move_after_status_change))
+                assert_changed(client.patch(f"{path}/workspace-status", json=body, headers={EXPECTED: scope}))
+            assert active.read_bytes() == copied
+            assert parked.read_bytes() == before
+        finally:
+            if parked.exists():
+                active.replace(copy)
+                parked.replace(active)
+
+        receipt_path = f"{path}/status-changes/{body['change_id']}"
+        assert_receipt(client.get(receipt_path, headers={EXPECTED: scope}), scope, 404)
+        assert_receipt(client.patch(f"{path}/workspace-status", json=body, headers={EXPECTED: scope}), scope)
+        assert_receipt(client.get(receipt_path, headers={EXPECTED: scope}), scope)
+    assert len(rows(active, "home_application_events")) == 2
+    assert sum(item["kind"] == "application_status_changed" for item in rows(active, "home_activity_events")) == 1
+    assert copy.read_bytes() == copied
+
+
+@pytest.mark.parametrize(("operation", "table"), [
+    ("UPDATE", "home_applications"),
+    ("INSERT", "home_application_events"),
+    ("INSERT", "home_application_status_changes"),
+    ("INSERT", "home_activity_events"),
+])
+def test_scoped_application_status_rolls_back_if_any_required_write_is_ignored(tmp_path, operation, table):
+    database = tmp_path / "tracer.sqlite3"
+    with open_workspace(database) as client:
+        application = save_application(client)
+        scope = client.get(f"/posting/card/{application['card_key']}").headers[RECEIPT]
+        path = f"/home/applications/{application['application_id']}"
+        body = {"change_id": str(uuid4()), "expected_updated_at": application["updated_at"], "status": "offer"}
+        if table == "home_application_status_changes":
+            first = {**body, "change_id": str(uuid4()), "status": "interviewing"}
+            created = client.patch(f"{path}/workspace-status", json=first, headers={EXPECTED: scope})
+            assert_receipt(created, scope)
+            body["expected_updated_at"] = created.json()["occurred_at"]
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute(f"""
+                CREATE TRIGGER ignore_status_write BEFORE {operation} ON {table}
+                BEGIN SELECT RAISE(IGNORE); END
+            """)
+        before = database.read_bytes()
+        response = client.patch(f"{path}/workspace-status", json=body, headers={EXPECTED: scope})
+        assert response.status_code == 503
+        assert response.json() == {"detail": "home.storage_unavailable"}
+        assert response.headers["Cache-Control"] == "no-store" and RECEIPT not in response.headers
+        assert_receipt(client.get(f"{path}/status-changes/{body['change_id']}", headers={EXPECTED: scope}), scope, 404)
+        assert database.read_bytes() == before
