@@ -459,7 +459,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                       {currentInterviewStatus && ` · ${currentInterviewStatus}`}
                     </small>
                     {interviewStatusId && currentInterviewStatus && <span id={interviewStatusId} hidden>
-                      Current interview is {currentInterviewStatus.toLowerCase()}.
+                      {`Current interview is ${currentInterviewStatus.toLowerCase()}.`}
                     </span>}
                   </>}
                   {cvVersion && <small>CV version: {cvVersion}</small>}

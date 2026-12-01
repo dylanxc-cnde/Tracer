@@ -2815,6 +2815,58 @@ for (const viewport of VIEWPORTS) {
     expect(state.writes).toHaveLength(1)
     expect(state.unexpected).toEqual([])
   })
+
+  test(`R053-33 a headerless Home refresh does not apply another workspace's Offer at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }) => {
+    const card = cardOf(7, LONG_TITLE, LONG_COMPANY)
+    const application = { application_id: uuid(812), card_key: card.card_key, status: 'applied',
+      applied_on: dateOf(-5), created_at: iso(-5), updated_at: iso(-1), cv_version: 'Original CV (DEMO)' }
+    const state = makeState({ cards: [card], applications: [application] })
+    const copy = makeState({ cards: [card], applications: [
+      { ...application, status: 'withdrawn', updated_at: iso(-3), cv_version: 'Copied CV (DEMO)' },
+    ] })
+    let useCopy = false
+    let failOverview = false
+    await installHome({ context, baseURL, state, routes: {
+      'GET /home/overview': (route, request, ok) => {
+        expect(request.headers()['tracer-expected-card-edit-workspace-file']).toBeUndefined()
+        if (useCopy) return route.fulfill({ json: copy.overview(new URL(request.url()).searchParams) })
+        return failOverview ? route.fulfill({ status: 503, json: { detail: 'home.storage_unavailable' } }) : ok()
+      },
+      'GET /home/activity': (route, _request, ok) => useCopy ? route.fulfill({ json: copy.activityData() }) : ok(),
+    } })
+    await openHome(page, viewport)
+    const main = page.getByRole('main')
+    const history = region(page, 'Your search').locator('details.home-page__application-history')
+    const filter = history.getByRole('combobox', { name: 'Application status', exact: true })
+    const row = history.locator(`[data-home-record="application:${application.application_id}"]`)
+    const recent = main.locator(`[data-home-record="card:${card.card_key}"]`)
+    const retry = main.getByRole('button', { name: 'Retry Home', exact: true })
+    await history.locator(':scope > summary').press('Enter')
+    await row.getByRole('button', { name: 'Change status', exact: true }).press('Enter')
+    const draft = row.getByRole('form', { name: 'Change application status', exact: true })
+    await draft.getByRole('combobox', { name: 'Status', exact: true }).selectOption('offer')
+    failOverview = true
+    await draft.getByRole('button', { name: 'Save status', exact: true }).press('Enter')
+    await expect(retry).toBeVisible()
+    await filter.selectOption('offer')
+    await expect(row).toBeVisible()
+    await expect(row).toContainText(`${LONG_TITLE} · offer`)
+
+    useCopy = true
+    await retry.press('Enter')
+    await expect(retry).toHaveCount(0)
+    await expect(row).toBeHidden()
+    await expect(history.getByText('No applications match this status.', { exact: true })).toBeVisible()
+    await filter.selectOption('withdrawn')
+    await expect(row).toBeVisible()
+    await expect(row).toContainText(`${LONG_TITLE} · withdrawn`)
+    await expect(row.getByText('CV version: Copied CV (DEMO)', { exact: true })).toBeVisible()
+    await expect(recent).toContainText('Application: withdrawn')
+    expect(state.writes).toHaveLength(1)
+    expect(state.applications[0].status).toBe('offer')
+    expect(copy.applications[0].status).toBe('withdrawn')
+    expect(state.unexpected).toEqual([])
+  })
 }
 
 test('NS-06 application status only retries the exact request after an original-file missing receipt', async ({ page, context, baseURL }) => {

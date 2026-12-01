@@ -280,7 +280,7 @@ function canUseCardOpener({ trigger, sourceKey }: CardOpener) {
 }
 
 type SavedApplicationStatus = Pick<ApplicationRecord, 'status' | 'updated_at'>
-type ApplicationStatusReceipt = { previous: ApplicationRecord; saved: SavedApplicationStatus }
+type ApplicationStatusReceipt = { previous: ApplicationRecord; saved: SavedApplicationStatus; workspaceFile?: string }
 
 function isLaterStatusRevision(next: string, previous: string) {
   const nextTime = Date.parse(next)
@@ -292,9 +292,10 @@ function isLaterStatusRevision(next: string, previous: string) {
   return fractionalSecond(next) > fractionalSecond(previous)
 }
 
-function appliesStatusReceipt(receipt: ApplicationStatusReceipt | undefined, record: ApplicationRecord) {
-  return receipt?.previous.card_key === record.card_key &&
-    (receipt.previous === record || isLaterStatusRevision(receipt.saved.updated_at, record.updated_at))
+function appliesStatusReceipt(receipt: ApplicationStatusReceipt | undefined, record: ApplicationRecord, workspaceFile?: string) {
+  if (!receipt || receipt.workspaceFile !== workspaceFile || receipt.previous.card_key !== record.card_key) return false
+  // Only a verified file can relate records from different overview responses.
+  return receipt.previous === record || (workspaceFile !== undefined && isLaterStatusRevision(receipt.saved.updated_at, record.updated_at))
 }
 
 function ApplicationRow({ record, title, saved, refresh, linkedJobAction, interviewRefreshToken, interviewNotice,
@@ -418,7 +419,7 @@ function ApplicationRow({ record, title, saved, refresh, linkedJobAction, interv
         saved: result => {
           const currentRecord = latestRecord.current
           if (result && isLaterStatusRevision(result.updated_at, currentRecord.updated_at)) {
-            onStatusConfirmed({ previous: currentRecord, saved: result })
+            onStatusConfirmed({ previous: currentRecord, saved: result, workspaceFile })
           }
           closeEditor()
         },
@@ -566,7 +567,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   }
   function savedApplicationStatus(record: ApplicationRecord): SavedApplicationStatus {
     const receipt = statusReceipts.get(record.application_id)
-    return receipt && appliesStatusReceipt(receipt, record) ? receipt.saved : record
+    return receipt && appliesStatusReceipt(receipt, record, workspaceFile) ? receipt.saved : record
   }
   function matchesStatus(status: ApplicationStatus) {
     return applicationStatusFilter === 'all' || status === applicationStatusFilter
@@ -599,11 +600,11 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
       const remaining = new Map<string, ApplicationStatusReceipt>()
       for (const { record } of data.applications) {
         const receipt = current.get(record.application_id)
-        if (receipt && appliesStatusReceipt(receipt, record)) remaining.set(record.application_id, receipt)
+        if (receipt && appliesStatusReceipt(receipt, record, workspaceFile)) remaining.set(record.application_id, receipt)
       }
       return remaining.size === current.size ? current : remaining
     })
-  }, [data.applications])
+  }, [data.applications, workspaceFile])
   useEffect(() => {
     active.current = true
     return () => { active.current = false; pendingLinkedJob.current?.controller.abort() }
