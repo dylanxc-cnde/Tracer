@@ -1,8 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { IconSearch, IconX } from '@tabler/icons-react'
 import type { MarketCardOrigin } from '../../market/observationCardOrigin'
+import { PostingCardEditWorkspaceError } from '../../postings/cardEditWorkspace'
 import { getSearchResults } from '../../search/api/search'
-import type { SearchResult, SearchResults } from '../../search/types/search'
+import type { SearchResultsRead } from '../../search/api/search'
+import type { SearchResult } from '../../search/types/search'
 import { SearchResultViewer } from './SearchResultViewer'
 import { useInformationHeight } from '../motion/useInformationHeight'
 import './GlobalSearch.css'
@@ -11,24 +13,28 @@ function resultKey(result: SearchResult) {
   return `${result.type}:${result.target.id}`
 }
 
-export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketObservation }: {
+const workspaceError = 'Could not verify the original workspace. Reopen it and retry search.'
+
+export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketObservation, initialWorkspaceFile }: {
   onGoHome: () => void
-  onOpenApplicationInHome: (applicationId: string, cardKey: string) => void
+  onOpenApplicationInHome: (applicationId: string, cardKey: string, workspaceFile: string) => void
   onOpenMarketObservation: (origin: MarketCardOrigin) => void
+  initialWorkspaceFile?: string
 }) {
   const [query, setQuery] = useState('')
   const [isOpen, setIsOpen] = useState(false)
-  const [data, setData] = useState<SearchResults | null>(null)
+  const [data, setData] = useState<SearchResultsRead | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [activeIndex, setActiveIndex] = useState(-1)
   const [attempt, setAttempt] = useState(0)
-  const [selection, setSelection] = useState<SearchResult | null>(null)
+  const [selection, setSelection] = useState<{ result: SearchResult; workspaceFile?: string } | null>(null)
   const [arrivingResults, setArrivingResults] = useState<ReadonlyMap<string, number>>(new Map())
   const lastResults = useRef(new Map<string, string>())
   const input = useRef<HTMLInputElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const generation = useRef(0)
+  const searchWorkspace = useRef<string | undefined>(undefined)
   const restoringFocus = useRef(false)
   const returnFocus = useRef(false)
   const listId = useId()
@@ -37,6 +43,7 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketOb
 
   function open() {
     if (restoringFocus.current || isOpen || selection) return
+    searchWorkspace.current = initialWorkspaceFile
     setIsOpen(true)
     setIsLoading(Boolean(query.trim()))
     setData(null)
@@ -55,6 +62,7 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketOb
   }
   function changeQuery(value: string) {
     generation.current += 1
+    if (!isOpen) searchWorkspace.current = initialWorkspaceFile
     setQuery(value)
     setIsOpen(true)
     setIsLoading(Boolean(value.trim()))
@@ -73,8 +81,13 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketOb
     setAttempt(value => value + 1)
   }
   function select(result: SearchResult) {
+    const workspaceFile = data?.workspaceFile ?? undefined
+    if (!workspaceFile && (result.target.kind === 'event' || result.target.kind === 'application')) {
+      setError(workspaceError)
+      return
+    }
     dismiss()
-    setSelection(result)
+    setSelection({ result, workspaceFile })
   }
   function closeViewer() {
     // Native dialog teardown may restore focus before our effect runs.
@@ -92,9 +105,9 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketOb
     setSelection(null)
   }
 
-  function handleOpenApplicationInHome(applicationId: string, cardKey: string) {
+  function handleOpenApplicationInHome(applicationId: string, cardKey: string, workspaceFile: string) {
     closeViewerForNavigation()
-    onOpenApplicationInHome(applicationId, cardKey)
+    onOpenApplicationInHome(applicationId, cardKey, workspaceFile)
   }
 
   function handleOpenMarketObservation(origin: MarketCardOrigin) {
@@ -118,8 +131,9 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketOb
     const current = ++generation.current
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
-      void getSearchResults(query.trim(), controller.signal).then(result => {
+      void getSearchResults(query.trim(), controller.signal, searchWorkspace.current).then(result => {
         if (controller.signal.aborted || current !== generation.current) return
+        if (result.workspaceFile) searchWorkspace.current = result.workspaceFile
         const nextResults = new Map<string, string>()
         const arrivals = new Map<string, number>()
         for (const row of result.results) {
@@ -133,9 +147,9 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketOb
         setData(result)
         setActiveIndex(result.results.length ? 0 : -1)
         setIsLoading(false)
-      }).catch(() => {
+      }).catch((caught: unknown) => {
         if (controller.signal.aborted || current !== generation.current) return
-        setError('Local search could not be loaded. Please try again.')
+        setError(caught instanceof PostingCardEditWorkspaceError ? workspaceError : 'Local search could not be loaded. Please try again.')
         setIsLoading(false)
       })
     }, 250)
@@ -218,7 +232,8 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketOb
         </div>
       </section>
     </div>
-    {selection && <SearchResultViewer key={`${selection.target.kind}:${selection.target.id}`} target={selection.target} onClose={closeViewer}
+    {selection && <SearchResultViewer key={`${selection.result.target.kind}:${selection.result.target.id}`} target={selection.result.target}
+      expectedWorkspaceFile={selection.workspaceFile} onClose={closeViewer}
       onGoHome={() => { closeViewer(); onGoHome() }} onOpenApplicationInHome={handleOpenApplicationInHome}
       onOpenMarketObservation={handleOpenMarketObservation} />}
   </>

@@ -36,9 +36,19 @@ async function read<T>(response: Response, validate: (value: unknown) => boolean
   if (!validate(value)) throw new Error('Search returned unreadable data. Please try again.')
   return value as T
 }
-export async function getSearchResults(query: string, signal: AbortSignal): Promise<SearchResults> {
+export type SearchResultsRead = SearchResults & { workspaceFile: string | null }
+
+export async function getSearchResults(query: string, signal: AbortSignal, expectedWorkspaceFile?: string): Promise<SearchResultsRead> {
   const params = new URLSearchParams({ q: query, limit: '20' })
-  return read<SearchResults>(await fetch(`${API_BASE_URL}/search?${params}`, { signal }), isResults)
+  const response = await fetch(`${API_BASE_URL}/search?${params}`, {
+    signal, cache: 'no-store', redirect: 'error',
+    ...(expectedWorkspaceFile && { headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: expectedWorkspaceFile } }),
+  })
+  if (expectedWorkspaceFile) await requirePostingCardEditWorkspace(response, expectedWorkspaceFile, signal)
+  const workspaceFile = readPostingCardEditWorkspace(response)
+  if (workspaceFile === undefined) throw new PostingCardEditWorkspaceError('workspace-unverified')
+  const results = await read<SearchResults>(response, isResults)
+  return { ...results, workspaceFile }
 }
 
 export type SearchRecordRead = { record: SearchRecord; workspaceFile: string | null }

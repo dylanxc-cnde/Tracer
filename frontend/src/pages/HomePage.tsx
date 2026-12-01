@@ -8,6 +8,9 @@ import { HomeMarketBrief } from '../components/home/HomeMarketBrief'
 import { getHomeActivity, getHomeOverview, HomeApiError, localDate, overviewWindow } from '../home/api/home'
 import type { ApplicationActivityIntent, HomeActivityData, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview } from '../home/types/home'
 import type { MarketCardOrigin } from '../market/observationCardOrigin'
+import { isPostingCardResponse } from '../postings/api/postingCardResponse'
+import { bindPostingCardEditWorkspace } from '../postings/cardEditWorkspace'
+import { rememberProjectedPostingCards } from '../postings/currentPostingCards'
 import { getSettings } from '../settings/api/settings'
 import type { AppSettings } from '../settings/types/appSettings'
 import {
@@ -40,14 +43,17 @@ function homeSummary(data: HomeOverview): string {
 }
 
 export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity, applicationHistoryReturn, onOpenMarketBrief,
-  onBackToMarketObservation, onOpenMarketObservation }: {
+  onBackToMarketObservation, onOpenMarketObservation, overviewWorkspaceFile, onConfirmOverviewWorkspace }: {
   homeIntent?: HomeCardIntent; refreshAnchor: HTMLDivElement | null; onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
   applicationHistoryReturn?: HomeApplicationHistoryReturn
   onOpenMarketBrief: (fileSha256: string | null, workspaceFile?: string) => void
   onBackToMarketObservation?: () => void
   onOpenMarketObservation?: (origin: MarketCardOrigin) => void
+  overviewWorkspaceFile?: string
+  onConfirmOverviewWorkspace: (workspaceFile: string) => void
 }) {
-  const workspaceFile = homeIntent?.workspaceFile ?? applicationHistoryReturn?.workspaceFile
+  const workspaceFile = homeIntent?.workspaceFile ?? applicationHistoryReturn?.workspaceFile ?? overviewWorkspaceFile
+  const confirmedWorkspace = useRef<string | null | undefined>(workspaceFile ?? (homeIntent || applicationHistoryReturn ? null : undefined))
   const [hasScrolledDiscover, setHasScrolledDiscover] = useState(false)
   const [displayName, setDisplayName] = useState<string | null>(null)
   const [settingsError, setSettingsError] = useState<string | null>(null)
@@ -139,7 +145,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
     currentActivityRequest.current = request
     setActivityRequest(request)
     try {
-      const result = await getHomeActivity(year, workspaceFile)
+      const result = await getHomeActivity(year, confirmedWorkspace.current ?? undefined)
       if (active.current && generation === activityGeneration.current) { setActivity(result); setActivityError(null) }
     } catch (caught) {
       if (active.current && generation === activityGeneration.current) setActivityError(caught instanceof HomeApiError ? caught.message : 'Activity could not be loaded. Please retry.')
@@ -149,7 +155,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
         setActivityRequest('idle')
       }
     }
-  }, [workspaceFile])
+  }, [])
   const isCurrentOverview = useCallback((generation: number) => active.current && generation === readGeneration.current, [])
   const refreshRecords = useCallback((manual = false) => {
     const now = new Date()
@@ -159,8 +165,19 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
     setOverviewLoading(true)
     async function readOverview() {
       try {
-        const data = await getHomeOverview(overviewWindow(localDate(now)), workspaceFile)
+        const { data, workspaceFile: receipt } = await getHomeOverview(overviewWindow(localDate(now)), confirmedWorkspace.current ?? undefined)
         if (isCurrentOverview(generation)) {
+          if (confirmedWorkspace.current === null && receipt) {
+            throw new HomeApiError('Reopen Home to verify the workspace for these records.')
+          }
+          if (confirmedWorkspace.current === undefined) {
+            confirmedWorkspace.current = receipt
+            if (receipt) onConfirmOverviewWorkspace(receipt)
+          }
+          const recentCards = data.recent_jobs.map(({ card }) => card)
+            .filter(card => card.revision !== undefined && isPostingCardResponse(card, card.card_key))
+          for (const card of recentCards) bindPostingCardEditWorkspace(card, receipt)
+          rememberProjectedPostingCards(recentCards)
           setOverview(data)
           setOverviewError(null)
           setAcceptedSearchApplicationReturn(searchApplicationReturn)
@@ -178,9 +195,14 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
     }
     // Refresh both projections after every confirmed write; an activity failure
     // is shown independently and never turns a confirmed save into a failed one.
-    const result = Promise.all([readOverview(), refreshActivity(now.getFullYear(), manual)]).then(([data]) => data)
+    const overviewRead = readOverview()
+    const refreshRelatedActivity = () => {
+      if (isCurrentOverview(generation)) return refreshActivity(now.getFullYear(), manual)
+    }
+    const activityRead = confirmedWorkspace.current ? refreshRelatedActivity() : overviewRead.then(refreshRelatedActivity, refreshRelatedActivity)
+    const result = Promise.all([overviewRead, activityRead]).then(([data]) => data)
     return { generation, result }
-  }, [refreshActivity, isCurrentOverview, searchApplicationReturn, workspaceFile])
+  }, [refreshActivity, isCurrentOverview, searchApplicationReturn, onConfirmOverviewWorkspace])
   useEffect(() => {
     // Midnight/date changes reload records; the per-second clock does not.
     void refreshRecords().result.catch(() => {})
@@ -235,6 +257,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
               <HomeRecords data={overview} today={date} homeIntent={homeIntent} onViewApplicationActivity={onViewApplicationActivity}
                 overviewStatus={overviewLoading ? 'loading' : overviewError ? 'failed' : 'ready'}
                 applicationHistoryReturn={waitingForSearchApplication ? undefined : applicationHistoryReturn}
+                overviewWorkspaceFile={overviewWorkspaceFile}
                 onOpenMarketObservation={onOpenMarketObservation}
                 refresh={{ generation: overviewGeneration, isCurrent: isCurrentOverview, start: refreshRecords }} />
             </HomeRecordPresentation>}

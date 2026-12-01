@@ -494,14 +494,16 @@ function ApplicationRow({ record, title, saved, refresh, linkedJobAction, interv
   </li>
 }
 
-export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, onViewApplicationActivity, applicationHistoryReturn, onOpenMarketObservation }: {
+export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, onViewApplicationActivity, applicationHistoryReturn,
+  onOpenMarketObservation, overviewWorkspaceFile }: {
   data: HomeOverview; today: string; refresh: HomeRecordsRefresh; homeIntent?: HomeCardIntent
   overviewStatus: 'loading' | 'failed' | 'ready'
   onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
   applicationHistoryReturn?: HomeApplicationHistoryReturn
   onOpenMarketObservation?: (origin: MarketCardOrigin) => void
+  overviewWorkspaceFile?: string
 }) {
-  const workspaceFile = homeIntent?.workspaceFile ?? applicationHistoryReturn?.workspaceFile
+  const workspaceFile = homeIntent?.workspaceFile ?? applicationHistoryReturn?.workspaceFile ?? overviewWorkspaceFile
   const currentCards = useSyncExternalStore(subscribeCurrentPostingCards, readCurrentPostingCards)
   const [eventEditor, setEventEditor] = useState<EventEditor | null>(() =>
     homeIntent?.kind === 'follow-up' ? { kind: 'create', initialJob: homeIntent.card } : null)

@@ -139,16 +139,14 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
         if not day_start < day_end <= upcoming_end or not day_end <= interviews_end:
             raise HTTPException(422, detail="home.invalid_request")
 
-        def read(file: ProfileWorkspaceFile | None = None):
+        def read(file: ProfileWorkspaceFile):
             return store.overview(
                 today=today, day_start=day_start, day_end=day_end,
                 upcoming_end=upcoming_end, interviews_end=interviews_end,
                 read_usage=read_usage, workspace_file=file,
             )
 
-        if expected_workspace_file is not None:
-            return perform_workspace(read, response, expected_workspace_file)
-        return perform(read)
+        return perform_workspace(read, response, expected_workspace_file)
 
     @router.get("/activity")
     def read_activity(

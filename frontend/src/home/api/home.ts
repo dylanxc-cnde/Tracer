@@ -1,10 +1,9 @@
 import { listPostingCards } from '../../postings/api/postings'
 import { isPostingCardResponse } from '../../postings/api/postingCardResponse'
 import {
-  bindPostingCardEditWorkspace, EXPECTED_CARD_EDIT_WORKSPACE_HEADER, hasCardEditWorkspaceConflict, PostingCardEditWorkspaceError,
+  EXPECTED_CARD_EDIT_WORKSPACE_HEADER, hasCardEditWorkspaceConflict, PostingCardEditWorkspaceError,
   readPostingCardEditWorkspace, requirePostingCardEditWorkspace,
 } from '../../postings/cardEditWorkspace'
-import { rememberProjectedPostingCards } from '../../postings/currentPostingCards'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { isApplicationStatus } from '../applicationStatuses'
 import { isSavedMaterialText, materialVersion } from '../applicationMaterials'
@@ -109,8 +108,8 @@ function overview(v: unknown): boolean {
       && (p.monthly_budget_usd === null || (typeof p.monthly_budget_usd === 'number' && Number.isFinite(p.monthly_budget_usd) && p.monthly_budget_usd >= 0))
       && ['not_set', 'zero', 'set'].includes(String(p.budget_status)))
 }
-async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', validate: (v: unknown) => boolean,
-  body?: object, signal?: AbortSignal, cache?: RequestCache, workspaceFile?: string): Promise<T> {
+async function requestWithResponse<T>(path: string, method: 'GET' | 'POST' | 'PATCH', validate: (v: unknown) => boolean,
+  body?: object, signal?: AbortSignal, cache?: RequestCache, workspaceFile?: string): Promise<{ data: T; response: Response }> {
   const writing = method !== 'GET'
   const headers = {
     ...(body && { 'Content-Type': 'application/json' }),
@@ -163,15 +162,18 @@ async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', valida
   }
   const value: unknown = await response.json().catch(() => undefined)
   if (!validate(value)) throw new HomeApiError(writing ? 'Save response could not be read. Refresh to check saved records before retrying.' : 'Home returned unreadable data. Please retry.', writing)
-  return value as T
+  return { data: value as T, response }
 }
-export async function getHomeOverview(window: OverviewWindow, workspaceFile?: string) {
-  const data = await request<HomeOverview>(`/overview?${new URLSearchParams(window)}`, 'GET', overview, undefined, undefined, 'no-store', workspaceFile)
-  const recentCards = data.recent_jobs.map(({ card }) => card)
-    .filter(card => card.revision !== undefined && isPostingCardResponse(card, card.card_key))
-  if (workspaceFile) for (const card of recentCards) bindPostingCardEditWorkspace(card, workspaceFile)
-  rememberProjectedPostingCards(recentCards)
-  return data
+async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', validate: (v: unknown) => boolean,
+  body?: object, signal?: AbortSignal, cache?: RequestCache, workspaceFile?: string): Promise<T> {
+  return (await requestWithResponse<T>(path, method, validate, body, signal, cache, workspaceFile)).data
+}
+export async function getHomeOverview(window: OverviewWindow, expectedWorkspaceFile?: string) {
+  const { data, response } = await requestWithResponse<HomeOverview>(`/overview?${new URLSearchParams(window)}`,
+    'GET', overview, undefined, undefined, 'no-store', expectedWorkspaceFile)
+  const workspaceFile = readPostingCardEditWorkspace(response)
+  if (workspaceFile === undefined) throw new HomeApiError('Could not verify the current workspace. Reopen it and try again.')
+  return { data, workspaceFile }
 }
 function activityInterviewSchedule(title: unknown, startsAt: unknown): boolean {
   return text(title) && title.trim() !== '' && text(startsAt)

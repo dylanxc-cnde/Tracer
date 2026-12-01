@@ -110,7 +110,7 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
   closeLabel?: string
   onClose: () => void
   onGoHome?: () => void
-  onOpenApplicationInHome: (applicationId: string, cardKey: string) => void
+  onOpenApplicationInHome: (applicationId: string, cardKey: string, workspaceFile: string) => void
   onOpenMarketObservation?: (origin: MarketCardOrigin) => void
   onMatchCardMissing?: (cardKey: string) => void
 }) {
@@ -174,7 +174,7 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
           return
         }
         if (kind === 'card' && caught instanceof MissingPostingCardError) {
-          rememberMissingPostingCard(id)
+          rememberMissingPostingCard(id, expectedWorkspaceFile)
           onMatchCardMissing?.(id)
           setError('This record is no longer available. Search again to refresh the results.')
           return
@@ -223,16 +223,16 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
   }
 
   async function handleOpenApplicationInHome(application: SearchRecord, dismiss: (finish: () => void) => void) {
-    if (application.type !== 'application' || !application.card_key || homeRequest.current) return
+    if (application.type !== 'application' || !application.card_key || !recordWorkspaceFile || homeRequest.current) return
     const controller = new AbortController()
     homeRequest.current = controller
     setHomeRead('loading')
     try {
-      const { record: { id: verifiedId, card_key: verifiedCardKey } } = await getSearchRecord(
+      const { record: { id: verifiedId, card_key: verifiedCardKey }, workspaceFile } = await getSearchRecord(
         { kind: 'application', id: application.id }, controller.signal, application.card_key, recordWorkspaceFile,
       )
-      if (!controller.signal.aborted && verifiedCardKey) {
-        dismiss(() => onOpenApplicationInHome(verifiedId, verifiedCardKey))
+      if (!controller.signal.aborted && verifiedCardKey && workspaceFile) {
+        dismiss(() => onOpenApplicationInHome(verifiedId, verifiedCardKey, workspaceFile))
       }
     } catch {
       if (!controller.signal.aborted) setHomeRead('error')
@@ -289,22 +289,23 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
           setIsClosing(false)
         })
       }
-      const applicationButton = interview && <button ref={originalApplicationButton} type="button" aria-haspopup="dialog"
+      const applicationButton = interview && recordWorkspaceFile && <button ref={originalApplicationButton} type="button" aria-haspopup="dialog"
         onClick={() => openLinkedRecord({ kind: 'application', id: interview.application_id })}>Open original application</button>
       return <>
         <p className="global-search__meta">{record.type} · {record.source}</p>
         <h2 ref={recordHeading} tabIndex={-1}>{record.title}</h2>
         <dl className={returningTo ? undefined : 'information-reveal'}>{record.fields.map(field => <div key={field.label}><dt>{field.label}</dt><dd>{field.value}</dd></div>)}</dl>
         {record.card_missing && <p>Linked job deleted. This saved record is retained; it does not recreate the job.</p>}
-        {interview?.has_saved_preparation && <SavedInterviewNote kind="preparation" note={preparation} />}
-        {interview?.has_saved_reflection && <SavedInterviewNote kind="reflection" note={reflection}>
+        {interview && !recordWorkspaceFile && <p role="status">Reopen the original workspace to view the linked application and saved notes.</p>}
+        {recordWorkspaceFile && interview?.has_saved_preparation && <SavedInterviewNote kind="preparation" note={preparation} />}
+        {recordWorkspaceFile && interview?.has_saved_reflection && <SavedInterviewNote kind="reflection" note={reflection}>
           {applicationButton}
         </SavedInterviewNote>}
         <div className="search-record__actions">
           {!reflection.open && applicationButton}
-          {cardKey && !record.card_missing && <button ref={linkedJobButton} type="button"
+          {recordWorkspaceFile && cardKey && !record.card_missing && <button ref={linkedJobButton} type="button"
             onClick={() => openLinkedRecord({ kind: 'card', id: cardKey })}>Open linked job</button>}
-          {record.type === 'application' && cardKey
+          {record.type === 'application' && cardKey && recordWorkspaceFile
             ? <button type="button" aria-disabled={homeRead === 'loading'} onClick={() => void handleOpenApplicationInHome(record, dismiss)}>
               Open application in Home
             </button>

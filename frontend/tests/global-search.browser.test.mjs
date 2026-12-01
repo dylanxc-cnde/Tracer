@@ -15,6 +15,11 @@ const EVENT_PATH = `/search/records/event/${EVENT_ID}`
 const CARD_KEY = 'c0000000-0000-4000-8000-0000000000c1'
 const CARD_PATH = `/posting/card/${CARD_KEY}`
 const MATCH_PATH = `/matching/card/${CARD_KEY}`
+const SEARCH_FILE = 'a'.repeat(64)
+const SEARCH_RECEIPT = {
+  'Tracer-Card-Edit-Workspace-File': SEARCH_FILE,
+  'Access-Control-Expose-Headers': 'Tracer-Card-Edit-Workspace-File',
+}
 const JOB_TITLE = 'Werkstudent (m/w/d) Datenanalyse, Reporting und Marktkommunikation für Netzentgeltabrechnung und Energiewirtschaft (DEMO)'
 const job = postingFixture('c0000000-0000-4000-8000-0000000000a1', JOB_TITLE, { kind: 'text', text: JOB_TITLE, source_url: null })
 const CARD = {
@@ -26,30 +31,37 @@ async function openSearch({ page, context, baseURL }, {
   failFirstSearch = false, results = RESULTS, linkedCard = null, card = linkedCard, readMatch,
   eventFields = [{ label: 'Kind', value: 'Interview' }],
   eventDetail, applicationPath, reflectionPath, readApplication, readReflection,
-  readCard, readHome,
+  readCard, readHome, legacySearch = false, nativeHomeWorkspace = false,
 } = {}) {
   const searches = []
+  const searchScopes = []
   const recordReads = []
   const matchReads = []
   const unexpected = []
+  let resultWorkspace = false
 
   await context.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
+    const scoped = { fulfill: options => route.fulfill({ ...options,
+      headers: { ...((resultWorkspace || (nativeHomeWorkspace && url.pathname.startsWith('/home/'))) ? SEARCH_RECEIPT : {}), ...options.headers },
+    }) }
     if (url.origin === API && request.method() === 'GET') {
       if (url.pathname === '/search') {
         searches.push(url.searchParams.get('q'))
+        searchScopes.push(request.headers()['tracer-expected-card-edit-workspace-file'])
         if (failFirstSearch && searches.length === 1) {
           await route.fulfill({ status: 503, json: { detail: 'synthetic failure' } })
           return
         }
         const rows = typeof results === 'function' ? results(url.searchParams.get('q')) : results
-        await route.fulfill({ json: { results: rows, has_more: false } })
+        resultWorkspace = !legacySearch && (resultWorkspace || rows.some(row => ['event', 'application'].includes(row.type)))
+        await scoped.fulfill({ json: { results: rows, has_more: false } })
         return
       }
       if (url.pathname === EVENT_PATH) {
         recordReads.push(url.pathname)
-        await route.fulfill({ json: {
+        await scoped.fulfill({ json: {
           id: EVENT_ID, type: 'event', title: EVENT_TITLE, source: 'Home', card_missing: false,
           card_key: linkedCard?.card_key ?? null, fields: eventFields, ...eventDetail,
         } })
@@ -57,22 +69,22 @@ async function openSearch({ page, context, baseURL }, {
       }
       if (url.pathname === applicationPath && readApplication) {
         recordReads.push(url.pathname)
-        await readApplication(route)
+        await readApplication(scoped)
         return
       }
       if (url.pathname === reflectionPath && readReflection) {
         recordReads.push(url.pathname)
-        await readReflection(route)
+        await readReflection(scoped)
         return
       }
       if (card && url.pathname === `/posting/card/${card.card_key}`) {
         recordReads.push(url.pathname)
-        if (readCard) await readCard(route)
-        else await route.fulfill({ json: card })
+        if (readCard) await readCard(scoped)
+        else await scoped.fulfill({ json: card })
         return
       }
       if (readHome && url.pathname.startsWith('/home/')) {
-        if (await readHome(route, url.pathname)) return
+        if (await readHome(scoped, url.pathname)) return
       }
       if (card && readMatch && url.pathname === `/matching/card/${card.card_key}`) {
         matchReads.push(`${url.pathname}${url.search}`)
@@ -102,8 +114,58 @@ async function openSearch({ page, context, baseURL }, {
   const input = page.getByRole('combobox', { name: 'Search your workspace' })
   await input.focus()
   await expect(input).toBeFocused()
-  return { input, searches, recordReads, matchReads, unexpected }
+  return { input, searches, searchScopes, recordReads, matchReads, unexpected }
 }
+
+test('Legacy Search keeps readable results but requires the workspace before opening an interview', async ({ page, context, baseURL }) => {
+  const { input, searches, recordReads, unexpected } = await openSearch({ page, context, baseURL }, {
+    results: [RESULTS[1]], legacySearch: true,
+  })
+  await input.fill('gespräch')
+  await expect(page.getByRole('option')).toContainText(EVENT_TITLE)
+  await input.press('Enter')
+  await expect(page.getByRole('alert')).toContainText('original workspace')
+  await expect(page.getByRole('option')).toContainText(EVENT_TITLE)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(searches).toEqual(['gespräch'])
+  expect(recordReads).toEqual([])
+  expect(unexpected).toEqual([])
+})
+
+test('An existing headerless Home does not adopt proof for a later overview', async ({ page, context, baseURL }) => {
+  const originalTitle = 'Original legacy job'
+  const copiedTitle = 'Replacement job'
+  const overview = {
+    today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] }, upcoming: { tasks: [], events: [] },
+    your_search: { active: 0, awaiting_reply: 0, interviews: 0 }, applications: [],
+    recent_jobs: [{ card: { ...CARD, posting_alias: originalTitle, revision: 1 }, application: null }], recent_activity: [],
+    ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+  }
+  let confirmed = false
+  const { unexpected } = await openSearch({ page, context, baseURL }, {
+    readHome: async (route, path) => {
+      if (path === '/home/overview') await route.fulfill({
+        json: confirmed ? { ...overview, recent_jobs: [{ card: { ...CARD, posting_alias: copiedTitle, revision: 2 }, application: null }] } : overview,
+        headers: confirmed ? SEARCH_RECEIPT : {},
+      })
+      else if (path === '/home/activity') await route.fulfill({ json: { events: [], recording_started_at: null } })
+      else return false
+      return true
+    },
+  })
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Home', exact: true }).press('Enter')
+  const draft = page.getByRole('textbox', { name: 'Task title', exact: true })
+  const recent = page.getByRole('region', { name: 'Recent jobs', exact: true })
+  await expect(recent.getByRole('button', { name: originalTitle, exact: true })).toBeVisible()
+  await draft.fill('Unsaved legacy task')
+  confirmed = true
+  await page.getByRole('button', { name: 'Refresh UI', exact: true }).press('Enter')
+  await expect(page.getByRole('alert').filter({ hasText: 'Reopen Home to verify the workspace' })).toBeVisible()
+  await expect(draft).toHaveValue('Unsaved legacy task')
+  await expect(recent.getByRole('button', { name: originalTitle, exact: true })).toBeVisible()
+  await expect(recent.getByRole('button', { name: copiedTitle, exact: true })).toHaveCount(0)
+  expect(unexpected).toEqual([])
+})
 
 test('Workspace search clears a dismissed query from the keyboard without restarting it', async ({ page, context, baseURL }) => {
   await page.clock.install()
@@ -913,9 +975,10 @@ for (const width of [1440, 900]) {
     let unblockHome
     let holdApplication
     let holdHome
-    const { input, searches, unexpected } = await openSearch({ page, context, baseURL }, {
+    const { input, searches, searchScopes, unexpected } = await openSearch({ page, context, baseURL }, {
       results: [RESULTS[1]], linkedCard: CARD,
       eventDetail: { interview: { application_id: applicationId, has_saved_reflection: false }, card_missing: tablet },
+      nativeHomeWorkspace: !tablet,
       applicationPath,
       readApplication: async route => {
         const reply = appReply
@@ -1020,6 +1083,7 @@ for (const width of [1440, 900]) {
     await expect(target.getByRole('region', { name: 'Assessment attached to this application', exact: true })).toContainText('Review 1, saved revision 2')
     expect(homeReads.filter(path => path.endsWith('/materials') || path.endsWith('/assessment'))).toEqual([materialPath, assessmentPath])
     expect(searches).toEqual(['gespräch'])
+    expect(searchScopes).toEqual([tablet ? undefined : SEARCH_FILE])
     expect(unexpected).toEqual([])
   })
 
@@ -1050,9 +1114,10 @@ for (const width of [1440, 900]) {
       const diagnostics = []
       page.on('pageerror', error => diagnostics.push(error.message))
       page.on('console', message => { if (['warning', 'error'].includes(message.type())) diagnostics.push(message.text()) })
-      const { input, searches, recordReads, unexpected } = await openSearch({ page, context, baseURL }, {
+      const { input, searches, searchScopes, recordReads, unexpected } = await openSearch({ page, context, baseURL }, {
         results: [RESULTS[1]], linkedCard: CARD,
         eventDetail: { interview: { application_id: applicationId, has_saved_reflection: false } },
+        nativeHomeWorkspace: true,
         applicationPath, readApplication: route => route.fulfill({ json: {
           id: applicationId, type: 'application', title: JOB_TITLE, source: 'Home', card_key: CARD_KEY,
           card_missing: false, fields: [{ label: 'Applied on', value: record.applied_on }],
@@ -1098,6 +1163,7 @@ for (const width of [1440, 900]) {
       await expect(destination).toBeInViewport()
       await page.screenshot({ path: testInfo.outputPath('home-application-return.png'), animations: 'disabled' })
       expect(searches).toEqual(['gespräch'])
+      expect(searchScopes).toEqual([SEARCH_FILE])
       expect([...new Set(recordReads)]).toEqual([EVENT_PATH, applicationPath])
       expect(unexpected).toEqual([])
       expect(diagnostics).toEqual([])

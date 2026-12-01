@@ -92,6 +92,8 @@ def test_home_actions_and_activity_stay_in_the_confirmed_workspace(tmp_path, res
     card = add_card(active, address="Berlin")
     with open_workspace(active) as original:
         workspace_file = original.get(f"/posting/card/{card.card_key}").headers[RECEIPT]
+        initial_home = original.get("/home/overview", params=OVERVIEW_WINDOW)
+        assert_receipt(initial_home, workspace_file)
         match = start_review(original, card)["match"]
         headers = {EXPECTED: workspace_file}
         application_id, event_id = str(uuid4()), str(uuid4())

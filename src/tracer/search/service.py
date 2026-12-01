@@ -89,24 +89,31 @@ class SearchService:
         self.database_path = database_path
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(f"{self.database_path.resolve().as_uri()}?mode=ro", uri=True)
-        connection.row_factory = sqlite3.Row
-        connection.create_function("search_fold", 1, lambda value: str(value or "").casefold(), deterministic=True)
-        return connection
+        return sqlite3.connect(f"{self.database_path.resolve().as_uri()}?mode=ro", uri=True)
 
     @staticmethod
     def _tables(connection: sqlite3.Connection) -> set[str]:
         return {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
-    def search(self, query: str, limit: int = 20) -> SearchResults:
+    def search(
+        self, query: str, limit: int = 20, *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> SearchResults:
         query = query.strip()
         if not 1 <= len(query) <= 200 or not 1 <= limit <= 50:
             raise ValueError("search.invalid_request")
-        if not self.database_path.exists():
+        if workspace_file is None and not self.database_path.exists():
             return SearchResults(results=(), has_more=False)
-        with closing(self._connect()) as connection:
+        transaction = (
+            posting_transaction(self.database_path, workspace_file)
+            if workspace_file is not None
+            else closing(self._connect())
+        )
+        with transaction as connection:
             # One consistent snapshot for table discovery, joins and all result types.
-            connection.execute("BEGIN")
+            if workspace_file is None:
+                connection.execute("BEGIN")
+            connection.row_factory = sqlite3.Row
+            connection.create_function("search_fold", 1, lambda value: str(value or "").casefold(), deterministic=True)
             tables = self._tables(connection)
             parts: list[str] = []
             if "posting_cards" in tables:

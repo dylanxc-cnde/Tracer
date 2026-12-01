@@ -86,6 +86,40 @@ def assert_note_missing(response):
     assert response.headers["Cache-Control"] == "no-store"
 
 
+def test_search_results_bind_the_original_physical_interview_workspace(tmp_path):
+    original = tmp_path / "original.sqlite3"
+    copied = tmp_path / "copied.sqlite3"
+    expected = "Tracer-Expected-Card-Edit-Workspace-File"
+    receipt = "Tracer-Card-Edit-Workspace-File"
+    query = {"q": "Gleiches Gespräch"}
+    with TestClient(create_app(database_path=original)) as client:
+        application = save_application(client)
+        event_id = save_event(client, application=application)
+        record = f"/search/records/event/{event_id}"
+        results = client.get("/search", params=query)
+        assert results.status_code == 200
+        assert results.headers["Cache-Control"] == "no-store"
+        scope = results.headers[receipt]
+        assert results.json()["results"][0]["target"] == {"kind": "event", "id": event_id}
+        assert client.get(record, headers={expected: scope}).headers[receipt] == scope
+        empty = client.get("/search", params={"q": "nothing here"}, headers={expected: scope})
+        assert empty.json() == {"results": [], "has_more": False}
+        assert empty.headers[receipt] == scope
+
+    copy2(original, copied)
+    before = (original.read_bytes(), copied.read_bytes())
+    with TestClient(create_app(database_path=copied)) as client:
+        for path, params in (("/search", query), (record, {})):
+            rejected = client.get(path, params=params, headers={expected: scope})
+            assert rejected.status_code == 409
+            assert rejected.json() == {"detail": "posting.card_edit_workspace_changed"}
+            assert receipt not in rejected.headers
+        replacement = client.get("/search", params=query)
+        assert replacement.json() == results.json()
+        assert replacement.headers[receipt] != scope
+    assert (original.read_bytes(), copied.read_bytes()) == before
+
+
 def test_confirmed_interview_detail_and_note_reject_a_same_key_workspace_copy(tmp_path):
     original = tmp_path / "original.sqlite3"
     copied = tmp_path / "copied.sqlite3"

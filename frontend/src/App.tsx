@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { IconClock, IconCompass, IconCopy, IconDownload, IconHistory, IconHome, IconSettings, IconUser } from '@tabler/icons-react'
 import './App.css'
 import { ActivityPage } from './pages/ActivityPage'
@@ -31,6 +31,7 @@ type AppPage =
 
 type AppLocation = {
   page: AppPage; homeIntent?: HomeCardIntent; activityIntent?: ActivityIntent; applicationHistoryReturn?: HomeApplicationHistoryReturn
+  homeOverviewWorkspaceFile?: string
   matchReviewCardKey?: string
   matchReviewWorkspaceFile?: string
   libraryCardReturn?: CardLibraryReturn
@@ -46,6 +47,10 @@ function marketWorkspace(location: AppLocation) {
   return location.activityCardReturn?.workspaceFile ?? location.libraryCardReturn?.workspaceFile ?? location.marketWorkspaceFile
 }
 
+function homeWorkspace(location: AppLocation) {
+  return location.homeIntent?.workspaceFile ?? location.applicationHistoryReturn?.workspaceFile ?? location.homeOverviewWorkspaceFile
+}
+
 function marketReturnContext(location: AppLocation) {
   const { marketWorkspaceFile, activityCardReturn, activityIntent, libraryCardReturn } = location
   return { marketWorkspaceFile, activityCardReturn, activityIntent, libraryCardReturn }
@@ -57,6 +62,11 @@ function App() {
   const profile = useProfileSettings()
   const avatar = useSyncExternalStore(subscribeUserAvatar, readUserAvatar)
   const currentPage = location.page
+  const confirmHomeOverviewWorkspace = useCallback((workspaceFile: string) => {
+    setLocation(current => current.page === 'home' && !homeWorkspace(current)
+      ? { ...current, homeOverviewWorkspaceFile: workspaceFile }
+      : current)
+  }, [])
 
   useEffect(() => {
     void getInitialSettings().catch(() => {})
@@ -154,11 +164,14 @@ function App() {
   }
 
   function handleOpenOriginalApplication(applicationId: string, expectedCardKey?: string, workspaceFile?: string) {
-    setLocation(current => ({
-      ...(current.page === 'home' ? current : undefined),
-      page: 'home',
-      applicationHistoryReturn: { applicationId, versionFilter: '', dateRange: 'all', statusFilter: 'all', expectedCardKey, workspaceFile },
-    }))
+    setLocation(current => {
+      const currentWorkspace = homeWorkspace(current)
+      return {
+        ...(current.page === 'home' && (!currentWorkspace || currentWorkspace === workspaceFile) ? current : undefined),
+        page: 'home',
+        applicationHistoryReturn: { applicationId, versionFilter: '', dateRange: 'all', statusFilter: 'all', expectedCardKey, workspaceFile },
+      }
+    })
   }
 
   return (
@@ -166,7 +179,8 @@ function App() {
       <header className="app-shell__topbar">
         <p className="app-shell__brand">Tracer</p>
 
-        <GlobalSearch onGoHome={() => navigate('home')} onOpenApplicationInHome={handleOpenOriginalApplication}
+        <GlobalSearch initialWorkspaceFile={currentPage === 'home' ? homeWorkspace(location) : undefined}
+          onGoHome={() => navigate('home')} onOpenApplicationInHome={handleOpenOriginalApplication}
           onOpenMarketObservation={handleOpenMarketObservation} />
 
         <div className="app-shell__topbar-actions">
@@ -252,9 +266,10 @@ function App() {
       {/* Recreate only the page container so its scroll position starts at the top. */}
       <main key={currentPage} className={`app-shell__content app-shell__content--${currentPage}`}>
         {currentPage === 'home' && <Suspense fallback={<p role="status">Loading Home…</p>}>
-          <HomePage key={location.homeIntent?.workspaceFile ?? location.applicationHistoryReturn?.workspaceFile} homeIntent={location.homeIntent}
+          <HomePage key={location.homeOverviewWorkspaceFile ? undefined : homeWorkspace(location)} homeIntent={location.homeIntent}
             refreshAnchor={homeActionAnchor} onViewApplicationActivity={handleOpenActivity}
             applicationHistoryReturn={location.applicationHistoryReturn} onOpenMarketBrief={handleOpenMarketBrief}
+            overviewWorkspaceFile={location.homeOverviewWorkspaceFile} onConfirmOverviewWorkspace={confirmHomeOverviewWorkspace}
             onBackToMarketObservation={location.marketReturn ? () => navigate('market') : undefined}
             onOpenMarketObservation={handleOpenMarketObservation} />
         </Suspense>}
