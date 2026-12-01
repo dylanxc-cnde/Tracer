@@ -1,13 +1,14 @@
 import { useId, useLayoutEffect, useState } from 'react'
 import type { RefObject } from 'react'
-import { getMarketCardOrigin } from '../../../../market/observationCardOrigin'
+import { getMarketCardOrigin, MarketCardOriginWorkspaceError } from '../../../../market/observationCardOrigin'
 import type { MarketCardOrigin } from '../../../../market/observationCardOrigin'
 import './PostingCardMarketOriginAction.css'
 
-type ReadState = 'idle' | 'loading' | 'retrying' | 'failed' | 'unavailable'
+type ReadState = 'idle' | 'loading' | 'retrying' | 'failed' | 'unavailable' | 'workspace'
 
-export function PostingCardMarketOriginAction({ cardKey, request, onOpen }: {
+export function PostingCardMarketOriginAction({ cardKey, expectedWorkspaceFile, request, onOpen }: {
   cardKey: string
+  expectedWorkspaceFile?: string
   request: RefObject<AbortController | null>
   onOpen: (origin: MarketCardOrigin, trigger: HTMLButtonElement) => void
 }) {
@@ -33,11 +34,11 @@ export function PostingCardMarketOriginAction({ cardKey, request, onOpen }: {
 
     let origin: MarketCardOrigin | null
     try {
-      origin = await getMarketCardOrigin(cardKey, controller.signal)
-    } catch {
+      origin = await getMarketCardOrigin(cardKey, controller.signal, expectedWorkspaceFile)
+    } catch (error) {
       if (isCurrent()) {
         request.current = null
-        setRead('failed')
+        setRead(error instanceof MarketCardOriginWorkspaceError ? 'workspace' : 'failed')
       }
       return
     }
@@ -50,6 +51,7 @@ export function PostingCardMarketOriginAction({ cardKey, request, onOpen }: {
 
   const message = pending ? 'Checking the Market observation…'
     : read === 'failed' ? 'Could not verify the Market observation. Try again.'
+    : read === 'workspace' ? 'Could not verify the original workspace. Reopen it and try again.'
     : read === 'unavailable' ? 'No current Market observation is linked to this Card.' : null
 
   return <>
@@ -57,6 +59,7 @@ export function PostingCardMarketOriginAction({ cardKey, request, onOpen }: {
       aria-describedby={message ? messageId : undefined} onClick={event => void handleRead(event.currentTarget)}>
       {read === 'idle' || read === 'loading' ? 'Open Market observation' : 'Retry Market observation'}
     </button>
-    {message && <p className="posting-card-market-origin__status" id={messageId} role={read === 'failed' ? 'alert' : 'status'}>{message}</p>}
+    {message && <p className="posting-card-market-origin__status" id={messageId}
+      role={read === 'failed' || read === 'workspace' ? 'alert' : 'status'}>{message}</p>}
   </>
 }

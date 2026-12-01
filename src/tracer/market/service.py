@@ -3,6 +3,8 @@ from hashlib import sha256
 from sqlite3 import Connection, DataError
 from uuid import UUID
 
+from tracer.settings.workspace_file import ProfileWorkspaceFile
+
 from .card_draft import create_market_card_draft
 from .models import (
     ImportedMarketObservation,
@@ -81,8 +83,10 @@ class MarketObservationService:
             job, observation.source.url, observation.file_sha256
         )
 
-    def read_card_origin(self, card_key: UUID) -> MarketObservedPostingReference | None:
-        with self._store.transaction() as connection:
+    def read_card_origin(
+        self, card_key: UUID, *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> MarketObservedPostingReference | None:
+        with self._store.transaction(workspace_file=workspace_file) as connection:
             observation = self._store.get(connection)
             if observation is None:
                 return None

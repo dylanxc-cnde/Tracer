@@ -478,6 +478,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
         onOpenMatchInLibrary={onOpenMatchInLibrary}
         onPlanFollowUp={openedCard.canPlanFollowUp ? onPlanFollowUp : undefined}
         onOpenMarketObservation={missingMatchCards.has(openedCard.card.card_key) ? undefined : handleOpenMarketObservation}
+        expectedMarketWorkspaceFile={postingCardEditWorkspace(openedCard.card) ?? undefined}
         onUpdate={async () => { throw new Error('Edit this job in Card library.') }} />}
       {openedInterview && <SearchResultViewer target={{ kind: 'event', id: openedInterview.eventId }}
         expectedCard={openedInterview.cardKey} expectedInterviewApplication={openedInterview.applicationId}

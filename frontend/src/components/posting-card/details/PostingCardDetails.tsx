@@ -64,6 +64,7 @@ type PostingCardDetailsProps = {
   onCompareSavedJob?: (card: PostingCard) => void
   onViewActivity?: (card: PostingCard) => void
   onOpenMarketObservation?: (origin: MarketCardOrigin) => void
+  expectedMarketWorkspaceFile?: string
 }
 
 type SourceInspection = { cardKey: string }
@@ -88,6 +89,7 @@ export function PostingCardDetails({
   onCompareSavedJob,
   onViewActivity,
   onOpenMarketObservation,
+  expectedMarketWorkspaceFile,
 }: PostingCardDetailsProps) {
   const initialEditButton = useRef<HTMLButtonElement>(null)
   const { dialog: dialogRef, close: closeDialog } = useModalSurface(focusEditOnOpen ? initialEditButton : 'dialog')
@@ -360,7 +362,7 @@ export function PostingCardDetails({
               </button>
             )}
             {onOpenMarketObservation && <PostingCardMarketOriginAction key={card.card_key} cardKey={card.card_key}
-              request={marketOriginRequest} onOpen={handleOpenMarketObservation} />}
+              expectedWorkspaceFile={expectedMarketWorkspaceFile} request={marketOriginRequest} onOpen={handleOpenMarketObservation} />}
           </div>
         )}
 

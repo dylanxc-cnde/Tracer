@@ -3,13 +3,14 @@ from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
+from tracer.errors.settings_errors import UserSettingsWorkspaceChanged
 from tracer.market.models import (
     ImportedMarketObservation,
     MarketCardDraft,
@@ -29,6 +30,13 @@ from tracer.market.service import (
     MarketTrackingError,
 )
 from tracer.market.store import MarketObservationStore
+from tracer.settings.workspace_file import ProfileWorkspaceFile
+
+from .postings import (
+    CARD_EDIT_WORKSPACE_FILE_HEADER,
+    CARD_EDIT_WORKSPACE_FILE_PATTERN,
+    EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER,
+)
 
 
 _MAX_BODY_BYTES = 1024 * 1024
@@ -127,6 +135,7 @@ def create_market_router(*, database_path: Path) -> APIRouter:
     router = APIRouter(prefix="/market", tags=["market"])
     store = MarketObservationStore(database_path)
     service = MarketObservationService(store)
+    workspace_file = ProfileWorkspaceFile(database_path)
     relink_service = MarketRelinkService(store)
     relinks = APIRouter(route_class=_RelinkRoute)
 
@@ -137,11 +146,26 @@ def create_market_router(*, database_path: Path) -> APIRouter:
         except sqlite3.Error:
             raise _storage_unavailable() from None
 
-    def read_market_card_origin(card_key: UUID) -> MarketCardOrigin | None:
+    def read_market_card_origin(
+        card_key: UUID,
+        response: Response,
+        expected_workspace_file: Annotated[str | None, Header(
+            alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER,
+            pattern=CARD_EDIT_WORKSPACE_FILE_PATTERN,
+        )] = None,
+    ) -> MarketCardOrigin | None:
         try:
-            reference = service.read_card_origin(card_key)
+            if expected_workspace_file is not None and expected_workspace_file != workspace_file.scope:
+                raise UserSettingsWorkspaceChanged()
+            reference = service.read_card_origin(
+                card_key, workspace_file=workspace_file if expected_workspace_file is not None else None,
+            )
+        except UserSettingsWorkspaceChanged:
+            raise HTTPException(409, detail={"code": "market.card_origin_workspace_changed"}) from None
         except sqlite3.Error:
             raise _storage_unavailable() from None
+        if expected_workspace_file is not None:
+            response.headers[CARD_EDIT_WORKSPACE_FILE_HEADER] = workspace_file.scope
         if reference is None:
             return None
         return MarketCardOrigin(

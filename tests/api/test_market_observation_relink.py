@@ -2,6 +2,7 @@ import json
 import sqlite3
 from contextlib import closing
 from hashlib import sha256
+from shutil import copyfile
 from uuid import uuid4
 
 import pytest
@@ -20,6 +21,9 @@ CARD_HISTORY = f"{OBSERVATION}/card-history"
 CARDS = "/posting/card"
 IMPORTS = "/posting/import"
 JSON_HEADERS = {"content-type": "application/json"}
+CARD_WORKSPACE_HEADER = "Tracer-Card-Edit-Workspace-File"
+EXPECTED_CARD_WORKSPACE_HEADER = "Tracer-Expected-Card-Edit-Workspace-File"
+ORIGIN_WORKSPACE_CHANGED = (409, {"detail": {"code": "market.card_origin_workspace_changed"}})
 SOURCE_URL = "https://jobs.example.test/berlin-students"
 RECORDS_URL = "https://bulletin.example.test/records"
 
@@ -196,6 +200,64 @@ def test_card_origin_ignores_a_live_card_hint_in_an_uploaded_observation(client,
     assert active != original
     assert current_links(client)["accessibility"] == card_key
     assert card_origin(client, card_key) is None
+
+
+def test_scoped_card_origin_does_not_read_a_replacement_file_and_retries_the_original(
+    client, database_path, batch,
+):
+    digest, _ = import_batch(client, batch)
+    card, _ = create_observed_card(client, digest, "mobility")
+    key = card["card_key"]
+    path = f"{CARD_ORIGIN}/{key}"
+    saved = client.get(f"{CARDS}/{key}")
+    assert (saved.status_code, saved.json()) == (200, card)
+    scope = saved.headers[CARD_WORKSPACE_HEADER]
+    expected = {EXPECTED_CARD_WORKSPACE_HEADER: scope, "Origin": "http://localhost:5173"}
+    before = database_path.read_bytes()
+    displaced = database_path.with_name("original.sqlite3")
+    replacement = database_path.with_name("replacement.sqlite3")
+    copyfile(database_path, replacement)
+    assert replacement.read_bytes() == before
+    database_path.replace(displaced)
+    replacement.replace(database_path)
+    try:
+        rejected = client.get(path, headers=expected)
+        assert database_path.read_bytes() == displaced.read_bytes() == before
+    finally:
+        database_path.replace(replacement)
+        displaced.replace(database_path)
+
+    assert (rejected.status_code, rejected.json()) == ORIGIN_WORKSPACE_CHANGED
+    assert rejected.headers["Cache-Control"] == "no-store"
+    assert CARD_WORKSPACE_HEADER not in rejected.headers
+    returned = client.get(path, headers=expected)
+    assert (returned.status_code, returned.json()) == (200, {
+        "file_sha256": digest, "posting_id": "mobility", "card_key": key,
+    })
+    assert returned.headers[CARD_WORKSPACE_HEADER] == scope
+    assert returned.headers["Cache-Control"] == "no-store"
+    assert CARD_WORKSPACE_HEADER in returned.headers["Access-Control-Expose-Headers"]
+    assert database_path.read_bytes() == replacement.read_bytes() == before
+
+
+def test_card_origin_rejects_a_wrong_scope_and_preserves_the_unscoped_contract(client, batch):
+    digest, _ = import_batch(client, batch)
+    card, _ = create_observed_card(client, digest, "mobility")
+    key = card["card_key"]
+    path = f"{CARD_ORIGIN}/{key}"
+    scope = client.get(f"{CARDS}/{key}").headers[CARD_WORKSPACE_HEADER]
+    wrong_scope = ("b" if scope.startswith("a") else "a") * 64
+    assert card_origin(client, key) == {
+        "file_sha256": digest, "posting_id": "mobility", "card_key": key,
+    }
+    rejected = client.get(path, headers={EXPECTED_CARD_WORKSPACE_HEADER: wrong_scope})
+    assert (rejected.status_code, rejected.json()) == ORIGIN_WORKSPACE_CHANGED
+    assert rejected.headers["Cache-Control"] == "no-store"
+    assert CARD_WORKSPACE_HEADER not in rejected.headers
+    absent = client.get(f"{CARD_ORIGIN}/{uuid4()}", headers={EXPECTED_CARD_WORKSPACE_HEADER: scope})
+    assert (absent.status_code, absent.json()) == (200, None)
+    assert absent.headers[CARD_WORKSPACE_HEADER] == scope
+    assert absent.headers["Cache-Control"] == "no-store"
 
 
 def test_card_origin_returns_null_when_two_current_rows_claim_one_card(client, batch, monkeypatch):

@@ -8,6 +8,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
 
+from tracer.postings.stores.workspace_transaction import posting_transaction
+from tracer.settings.workspace_file import ProfileWorkspaceFile
+
 from .models import (
     ImportedMarketObservation,
     MarketObservationComparison,
@@ -62,7 +65,13 @@ class MarketObservationStore:
         self._database_path = database_path
 
     @contextmanager
-    def transaction(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+    def transaction(
+        self, *, write: bool = False, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> Iterator[sqlite3.Connection]:
+        if workspace_file is not None:
+            with posting_transaction(self._database_path, workspace_file, write=write, foreign_keys=write) as connection:
+                yield connection
+            return
         with closing(sqlite3.connect(self._database_path)) as connection, connection:
             if write:
                 connection.execute("PRAGMA foreign_keys = ON")

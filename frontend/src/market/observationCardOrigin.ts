@@ -1,11 +1,22 @@
+import { EXPECTED_CARD_EDIT_WORKSPACE_HEADER, readPostingCardEditWorkspace } from '../postings/cardEditWorkspace'
+
 const endpoint = 'http://127.0.0.1:8000/market/observation/card-origin'
 const digest = /^[a-f0-9]{64}$/
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
 
 export type MarketCardOrigin = { fileSha256: string; postingId: string; cardKey: string }
 
-export async function getMarketCardOrigin(cardKey: string, signal: AbortSignal): Promise<MarketCardOrigin | null> {
-  const response = await fetch(`${endpoint}/${encodeURIComponent(cardKey)}`, { signal, cache: 'no-store', redirect: 'error' })
+export class MarketCardOriginWorkspaceError extends Error {}
+
+export async function getMarketCardOrigin(cardKey: string, signal: AbortSignal, expectedWorkspaceFile?: string): Promise<MarketCardOrigin | null> {
+  const response = await fetch(`${endpoint}/${encodeURIComponent(cardKey)}`, {
+    signal, cache: 'no-store', redirect: 'error',
+    ...(expectedWorkspaceFile && { headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: expectedWorkspaceFile } }),
+  })
+  if (expectedWorkspaceFile && (response.status === 409 ||
+    (response.ok && readPostingCardEditWorkspace(response) !== expectedWorkspaceFile))) {
+    throw new MarketCardOriginWorkspaceError()
+  }
   if (response.status !== 200) throw new Error('Could not read the Market observation.')
 
   const body: unknown = await response.json()

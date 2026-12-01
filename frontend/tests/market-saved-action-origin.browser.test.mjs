@@ -222,8 +222,8 @@ for (const width of [1440, 900]) {
     const freshNote = 'Die zuletzt gespeicherte Notiz zur Berliner Arbeitsstätte (DEMO)'
     const unrelatedNote = 'Gleichschlüssige Karte aus anderer Arbeitsumgebung (DEMO)'
     const editScopes = []
+    const originScopes = []
     const releaseScopedRead = Promise.withResolvers()
-    let failLookup = true
     const { nav, dialog, linkedJob, openOrigin, retryOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
       entry: 'activity',
       observation: { ...batch, jobs: [sibling, { ...target, workplace, work_mode: 'hybrid' }] },
@@ -247,8 +247,12 @@ for (const width of [1440, 900]) {
           linked_jobs: [{ card_key: cardKey, card_title: title, card_missing: false }],
         } })
       },
-      readOrigin: route => failLookup ? route.fulfill({ status: 503, json: { detail: 'Synthetic current observation outage' } })
-        : route.fulfill({ json: verified }),
+      readOrigin(route) {
+        originScopes.push(route.request().headers()[expectedWorkspaceHeader])
+        if (originScopes.length !== 1) return route.fulfill(scopedCard(verified))
+        return checkWorkspace ? route.fulfill(scopedCard(verified, 'd'.repeat(64)))
+          : route.fulfill({ status: 503, json: { detail: 'Synthetic current observation outage' } })
+      },
       async readCard(route) {
         editScopes.push(route.request().headers()[expectedWorkspaceHeader])
         if (editScopes.length === 1) return route.fulfill(scopedCard({ ...card, revision: 0 }))
@@ -263,11 +267,13 @@ for (const width of [1440, 900]) {
     expect(reads(observations)).toBe(0)
     await expect(openOrigin).toBeVisible()
     await openOrigin.press('Enter')
-    await expect(dialog.getByRole('alert')).toHaveText('Could not verify the Market observation. Try again.')
+    await expect(dialog.getByRole('alert')).toHaveText(checkWorkspace
+      ? 'Could not verify the original workspace. Reopen it and try again.'
+      : 'Could not verify the Market observation. Try again.')
     await expect(retryOrigin).toBeFocused()
+    expect(originScopes).toEqual([workspaceScope])
     expect(reads(originPath)).toBe(1)
     expect(reads(observations)).toBe(0)
-    failLookup = false
     await retryOrigin.press('Enter')
     await expect(dialog).toHaveCount(0)
     await expectExactMarketRow(page)
@@ -319,7 +325,7 @@ for (const width of [1440, 900]) {
     expect(editScopes).toEqual(checkWorkspace ? [undefined, workspaceScope, workspaceScope, workspaceScope] : [undefined, workspaceScope])
     expect(activityReads.length).toBeGreaterThan(earlierReadCount)
     for (const query of activityReads.slice(earlierReadCount)) expect(query).toEqual(priorWeek)
-    expect(reads(originPath)).toBe(2)
+    expect(originScopes).toEqual([workspaceScope, workspaceScope])
     expect(reads(observations)).toBe(1)
     expect(reads(`${cards}/${siblingKey}`)).toBe(0)
     expect(unexpected).toEqual([])
@@ -344,6 +350,7 @@ for (const width of [1440, 900]) {
     const main = page.getByRole('main')
     const range = main.getByRole('combobox', { name: 'Time range', exact: true })
     const editScopes = []
+    const originScopes = []
     const latestNote = 'Aktuelle Notiz nach dem Ausflug vom ursprünglichen Aktivitätseintrag (DEMO)'
     const { nav, dialog, linkedJob, openOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
       entry: 'activity',
@@ -361,7 +368,10 @@ for (const width of [1440, 900]) {
           linked_jobs: [{ card_key: cardKey, card_title: title, card_missing: false }],
         } : { events: [], recording_started_at: null } })
       },
-      readOrigin: route => route.fulfill({ json: verified }),
+      readOrigin(route) {
+        originScopes.push(route.request().headers()[expectedWorkspaceHeader])
+        return route.fulfill(scopedCard(verified))
+      },
       readCard(route) {
         const expected = route.request().headers()[expectedWorkspaceHeader]
         editScopes.push(expected)
@@ -402,7 +412,7 @@ for (const width of [1440, 900]) {
     await expect(dialog).toHaveCount(0)
     await expect(linkedJob).toBeFocused()
     expect(editScopes).toEqual([undefined, undefined, workspaceScope])
-    expect(reads(originPath)).toBe(1)
+    expect(originScopes).toEqual([workspaceScope])
     expect(reads(observations)).toBe(2)
     expect(unexpected).toEqual([])
     expect(diagnostics).toEqual([])
