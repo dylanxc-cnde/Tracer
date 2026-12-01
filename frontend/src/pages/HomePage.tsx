@@ -248,8 +248,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
         data-scrolled={hasScrolledDiscover}
       >
         <p className="home-page__visually-hidden" id="home-preview-note">
-          Discover is a layout preview. Text bars, dates and counts are placeholders, not loading indicators.
-          Preview controls are unavailable.
+          Market brief shows dated saved observations. Recommended jobs and Ask Tracer are previews.
         </p>
         <header className="home-page__header">
           <div className="home-page__section-heading">

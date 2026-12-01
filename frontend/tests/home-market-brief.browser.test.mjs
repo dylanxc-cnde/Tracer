@@ -128,6 +128,9 @@ for (const width of [1440, 900]) {
       if (failure) return route.fulfill({ status: 503, json: { detail: 'Synthetic service timeout' } })
       return route.fulfill({ json: current })
     })
+    await expect(page.getByRole('region', { name: 'Discover', exact: true })).toHaveAccessibleDescription(
+      'Market brief shows dated saved observations. Recommended jobs and Ask Tracer are previews.',
+    )
     const begin = brief.getByRole('button', { name: 'Read market brief', exact: true })
     const refresh = brief.getByRole('button', { name: 'Refresh market brief', exact: true })
     const open = brief.getByRole('button', { name: 'Open observation in Market', exact: true })

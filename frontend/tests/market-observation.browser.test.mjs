@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { createHash } from 'node:crypto'
+import { writeFile } from 'node:fs/promises'
 import { answerAppSettings } from './fixtures/app-settings.mjs'
 import { postingFixture } from './fixtures/posting.mjs'
 
@@ -106,6 +107,157 @@ async function openMarket({ page, context, baseURL }, handlers) {
 
 const resultsIn = explorer => explorer.getByRole('list', { name: 'Observed job results', exact: true })
 const postingIn = (container, name) => container.getByRole('article', { name, exact: true })
+
+async function relinkLayout(row, sample = false) {
+  return row.evaluate((article, sampleFrames) => {
+    const opener = article.querySelector('.market-evidence__relink-content > button')
+    const next = article.parentElement.nextElementSibling
+    const offset = () => next.getBoundingClientRect().top - opener.getBoundingClientRect().bottom
+    const layoutAnimations = article.getAnimations({ subtree: true }).filter(animation =>
+      animation.transitionProperty === 'grid-template-rows' || animation.effect?.getKeyframes().some(frame => 'height' in frame))
+    if (!sampleFrames) return { offset: offset(), count: layoutAnimations.length }
+    for (const animation of layoutAnimations) animation.pause()
+    function frame(progress) {
+      for (const animation of layoutAnimations) animation.currentTime = animation.effect.getComputedTiming().activeDuration * progress
+      return offset()
+    }
+    const frames = [frame(0), frame(0.5), frame(0.999)]
+    frame(0.5)
+    return { frames }
+  }, sample)
+}
+
+async function finishRelinkMotion(row) {
+  await row.evaluate(async article => {
+    await new Promise(requestAnimationFrame)
+    for (const animation of article.getAnimations({ subtree: true })) animation.finish()
+    await new Promise(requestAnimationFrame)
+  })
+}
+
+for (const { width, reduced } of [{ width: 1440, reduced: false }, { width: 900, reduced: false }, { width: 900, reduced: true }]) {
+  test(`R050-02 relink review moves later postings at ${width}×1000 (${reduced ? 'reduced motion' : 'standard motion'})`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' })
+    const first = { ...batch.jobs[2], card_key: null }
+    const sibling = batch.jobs[3]
+    const observation = { ...batch, jobs: [first, sibling] }
+    const query = new URLSearchParams({ file_sha256: observation.file_sha256, posting_id: first.source_posting_id })
+    const lookup = `${OBSERVATION}/relink?${query}`
+    const candidate = {
+      file_sha256: observation.file_sha256, posting_id: first.source_posting_id, original_file_sha256: 'b'.repeat(64),
+      card_key: CARD_KEY, observed_on: observation.observed_on, original_observed_on: observation.observed_on,
+      card_title: SAVED_TITLE, equivalence: 'same_accepted_facts',
+    }
+    const confirmationQuery = new URLSearchParams(query)
+    confirmationQuery.set('original_file_sha256', candidate.original_file_sha256)
+    confirmationQuery.set('card_key', CARD_KEY)
+    const confirmation = `PUT ${OBSERVATION}/relink?${confirmationQuery}`
+    const responses = Array.from({ length: 4 }, () => Promise.withResolvers())
+    const observedOffsets = {}
+    let reads = 0
+    const { explorer, requests, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, {
+      [READ]: route => route.fulfill({ json: observation }),
+      [`GET ${lookup}`]: async route => {
+        const attempt = reads++
+        const response = await responses[attempt].promise
+        return route.fulfill(response)
+      },
+      [confirmation]: route => route.fulfill({ json: candidate }),
+    })
+    await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+    const list = resultsIn(explorer)
+    const row = postingIn(list, first.title)
+    const opener = row.getByRole('button', { name: 'Review existing Card', exact: true })
+    const heading = row.getByRole('heading', { name: 'Review existing Card', exact: true })
+    const review = row.getByRole('region', { name: 'Review existing Card', exact: true })
+    const disclosure = row.locator('.market-evidence__relink-content > .information-disclosure')
+    await expect(postingIn(list, sibling.title)).toBeVisible()
+    await list.evaluate(element => Promise.allSettled(element.getAnimations({ subtree: true }).map(animation => animation.finished)))
+    // Give the test time to pause the browser's actual in-flow motion for sampling.
+    await page.addStyleTag({ content: '.market-evidence__relink { --motion-information-duration: 1600ms; --motion-information-ms: 1600; }' })
+    const closed = (await relinkLayout(row)).offset
+
+    async function checkMove(name, previous, direction) {
+      if (reduced) {
+        const position = await relinkLayout(row)
+        expect(position.count).toBe(0)
+        expect(direction * (position.offset - previous)).toBeGreaterThan(10)
+        observedOffsets[name] = { start: previous, end: position.offset }
+      } else {
+        await expect.poll(async () => (await relinkLayout(row)).count).toBeGreaterThan(0)
+        const { frames: [start, middle, end] } = await relinkLayout(row, true)
+        expect(start).toBeCloseTo(previous, 0)
+        expect(direction * (middle - start)).toBeGreaterThan(4)
+        expect(direction * (end - middle)).toBeGreaterThan(4)
+        observedOffsets[name] = { start, middle, end }
+        if (name === 'ready' || name === 'close' || name === 'confirmed') {
+          await page.screenshot({ path: testInfo.outputPath(`${name}-midframe.png`), animations: 'allow' })
+        }
+        await finishRelinkMotion(row)
+      }
+      return (await relinkLayout(row)).offset
+    }
+
+    try {
+      await opener.press('Enter')
+      await expect(heading).toBeFocused()
+      await expect(review.getByRole('status')).toHaveText('Checking for the original Card…')
+      const loading = await checkMove('open', closed, 1)
+
+      responses[0].resolve({ status: 503, json: { detail: 'Synthetic review unavailable.' } })
+      await expect(review.getByRole('alert')).toHaveText('Could not read the existing Card. Try again.')
+      const failed = await checkMove('error', loading, 1)
+      await review.getByRole('button', { name: 'Try again', exact: true }).press('Enter')
+      await expect(heading).toBeFocused()
+      await expect(review.getByRole('status')).toHaveText('Checking for the original Card…')
+      const retrying = await checkMove('retry', failed, -1)
+
+      responses[1].resolve({ json: candidate })
+      await expect(review.getByRole('button', { name: 'Link existing Card', exact: true })).toBeEnabled()
+      const ready = await checkMove('ready', retrying, 1)
+      await expect(review.getByText('The accepted observation facts match.', { exact: true })).toBeVisible()
+      await expect(review).toContainText(candidate.original_file_sha256)
+
+      await heading.press('Escape')
+      await expect(opener).toBeFocused()
+      await expect(opener).toHaveAttribute('aria-expanded', 'false')
+      await expect(disclosure).toHaveAttribute('inert', '')
+      expect(await checkMove('close', ready, -1)).toBeCloseTo(closed, 0)
+      await page.keyboard.press('Tab')
+      await expect(postingIn(list, sibling.title).getByRole('link').first()).toBeFocused()
+
+      await opener.press('Enter')
+      await expect.poll(() => reads).toBe(3)
+      const canceled = page.waitForEvent('requestfailed', request => request.url() === API + lookup)
+      await heading.press('Escape')
+      expect((await canceled).failure()?.errorText).toMatch(/ERR_ABORTED/)
+      responses[2].resolve({ json: candidate })
+      await expect(opener).toBeFocused()
+      await expect(disclosure).toHaveAttribute('inert', '')
+      expect(requests.filter(request => request.includes('/relink?'))).toEqual(Array(3).fill(`GET ${lookup}`))
+
+      await opener.press('Enter')
+      responses[3].resolve({ json: candidate })
+      const confirm = review.getByRole('button', { name: 'Link existing Card', exact: true })
+      await expect(confirm).toBeEnabled()
+      await finishRelinkMotion(row)
+      const beforeConfirmation = (await relinkLayout(row)).offset
+      await confirm.press('Enter')
+      const savedAction = row.getByRole('button', { name: 'Open saved Card', exact: true })
+      await expect(savedAction).toBeFocused()
+      await expect(savedAction).toHaveAttribute('data-card-key', CARD_KEY)
+      await expect(opener).toHaveCount(0)
+      expect(await checkMove('confirmed', beforeConfirmation, -1)).toBeLessThan(closed - 30)
+      expect(requests.filter(request => request.includes('/relink?'))).toEqual([...Array(4).fill(`GET ${lookup}`), confirmation])
+      expect(unexpected).toEqual([])
+      expect(diagnostics.filter(item => !(item.url === API + lookup && item.text.includes('503')))).toEqual([])
+      await writeFile(testInfo.outputPath('relink-offsets.json'), `${JSON.stringify(observedOffsets, null, 2)}\n`)
+    } finally {
+      for (const response of responses) response.resolve({ json: null })
+    }
+  })
+}
 
 for (const { width, loseReceipt } of [{ width: 1440 }, { width: 900 }, { width: 900, loseReceipt: true }]) {
   const scenario = loseReceipt ? 'retries a lost relink receipt for' : 'reviews and explicitly relinks'

@@ -103,16 +103,20 @@ class MarketObservationService:
             if origin is None:
                 return None
             reference, card = verify_original_card_receipt(origin)
-            evidence = None
             if origin.payload_json is None and origin.raw_json is not None:
                 raise DataError("Stored original Market evidence is incomplete")
-            if origin.payload_json is not None:
+            if origin.payload_json is None:
+                snapshot = self._store.get(connection, file_sha256=reference.file_sha256)
+            else:
                 try:
                     snapshot = decode_relink_evidence(
                         reference.file_sha256, origin.payload_json, origin.raw_json,
                     )
                 except (TypeError, ValueError):
                     raise DataError("Stored original Market evidence is inconsistent") from None
+
+            evidence = None
+            if snapshot is not None:
                 job = original_observation_job(snapshot, reference.posting_id, card, reference.file_sha256)
                 if job is None:
                     raise DataError("Stored original Market evidence does not match the Card")

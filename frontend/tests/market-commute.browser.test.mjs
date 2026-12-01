@@ -359,14 +359,15 @@ for (const width of [1440, 900]) {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     const outcomes = [
-      ['outside_service', 'The route source has no timetable coverage for this departure date.'],
-      ['outside_graph', 'The starting station or workplace is outside the covered route network.'],
-      ['location_not_found', 'The planner could not connect the starting station or workplace to the route network.'],
-      ['outside_search_window', 'No public transport journey was found in the two-hour departure search. Try a different departure time.'],
+      [{ status: 'outside_service' }, 'The route source has no timetable coverage for this departure date.'],
+      [{ status: 'outside_graph' }, 'The starting station or workplace is outside the covered route network.'],
+      [{ status: 'location_not_found' }, 'The planner could not connect the starting station or workplace to the route network.'],
+      [{ status: 'outside_search_window' }, 'No public transport journey was found in the two-hour departure search. Try a different departure time.'],
+      [{ status: 'outside_search_window', later_connection_found: true }, 'A scheduled public transport connection was found after the two-hour departure window. Try a later departure time.'],
     ]
     let attempt = 0
     const { estimates, unexpected, errors, job, map } = await openObservedMarket({ page, context, baseURL }, {
-      [estimatePath]: route => route.fulfill({ json: attempt < outcomes.length ? { status: outcomes[attempt++][0] } : planned }),
+      [estimatePath]: route => route.fulfill({ json: attempt < outcomes.length ? outcomes[attempt++][0] : planned }),
     })
     await job.getByRole('button', { name: /^Show Verkehrscampus.*52\.54.*on map$/ }).press('Enter')
     const fields = commuteFields(map)

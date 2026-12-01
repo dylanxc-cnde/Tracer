@@ -429,8 +429,28 @@ def test_otp_requires_evidence_to_report_a_connection_outside_the_original_windo
         "first": late,
     }
     provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
-    assert _plan_winter_commute(provider).model_dump() == {"status": outcome}
+    expected = {"status": outcome}
+    if late_connection:
+        expected["later_connection_found"] = True
+    assert _plan_winter_commute(provider).model_dump() == expected
     assert len(requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("code", "outcome"),
+    [
+        ("NO_STOPS_IN_RANGE", "no_stop_access"),
+        ("NO_TRANSIT_CONNECTION_IN_SEARCH_WINDOW", "outside_search_window"),
+    ],
+)
+def test_otp_later_request_failure_retains_a_known_original_window(
+    tmp_path, monkeypatch, otp_server, code, outcome
+):
+    origin, reply, requests = otp_server
+    reply["pages"] = {None: _response(errors=[code], next_cursor="later")}
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    assert _plan_winter_commute(provider).model_dump() == {"status": outcome}
+    assert [request["variables"].get("after") for _, request in requests] == [None, "later"]
 
 
 def test_otp_cursor_pages_share_one_absolute_response_budget(

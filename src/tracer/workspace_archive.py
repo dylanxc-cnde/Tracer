@@ -18,6 +18,7 @@ from tracer.market.relink import (
     accepted_observation,
     decode_relink_evidence,
     matches_original_card,
+    same_accepted_observation,
 )
 from tracer.postings.models.posting_card import PostingCard
 from tracer.postings.services.create_posting_card import confirmation_request_hash
@@ -304,7 +305,7 @@ def _verify_market_card_aliases(database: sqlite3.Connection) -> None:
             (target, origin),
         )
         snapshots = [decode_relink_evidence(*row) for row in rows]
-        return len(snapshots) == 2 and snapshots[0] == snapshots[1]
+        return len(snapshots) == 2 and same_accepted_observation(snapshots[0], snapshots[1])
 
     aliases = database.execute(
         """

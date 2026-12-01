@@ -140,6 +140,9 @@
 .market-evidence__jobs + button { margin-top: 8px; }
 .market-evidence__job dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .market-evidence__job dt { color: var(--color-text-secondary); font-size: var(--font-size-caption); font-weight: 600; }
+.market-evidence__relink-content { padding-top: 8px; }
+.market-evidence__relink .information-disclosure:not([inert]):focus-within > div { overflow: clip; }
+.market-evidence__relink .information-height:focus-within { overflow: clip !important; }
 .market-evidence__relink-panel {
   display: grid;
   gap: 10px;

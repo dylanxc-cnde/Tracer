@@ -68,16 +68,18 @@ export function MarketObservedJob({ job, places, opening, linkedCardUnavailable,
         </li>)}</ul>
         : job.work_mode === 'remote' ? 'Remote work' : 'Coordinates unavailable'}</dd></div>
     </dl>
-    <div className="market-evidence__actions">
-      <MarketJobSourceLinks job={job} />
-      {linkedCard ? <button type="button" ref={savedCardAction} data-card-key={linkedCard} aria-disabled={opening}
-        onClick={event => { if (!opening) onOpenCard(linkedCard, event.currentTarget) }}>Open saved Card</button>
-        : <button type="button" onClick={onReviewSource}>Review source for a Card</button>}
-      {place && onShowMap && <button type="button" aria-label={place.distinction ? showWorkplaceName(place) : undefined}
-        onClick={() => onShowMap(place.index)}>Show on map</button>}
-      {onShowInList && <button type="button" onClick={onShowInList}>Show in list</button>}
+    <div>
+      <div className="market-evidence__actions">
+        <MarketJobSourceLinks job={job} />
+        {linkedCard ? <button type="button" ref={savedCardAction} data-card-key={linkedCard} aria-disabled={opening}
+          onClick={event => { if (!opening) onOpenCard(linkedCard, event.currentTarget) }}>Open saved Card</button>
+          : <button type="button" onClick={onReviewSource}>Review source for a Card</button>}
+        {place && onShowMap && <button type="button" aria-label={place.distinction ? showWorkplaceName(place) : undefined}
+          onClick={() => onShowMap(place.index)}>Show on map</button>}
+        {onShowInList && <button type="button" onClick={onShowInList}>Show in list</button>}
+      </div>
+      <MarketCardRelink key={`${relinkReference.fileSha256}:${relinkReference.postingId}`} reference={relinkReference} available={!linkedCard}
+        onOpenCard={onOpenCard} onLinked={(candidate, restoreFocus) => { focusAfterRelink.current = restoreFocus; onRelink(candidate) }} />
     </div>
-    {!linkedCard && <MarketCardRelink key={`${relinkReference.fileSha256}:${relinkReference.postingId}`} reference={relinkReference}
-      onOpenCard={onOpenCard} onLinked={(candidate, restoreFocus) => { focusAfterRelink.current = restoreFocus; onRelink(candidate) }} />}
   </article>
 }

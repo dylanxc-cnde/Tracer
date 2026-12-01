@@ -79,11 +79,21 @@ class MarketObservationStore:
             return self.get(connection)
 
     @staticmethod
-    def get(connection: sqlite3.Connection) -> ImportedMarketObservation | None:
+    def get(
+        connection: sqlite3.Connection, *, file_sha256: str | None = None,
+    ) -> ImportedMarketObservation | None:
         if not _table_exists(connection, "market_observation"):
             return None
-        row = connection.execute(_SELECT).fetchone()
-        return _decode(ImportedMarketObservation, row[0]) if row else None
+        if file_sha256 is None:
+            row = connection.execute(_SELECT).fetchone()
+        else:
+            row = connection.execute(f"{_SELECT} AND file_sha256 = ?", (file_sha256,)).fetchone()
+        if row is None:
+            return None
+        observation = _decode(ImportedMarketObservation, row[0])
+        if file_sha256 is not None and observation.file_sha256 != file_sha256:
+            raise sqlite3.DataError("Stored Market observation does not match its evidence")
+        return observation
 
     @staticmethod
     def linked_cards(connection: sqlite3.Connection, file_sha256: str) -> dict[str, UUID]:

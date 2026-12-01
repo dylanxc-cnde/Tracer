@@ -218,10 +218,11 @@ def _page_options(
             raise CommuteProviderUnavailable()
         if any(rule == "NONE" for rule, _ in access_rules):
             continue
+        requires_booking = any(rule != "SCHEDULED" or booking is not None for rule, booking in access_rules)
         if start >= window_end:
-            options.later_transit = True
+            options.later_transit |= not requires_booking
             continue
-        if any(rule != "SCHEDULED" or booking is not None for rule, booking in access_rules):
+        if requires_booking:
             options.booking_required = True
             continue
         options.ordinary.append(
@@ -234,6 +235,16 @@ def _page_options(
             )
         )
     return options
+
+
+def _original_window_outcome(codes: set[str]) -> CommuteNoPlan | None:
+    if "NO_STOPS_IN_RANGE" in codes:
+        return CommuteNoPlan(status="no_stop_access")
+    if "WALKING_BETTER_THAN_TRANSIT" in codes:
+        return CommuteNoPlan(status="walking_preferred")
+    if "NO_TRANSIT_CONNECTION_IN_SEARCH_WINDOW" in codes:
+        return CommuteNoPlan(status="outside_search_window")
+    return None
 
 
 def _interrupt_exchange(peer: socket) -> None:
@@ -337,7 +348,18 @@ class _OtpCommuteProvider:
         codes: set[str] = set()
         booking_required = False
         later_transit = False
-        for page in pages:
+        while True:
+            try:
+                page = next(pages, None)
+            except CommuteProviderUnavailable:
+                # An optional look-ahead may fail after OTP already answered the
+                # original window. A partial list of booked trips proves less.
+                original = _original_window_outcome(codes)
+                if original is None or booking_required:
+                    raise
+                return CommuteNoPlan(status="outside_search_window", later_connection_found=True) if later_transit else original
+            if page is None:
+                break
             # OTP advances its search and can change the window on each cursor.
             past_window = (
                 page.search_datetime is not None
@@ -367,14 +389,8 @@ class _OtpCommuteProvider:
         if booking_required:
             return CommuteNoPlan(status="booking_required")
         if later_transit:
-            return CommuteNoPlan(status="outside_search_window")
-        if "NO_STOPS_IN_RANGE" in codes:
-            return CommuteNoPlan(status="no_stop_access")
-        if "WALKING_BETTER_THAN_TRANSIT" in codes:
-            return CommuteNoPlan(status="walking_preferred")
-        if "NO_TRANSIT_CONNECTION_IN_SEARCH_WINDOW" in codes:
-            return CommuteNoPlan(status="outside_search_window")
-        return CommuteNoPlan(status="no_transit")
+            return CommuteNoPlan(status="outside_search_window", later_connection_found=True)
+        return _original_window_outcome(codes) or CommuteNoPlan(status="no_transit")
 
 
 def create_otp_commute_provider_from_env() -> CommuteProvider | None:

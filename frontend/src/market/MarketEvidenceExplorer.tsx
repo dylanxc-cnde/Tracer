@@ -170,6 +170,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
 
   async function handleObservation(nextFile?: File, manualRefresh = false) {
     if (activeRequest.current) return
+    const retryingCardOrigin = manualRefresh && error !== null && !file && awaitingCardOrigin.current !== undefined
     const request = new AbortController()
     activeRequest.current = request
     relinksDuringRead.current = []
@@ -214,7 +215,10 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
       setHasRead(true)
       if (matchingJob && batch && summary.current?.closest('details')?.open) {
         applyView(viewForPosting(matchingJob, batch.jobs, { conditions, period, industry, view, selectedId, limit }))
-        if (document.activeElement === summary.current) setFocusRequest({ target: 'posting', id: matchingJob.source_posting_id })
+        if (document.activeElement === summary.current ||
+          retryingCardOrigin && document.activeElement === refreshObservations.current) {
+          setFocusRequest({ target: 'posting', id: matchingJob.source_posting_id })
+        }
       }
       if (nextFile && selectedFile.current === nextFile) {
         selectedFile.current = null

@@ -37,6 +37,15 @@ def accepted_observation(observation: MarketObservation) -> MarketObservation:
     )
 
 
+def same_accepted_observation(left: MarketObservation, right: MarketObservation) -> bool:
+    """Compare accepted batch facts by their unique stable posting IDs."""
+    return (
+        left.model_dump(exclude={"jobs"}) == right.model_dump(exclude={"jobs"})
+        and {job.source_posting_id: job for job in left.jobs}
+        == {job.source_posting_id: job for job in right.jobs}
+    )
+
+
 def decode_relink_evidence(
     file_sha256: str, payload_json: str, raw_json: bytes | None,
 ) -> MarketObservation:
@@ -258,7 +267,7 @@ def _origin_match(
         if original is not None and original != uploaded:
             raise DataError("Original Market re-link evidence is inconsistent")
         original = uploaded
-    if original is None or original != current:
+    if original is None or not same_accepted_observation(original, current):
         return None
 
     original_ref, card = verify_original_card_receipt(origin)

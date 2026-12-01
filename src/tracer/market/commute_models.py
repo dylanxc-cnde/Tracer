@@ -103,6 +103,13 @@ class CommuteNoPlan(_CommuteModel):
         "outside_search_window",
         "no_transit",
     ]
+    later_connection_found: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def check_later_connection(self) -> "CommuteNoPlan":
+        if self.later_connection_found and self.status != "outside_search_window":
+            raise ValueError("A later connection belongs to an outside-window result")
+        return self
 
 
 CommuteResult = Annotated[CommutePlanned | CommuteNoPlan, Field(discriminator="status")]

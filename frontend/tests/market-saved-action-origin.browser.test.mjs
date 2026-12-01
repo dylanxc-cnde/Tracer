@@ -48,7 +48,7 @@ const batch = {
 }
 const verified = { file_sha256: batch.file_sha256, posting_id: postingId, card_key: cardKey }
 
-async function openSavedAction({ page, context, baseURL }, { readOrigin, observation = batch, today = false }) {
+async function openSavedAction({ page, context, baseURL }, { readOrigin, observation = batch, readObservation, today = false }) {
   const requests = []
   const unexpected = []
   const diagnostics = []
@@ -60,7 +60,7 @@ async function openSavedAction({ page, context, baseURL }, { readOrigin, observa
   page.on('pageerror', error => diagnostics.push(error.message))
   page.on('console', entry => {
     if (!['warning', 'error'].includes(entry.type())) return
-    if (entry.location().url === api + originPath && /status of 503/.test(entry.text())) return
+    if ([originPath, observations].some(path => entry.location().url === api + path) && /status of 503/.test(entry.text())) return
     diagnostics.push(entry.text())
   })
   await context.route('**/*', async route => {
@@ -69,7 +69,7 @@ async function openSavedAction({ page, context, baseURL }, { readOrigin, observa
     if (url.origin === api && request.method() === 'GET') {
       requests.push(url.pathname)
       if (url.pathname === originPath) return readOrigin(route)
-      if (url.pathname === observations) return route.fulfill({ json: observation })
+      if (url.pathname === observations) return readObservation ? readObservation(route) : route.fulfill({ json: observation })
       if (url.pathname === cards) return route.fulfill({ json: [siblingCard, card] })
       if (url.pathname === `${cards}/${cardKey}`) return route.fulfill({ json: card })
       if (url.pathname === '/home/overview') return route.fulfill({ json: {
@@ -103,6 +103,31 @@ async function openSavedAction({ page, context, baseURL }, { readOrigin, observa
   await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
   return { nav, dialog, linkedJob, openOrigin, retryOrigin, reads: path => requests.filter(request => request === path).length,
     unexpected, diagnostics }
+}
+
+for (const width of [1440, 900]) {
+  test(`R050-11 focuses the precise saved origin after the first Market read fails at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    let failure = true
+    const { openOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+      readOrigin: route => route.fulfill({ json: verified }),
+      readObservation: route => failure ? route.fulfill({ status: 503, json: { detail: 'Synthetic read outage' } })
+        : route.fulfill({ json: batch }),
+    })
+    await openOrigin.press('Enter')
+    const explorer = marketExplorer(page)
+    await expect(explorer.getByRole('alert')).toBeVisible()
+    await expect(explorer.getByText('Explore observed jobs', { exact: true })).toBeFocused()
+    expect(reads(observations)).toBe(1)
+    failure = false
+    await explorer.getByRole('button', { name: 'Retry observation read', exact: true }).press('Enter')
+    await expectExactMarketRow(page)
+    expect(reads(observations)).toBe(2)
+    expect(reads(originPath)).toBe(1)
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
 }
 
 const marketExplorer = page => page.locator('.market-evidence')

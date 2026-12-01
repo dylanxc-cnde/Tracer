@@ -75,7 +75,11 @@ function EstimateFeedback({ estimate, departureErrorId }: { estimate: EstimateSt
   return <div className="information-height" ref={frameRef}><div ref={contentRef}>
     {estimate.status === 'loading' && <p role="status">Checking planned commute…</p>}
     {estimate.status === 'failed' && <p role="alert" className="market-evidence__error" id={departureErrorId}>{estimate.message}</p>}
-    {estimate.status === 'ready' && estimate.result.status !== 'planned' && <p role="status">{noPlan[estimate.result.status]}</p>}
+    {estimate.status === 'ready' && estimate.result.status !== 'planned' && <p role="status">
+      {estimate.result.status === 'outside_search_window' && estimate.result.later_connection_found
+        ? 'A scheduled public transport connection was found after the two-hour departure window. Try a later departure time.'
+        : noPlan[estimate.result.status]}
+    </p>}
     <div aria-live="polite">
       {estimate.status === 'ready' && estimate.result.status === 'planned' && <PlannedCommute result={estimate.result} />}
     </div>

@@ -7,8 +7,10 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.api.factories import make_card_update_request
 from tracer.api.app import create_app
 from tracer.market.store import MarketObservationStore
+from tracer.workspace_archive import export_workspace, restore_workspace
 
 
 OBSERVATION = "/market/observation"
@@ -273,7 +275,7 @@ def test_card_history_reads_exact_original_evidence_after_active_batch_changes(c
         assert card_history(reopened, sibling["card_key"]) is None
 
 
-def test_card_history_distinguishes_legacy_direct_link_from_ordinary_card(client, database_path, batch):
+def test_card_history_reads_retained_legacy_observation_without_writing(client, database_path, batch):
     assert card_history(client, uuid4()) is None
     original, _ = import_batch(client, batch)
     observed_card, body = create_observed_card(client, original, "mobility")
@@ -285,14 +287,67 @@ def test_card_history_distinguishes_legacy_direct_link_from_ordinary_card(client
         connection.execute("DROP TABLE market_observation_relink_evidence")
 
     observed_key = observed_card["card_key"]
-    assert card_origin(client, observed_key)["file_sha256"] == original
-    assert card_history(client, observed_key) == {
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        before = database_path.read_bytes()
+        assert card_origin(reopened, observed_key)["file_sha256"] == original
+        assert card_history(reopened, observed_key) == {
+            "file_sha256": original,
+            "posting_id": "mobility",
+            "card_key": observed_key,
+            "evidence": {
+                "observed_on": batch["observed_on"],
+                "published_on": batch["jobs"][0]["published_on"],
+                "source_name": batch["source"]["name"],
+                "source_url": batch["source"]["url"],
+                "source_record_url": batch["jobs"][0]["source_record_url"],
+                "posting_url": SOURCE_URL,
+            },
+        }
+        assert card_history(reopened, created.json()["card_key"]) is None
+        assert database_path.read_bytes() == before
+
+
+def test_card_history_does_not_use_unrelated_active_observation_as_legacy_evidence(client, database_path, batch):
+    original, _ = import_batch(client, batch)
+    card, _ = create_observed_card(client, original, "mobility")
+    batch["observed_on"] = "2026-11-30"
+    batch["source"]["name"] = "Other synthetic source"
+    active, _ = import_batch(client, batch)
+    assert active != original
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute(
+            "DELETE FROM market_observation_relink_evidence WHERE file_sha256 = ?",
+            (original,),
+        )
+    before = database_path.read_bytes()
+    assert card_history(client, card["card_key"]) == {
         "file_sha256": original,
         "posting_id": "mobility",
-        "card_key": observed_key,
+        "card_key": card["card_key"],
         "evidence": None,
     }
-    assert card_history(client, created.json()["card_key"]) is None
+    assert database_path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [("$.file_sha256", "0" * 64), ("$.jobs[0].title", "Unverified title (DEMO)")],
+    ids=["digest-mismatch", "frozen-card-mismatch"],
+)
+def test_card_history_rejects_inconsistent_legacy_observation(client, database_path, batch, path, value):
+    original, _ = import_batch(client, batch)
+    card, _ = create_observed_card(client, original, "mobility")
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute("DROP TABLE market_observation_relink_evidence")
+        connection.execute(
+            "UPDATE market_observation SET payload_json = json_set(payload_json, ?, ?)",
+            (path, value),
+        )
+    before = database_path.read_bytes()
+    unavailable = client.get(f"{CARD_HISTORY}/{card['card_key']}")
+    assert_relink_error(unavailable, 503, "market.storage_unavailable")
+    assert unavailable.headers["Cache-Control"] == "no-store"
+    assert database_path.read_bytes() == before
 
 
 @pytest.mark.parametrize("corruption", [
@@ -431,6 +486,77 @@ def test_relink_reformatted_observation_preserves_exact_same_url_cards_and_recei
                 "mobility": None,
                 "accessibility": accessibility["card_key"],
             }
+
+
+def test_relink_reordered_jobs_retains_exact_notes_receipts_and_archive(
+    client, database_path, tmp_path, batch,
+):
+    batch["jobs"][1]["title"] = batch["jobs"][0]["title"]
+    original, original_raw = import_batch(client, batch)
+    first, first_request = create_observed_card(client, original, "mobility")
+    sibling, _ = create_observed_card(client, original, "accessibility")
+    first_path = f"{CARDS}/{first['card_key']}"
+    notes = "Vor der Bewerbung nach den Aufgaben fragen."
+    noted = client.patch(first_path, json=make_card_update_request(
+        changed_fields=["user_notes"], expected_revision=0, user_notes=notes,
+    ))
+    assert noted.status_code == 200, noted.text
+    assert noted.json()["user_notes"] == notes
+    cards = [first, sibling]
+    state = market_state(client, cards)
+
+    batch["jobs"].reverse()
+    active, active_raw = import_batch(client, batch)
+    assert active != original
+    assert list(current_links(client)) == ["accessibility", "mobility"]
+    assert current_links(client) == {"accessibility": None, "mobility": None}
+
+    for posting_id, card in zip(("mobility", "accessibility"), cards, strict=True):
+        params = {"file_sha256": active, "posting_id": posting_id}
+        reviewed = client.get(RELINK, params=params)
+        assert reviewed.status_code == 200, reviewed.text
+        assert reviewed.json() == {
+            **params,
+            "original_file_sha256": original,
+            "card_key": card["card_key"],
+            "card_title": batch["jobs"][0]["title"],
+            "original_observed_on": batch["observed_on"],
+            "observed_on": batch["observed_on"],
+            "equivalence": "same_accepted_facts",
+        }
+        assert current_links(client)[posting_id] is None
+        confirmed = client.put(RELINK, params={
+            **params, "original_file_sha256": original, "card_key": card["card_key"],
+        })
+        assert confirmed.status_code == 200, confirmed.text
+        assert confirmed.json() == reviewed.json()
+    assert market_state(client, cards) == state
+
+    archive = tmp_path / "reordered.tracer-workspace"
+    destination = tmp_path / "restored"
+    export_workspace(database_path, archive)
+    restore_workspace(archive, destination)
+    moved = destination / "tracer.sqlite3"
+    with TestClient(create_app(database_path=moved)) as reopened:
+        assert current_links(reopened) == {
+            "accessibility": sibling["card_key"], "mobility": first["card_key"],
+        }
+        assert reopened.get(f"{first_path}/original").json() == first
+        replay = reopened.post(CARDS, json=first_request)
+        assert replay.status_code == 200, replay.text
+        assert replay.json() == noted.json()
+        assert card_history(reopened, first["card_key"])["evidence"]["source_record_url"] == f"{RECORDS_URL}/mobility"
+        assert market_state(reopened, cards) == state
+    with closing(sqlite3.connect(moved)) as connection:
+        assert dict(connection.execute(
+            "SELECT file_sha256, raw_json FROM market_observation_relink_evidence",
+        )) == {original: original_raw, active: active_raw}
+
+    # Reordering must not ignore evidence changes in a same-URL sibling.
+    batch["jobs"][0]["source_record_url"] = f"{RECORDS_URL}/changed"
+    altered, _ = import_batch(client, batch)
+    assert client.get(RELINK, params={"file_sha256": altered, "posting_id": "mobility"}).json() is None
+    assert market_state(client, cards) == state
 
 
 @pytest.mark.parametrize(
