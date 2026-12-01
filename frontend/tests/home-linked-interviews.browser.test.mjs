@@ -19,6 +19,9 @@ const SECOND_RESCHEDULED = `${SECOND} – Termin verlegt`
 const FIRST_RESCHEDULED = `${FIRST} – aktualisierte Einladung`
 const FIRST_NOTES = 'Beispiele zur Auswertung barrierefreier Fahrgastdaten und zur regionalen Mobilitätsplanung vorbereiten (DEMO)'
 const SECOND_NOTES = 'Rückfragen zur Zusammenarbeit mit Kommunen und zur Datenqualität für Verkehrsentwicklungspläne sammeln (DEMO)'
+const RECEIPT_HEADER = 'Tracer-Card-Edit-Workspace-File'
+const EXPECTED_FILE = 'tracer-expected-card-edit-workspace-file'
+const workspaceReceipt = file => ({ [RECEIPT_HEADER]: file, 'Access-Control-Expose-Headers': RECEIPT_HEADER })
 const prepPath = eventId => `${INTERVIEWS}/${eventId}/preparation`
 const reflectionPath = eventId => `${INTERVIEWS}/${eventId}/reflection`
 
@@ -37,7 +40,7 @@ function interview(title, id, date, preparation = null) {
 }
 
 async function openWorkspace({ page, context, baseURL }, { initialSessions = [], sharedSessions, maySchedule = false,
-  lostCreateTitle, writePreparation, writeReflection, adjustments } = {}) {
+  lostCreateTitle, writePreparation, writeReflection, adjustments, extraRoutes = {}, workspaceFile, initialPage = 'Home' } = {}) {
   const sessions = sharedSessions ?? structuredClone(initialSessions)
   const writes = []
   const calls = []
@@ -54,11 +57,12 @@ async function openWorkspace({ page, context, baseURL }, { initialSessions = [],
     if (url.origin === API) {
       const key = `${request.method()} ${url.pathname}`
       calls.push(key)
+      if (extraRoutes[key]) return extraRoutes[key](route, request)
       if (key === 'GET /home/overview') {
         const events = sessions.map(session => session.event).filter(event => !event.cancelled)
         const before = field => events.filter(event => event.starts_at < url.searchParams.get(field))
           .map(event => ({ event, card_missing: false }))
-        return route.fulfill({ json: {
+        return route.fulfill({ headers: workspaceFile ? workspaceReceipt(workspaceFile) : undefined, json: {
           today: { tasks: [], completed_tasks: [], completed_count: 0, events: before('day_end') },
           upcoming: { tasks: [], events: before('upcoming_end') },
           your_search: { active: 2, awaiting_reply: 2, interviews: before('interviews_end').length },
@@ -114,7 +118,7 @@ async function openWorkspace({ page, context, baseURL }, { initialSessions = [],
   await page.goto('/')
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
   const home = nav.getByRole('button', { name: 'Home', exact: true })
-  await home.press('Enter')
+  await nav.getByRole('button', { name: initialPage, exact: true }).press('Enter')
   const history = page.getByRole('region', { name: 'Your search', exact: true })
     .locator('details').filter({ has: page.getByText('Recorded applications (2)', { exact: true }) })
   const row = history.getByRole('listitem').filter({ has: page.getByText(JOB, { exact: true }) })
@@ -130,6 +134,184 @@ async function openInterviewSessions(history, row) {
 
 const sessionTitle = (row, title) => row.getByText(title, { exact: true })
 const sessionToggle = (row, title) => row.locator('summary').filter({ hasText: title })
+
+for (const width of [1440, 900]) {
+  test(`NS-15 keeps interview sessions and notes in the verified original application at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const fileA = 'a'.repeat(64)
+    const fileB = 'b'.repeat(64)
+    const eventId = 'a0000000-0000-4000-8000-000000000056'
+    const secondId = 'a0000000-0000-4000-8000-000000000057'
+    const originalDate = '2026-11-30T13:20:00.000Z'
+    const copiedDate = '2026-12-08T15:05:00.000Z'
+    const copiedTitle = 'Nur in der Kopie gespeichertes zweites Gespräch (DEMO)'
+    const copiedPreparation = 'Nur in der Kopie gespeicherte Vorbereitung (DEMO)'
+    const originalReflection = 'Auswertung des Gesprächs im ursprünglichen Arbeitsbereich (DEMO)'
+    const preparationDraft = 'Neue Vorbereitung aus dem ursprünglichen Anwendungsentwurf (DEMO)'
+    const original = {
+      ...interview(FIRST, eventId, originalDate, { text: FIRST_NOTES, revision: 2 }),
+      reflection: { text: originalReflection, revision: 4 },
+    }
+    const copy = [
+      { ...interview(FIRST, eventId, copiedDate, { text: copiedPreparation, revision: 2 }),
+        reflection: { text: '', revision: 5 } },
+      interview(copiedTitle, secondId, copiedDate, { text: copiedPreparation, revision: 3 }),
+    ]
+    const copiedBefore = structuredClone(copy)
+    const activity = { event_id: 'a0000000-0000-4000-8000-000000000059',
+      kind: 'application_recorded', occurred_at: NOW, card_key: CARD_KEY, subject_key: `application_recorded:${APPLICATION_ID}` }
+    const prep = `${prepPath(eventId)}/workspace-save`
+    const reflect = `${reflectionPath(eventId)}/workspace-save`
+    const reads = []
+    const writes = []
+    let currentFile = fileA
+    const changedFile = route => route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+    const writeNote = kind => (route, request) => {
+      const file = request.headers()[EXPECTED_FILE]
+      const body = request.postDataJSON()
+      writes.push({ kind, file, currentFile, body })
+      if (currentFile !== file) return changedFile(route)
+      expect(file).toBe(fileA)
+      expect(body.expected_revision).toBe(original[kind].revision)
+      const saved = { text: body.text, revision: body.expected_revision + 1 }
+      original[kind] = saved
+      if (kind === 'reflection') return route.fulfill({ status: 502, json: { detail: 'synthetic lost save receipt' } })
+      return route.fulfill({ headers: workspaceReceipt(fileA),
+        json: { application_id: APPLICATION_ID, event_id: eventId, ...saved } })
+    }
+    const { row, unexpected, calls, diagnostics } = await openWorkspace({ page, context, baseURL }, {
+      workspaceFile: fileA, initialPage: 'Activity',
+      extraRoutes: {
+        'GET /home/activity': route => route.fulfill({ headers: workspaceReceipt(fileA), json: {
+          events: [activity], recording_started_at: NOW,
+          linked_jobs: [{ card_key: CARD_KEY, card_title: JOB, card_missing: false }],
+          application_statuses: [{ ...application, event_id: activity.event_id }],
+        } }),
+        [`GET ${INTERVIEWS}`]: (route, request) => {
+          const file = request.headers()[EXPECTED_FILE]
+          reads.push({ file, currentFile })
+          if (width === 1440 && file === fileA && currentFile === fileB) return changedFile(route)
+          return route.fulfill({ headers: workspaceReceipt(currentFile), json: {
+            application_id: APPLICATION_ID, interviews: currentFile === fileA ? [original] : copy,
+          } })
+        },
+        [`PUT ${prep}`]: writeNote('preparation'),
+        [`PUT ${reflect}`]: writeNote('reflection'),
+      },
+    })
+    await page.getByRole('button', { name: 'Open recorded application', exact: true }).press('Enter')
+    await expect(row.getByRole('button', { name: 'View application activity', exact: true })).toBeFocused()
+    expect(reads).toEqual([])
+    const interviews = row.locator('details.application-interviews')
+    const sessionSummary = sessionToggle(interviews, FIRST)
+    const sessions = interviews.getByRole('list', { name: 'Recorded interview sessions' })
+    const copyDate = interviews.locator(`time[datetime="${copiedDate}"]`)
+    const expectNoCopy = async () => {
+      await expect(copyDate).toHaveCount(0)
+      await expect(interviews.getByText(copiedTitle, { exact: true })).toHaveCount(0)
+      await expect(interviews.getByText(copiedPreparation, { exact: true })).toHaveCount(0)
+    }
+
+    currentFile = fileB
+    await interviews.getByText('Interview sessions', { exact: true }).press('Enter')
+    const retryList = interviews.getByRole('button', { name: 'Retry loading interviews', exact: true })
+    await expect(interviews.getByRole('alert')).toContainText(/original workspace/i)
+    await expect(sessions).toHaveCount(0)
+    await expectNoCopy()
+    expect(reads).toEqual([{ file: fileA, currentFile: fileB }])
+
+    currentFile = fileA
+    await retryList.press('Enter')
+    await expect(sessionSummary).toBeVisible()
+    await expect(sessions.locator(`time[datetime="${originalDate}"]`)).toBeVisible()
+    await sessionSummary.press('Enter')
+    const session = sessionSummary.locator('..')
+    async function attemptFromCopy(kind, notes, draft, revision) {
+      const form = session.getByRole('form', { name: `Interview ${kind}`, exact: true })
+      const save = form.getByRole('button', { name: `Save ${kind}`, exact: true })
+      const read = form.getByRole('button', { name: `Read saved ${kind}`, exact: true })
+      const savedRevision = form.getByText(`Saved revision ${revision}`, { exact: true })
+      await notes.fill(draft)
+      currentFile = fileB
+      await save.press('Enter')
+      await expect(form.getByRole('alert')).toContainText(/original workspace/i)
+      await expect(read).toBeEnabled()
+      await expect(save).toBeDisabled()
+      await expect(notes).toHaveValue(draft)
+      await expect(savedRevision).toBeVisible()
+      await read.press('Enter')
+      await expect(form.getByRole('alert')).toContainText(/your draft is still here/i)
+      await expect(save).toBeDisabled()
+      await expect(notes).toHaveValue(draft)
+      await expect(savedRevision).toBeVisible()
+      await expectNoCopy()
+
+      currentFile = fileA
+      await read.press('Enter')
+      await expect(form.getByRole('status')).toContainText(`Saved ${kind} read.`)
+      await expect(notes).toHaveValue(draft)
+      await expect(notes).toBeFocused()
+      await expect(save).toBeEnabled()
+      return { form, save, read }
+    }
+
+    const preparation = session.getByRole('textbox', { name: 'Preparation notes', exact: true })
+    await expect(preparation).toHaveValue(FIRST_NOTES)
+    const prepared = await attemptFromCopy('preparation', preparation, preparationDraft, 2)
+    expect(original.preparation).toEqual({ text: FIRST_NOTES, revision: 2 })
+    await prepared.save.press('Enter')
+    await expect(prepared.form.getByRole('status')).toHaveText('Preparation saved.')
+    await expect(prepared.form.getByText('Saved revision 3', { exact: true })).toBeVisible()
+    expect(original.preparation).toEqual({ text: preparationDraft, revision: 3 })
+
+    const reflectionOpener = session.getByRole('button', { name: 'Reflect on interview', exact: true })
+    await reflectionOpener.press('Enter')
+    const reflection = session.getByRole('textbox', { name: 'Reflection notes', exact: true })
+    await expect(reflection).toBeFocused()
+    await expect(reflection).toHaveValue(originalReflection)
+    const reflected = await attemptFromCopy('reflection', reflection, '', 4)
+    expect(original.reflection).toEqual({ text: originalReflection, revision: 4 })
+    await reflected.save.press('Enter')
+    await expect(reflected.read).toBeEnabled()
+    await expect(reflected.form.getByRole('alert')).toContainText('Could not confirm this save.')
+    expect(original.reflection).toEqual({ text: '', revision: 5 })
+
+    currentFile = fileB
+    await reflected.read.press('Enter')
+    await expect(reflected.form.getByRole('alert')).toContainText(/your draft is still here/i)
+    await expect(reflected.form.getByText('Saved revision 4', { exact: true })).toBeVisible()
+    await expect(reflection).toHaveValue('')
+    await expect(reflected.save).toBeDisabled()
+
+    currentFile = fileA
+    await reflected.read.press('Enter')
+    await expect(reflected.form.getByRole('status')).toHaveText('Saved reflection matches the draft.')
+    await expect(reflected.form.getByText('Saved revision 5', { exact: true })).toBeVisible()
+    await expect(reflection).toBeFocused()
+    await expect(reflection).toHaveValue('')
+    await expect(reflected.read).toHaveCount(0)
+    await expect(reflected.save).toBeDisabled()
+    await page.screenshot({ path: testInfo.outputPath('verified-original-interview-notes.png'), animations: 'disabled' })
+    await reflection.press('Escape')
+    await expect(reflectionOpener).toBeFocused()
+    await reflectionOpener.press('Enter')
+    await reflected.form.getByRole('button', { name: 'Return to application', exact: true }).press('Enter')
+    await expect(row.getByText(JOB, { exact: true })).toBeFocused()
+
+    expect(reads).toEqual([fileB, fileA, fileB, fileA, fileB, fileA, fileB, fileA].map(active => ({ file: fileA, currentFile: active })))
+    expect(writes).toEqual([
+      { kind: 'preparation', file: fileA, currentFile: fileB, body: { text: preparationDraft, expected_revision: 2 } },
+      { kind: 'preparation', file: fileA, currentFile: fileA, body: { text: preparationDraft, expected_revision: 2 } },
+      { kind: 'reflection', file: fileA, currentFile: fileB, body: { text: '', expected_revision: 4 } },
+      { kind: 'reflection', file: fileA, currentFile: fileA, body: { text: '', expected_revision: 4 } },
+    ])
+    expect(calls.filter(call => call.startsWith('PUT '))).toEqual([`PUT ${prep}`, `PUT ${prep}`, `PUT ${reflect}`, `PUT ${reflect}`])
+    expect(copy).toEqual(copiedBefore)
+    expect(unexpected).toEqual([])
+    expect(diagnostics.filter(entry => entry.type === 'pageerror')).toEqual([])
+  })
+}
 
 test('Home schedules independent application-linked interview sessions and preparation at 1440×1000', async ({ page, context, baseURL }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 })

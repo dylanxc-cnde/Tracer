@@ -474,7 +474,8 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
     {record.assessment && <RecordedApplicationAssessment key={`${record.assessment.match_id}:${record.assessment.revision}`}
       applicationId={record.application_id} cardKey={record.card_key} appliedOn={record.applied_on}
       assessment={record.assessment} titleId={titleId} workspaceFile={workspaceFile} />}
-    <ApplicationInterviews applicationId={record.application_id} refreshToken={interviewRefreshToken}
+    <ApplicationInterviews key={workspaceFile ?? ''} applicationId={record.application_id} refreshToken={interviewRefreshToken}
+      workspaceFile={workspaceFile}
       notice={interviewNotice} onSchedule={onScheduleInterview} onReturnToApplication={() => titleTarget.current?.focus()} />
   </li>
 }

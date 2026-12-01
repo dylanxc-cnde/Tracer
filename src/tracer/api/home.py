@@ -306,7 +306,15 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
     @router.get(
         "/applications/{application_id}/interviews", response_model=ApplicationInterviews
     )
-    def read_application_interviews(application_id: UUID) -> ApplicationInterviews:
+    def read_application_interviews(
+        application_id: UUID, response: Response,
+        expected_workspace_file: ExpectedCardEditWorkspaceFile = None,
+    ) -> ApplicationInterviews:
+        if expected_workspace_file is not None:
+            return perform_workspace(
+                lambda file: store.application_interviews(application_id, workspace_file=file),
+                response, expected_workspace_file,
+            )
         return perform(lambda: store.application_interviews(application_id))
 
     @router.get(
@@ -337,9 +345,28 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
         application_id: UUID,
         event_id: UUID,
         request: SaveInterviewPreparationRequest,
+        expected_workspace_file: Annotated[str | None, Header(alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER)] = None,
     ) -> InterviewPreparation:
+        if expected_workspace_file is not None:
+            raise card_edit_workspace_changed()
         return perform(
             lambda: store.save_interview_preparation(application_id, event_id, request)
+        )
+
+    @router.put(
+        "/applications/{application_id}/interviews/{event_id}/preparation/workspace-save",
+        response_model=ApplicationInterviewPreparation,
+    )
+    def save_interview_preparation_in_workspace(
+        application_id: UUID, event_id: UUID, request: SaveInterviewPreparationRequest, response: Response,
+        expected_workspace_file: RequiredWorkspaceFile,
+    ) -> ApplicationInterviewPreparation:
+        note = perform_workspace(
+            lambda file: store.save_interview_preparation(application_id, event_id, request, workspace_file=file),
+            response, expected_workspace_file,
+        )
+        return ApplicationInterviewPreparation(
+            application_id=application_id, event_id=event_id, text=note.text, revision=note.revision,
         )
 
     @router.get(
@@ -368,9 +395,28 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
         application_id: UUID,
         event_id: UUID,
         request: SaveInterviewNoteRequest,
+        expected_workspace_file: Annotated[str | None, Header(alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER)] = None,
     ) -> InterviewNote:
+        if expected_workspace_file is not None:
+            raise card_edit_workspace_changed()
         return perform(
             lambda: store.save_interview_reflection(application_id, event_id, request)
+        )
+
+    @router.put(
+        "/applications/{application_id}/interviews/{event_id}/reflection/workspace-save",
+        response_model=ApplicationInterviewReflection,
+    )
+    def save_interview_reflection_in_workspace(
+        application_id: UUID, event_id: UUID, request: SaveInterviewNoteRequest, response: Response,
+        expected_workspace_file: RequiredWorkspaceFile,
+    ) -> ApplicationInterviewReflection:
+        note = perform_workspace(
+            lambda file: store.save_interview_reflection(application_id, event_id, request, workspace_file=file),
+            response, expected_workspace_file,
+        )
+        return ApplicationInterviewReflection(
+            application_id=application_id, event_id=event_id, text=note.text, revision=note.revision,
         )
 
     return router

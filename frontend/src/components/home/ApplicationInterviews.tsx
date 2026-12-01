@@ -21,10 +21,11 @@ function latest(local: InterviewNote | null, received: InterviewNote | null) {
 
 const dateTime = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
 
-function InterviewNotes({ interview, kind, titleId, visible = true, onClose, onReturnToApplication }: {
+function InterviewNotes({ interview, kind, titleId, workspaceFile, visible = true, onClose, onReturnToApplication }: {
   interview: ApplicationInterview
   kind: InterviewNoteKind
   titleId: string
+  workspaceFile?: string
   visible?: boolean
   onClose?: () => void
   onReturnToApplication?: () => void
@@ -82,7 +83,7 @@ function InterviewNotes({ interview, kind, titleId, visible = true, onClose, onR
     setBusy('save')
     setFeedback(null)
     try {
-      const confirmed = await saveInterviewNote(event.application_id, event.event_id, kind, draft.text, draft.revision)
+      const confirmed = await saveInterviewNote(event.application_id, event.event_id, kind, draft.text, draft.revision, workspaceFile)
       if (pending.current !== operation) return
       if (confirmed.revision < revision(currentSaved.current)) {
         setNeedsRead(true)
@@ -115,7 +116,7 @@ function InterviewNotes({ interview, kind, titleId, visible = true, onClose, onR
     setBusy('read')
     setFeedback(null)
     try {
-      const result = await getApplicationInterviews(event.application_id, operation.controller.signal)
+      const result = await getApplicationInterviews(event.application_id, operation.controller.signal, workspaceFile)
       if (pending.current !== operation) return
       const session = result.interviews.find(({ event: entry }) => entry.event_id === event.event_id)
       if (!session) {
@@ -136,9 +137,10 @@ function InterviewNotes({ interview, kind, titleId, visible = true, onClose, onR
       setFeedback({ kind: 'status', message: alreadySaved ? `Saved ${kind} matches the draft.` :
         `Saved ${kind} read. Review the saved version before saving your draft again.` })
       if (document.activeElement === trigger) readTrigger.current = trigger
-    } catch {
+    } catch (error) {
       if (pending.current === operation) {
-        setFeedback({ kind: 'error', message: `Could not read saved ${kind}. Your draft is still here.` })
+        const reason = error instanceof InterviewNoteError ? error.message : `Could not read saved ${kind}.`
+        setFeedback({ kind: 'error', message: `${reason} Your draft is still here.` })
       }
     } finally {
       if (pending.current === operation) {
@@ -181,9 +183,10 @@ function InterviewNotes({ interview, kind, titleId, visible = true, onClose, onR
   </form>
 }
 
-function InterviewSession({ interview, onReturnToApplication }: {
+function InterviewSession({ interview, onReturnToApplication, workspaceFile }: {
   interview: ApplicationInterview
   onReturnToApplication: () => void
+  workspaceFile?: string
 }) {
   const { event } = interview
   const [reflectionOpen, setReflectionOpen] = useState(false)
@@ -210,14 +213,14 @@ function InterviewSession({ interview, onReturnToApplication }: {
         {' · '}{event.cancelled ? 'Cancelled' : 'Scheduled'}
       </span>
     </summary>
-    <InterviewNotes interview={interview} kind="preparation" titleId={titleId} />
+    <InterviewNotes interview={interview} kind="preparation" titleId={titleId} workspaceFile={workspaceFile} />
     <div className="application-interviews__reflection">
       <div className="application-interviews__actions">
         <button type="button" ref={reflectionTrigger} aria-controls={reflectionId} aria-expanded={reflectionOpen}
           onClick={() => reflectionOpen ? handleCloseReflection() : setReflectionOpen(true)}>Reflect on interview</button>
       </div>
       <div id={reflectionId} className="information-reveal" hidden={!reflectionOpen}>
-        <InterviewNotes interview={interview} kind="reflection" titleId={titleId} visible={reflectionOpen}
+        <InterviewNotes interview={interview} kind="reflection" titleId={titleId} visible={reflectionOpen} workspaceFile={workspaceFile}
           onClose={handleCloseReflection} onReturnToApplication={handleReturnToApplication} />
       </div>
     </div>
@@ -226,16 +229,19 @@ function InterviewSession({ interview, onReturnToApplication }: {
 
 type ApplicationInterviewsProps = {
   applicationId: string
+  workspaceFile?: string
   refreshToken: number
   notice?: string
   onSchedule?: (trigger: HTMLButtonElement) => void
   onReturnToApplication: () => void
 }
 
-export function ApplicationInterviews({ applicationId, refreshToken, notice, onSchedule, onReturnToApplication }: ApplicationInterviewsProps) {
+type SessionRead = { kind: 'loading' | 'ready' } | { kind: 'failed'; message: string }
+
+export function ApplicationInterviews({ applicationId, refreshToken, notice, onSchedule, onReturnToApplication, workspaceFile }: ApplicationInterviewsProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
-  const [read, setRead] = useState<'loading' | 'failed' | 'ready'>('loading')
+  const [read, setRead] = useState<SessionRead>({ kind: 'loading' })
   const [data, setData] = useState<Awaited<ReturnType<typeof getApplicationInterviews>> | null>(null)
   const pending = useRef<AbortController>(null)
   const interviews = data?.application_id === applicationId ? data.interviews : null
@@ -244,18 +250,20 @@ export function ApplicationInterviews({ applicationId, refreshToken, notice, onS
     if (!isOpen) return
     const request = new AbortController()
     pending.current = request
-    setRead('loading')
+    setRead({ kind: 'loading' })
 
     async function load() {
       await Promise.resolve()
       if (request.signal.aborted) return
       try {
-        const result = await getApplicationInterviews(applicationId, request.signal)
+        const result = await getApplicationInterviews(applicationId, request.signal, workspaceFile)
         if (request.signal.aborted) return
         setData(result)
-        setRead('ready')
-      } catch {
-        if (!request.signal.aborted) setRead('failed')
+        setRead({ kind: 'ready' })
+      } catch (error) {
+        if (!request.signal.aborted) setRead({ kind: 'failed',
+          message: error instanceof InterviewNoteError ? error.message : 'Could not load interview sessions.',
+        })
       }
     }
 
@@ -264,7 +272,7 @@ export function ApplicationInterviews({ applicationId, refreshToken, notice, onS
       request.abort()
       if (pending.current === request) pending.current = null
     }
-  }, [applicationId, isOpen, loadAttempt, refreshToken])
+  }, [applicationId, isOpen, loadAttempt, refreshToken, workspaceFile])
 
   function handleToggle(event: SyntheticEvent<HTMLDetailsElement>) {
     if (event.currentTarget !== event.target) return
@@ -278,17 +286,17 @@ export function ApplicationInterviews({ applicationId, refreshToken, notice, onS
     <div className="application-interviews__body">
       <div className="application-interviews__actions">
         <button type="button" aria-disabled={!onSchedule} onClick={event => onSchedule?.(event.currentTarget)}>Schedule interview</button>
-        <button type="button" aria-disabled={read === 'loading'} onClick={() => {
-          if (read !== 'loading') setLoadAttempt(attempt => attempt + 1)
-        }}>{read === 'failed' ? 'Retry loading interviews' : 'Reload interviews'}</button>
+        <button type="button" aria-disabled={read.kind === 'loading'} onClick={() => {
+          if (read.kind !== 'loading') setLoadAttempt(attempt => attempt + 1)
+        }}>{read.kind === 'failed' ? 'Retry loading interviews' : 'Reload interviews'}</button>
       </div>
       {notice && <p role="status">{notice}</p>}
-      {read === 'loading' && <p role="status">Loading interview sessions…</p>}
-      {read === 'failed' && <p role="alert">Could not load interview sessions.{interviews?.length ? ' Previously loaded sessions are still shown.' : ''}</p>}
-      {read === 'ready' && interviews?.length === 0 && <p>No interview sessions recorded.</p>}
+      {read.kind === 'loading' && <p role="status">Loading interview sessions…</p>}
+      {read.kind === 'failed' && <p role="alert">{read.message}{interviews?.length ? ' Previously loaded sessions are still shown.' : ''}</p>}
+      {read.kind === 'ready' && interviews?.length === 0 && <p>No interview sessions recorded.</p>}
       {interviews && interviews.length > 0 && <ul aria-label="Recorded interview sessions">
         {interviews.map(interview => <li key={`${applicationId}:${interview.event.event_id}`}>
-          <InterviewSession interview={interview} onReturnToApplication={onReturnToApplication} />
+          <InterviewSession interview={interview} onReturnToApplication={onReturnToApplication} workspaceFile={workspaceFile} />
         </li>)}
       </ul>}
     </div>

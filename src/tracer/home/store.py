@@ -565,10 +565,13 @@ class HomeStore:
                     )
             raise HomeError("home.not_found")
 
-    def application_interviews(self, application_id: UUID) -> ApplicationInterviews:
-        with closing(sqlite3.connect(self.database_path)) as connection, connection:
-            connection.execute("BEGIN")
-            card_key = self._application_card_key(connection, application_id)
+    def application_interviews(
+        self, application_id: UUID, *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> ApplicationInterviews:
+        with posting_transaction(self.database_path, workspace_file) as connection:
+            card_key = self._interview_application_card_key(
+                connection, application_id, verify_application=workspace_file is not None,
+            )
             interviews = []
             if self._exists(connection, "home_application_interviews"):
                 reflections = self._interview_reflections(connection, application_id)
@@ -631,13 +634,24 @@ class HomeStore:
             for event_id, text, revision in rows
         }
 
+    def _interview_application_card_key(
+        self, connection: sqlite3.Connection, application_id: UUID, *, verify_application: bool,
+    ) -> str:
+        if verify_application:
+            return str(self._scoped_application(connection, application_id).card_key)
+        return self._application_card_key(connection, application_id)
+
     def _linked_interview_preparation(
         self,
         connection: sqlite3.Connection,
         application_id: UUID,
         event_id: UUID,
+        *,
+        verify_application: bool,
     ) -> tuple[str | None, int]:
-        card_key = self._application_card_key(connection, application_id)
+        card_key = self._interview_application_card_key(
+            connection, application_id, verify_application=verify_application,
+        )
         if not self._exists(connection, "home_application_interviews"):
             raise HomeError("home.not_found")
         row = connection.execute(
@@ -679,21 +693,25 @@ class HomeStore:
         application_id: UUID,
         event_id: UUID,
         request: SaveInterviewPreparationRequest,
+        *,
+        workspace_file: ProfileWorkspaceFile | None = None,
     ) -> InterviewPreparation:
-        with closing(sqlite3.connect(self.database_path)) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with posting_transaction(self.database_path, workspace_file, write=True) as connection:
             text, revision = self._linked_interview_preparation(
-                connection, application_id, event_id
+                connection, application_id, event_id,
+                verify_application=workspace_file is not None,
             )
             saved = self._next_interview_note(
                 text, revision, request, "home.preparation_conflict"
             )
             if saved.revision != revision:
-                connection.execute(
+                result = connection.execute(
                     "UPDATE home_application_interviews SET preparation_text=?, preparation_revision=? "
                     "WHERE application_id=? AND event_id=?",
                     (saved.text, saved.revision, str(application_id), str(event_id)),
                 )
+                if workspace_file is not None and result.rowcount != 1:
+                    raise sqlite3.IntegrityError("Application interview preparation was not updated")
             return InterviewPreparation(text=saved.text, revision=saved.revision)
 
     def save_interview_reflection(
@@ -701,10 +719,14 @@ class HomeStore:
         application_id: UUID,
         event_id: UUID,
         request: SaveInterviewNoteRequest,
+        *,
+        workspace_file: ProfileWorkspaceFile | None = None,
     ) -> InterviewNote:
-        with closing(sqlite3.connect(self.database_path)) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
-            self._linked_interview_preparation(connection, application_id, event_id)
+        with posting_transaction(self.database_path, workspace_file, write=True) as connection:
+            self._linked_interview_preparation(
+                connection, application_id, event_id,
+                verify_application=workspace_file is not None,
+            )
             row = None
             if self._exists(connection, "home_interview_reflections"):
                 row = connection.execute(
@@ -723,11 +745,13 @@ class HomeStore:
                         revision INTEGER NOT NULL CHECK (revision>0)
                     )
                 """)
-                connection.execute(
+                result = connection.execute(
                     "INSERT INTO home_interview_reflections VALUES (?,?,?) "
                     "ON CONFLICT (event_id) DO UPDATE SET text=excluded.text, revision=excluded.revision",
                     (str(event_id), saved.text, saved.revision),
                 )
+                if workspace_file is not None and result.rowcount != 1:
+                    raise sqlite3.IntegrityError("Application interview reflection was not updated")
             return saved
 
     @staticmethod

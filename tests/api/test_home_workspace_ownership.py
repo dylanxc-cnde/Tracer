@@ -17,6 +17,7 @@ from tests.api.test_home_interviews import (
     schedule,
 )
 from tests.api.test_profile_match import add_card, start_review
+from tracer.home import store as home_store
 from tracer.home.store import HomeStore
 
 
@@ -230,9 +231,14 @@ def test_saved_interview_notes_and_event_share_one_workspace(tmp_path, kind):
         application = save_application(original)
         saved = schedule(original, interview(application))
         event_path = f"/home/events/{saved['event_id']}"
-        note_path = f"/home/applications/{application['application_id']}/interviews/{saved['event_id']}/{kind}"
+        interviews_path = f"/home/applications/{application['application_id']}/interviews"
+        note_path = f"{interviews_path}/{saved['event_id']}/{kind}"
+        workspace_save = f"{note_path}/workspace-save"
+        activity_before = rows(active, "home_activity_events")
         note = {"text": "  Original synthetic interview note.", "expected_revision": 0}
-        assert original.put(note_path, json=note).status_code == 200
+        legacy_saved = original.put(note_path, json=note)
+        assert legacy_saved.status_code == 200 and RECEIPT not in legacy_saved.headers
+        assert legacy_saved.json() == {"text": note["text"], "revision": 1}
         activity = original.get("/home/activity", params={**ACTIVITY_WINDOW, "include_interview_origins": "true"})
         workspace_file = original.get(f"/posting/card/{application['card_key']}").headers[RECEIPT]
         assert_receipt(activity, workspace_file)
@@ -240,20 +246,31 @@ def test_saved_interview_notes_and_event_share_one_workspace(tmp_path, kind):
         assert_receipt(original.get(event_path), workspace_file)
         headers = {EXPECTED: workspace_file}
         assert_receipt(original.get(note_path, headers=headers), workspace_file)
+        guarded = original.get(interviews_path, headers=headers)
+        assert_receipt(guarded, workspace_file)
+        scoped_note = guarded.json()["interviews"][0][kind]
+        assert scoped_note == legacy_saved.json()
+        legacy = original.get(interviews_path)
+        assert legacy.status_code == 200 and RECEIPT not in legacy.headers and legacy.json() == guarded.json()
+        assert original.put(workspace_save, json=note).status_code == 422
+        assert_changed(original.put(note_path, json=note, headers=headers))
+        assert_changed(original.put(note_path, json=note, headers={EXPECTED: "legacy-unscoped"}))
         copyfile(active, copy)
         with open_workspace(copy) as replacement:
             assert replacement.put(note_path, json={"text": "Replacement-only note", "expected_revision": 1}).status_code == 200
         current_bytes, copy_bytes = active.read_bytes(), copy.read_bytes()
 
         with selected_copy(active, copy, parked):
-            for path in (event_path, note_path):
+            for path in (event_path, note_path, interviews_path):
                 assert_changed(original.get(path, headers=headers))
             assert_changed(original.get("/home/activity", params=ACTIVITY_WINDOW, headers=headers))
+            assert_changed(original.put(workspace_save, json={"text": "Should stay absent", "expected_revision": 1}, headers=headers))
             with open_workspace(active) as replacement:
                 assert replacement.get(note_path).json()["text"] == "Replacement-only note"
-                for path in (event_path, note_path):
+                for path in (event_path, note_path, interviews_path):
                     assert_changed(replacement.get(path, headers=headers))
                 assert_changed(replacement.get("/home/activity", params=ACTIVITY_WINDOW, headers=headers))
+                assert_changed(replacement.put(workspace_save, json={"text": "Should stay absent", "expected_revision": 2}, headers=headers))
 
         response = original.get(note_path, headers=headers)
         assert_receipt(response, workspace_file)
@@ -265,6 +282,88 @@ def test_saved_interview_notes_and_event_share_one_workspace(tmp_path, kind):
         assert_receipt(missing, workspace_file, 404)
         assert active.read_bytes() == current_bytes
         assert copy.read_bytes() == copy_bytes
+
+        receipt = {"application_id": application["application_id"], "event_id": saved["event_id"]}
+        edited = {"text": "  Geänderte Notiz (DEMO)\nVor dem Gespräch prüfen.  ", "expected_revision": 1}
+        cleared = {"text": "  \t\n", "expected_revision": 2}
+        for body, text, revision in ((edited, edited["text"], 2), (cleared, "", 3)):
+            saved_note = original.put(workspace_save, json=body, headers=headers)
+            assert_receipt(saved_note, workspace_file)
+            assert saved_note.json() == {**receipt, "text": text, "revision": revision}
+            stable_db = active.read_bytes()
+            replay = original.put(workspace_save, json=body, headers=headers)
+            assert_receipt(replay, workspace_file)
+            assert replay.json() == saved_note.json()
+            assert active.read_bytes() == stable_db
+
+        full_list = original.get(interviews_path, headers=headers)
+        assert_receipt(full_list, workspace_file)
+        assert full_list.json()["interviews"][0][kind] == {"text": "", "revision": 3}
+        assert_receipt(original.get(note_path, headers=headers), workspace_file, 404)
+        stale_edit = original.put(workspace_save, json=edited, headers=headers)
+        assert stale_edit.status_code == 409 and stale_edit.json() == {"detail": f"home.{kind}_conflict"}
+        assert rows(active, "home_activity_events") == activity_before
+        assert copy.read_bytes() == copy_bytes
+
+
+@pytest.mark.parametrize("kind", ["preparation", "reflection"])
+def test_scoped_interview_note_rolls_back_if_workspace_moves_after_write(tmp_path, monkeypatch, kind):
+    active = tmp_path / "tracer.sqlite3"
+    copy = tmp_path / "copy.sqlite3"
+    parked = tmp_path / "original.sqlite3"
+    with open_workspace(active) as client:
+        application = save_application(client)
+        event = schedule(client, interview(application))
+        scope = client.get(f"/posting/card/{application['card_key']}").headers[RECEIPT]
+        headers = {EXPECTED: scope}
+        interviews_path = f"/home/applications/{application['application_id']}/interviews"
+        save_path = f"{interviews_path}/{event['event_id']}/{kind}/workspace-save"
+        note = {"text": "Synthetic note written before the file moves.", "expected_revision": 0}
+        copyfile(active, copy)
+        before, copied = active.read_bytes(), copy.read_bytes()
+        transaction = home_store.posting_transaction
+
+        @contextmanager
+        def move_after_note_write(database, workspace_file, **options):
+            with transaction(database, workspace_file, **options) as connection:
+                yield connection
+                assert options["write"] and workspace_file is not None
+                if kind == "preparation":
+                    stored = connection.execute("""
+                        SELECT preparation_text, preparation_revision FROM home_application_interviews
+                        WHERE event_id=?
+                    """, (event["event_id"],)).fetchone()
+                else:
+                    stored = connection.execute("""
+                        SELECT text, revision FROM home_interview_reflections WHERE event_id=?
+                    """, (event["event_id"],)).fetchone()
+                assert stored == (note["text"], 1)
+                active.replace(parked)
+                copy.replace(active)
+
+        try:
+            with monkeypatch.context() as move:
+                move.setattr(home_store, "posting_transaction", move_after_note_write)
+                assert_changed(client.put(save_path, json=note, headers=headers))
+            assert active.read_bytes() == copied
+            assert parked.read_bytes() == before
+        finally:
+            if parked.exists():
+                active.replace(copy)
+                parked.replace(active)
+
+        listed = client.get(interviews_path, headers=headers)
+        assert_receipt(listed, scope)
+        assert listed.json()["interviews"][0].get(kind) is None
+        committed = client.put(save_path, json=note, headers=headers)
+        assert_receipt(committed, scope)
+        assert committed.json() == {
+            "application_id": application["application_id"],
+            "event_id": event["event_id"],
+            "text": note["text"],
+            "revision": 1,
+        }
+    assert copy.read_bytes() == copied
 
 
 @pytest.mark.parametrize("restart", [False, True], ids=["live", "restarted"])

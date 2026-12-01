@@ -77,8 +77,22 @@ function isInterviewList(value: unknown, applicationId: string): value is Applic
 
 const interviewsUrl = (applicationId: string) => `${API}/${encodeURIComponent(applicationId)}/interviews`
 
-export async function getApplicationInterviews(applicationId: string, signal?: AbortSignal): Promise<ApplicationInterviewList> {
-  const response = await fetch(interviewsUrl(applicationId), { signal, cache: 'no-store' })
+async function verifyInterviewWorkspace(response: Response, workspaceFile: string, signal?: AbortSignal) {
+  try {
+    await requirePostingCardEditWorkspace(response, workspaceFile, signal)
+  } catch (error) {
+    if (!(error instanceof PostingCardEditWorkspaceError)) throw error
+    throw new InterviewNoteError(error.issue === 'workspace-changed'
+      ? 'The local workspace changed. Reopen the original workspace and try again.'
+      : 'Could not verify the original workspace. Try again.', true)
+  }
+}
+
+export async function getApplicationInterviews(applicationId: string, signal?: AbortSignal, workspaceFile?: string): Promise<ApplicationInterviewList> {
+  const response = await fetch(interviewsUrl(applicationId), { signal, cache: 'no-store', ...(workspaceFile && {
+    headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile }, redirect: 'error',
+  }) })
+  if (workspaceFile) await verifyInterviewWorkspace(response, workspaceFile, signal)
   if (!response.ok) throw new Error('Could not load interview sessions. Please retry.')
   const value: unknown = await response.json().catch(() => null)
   if (!isInterviewList(value, applicationId)) throw new Error('Could not read valid interview sessions. Please retry.')
@@ -123,19 +137,23 @@ async function getSavedInterviewNote(
 }
 
 export async function saveInterviewNote(
-  applicationId: string, eventId: string, kind: InterviewNoteKind, draft: string, expectedRevision: number,
+  applicationId: string, eventId: string, kind: InterviewNoteKind, draft: string, expectedRevision: number, workspaceFile?: string,
 ): Promise<InterviewNote> {
   const text = normalizeInterviewNote(draft)
   const unconfirmed = `Could not confirm this save. Read saved ${kind} before trying again.`
   let response: Response
   try {
-    response = await fetch(`${interviewsUrl(applicationId)}/${encodeURIComponent(eventId)}/${kind}`, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    response = await fetch(`${interviewsUrl(applicationId)}/${encodeURIComponent(eventId)}/${kind}${workspaceFile ? '/workspace-save' : ''}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json',
+        ...(workspaceFile && { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile }),
+      }, ...(workspaceFile && { redirect: 'error' }),
       body: JSON.stringify({ text, expected_revision: expectedRevision }),
     })
   } catch {
     throw new InterviewNoteError(unconfirmed, true)
   }
+
+  if (workspaceFile) await verifyInterviewWorkspace(response, workspaceFile)
 
   if (response.status === 409) {
     throw new InterviewNoteError(`Saved ${kind} changed. Read the saved version before trying again.`, true)
@@ -147,8 +165,11 @@ export async function saveInterviewNote(
   if (!response.ok) throw new InterviewNoteError(unconfirmed, true)
 
   const value: unknown = await response.json().catch(() => null)
+  if (workspaceFile && (!record(value) || value.application_id !== applicationId || value.event_id !== eventId)) {
+    throw new InterviewNoteError(unconfirmed, true)
+  }
   if (!isInterviewNote(value) || value.text !== text || value.revision < expectedRevision || value.revision > expectedRevision + 1) {
     throw new InterviewNoteError(unconfirmed, true)
   }
-  return value
+  return { text: value.text, revision: value.revision }
 }
