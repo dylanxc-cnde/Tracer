@@ -12,6 +12,8 @@ from pydantic import ValidationError
 from tracer.matching.models import MatchRecord
 from tracer.matching.store import MatchStore
 from tracer.postings.models.posting_card import PostingCard
+from tracer.postings.stores.workspace_transaction import posting_transaction
+from tracer.settings.workspace_file import ProfileWorkspaceFile
 
 from .models import (
     ActivityEvent,
@@ -795,13 +797,25 @@ class HomeStore:
             self._activity(connection, "application_status_changed", f"application_status_changed:{event.event_id}", now, record.card_key)
             return record
 
-    def record_card_activity(self, kind: ActivityKind, card: PostingCard) -> None:
+    def record_card_activity(
+        self,
+        kind: ActivityKind,
+        card: PostingCard,
+        workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> None:
         """Called only after a successful Card write; owns no Card facts."""
-        with closing(sqlite3.connect(self.database_path)) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with posting_transaction(
+            self.database_path, workspace_file, write=True
+        ) as connection:
             self.create_tables(connection)
             subject = str(card.card_key) if kind == "card_saved" else str(uuid4())
-            self._activity(connection, kind, f"{kind}:{subject}", datetime.now(timezone.utc), card.card_key)
+            self._activity(
+                connection,
+                kind,
+                f"{kind}:{subject}",
+                datetime.now(timezone.utc),
+                card.card_key,
+            )
 
     def activity(
         self,

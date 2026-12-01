@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from tests.api.factories import make_card_update_request, make_posting_details
 from tracer.api.app import create_app
+from tracer.home.store import HomeStore
 from tracer.workspace_archive import (
     DATABASE_FILENAME,
     export_workspace,
@@ -323,6 +324,63 @@ def test_live_workspace_replacement_rejects_card_and_origin_import_before_writes
                 {"detail": "posting.card_creation_workspace_changed"},
             )
         assert database.read_bytes() == before
+
+
+def test_card_activity_cannot_write_to_a_workspace_replaced_after_card_commit(
+    database, monkeypatch
+):
+    original_path = database.parent / "original-after-card.db"
+    replacement = database.parent / "replacement-before-card.db"
+    record_activity = HomeStore.record_card_activity
+
+    def replace_before_activity(store, kind, card, *args, **kwargs):
+        assert kind == "card_saved"
+        with closing(
+            sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+        ) as connection:
+            assert connection.execute(
+                "SELECT card_key FROM posting_cards"
+            ).fetchall() == [(str(card.card_key),)]
+        database.replace(original_path)
+        replacement.replace(database)
+        return record_activity(store, kind, card, *args, **kwargs)
+
+    monkeypatch.setattr(HomeStore, "record_card_activity", replace_before_activity)
+    with TestClient(create_app(database_path=database)) as running:
+        request = create_request(running, bind_workspace=True, bind_file=True)
+        copyfile(database, replacement)
+        before = replacement.read_bytes()
+        created = running.post("/posting/card", json=request)
+        assert created.status_code == 201, created.text
+        card_key = created.json()["card_key"]
+        assert created.headers["Tracer-Card-Creation-Key"] == card_key
+
+    with closing(
+        sqlite3.connect(original_path.as_uri() + "?mode=ro", uri=True)
+    ) as original:
+        assert original.execute("SELECT card_key FROM posting_cards").fetchall() == [
+            (card_key,)
+        ]
+        assert original.execute(
+            "SELECT creation_id, card_key FROM posting_card_creation_receipts"
+        ).fetchall() == [
+            (request["creation_id"], card_key),
+        ]
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as copied:
+        assert copied.execute("SELECT card_key FROM posting_cards").fetchall() == []
+        home_tables = {
+            name
+            for (name,) in copied.execute(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'home_%'"
+            )
+        }
+        foreign_activity = (
+            copied.execute("SELECT subject_key FROM home_activity_events").fetchall()
+            if "home_activity_events" in home_tables
+            else []
+        )
+        assert (home_tables, foreign_activity) == (set(), [])
+    assert database.read_bytes() == before
 
 
 def test_read_only_card_receipt_confirms_legacy_attempts_without_recreating(database):

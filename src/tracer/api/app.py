@@ -155,7 +155,7 @@ def create_app(
             workspace_id=workspace_id,
             posting_parser=posting_parser,
             api_key_store=credentials,
-            activity_hook=home_store.record_card_activity,
+            scoped_activity_hook=home_store.record_card_activity,
         )
     )
     app.include_router(

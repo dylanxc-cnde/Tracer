@@ -51,6 +51,7 @@ from tracer.postings.stores.posting_watchlist_store import PostingWatchlistStore
 from tracer.postings.stores.workspace_transaction import posting_transaction
 from tracer.settings.api_key_store import ApiKeyStore
 from tracer.settings.settings_store import SettingsStore
+from tracer.settings.workspace_file import ProfileWorkspaceFile
 
 from .models.posting_models import (
     CreatePostingCardRequest,
@@ -68,6 +69,7 @@ CARD_CREATION_WORKSPACE_HEADER = "Tracer-Card-Creation-Workspace"
 CARD_CREATION_WORKSPACE_FILE_HEADER = "Tracer-Card-Creation-Workspace-File"
 CARD_CREATION_INVALID_DETAIL = "posting.card_content_invalid"
 CARD_CREATION_WORKSPACE_CHANGED = "posting.card_creation_workspace_changed"
+CardActivityKind = Literal["card_saved", "card_updated"]
 
 
 def create_postings_router(
@@ -76,7 +78,11 @@ def create_postings_router(
     workspace_id: str,
     posting_parser: OpenAIPostingParser | None = None,
     api_key_store: ApiKeyStore | None = None,
-    activity_hook: Callable[[Literal["card_saved", "card_updated"], PostingCard], None] | None = None,
+    activity_hook: Callable[[CardActivityKind, PostingCard], None] | None = None,
+    scoped_activity_hook: Callable[
+        [CardActivityKind, PostingCard, ProfileWorkspaceFile], None
+    ]
+    | None = None,
 ) -> APIRouter:
     """Create the routes for posting imports and cards.
 
@@ -86,6 +92,7 @@ def create_postings_router(
         posting_parser: An optional parser supplied by tests or the caller.
         api_key_store: Optional shared, lazily initialized credential storage.
         activity_hook: Optional best-effort recorder, called after committed Card writes.
+        scoped_activity_hook: Recorder that uses the Card workspace for its transaction.
 
     Returns:
         The configured postings router.
@@ -110,14 +117,15 @@ def create_postings_router(
         client_factory=lambda **kwargs: OpenAI(**kwargs),
     )
 
-    def record_activity(kind: Literal["card_saved", "card_updated"], card: PostingCard) -> None:
-        if activity_hook is not None:
-            try:
+    def record_activity(kind: CardActivityKind, card: PostingCard) -> None:
+        try:
+            if scoped_activity_hook is not None:
+                scoped_activity_hook(kind, card, workspace_file)
+            elif activity_hook is not None:
                 activity_hook(kind, card)
-            except sqlite3.Error:
-                # The Card is already committed. Activity is not a second save
-                # prerequisite, and raw database errors may contain private data.
-                pass
+        except (sqlite3.Error, UserSettingsWorkspaceChanged):
+            # The Card is already committed. Activity stays best-effort.
+            pass
 
     def get_posting_import(import_key: UUID) -> PostingImportRequest:
         request = posting_import_request_store.get(import_key)
