@@ -18,11 +18,11 @@ export function preservesKnownCompensationLineage(card: PostingCard, previous?: 
   })
 }
 
-export function preferCurrentPostingCard(projected: PostingCard, confirmed?: PostingCard): PostingCard {
+export function preferCurrentPostingCard(projected: PostingCard, confirmed?: PostingCard, workspaceFile?: string): PostingCard {
   if (!confirmed || confirmed.card_key !== projected.card_key) return projected
-  const projectedFile = postingCardEditWorkspace(projected)
+  const projectedFile = workspaceFile ?? postingCardEditWorkspace(projected)
   const confirmedFile = postingCardEditWorkspace(confirmed)
-  if (projectedFile !== null && confirmedFile !== null && projectedFile !== confirmedFile) return projected
+  if (projectedFile !== null && projectedFile !== confirmedFile) return projected
   return ((confirmed.revision ?? 0) >= (projected.revision ?? 0) ||
     !preservesKnownCompensationLineage(projected, confirmed))
     ? confirmed

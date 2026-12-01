@@ -83,7 +83,7 @@ export function HomeEventJobField({ cardKey, initialJob, unavailableJobKey, work
 
   const availableJobs = (jobs ?? (initialJob ? [initialJob] : []))
     .filter(card => card.card_key !== unavailableJobKey && (workspaceFile || !isCurrentPostingCardMissing(card.card_key)))
-    .map(card => workspaceFile ? card : preferCurrentPostingCard(card, currentCards.get(card.card_key)))
+    .map(card => preferCurrentPostingCard(card, currentCards.get(card.card_key), workspaceFile))
   const distinctions = savedJobDistinctions(availableJobs)
   const selectedJob = availableJobs.find(card => card.card_key === cardKey)
   const identity = selectedJob && savedJobIdentity(selectedJob)

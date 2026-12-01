@@ -665,9 +665,10 @@ for (const width of [1440, 900]) {
         return main.getByRole('listitem').filter({ has: page.locator(`time[datetime="${exactTime}"]`) })
           .getByRole('button', { name: 'Open job', exact: true })
       },
-      readActivity: (route, query) => route.fulfill({ json: query.include_linked_jobs ? activityBody : {
-        events: [], recording_started_at: null,
-      } }),
+      readActivity: (route, query) => {
+        const data = query.include_linked_jobs ? activityBody : { events: [], recording_started_at: null }
+        return route.fulfill(scope(route) ? scopedCard(data) : { json: data })
+      },
       readOrigin: route => route.fulfill(scopedCard(verified)),
       readObservation: route => route.fulfill(scopedCard(observed)),
       readCard: route => route.fulfill(scopedCard({ ...card, revision: 0 })),
@@ -740,6 +741,7 @@ for (const width of [1440, 900]) {
     await expect(form.getByText(copiedTitle, { exact: true })).toHaveCount(0)
     expect(actionScopes).toEqual([workspaceScope, workspaceScope])
     await form.getByRole('button', { name: tablet ? 'Cancel' : 'Cancel editing', exact: true }).press('Enter')
+    await expect(form).toHaveCount(0)
     await page.getByRole('button', { name: 'Back to Market observation', exact: true }).press('Enter')
     await expect(selectedWorkplace).toBeFocused()
     await expect(mapJob.getByRole('link', { name: workplace.label, exact: true })).toHaveAttribute('href', workplace.source_url)

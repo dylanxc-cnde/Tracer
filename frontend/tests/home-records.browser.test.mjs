@@ -198,7 +198,7 @@ async function installHome({ context, baseURL, state, routes = {} }) {
     const request = route.request()
     const url = new URL(request.url())
     if (url.origin === API) {
-      const endpoint = url.pathname.replace(/^(\/home\/(?:tasks|events|applications))\/[^/]+/, '$1/:id')
+      const endpoint = url.pathname.replace(/^(\/home\/(?:tasks|events|applications))\/(?!workspace-create(?:\/|$))[^/]+/, '$1/:id')
         .replace(/^(\/home\/events\/:id\/adjustments)\/[^/]+$/, '$1/:adjustment_id')
       const key = `${request.method()} ${endpoint}`
       state.calls.push(key)
@@ -4870,14 +4870,21 @@ for (const viewport of VIEWPORTS) {
     }
     const patch = `PATCH /posting/card/${old.card_key}/workspace-edit`
     const state = makeState({ cards: [old, peer] })
+    const verifyHome = (route, request, data) => {
+      expect(request.headers()['tracer-expected-card-edit-workspace-file']).toBe(file)
+      return route.fulfill({ json: data, headers: receipt })
+    }
     await page.setViewportSize(viewport)
     if (viewport.width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     await installHome({ context, baseURL, state, routes: {
       [listPath]: (route, request) => route.fulfill({
         json: [old, peer],
-        headers: request.headers()['tracer-confirm-card-edit-workspace'] === 'true' ? receipt : undefined,
+        headers: (request.headers()['tracer-confirm-card-edit-workspace'] === 'true' ||
+          request.headers()['tracer-expected-card-edit-workspace-file'] === file) ? receipt : undefined,
       }),
       [detailPath]: route => route.fulfill({ json: state.cards[0], headers: receipt }),
+      'GET /home/overview': (route, request) => verifyHome(route, request, state.overview(new URL(request.url()).searchParams)),
+      'GET /home/activity': (route, request) => verifyHome(route, request, state.activityData()),
       [patch]: async (route, request) => {
         expect(request.headers()['tracer-expected-card-edit-workspace-file']).toBe(file)
         expect(request.postDataJSON()).toMatchObject({ expected_revision: 0, changed_fields: ['primary_address'], primary_address: correctedAddress })
@@ -4927,6 +4934,61 @@ for (const viewport of VIEWPORTS) {
     expect(state.unexpected).toEqual([])
   })
 
+  test(`R052 Home preserves a verified Library Card when saving at ${dimensions}`, async ({ page, context, baseURL }) => {
+    const file = 'e'.repeat(64)
+    const header = 'Tracer-Card-Edit-Workspace-File'
+    const receipt = { [header]: file, 'Access-Control-Expose-Headers': header }
+    const state = makeState({ cards: [corrected] })
+    const application = viewport.width === 1440
+    const create = application ? 'POST /home/applications/workspace-create' : 'POST /home/events/workspace-create'
+    let useCopy = false
+    const assertFile = request => expect(request.headers()['tracer-expected-card-edit-workspace-file']).toBe(file)
+    const scopedResponse = (route, request, data) => {
+      assertFile(request)
+      return route.fulfill({ headers: receipt, json: data })
+    }
+    await installHome({ context, baseURL, state, routes: {
+      [listPath]: route => route.fulfill({ headers: receipt, json: state.cards }),
+      [detailPath]: (route, request) => scopedResponse(route, request, corrected),
+      'GET /home/overview': (route, request) => scopedResponse(route, request, state.overview(new URL(request.url()).searchParams)),
+      'GET /home/activity': (route, request) => scopedResponse(route, request, state.activityData()),
+      [create]: (route, request) => {
+        assertFile(request)
+        const body = request.postDataJSON()
+        expect(body.card_key).toBe(corrected.card_key)
+        if (useCopy) return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+        const result = application ? state.createApplication(body) : state.createEvent(body)
+        return route.fulfill({ ...result, headers: receipt })
+      },
+    } })
+    await page.setViewportSize(viewport)
+    await page.goto('/')
+    await mainNavigation(page).getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+    await page.getByRole('button', { name: `View details: ${SMALL_TITLE} at ${LONG_COMPANY}`, exact: true }).press('Enter')
+    const formName = application ? 'Record application' : 'Add event'
+    await page.getByRole('dialog').getByRole('button', {
+      name: application ? 'Record application' : 'Plan follow-up', exact: true,
+    }).press('Enter')
+    const form = page.getByRole('form', { name: formName, exact: true })
+    const field = form.getByLabel(application ? 'CV version used (optional)' : 'Event title', { exact: true })
+    const draft = 'Fachlicher Entwurf (DEMO)'
+    await field.fill(draft)
+    if (application) await form.getByLabel('Application date', { exact: true }).fill(dateOf(0))
+    else await form.getByLabel('Starts (local time)', { exact: true }).fill(localInput(1, 10))
+    const submit = form.getByRole('button', { name: formName, exact: true })
+    useCopy = true
+    await submit.press('Enter')
+    await expect(form.getByRole('alert')).toContainText('Reopen the original workspace')
+    await expect(field).toHaveValue(draft)
+    expect(state.activities).toHaveLength(0)
+    useCopy = false
+    await submit.press('Enter')
+    await expect(form).toHaveCount(0)
+    expect(state.activities).toHaveLength(1)
+    expect(state.writes.map(write => write.key)).toEqual([create, create])
+    expect(state.unexpected).toEqual([])
+  })
+
   test(`R045 current workplace survives a held list during an open follow-up at ${dimensions}`, async ({ page, context, baseURL }, testInfo) => {
     const application = { application_id: uuid(890), card_key: old.card_key, status: 'applied', applied_on: dateOf(-2), created_at: iso(-2), updated_at: iso(-2) }
     const state = makeState({ cards: [old, peer], applications: [application] })
@@ -4961,6 +5023,7 @@ for (const viewport of VIEWPORTS) {
       await view.press('Enter')
       await expect(dialog.getByText(newestAddress, { exact: true }).first()).toBeVisible()
       await dialog.getByRole('button', { name: 'Close', exact: true }).press('Enter')
+      await expect(dialog).toHaveCount(0)
     } finally { release.resolve() }
     const picker = form.getByRole('combobox', { name: 'Saved job', exact: true })
     await expect(picker).toHaveValue(old.card_key)

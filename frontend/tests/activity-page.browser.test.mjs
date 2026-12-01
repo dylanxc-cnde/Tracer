@@ -129,8 +129,8 @@ async function openWorkspace({ page, context, baseURL }, {
         return
       }
     }
-    if (writeEvent && url.origin === API && url.pathname === '/home/events' && request.method() === 'POST') {
-      await writeEvent(route, request.postDataJSON())
+    if (writeEvent && url.origin === API && ['/home/events', '/home/events/workspace-create'].includes(url.pathname) && request.method() === 'POST') {
+      await writeEvent(route, request.postDataJSON(), url.pathname)
       return
     }
     if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) {
@@ -1033,6 +1033,61 @@ async function openActivityMatchHandoff(page, navigation) {
 }
 
 for (const width of [1440, 900]) {
+  test(`Activity match handoff refuses a same-key copy and retries the original at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const originalFile = 'b'.repeat(64)
+    const copyFile = 'c'.repeat(64)
+    const original = { ...CARD, revision: 1 }
+    const copy = { ...original, posting_alias: 'Alias from a different workspace' }
+    const { stale } = savedMatchFixture()
+    const listScopes = []
+    const detailScopes = []
+    const matchScopes = []
+    let activeFile = originalFile
+    const { navigation, unexpected } = await openWorkspace({ page, context, baseURL }, {
+      activityWorkspaceFile: originalFile,
+      readCards: route => {
+        listScopes.push(route.request().headers()[EXPECTED_WORKSPACE_HEADER])
+        return route.fulfill({ headers: workspaceReceipt(activeFile), json: [activeFile === originalFile ? original : copy] })
+      },
+      readCard: route => {
+        detailScopes.push(route.request().headers()[EXPECTED_WORKSPACE_HEADER])
+        return route.fulfill({ headers: workspaceReceipt(activeFile), json: activeFile === originalFile ? original : copy })
+      },
+      readMatch: route => {
+        matchScopes.push(route.request().headers()[EXPECTED_WORKSPACE_HEADER])
+        return route.fulfill({ headers: workspaceReceipt(activeFile), json: stale })
+      },
+    })
+    const handoff = await openActivityMatchHandoff(page, navigation)
+    expect(detailScopes).toEqual([originalFile])
+
+    activeFile = copyFile
+    await handoff.press('Enter')
+    const savedJobs = page.getByRole('region', { name: 'Saved jobs', exact: true })
+    const retry = savedJobs.getByRole('button', { name: 'Retry opening match', exact: true })
+    const dialog = page.getByRole('dialog')
+    await expect(savedJobs.getByRole('alert')).toHaveText('The local workspace changed. Reopen the original workspace and try again.')
+    await expect(retry).toBeFocused()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByText(copy.posting_alias, { exact: true })).toHaveCount(0)
+    expect(listScopes).toEqual([originalFile])
+    expect(detailScopes).toEqual([originalFile, originalFile])
+    expect(matchScopes).toEqual([originalFile])
+
+    activeFile = originalFile
+    await retry.press('Enter')
+    await expect(dialog.getByRole('heading', { name: JOB_TITLE, exact: true })).toBeVisible()
+    const match = dialog.getByRole('region', { name: 'Local match review', exact: true })
+    await expect(match.getByRole('heading', { name: 'Local match review', exact: true })).toBeFocused()
+    await expect(match.getByText(/^Needs re-evaluation: profile\./)).toBeVisible()
+    expect(detailScopes).toEqual([originalFile, originalFile, originalFile])
+    expect(matchScopes).toEqual([originalFile, originalFile])
+    expect(unexpected).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
   test(`Activity hands an exact stale match to Card library at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     const tablet = width === 900
@@ -1383,6 +1438,74 @@ for (const width of [1440, 900]) {
     expect(diagnostics).toEqual([])
   })
 }
+
+test('Activity follow-up pins Home reads and the linked event to the verified Card workspace', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const workspaceFile = 'd'.repeat(64)
+  const scope = route => route.request().headers()[EXPECTED_WORKSPACE_HEADER]
+  const activityScopes = []
+  const overviewScopes = []
+  const cardScopes = []
+  const writes = []
+  const upcoming = []
+  const { navigation, unexpected } = await openWorkspace({ page, context, baseURL }, {
+    readActivity: (route, query) => {
+      activityScopes.push(scope(route))
+      return route.fulfill({ headers: workspaceReceipt(workspaceFile), json: {
+        events: query.include_linked_jobs ? OPERATIONS : [], recording_started_at: RANGE.from,
+      } })
+    },
+    readCard: route => {
+      cardScopes.push(scope(route))
+      return route.fulfill({ headers: workspaceReceipt(workspaceFile), json: { ...CARD, revision: 1 } })
+    },
+    readOverview: route => {
+      overviewScopes.push(scope(route))
+      return route.fulfill({ headers: workspaceReceipt(workspaceFile), json: {
+        today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] },
+        upcoming: { tasks: [], events: upcoming },
+        your_search: { active: 0, awaiting_reply: 0, interviews: 0 }, recent_jobs: [], recent_activity: [], applications: [],
+        ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+      } })
+    },
+    writeEvent: (route, body, path) => {
+      writes.push({ path, workspaceFile: scope(route), body })
+      const event = { ...body, created_at: NOW.toISOString() }
+      upcoming.push({ event, card_missing: false })
+      return route.fulfill({ status: 201, headers: workspaceReceipt(workspaceFile), json: event })
+    },
+  })
+  await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+  const row = page.getByRole('main').getByRole('listitem').filter({ hasText: 'Application status changed' })
+  await row.getByRole('button', { name: 'Open job', exact: true }).press('Enter')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('heading', { name: JOB_TITLE, exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Plan follow-up', exact: true }).press('Enter')
+  const homeUpcoming = page.getByRole('region', { name: 'Upcoming', exact: true })
+  const draft = homeUpcoming.getByRole('form', { name: 'Add event', exact: true })
+  await expect(draft.getByLabel('Event title', { exact: true })).toHaveValue('Follow up')
+  await expect(draft.getByText(JOB_TITLE, { exact: true })).toBeVisible()
+  await expect.poll(() => activityScopes.length).toBeGreaterThan(1)
+  expect(activityScopes[0]).toBeUndefined()
+  expect(new Set(activityScopes.slice(1))).toEqual(new Set([workspaceFile]))
+  expect(cardScopes).toEqual([workspaceFile])
+  expect(new Set(overviewScopes)).toEqual(new Set([workspaceFile]))
+  expect(writes).toEqual([])
+
+  const initialOverviewReads = overviewScopes.length
+  const initialActivityReads = activityScopes.length
+  await draft.getByLabel('Starts (local time)', { exact: true }).fill('2027-01-03T11:30')
+  await draft.getByRole('button', { name: 'Add event', exact: true }).press('Enter')
+  await expect(homeUpcoming.getByRole('button', { name: 'View linked job: Follow up', exact: true })).toBeVisible()
+  expect(writes).toEqual([{
+    path: '/home/events/workspace-create', workspaceFile,
+    body: { event_id: expect.stringMatching(/^[0-9a-f-]{36}$/), title: 'Follow up', kind: 'other',
+      starts_at: '2027-01-03T10:30:00.000Z', ends_at: null, cancelled: false, card_key: CARD_KEY },
+  }])
+  expect(overviewScopes.slice(initialOverviewReads)).toEqual([workspaceFile])
+  await expect.poll(() => activityScopes.slice(initialActivityReads)).toEqual([workspaceFile])
+  expect(unexpected).toEqual([])
+})
 
 test('Activity locally filters applications and cancels only omitted Card reads at 1440×1000', async ({ page, context, baseURL }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 })

@@ -11,6 +11,7 @@ import { GlobalSearch } from './components/search/GlobalSearch'
 import type { ActivityIntent, HomeApplicationHistoryReturn, HomeCardIntent } from './home/types/home'
 import type { MarketObservationReturn, ObservedPostingReference } from './market/observationNavigation'
 import type { MarketCardOrigin } from './market/observationCardOrigin'
+import { postingCardEditWorkspace } from './postings/cardEditWorkspace'
 import type { PostingCard } from './postings/types/postingCard'
 import { getInitialSettings, readUserAvatar, subscribeUserAvatar } from './settings/api/settings'
 import { useProfileSettings } from './settings/useProfileSettings'
@@ -121,7 +122,8 @@ function App() {
 
   function openHomeCardIntent(homeIntent: HomeCardIntent, marketReturn?: MarketObservationReturn) {
     setLocation(current => {
-      const workspaceFile = current.page === 'market' ? marketWorkspace(current) : undefined
+      const marketFile = current.page === 'market' ? marketWorkspace(current) : undefined
+      const workspaceFile = marketFile ?? postingCardEditWorkspace(homeIntent.card)
       return {
         page: 'home', homeIntent: workspaceFile ? { ...homeIntent, workspaceFile } : homeIntent, marketReturn,
         ...(marketReturn && current.page === 'market' ? marketReturnContext(current) : undefined),

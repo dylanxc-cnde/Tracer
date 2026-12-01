@@ -1,7 +1,7 @@
 import { listPostingCards } from '../../postings/api/postings'
 import { isPostingCardResponse } from '../../postings/api/postingCardResponse'
 import {
-  EXPECTED_CARD_EDIT_WORKSPACE_HEADER, hasCardEditWorkspaceConflict, PostingCardEditWorkspaceError,
+  bindPostingCardEditWorkspace, EXPECTED_CARD_EDIT_WORKSPACE_HEADER, hasCardEditWorkspaceConflict, PostingCardEditWorkspaceError,
   readPostingCardEditWorkspace, requirePostingCardEditWorkspace,
 } from '../../postings/cardEditWorkspace'
 import { rememberProjectedPostingCards } from '../../postings/currentPostingCards'
@@ -156,8 +156,10 @@ async function request<T>(path: string, method: 'GET' | 'POST' | 'PATCH', valida
 }
 export async function getHomeOverview(window: OverviewWindow, workspaceFile?: string) {
   const data = await request<HomeOverview>(`/overview?${new URLSearchParams(window)}`, 'GET', overview, undefined, undefined, 'no-store', workspaceFile)
-  if (!workspaceFile) rememberProjectedPostingCards(data.recent_jobs.map(({ card }) => card)
-    .filter(card => card.revision !== undefined && isPostingCardResponse(card, card.card_key)))
+  const recentCards = data.recent_jobs.map(({ card }) => card)
+    .filter(card => card.revision !== undefined && isPostingCardResponse(card, card.card_key))
+  if (workspaceFile) for (const card of recentCards) bindPostingCardEditWorkspace(card, workspaceFile)
+  rememberProjectedPostingCards(recentCards)
   return data
 }
 function activityInterviewSchedule(title: unknown, startsAt: unknown): boolean {

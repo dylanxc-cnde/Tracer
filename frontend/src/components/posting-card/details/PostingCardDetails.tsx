@@ -55,7 +55,7 @@ type PostingCardDetailsProps = {
   openMatchInitially?: boolean
   focusEditOnOpen?: boolean
   onMatchCardMissing?: (cardKey: string) => void
-  onOpenMatchInLibrary?: (cardKey: string) => void
+  onOpenMatchInLibrary?: (cardKey: string, workspaceFile?: string) => void
   onClose: () => void
   onUpdate: PostingCardUpdate
   onSavedVersion?: (card: PostingCard) => void
@@ -156,7 +156,9 @@ export function PostingCardDetails({
         recordApplication: onRecordApplication,
         compareSavedJob: onCompareSavedJob,
         viewActivity: onViewActivity,
-        openMatchInLibrary: onOpenMatchInLibrary && (job => onOpenMatchInLibrary(job.card_key)),
+        openMatchInLibrary: onOpenMatchInLibrary && (job => onOpenMatchInLibrary(
+          job.card_key, postingCardEditWorkspace(job) ?? undefined,
+        )),
       },
     }
   }, [card, onClose, onOpenMatchInLibrary, onPlanFollowUp, onRecordApplication, onCompareSavedJob, onViewActivity, onOpenMarketObservation])

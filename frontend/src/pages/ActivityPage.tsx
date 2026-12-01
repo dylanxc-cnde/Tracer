@@ -92,7 +92,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
   onOpenOriginalApplication, onOpenMarketObservation }: {
   initialIntent?: ActivityIntent; marketReturn?: ActivityCardReturn
   onReturnToApplications?: () => void; onPlanFollowUp: (card: PostingCard) => void
-  onOpenMatchInLibrary: (cardKey: string) => void
+  onOpenMatchInLibrary: (cardKey: string, workspaceFile?: string) => void
   onOpenOriginalApplication: (applicationId: string, cardKey: string) => void
   onOpenMarketObservation: (origin: MarketCardOrigin, returnTo: ActivityCardReturn) => void
 }) {
@@ -496,6 +496,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
         onOpenMatchInLibrary={onOpenMatchInLibrary}
         onPlanFollowUp={openedCard.canPlanFollowUp ? onPlanFollowUp : undefined}
         onOpenMarketObservation={missingMatchCards.has(openedCard.card.card_key) ? undefined : handleOpenMarketObservation}
+        expectedMatchWorkspaceFile={postingCardEditWorkspace(openedCard.card) ?? undefined}
         expectedMarketWorkspaceFile={postingCardEditWorkspace(openedCard.card) ?? undefined}
         onUpdate={async () => { throw new Error('Edit this job in Card library.') }} />}
       {openedInterview && <SearchResultViewer target={{ kind: 'event', id: openedInterview.eventId }}

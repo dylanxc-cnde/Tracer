@@ -445,11 +445,11 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
     applicationJob && !alreadyRecorded ? { kind: 'fixed', card: applicationJob } : null)
   const [materialDrafts, setMaterialDrafts] = useState(() => new Map<string, ApplicationMaterialDraft>())
   const [jobs, setJobs] = useState<PostingCard[] | null>(null)
-  const currentJobs = workspaceFile ? jobs : jobs?.filter(card => !isCurrentPostingCardMissing(card.card_key))
-    .map(card => preferCurrentPostingCard(card, currentCards.get(card.card_key)))
-  const availableRecentJobs = workspaceFile ? data.recent_jobs : data.recent_jobs
-    .filter(({ card }) => !isCurrentPostingCardMissing(card.card_key))
-    .map(({ card, application }) => ({ card: preferCurrentPostingCard(card, currentCards.get(card.card_key)), application }))
+  const currentJobs = jobs?.filter(card => !isCurrentPostingCardMissing(card.card_key, workspaceFile))
+    .map(card => preferCurrentPostingCard(card, currentCards.get(card.card_key), workspaceFile))
+  const availableRecentJobs = data.recent_jobs
+    .filter(({ card }) => !isCurrentPostingCardMissing(card.card_key, workspaceFile))
+    .map(({ card, application }) => ({ card: preferCurrentPostingCard(card, currentCards.get(card.card_key), workspaceFile), application }))
   const [jobsError, setJobsError] = useState<string | null>(null)
   const [jobsLoading, setJobsLoading] = useState(false)
   const [openedJob, setOpenedJob] = useState<OpenedJob | null>(null)
@@ -480,8 +480,8 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   const confirmedApplication = applicationEditor?.kind === 'fixed'
     ? data.applications.find(({ record }) => record.card_key === applicationEditor.card.card_key)?.record
     : undefined
-  const currentApplicationEditor = applicationEditor?.kind === 'fixed' && !workspaceFile
-    ? { ...applicationEditor, card: preferCurrentPostingCard(applicationEditor.card, currentCards.get(applicationEditor.card.card_key)) }
+  const currentApplicationEditor = applicationEditor?.kind === 'fixed'
+    ? { ...applicationEditor, card: preferCurrentPostingCard(applicationEditor.card, currentCards.get(applicationEditor.card.card_key), workspaceFile) }
     : applicationEditor
   const filterValue = materialVersion(applicationVersionFilter)
   const versionQuery = filterValue ? foldMaterialVersion(filterValue) : null
