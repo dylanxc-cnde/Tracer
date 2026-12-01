@@ -10,12 +10,18 @@ const CURRENT_PATH = `${LIST_PATH}/${CARD_KEY}`
 const ORIGINAL_PATH = `${CURRENT_PATH}/original`
 const RECEIPT_PATH = `${CURRENT_PATH}/source-receipt`
 const CHECKS_PATH = `${CURRENT_PATH}/source-checks`
+const HISTORY_PATH = `/market/observation/card-history/${CARD_KEY}`
+const FILE_HEADER = 'Tracer-Card-Edit-Workspace-File'
+const EXPECTED_FILE_HEADER = 'tracer-expected-card-edit-workspace-file'
+const ORIGINAL_FILE = 'a'.repeat(64)
+const COPIED_FILE = 'b'.repeat(64)
+const workspaceHeaders = file => ({ [FILE_HEADER]: file, 'Access-Control-Expose-Headers': FILE_HEADER })
 const TITLE = 'Werkstudent (m/w/d) für barrierefreie Fahrgastinformation und regionale Nahverkehrsplanung (DEMO)'
 const SUBMITTED_AT = '2026-11-24T09:10:00.000Z'
 const SOURCE_URL = 'https://stellenbeispiel.invalid/jobs/werkstudent-fahrgastinformationssysteme-und-nahverkehrsplanung?quelle=campus&sprache=de'
 const CURRENT_URL = 'https://stellenbeispiel.invalid/aktuell/werkstudent-verkehrsplanung'
 
-async function openCard({ page, context, baseURL }, { receipt, failFirst = false, original = false, source, onSourceChecks }) {
+async function openCard({ page, context, baseURL }, { receipt, failFirst = false, original = false, source, onSourceChecks, workspaceFile }) {
   const posting = postingFixture(IMPORT_KEY, TITLE, source).details
   posting.identity.canonical_posting_url = { origin: 'user_defined', value: CURRENT_URL }
   const card = {
@@ -38,11 +44,11 @@ async function openCard({ page, context, baseURL }, { receipt, failFirst = false
     if (url.origin === API && request.method() === 'GET') {
       calls.push(url.pathname)
       if (url.pathname === LIST_PATH) {
-        await route.fulfill({ json: [card] })
+        await route.fulfill({ json: [card], headers: workspaceFile ? workspaceHeaders(workspaceFile) : {} })
         return
       }
       if (url.pathname === (original ? ORIGINAL_PATH : CURRENT_PATH)) {
-        await route.fulfill({ json: card })
+        await route.fulfill({ json: card, headers: workspaceFile ? workspaceHeaders(workspaceFile) : {} })
         return
       }
       if (url.pathname === RECEIPT_PATH) {
@@ -343,3 +349,124 @@ for (const committed of [true, false]) {
     expect(unexpected).toEqual([])
   })
 }
+
+for (const width of [1440, 900]) {
+  test(`Saved Card sources keep the verified original workspace at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const { summary, disclosure } = await openCard({ page, context, baseURL }, {
+      source: LINK_SOURCE, receipt: LINK_RECEIPT, workspaceFile: ORIGINAL_FILE,
+    })
+    let activeFile = COPIED_FILE
+    let matchingImport = true
+    const requests = []
+    const savedChecks = []
+    const copyLink = 'https://copy.invalid/different-source'
+    const copiedChecks = [{ check_id: 'a0000000-0000-4000-8000-000000000074', recorded_at: RECORDED_AT, result: 'not_listed' }]
+    for (const requestPath of [RECEIPT_PATH, HISTORY_PATH, CHECKS_PATH, `${CHECKS_PATH}/workspace-record`]) {
+      await context.route(`${API}${requestPath}`, async route => {
+        const request = route.request()
+        requests.push([request.method(), requestPath, request.headers()[EXPECTED_FILE_HEADER]])
+        const headers = workspaceHeaders(activeFile)
+        if (requestPath === RECEIPT_PATH) {
+          await route.fulfill({ headers, json: {
+            ...LINK_RECEIPT, card_key: CARD_KEY, import_key: matchingImport ? IMPORT_KEY : copiedChecks[0].check_id,
+            source_url: activeFile === ORIGINAL_FILE ? SOURCE_URL : copyLink,
+          } })
+        } else if (requestPath === HISTORY_PATH) {
+          await route.fulfill({ headers, json: {
+            card_key: CARD_KEY, file_sha256: 'c'.repeat(64), posting_id: 'original-posting', evidence: {
+              observed_on: '2026-11-24', published_on: null, source_name: activeFile === ORIGINAL_FILE ? 'Original observed source' : 'Copied observed source',
+              source_url: SOURCE_URL, source_record_url: null, posting_url: SOURCE_URL,
+            },
+          } })
+        } else if (request.method() === 'GET') {
+          await route.fulfill({ headers, json: activeFile === ORIGINAL_FILE ? savedChecks : copiedChecks })
+        } else if (activeFile === COPIED_FILE) {
+          await route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+        } else {
+          savedChecks.push({ ...request.postDataJSON(), recorded_at: RECORDED_AT })
+          await route.abort('failed')
+        }
+      })
+    }
+
+    await summary.press('Enter')
+    const retryReceipt = disclosure.getByRole('button', { name: 'Retry', exact: true })
+    await expect(disclosure.getByText('Could not load the import receipt.', { exact: true })).toBeVisible()
+    await expect(disclosure.getByRole('link', { name: copyLink })).toHaveCount(0)
+    activeFile = ORIGINAL_FILE
+    matchingImport = false
+    await retryReceipt.press('Enter')
+    await expect.poll(() => requests.filter(([, path]) => path === RECEIPT_PATH).length).toBe(2)
+    await expect(retryReceipt).toBeEnabled()
+    await expect(disclosure.getByRole('link', { name: SOURCE_URL, exact: true })).toHaveCount(0)
+    matchingImport = true
+    await retryReceipt.press('Enter')
+    await expect(disclosure.getByRole('link', { name: SOURCE_URL, exact: true })).toBeVisible()
+
+    activeFile = COPIED_FILE
+    await disclosure.getByText('Original Market observation', { exact: true }).press('Enter')
+    const retryHistory = disclosure.getByRole('button', { name: 'Retry original Market observation' })
+    await expect(retryHistory).toBeVisible()
+    await expect(disclosure.getByText('Copied observed source', { exact: true })).toHaveCount(0)
+    const checkSummary = disclosure.getByText('Source checks', { exact: true })
+    await checkSummary.press('Enter')
+    const checks = checkSummary.locator('..')
+    const retryChecks = checks.getByRole('button', { name: 'Retry reading source checks' })
+    await expect(retryChecks).toBeVisible()
+    await expect(checks.getByRole('list', { name: 'Recorded source checks' })).toHaveCount(0)
+
+    activeFile = ORIGINAL_FILE
+    await retryHistory.press('Enter')
+    await expect(disclosure.getByText('Original observed source', { exact: true })).toBeVisible()
+    await retryChecks.press('Enter')
+    await expect(checks.getByText('No source checks recorded.')).toBeVisible()
+    const result = checks.getByRole('combobox')
+    const record = checks.getByRole('button', { name: 'Record check', exact: true })
+    await result.selectOption('listed')
+    activeFile = COPIED_FILE
+    await record.press('Enter')
+    await expect(checks.getByText('Could not verify the original Card workspace.')).toBeVisible()
+    await expect(result).toHaveValue('listed')
+    expect(savedChecks).toHaveLength(0)
+    activeFile = ORIGINAL_FILE
+    await retryChecks.press('Enter')
+    await expect(record).toBeEnabled()
+    await record.press('Enter')
+    const readBack = checks.getByRole('button', { name: 'Read source checks', exact: true })
+    await expect(readBack).toBeVisible()
+    activeFile = COPIED_FILE
+    await readBack.press('Enter')
+    await expect(checks.getByText('Could not load source checks.')).toBeVisible()
+    await expect(checks.getByRole('list', { name: 'Recorded source checks' })).toHaveCount(0)
+    activeFile = ORIGINAL_FILE
+    await readBack.press('Enter')
+    await expect(checks.getByText('Source check recorded.')).toBeVisible()
+    await expect(checks.getByRole('list', { name: 'Recorded source checks' }).getByRole('listitem')).toHaveCount(1)
+    expect(savedChecks).toHaveLength(1)
+    expect(requests.filter(([method]) => method === 'POST')).toHaveLength(2)
+    expect(requests.every(([, , file]) => file === ORIGINAL_FILE)).toBeTruthy()
+    await checks.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('verified-source-check-recovered.png') })
+  })
+}
+
+test('Original Card source keeps proof when the original saved version is opened', async ({ page, context, baseURL }) => {
+  const { summary, disclosure } = await openCard({ page, context, baseURL }, {
+    source: LINK_SOURCE, receipt: LINK_RECEIPT, original: true, workspaceFile: ORIGINAL_FILE,
+  })
+  let activeFile = COPIED_FILE
+  const expected = []
+  await context.route(`${API}${RECEIPT_PATH}`, async route => {
+    expected.push(route.request().headers()[EXPECTED_FILE_HEADER])
+    await route.fulfill({ headers: workspaceHeaders(activeFile), json: {
+      ...LINK_RECEIPT, card_key: CARD_KEY, import_key: IMPORT_KEY,
+    } })
+  })
+  await summary.press('Enter')
+  await expect(disclosure.getByText('Could not load the import receipt.', { exact: true })).toBeVisible()
+  activeFile = ORIGINAL_FILE
+  await disclosure.getByRole('button', { name: 'Retry', exact: true }).press('Enter')
+  await expect(disclosure.getByRole('link', { name: SOURCE_URL, exact: true })).toBeVisible()
+  expect(expected).toEqual([ORIGINAL_FILE, ORIGINAL_FILE])
+})

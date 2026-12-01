@@ -9,7 +9,7 @@ import './PostingCardOriginalMarketObservation.css'
 type HistoryRead = { status: 'idle' | 'loading' | 'retrying' | 'failed' }
   | { status: 'ready'; history: MarketCardHistory | null }
 
-export function PostingCardOriginalMarketObservation({ cardKey }: { cardKey: string }) {
+export function PostingCardOriginalMarketObservation({ cardKey, workspaceFile }: { cardKey: string; workspaceFile?: string }) {
   const [read, setRead] = useState<HistoryRead>({ status: 'idle' })
   const [presentationOpen, setPresentationOpen] = useState(false)
   const disclosure = useRef<HTMLDetailsElement>(null)
@@ -41,7 +41,7 @@ export function PostingCardOriginalMarketObservation({ cardKey }: { cardKey: str
     setRead({ status: retrying ? 'retrying' : 'loading' })
     const isCurrent = () => request.current === controller && !controller.signal.aborted && isOpen()
     try {
-      const history = await getMarketCardHistory(cardKey, controller.signal)
+      const history = await getMarketCardHistory(cardKey, controller.signal, workspaceFile)
       if (!isCurrent()) return
       if (retryButton.current && document.activeElement === retryButton.current) {
         summary.current?.focus({ preventScroll: true })

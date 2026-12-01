@@ -460,8 +460,14 @@ export async function changePostingWatch(change: PostingWatchChange): Promise<Wa
   return saved
 }
 
-export async function getPostingCardSourceReceipt(cardKey: string, signal: AbortSignal): Promise<PostingImportReceipt | null> {
-  const response = await fetch(`${API_BASE_URL}/posting/card/${encodeURIComponent(cardKey)}/source-receipt`, { signal, cache: 'no-store' })
+export async function getPostingCardSourceReceipt(
+  cardKey: string, signal: AbortSignal, expected?: { workspaceFile: string; importKey: string },
+): Promise<PostingImportReceipt | null> {
+  const response = await fetch(`${API_BASE_URL}/posting/card/${encodeURIComponent(cardKey)}/source-receipt`, {
+    signal, cache: 'no-store',
+    ...(expected && { redirect: 'error', headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: expected.workspaceFile } }),
+  })
+  if (expected) await requirePostingCardEditWorkspace(response, expected.workspaceFile, signal)
   if (!response.ok) throw new Error('Could not load the import receipt.')
 
   const receipt: unknown = await response.json()
@@ -470,6 +476,8 @@ export async function getPostingCardSourceReceipt(cardKey: string, signal: Abort
     !('kind' in receipt) || (receipt.kind !== 'url' && receipt.kind !== 'text') ||
     !('submitted_at' in receipt) || typeof receipt.submitted_at !== 'string' || !Number.isFinite(Date.parse(receipt.submitted_at)) ||
     !('source_url' in receipt) || (receipt.source_url !== null && typeof receipt.source_url !== 'string') ||
+    (expected && (!('card_key' in receipt) || receipt.card_key !== cardKey ||
+      !('import_key' in receipt) || receipt.import_key !== expected.importKey)) ||
     (receipt.kind === 'url' && !receipt.source_url)) {
     throw new Error('The import receipt response could not be read.')
   }
@@ -491,8 +499,14 @@ function isPostingSourceCheck(value: unknown): value is PostingSourceCheck {
     'check_id' in value && typeof value.check_id === 'string' && value.check_id !== ''
 }
 
-export async function getPostingSourceChecks(cardKey: string, signal: AbortSignal): Promise<PostingSourceCheck[]> {
-  const response = await fetch(sourceChecksUrl(cardKey), { signal, cache: 'no-store' })
+export async function getPostingSourceChecks(
+  cardKey: string, signal: AbortSignal, workspaceFile?: string,
+): Promise<PostingSourceCheck[]> {
+  const response = await fetch(sourceChecksUrl(cardKey), {
+    signal, cache: 'no-store',
+    ...(workspaceFile && { redirect: 'error', headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile } }),
+  })
+  if (workspaceFile) await requirePostingCardEditWorkspace(response, workspaceFile, signal)
   if (response.status === 404) throw new MissingPostingCardError()
   if (!response.ok) throw new Error('Could not load source checks.')
 
@@ -504,18 +518,29 @@ export async function getPostingSourceChecks(cardKey: string, signal: AbortSigna
 export async function recordPostingSourceCheck(
   cardKey: string,
   request: RecordPostingSourceCheckRequest,
+  workspaceFile?: string,
 ): Promise<PostingSourceCheck> {
   let response: Response
   try {
-    response = await fetch(sourceChecksUrl(cardKey), {
+    response = await fetch(`${sourceChecksUrl(cardKey)}${workspaceFile ? '/workspace-record' : ''}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      ...(workspaceFile && { cache: 'no-store', redirect: 'error' }),
+      headers: {
+        'Content-Type': 'application/json',
+        ...(workspaceFile && { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile }),
+      },
       body: JSON.stringify(request),
     })
   } catch {
     throw new PostingSourceCheckUncertainError()
   }
   if (response.status >= 500) throw new PostingSourceCheckUncertainError()
+  if (workspaceFile) {
+    if (response.status === 409 && hasCardEditWorkspaceConflict(await response.clone().json().catch(() => null))) {
+      throw new PostingCardEditWorkspaceError('workspace-changed')
+    }
+    if (readPostingCardEditWorkspace(response) !== workspaceFile) throw new PostingSourceCheckUncertainError()
+  }
   if (response.status === 404) throw new MissingPostingCardError()
   if (response.status === 409) {
     const error: unknown = await response.json().catch(() => null)
@@ -562,6 +587,7 @@ export async function getOriginalPostingCard(
 
     const card: unknown = await response.json()
     if (!isPostingCardResponse(card, cardKey)) throw new Error('The original Card response could not be read.')
+    if (expectedWorkspaceFile) bindPostingCardEditWorkspace(card, expectedWorkspaceFile)
     return card
 }
 

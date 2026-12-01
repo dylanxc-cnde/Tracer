@@ -1,3 +1,4 @@
+import { EXPECTED_CARD_EDIT_WORKSPACE_HEADER, requirePostingCardEditWorkspace } from '../postings/cardEditWorkspace'
 import { isObservationDay, webUrl } from './observations'
 
 const endpoint = 'http://127.0.0.1:8000/market/observation/card-history'
@@ -34,8 +35,14 @@ function isEvidence(value: unknown): value is ObservationEvidence {
     && 'posting_url' in value && webUrl(value.posting_url)
 }
 
-export async function getMarketCardHistory(cardKey: string, signal: AbortSignal): Promise<MarketCardHistory | null> {
-  const response = await fetch(`${endpoint}/${encodeURIComponent(cardKey)}`, { signal, cache: 'no-store', redirect: 'error' })
+export async function getMarketCardHistory(
+  cardKey: string, signal: AbortSignal, workspaceFile?: string,
+): Promise<MarketCardHistory | null> {
+  const response = await fetch(`${endpoint}/${encodeURIComponent(cardKey)}`, {
+    signal, cache: 'no-store', redirect: 'error',
+    ...(workspaceFile && { headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile } }),
+  })
+  if (workspaceFile) await requirePostingCardEditWorkspace(response, workspaceFile, signal)
   if (response.status !== 200) throw new Error('Could not read the original Market observation.')
 
   const body: unknown = await response.json()

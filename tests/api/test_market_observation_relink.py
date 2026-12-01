@@ -240,6 +240,73 @@ def test_scoped_card_origin_does_not_read_a_replacement_file_and_retries_the_ori
     assert database_path.read_bytes() == replacement.read_bytes() == before
 
 
+def test_scoped_card_source_reads_and_records_stay_with_the_original_database(client, database_path, batch):
+    digest, _ = import_batch(client, batch)
+    card, _ = create_observed_card(client, digest, "mobility")
+    key = card["card_key"]
+    card_path = f"{CARDS}/{key}"
+    checks_path = f"{card_path}/source-checks"
+    source_paths = (f"{card_path}/source-receipt", f"{CARD_HISTORY}/{key}", checks_path)
+    scope = client.get(card_path).headers[CARD_WORKSPACE_HEADER]
+    expected = {EXPECTED_CARD_WORKSPACE_HEADER: scope, "Origin": "http://localhost:5173"}
+    before = database_path.read_bytes()
+    replacement = database_path.with_name("copy.sqlite3")
+    displaced = database_path.with_name("original.sqlite3")
+    copyfile(database_path, replacement)
+    copied_check = {"check_id": str(uuid4()), "result": "not_listed"}
+    with TestClient(create_app(database_path=replacement)) as copy:
+        other_card = copy.get(card_path)
+        assert other_card.json() == card
+        assert other_card.headers[CARD_WORKSPACE_HEADER] != scope
+        assert copy.post(checks_path, json=copied_check).status_code == 201
+    copy_before = replacement.read_bytes()
+
+    check = {"check_id": str(uuid4()), "result": "listed"}
+    mutation_path = f"{checks_path}/workspace-record"
+    assert client.post(mutation_path, json=check).status_code == 422
+    assert client.post(checks_path, headers=expected, json=check).status_code == 409
+    database_path.replace(displaced)
+    replacement.replace(database_path)
+    try:
+        for response in (
+            *(client.get(path, headers=expected) for path in source_paths),
+            client.post(mutation_path, json=check, headers=expected),
+        ):
+            assert response.status_code == 409, response.text
+            assert response.json() == {"detail": "posting.card_edit_workspace_changed"}
+            assert CARD_WORKSPACE_HEADER not in response.headers
+        assert database_path.read_bytes() == copy_before
+        assert displaced.read_bytes() == before
+    finally:
+        database_path.replace(replacement)
+        displaced.replace(database_path)
+
+    receipt, history, checks = [client.get(path, headers=expected) for path in source_paths]
+    for response in (receipt, history, checks):
+        assert response.status_code == 200, response.text
+        assert response.headers[CARD_WORKSPACE_HEADER] == scope
+        assert CARD_WORKSPACE_HEADER in response.headers["Access-Control-Expose-Headers"]
+    assert receipt.json()["card_key"] == key
+    assert receipt.json()["import_key"] == card["import_key"]
+    assert "import_key" not in client.get(source_paths[0]).json()
+    assert history.json()["file_sha256"] == digest
+    assert checks.json() == []
+
+    recorded = client.post(mutation_path, json=check, headers=expected)
+    assert recorded.status_code == 201, recorded.text
+    assert recorded.headers[CARD_WORKSPACE_HEADER] == scope
+    replay = client.post(mutation_path, json=check, headers=expected)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == recorded.json()
+    assert client.get(checks_path, headers=expected).json() == [recorded.json()]
+    saved_ids = []
+    for database in (database_path, replacement):
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+            saved_ids.append(connection.execute("SELECT check_id, result FROM posting_source_checks").fetchall())
+    assert saved_ids == [[(check["check_id"], "listed")], [(copied_check["check_id"], "not_listed")]]
+    assert replacement.read_bytes() == copy_before
+
+
 def test_card_origin_rejects_a_wrong_scope_and_preserves_the_unscoped_contract(client, batch):
     digest, _ = import_batch(client, batch)
     card, _ = create_observed_card(client, digest, "mobility")

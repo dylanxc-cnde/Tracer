@@ -81,6 +81,10 @@ ExpectedCardEditWorkspaceFile = Annotated[str | None, Header(
     alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER,
     pattern=CARD_EDIT_WORKSPACE_FILE_PATTERN,
 )]
+RequiredCardEditWorkspaceFile = Annotated[str, Header(
+    alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER,
+    pattern=CARD_EDIT_WORKSPACE_FILE_PATTERN,
+)]
 CardActivityKind = Literal["card_saved", "card_updated"]
 
 
@@ -163,6 +167,13 @@ def create_postings_router(
 
     def card_edit_headers() -> dict[str, str]:
         return {"Cache-Control": "no-store", CARD_EDIT_WORKSPACE_FILE_HEADER: workspace_file.scope}
+
+    def source_workspace(expected: str | None) -> ProfileWorkspaceFile | None:
+        if expected is None:
+            return None
+        if expected != workspace_file.scope:
+            raise card_edit_workspace_changed()
+        return workspace_file
 
     def get_posting_card(
         card_key: UUID, *, headers: dict[str, str] | None = None
@@ -459,27 +470,83 @@ def create_postings_router(
         response.headers.update(headers)
         return card
 
-    @router.get("/card/{card_key}/source-receipt")
+    @router.get("/card/{card_key}/source-receipt", response_model_exclude_unset=True)
     def read_posting_card_source_receipt(
         card_key: UUID,
+        response: Response,
+        expected_workspace_file: ExpectedCardEditWorkspaceFile = None,
     ) -> PostingCardSourceReceipt | None:
-        card = get_posting_card(card_key)
-        receipt = posting_import_request_store.get(card.import_key)
+        workspace = source_workspace(expected_workspace_file)
+        try:
+            with posting_transaction(database_path, workspace_file) as connection:
+                import_key = PostingCardStore.read_import_key(connection, card_key)
+                receipt = (
+                    PostingImportRequestStore.read(connection, import_key)
+                    if import_key is not None else None
+                )
+        except UserSettingsWorkspaceChanged:
+            raise card_edit_workspace_changed() from None
+        except (sqlite3.Error, ValidationError):
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="posting.card_storage_unavailable",
+                headers={"Cache-Control": "no-store"},
+            ) from None
+        headers = card_edit_headers() if workspace is not None else {}
+        if import_key is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Posting card not found", headers=headers)
+        response.headers.update(headers)
         if receipt is None:
             return None
 
-        return PostingCardSourceReceipt(
+        source = PostingCardSourceReceipt(
             kind=receipt.source.kind,
             submitted_at=receipt.submitted_at,
             source_url=receipt.source_url,
         )
+        if workspace is not None:
+            source.card_key = card_key
+            source.import_key = receipt.import_key
+        return source
 
     @router.get("/card/{card_key}/source-checks")
-    def read_posting_source_checks(card_key: UUID) -> tuple[PostingSourceCheck, ...]:
-        checks = source_checks.list_for_card(card_key)
+    def read_posting_source_checks(
+        card_key: UUID,
+        response: Response,
+        expected_workspace_file: ExpectedCardEditWorkspaceFile = None,
+    ) -> tuple[PostingSourceCheck, ...]:
+        workspace = source_workspace(expected_workspace_file)
+        try:
+            checks = source_checks.list_for_card(card_key, workspace_file=workspace)
+        except UserSettingsWorkspaceChanged:
+            raise card_edit_workspace_changed() from None
+        headers = card_edit_headers() if workspace is not None else {}
         if checks is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Posting card not found")
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Posting card not found", headers=headers)
+        response.headers.update(headers)
         return checks
+
+    def save_source_check(
+        card_key: UUID, request: RecordPostingSourceCheckRequest, response: Response,
+        workspace: ProfileWorkspaceFile | None,
+    ) -> PostingSourceCheck:
+        headers = card_edit_headers() if workspace is not None else {}
+        try:
+            saved = source_checks.record(card_key, request.check_id, request.result, workspace_file=workspace)
+        except UserSettingsWorkspaceChanged:
+            raise card_edit_workspace_changed() from None
+        except SourceCheckConflict:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="posting.source_check_conflict", headers=headers) from None
+        except SourceCheckUnavailable:
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="posting.source_check_unavailable", headers=headers) from None
+        if saved is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Posting card not found", headers=headers)
+
+        check, created = saved
+        if not created:
+            response.status_code = status.HTTP_200_OK
+        response.headers.update(headers)
+        return check
 
     @router.post(
         "/card/{card_key}/source-checks",
@@ -488,20 +555,22 @@ def create_postings_router(
     )
     def record_posting_source_check(
         card_key: UUID, request: RecordPostingSourceCheckRequest, response: Response,
+        expected_workspace_file: ExpectedCardEditWorkspaceFile = None,
     ) -> PostingSourceCheck:
-        try:
-            saved = source_checks.record(card_key, request.check_id, request.result)
-        except SourceCheckConflict:
-            raise HTTPException(status.HTTP_409_CONFLICT, detail="posting.source_check_conflict") from None
-        except SourceCheckUnavailable:
-            raise HTTPException(status.HTTP_409_CONFLICT, detail="posting.source_check_unavailable") from None
-        if saved is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Posting card not found")
+        if expected_workspace_file is not None:
+            raise card_edit_workspace_changed()
+        return save_source_check(card_key, request, response, None)
 
-        check, created = saved
-        if not created:
-            response.status_code = status.HTTP_200_OK
-        return check
+    @router.post(
+        "/card/{card_key}/source-checks/workspace-record",
+        status_code=status.HTTP_201_CREATED,
+        responses={status.HTTP_200_OK: {"model": PostingSourceCheck}},
+    )
+    def record_posting_source_check_in_workspace(
+        card_key: UUID, request: RecordPostingSourceCheckRequest, response: Response,
+        expected_workspace_file: RequiredCardEditWorkspaceFile,
+    ) -> PostingSourceCheck:
+        return save_source_check(card_key, request, response, source_workspace(expected_workspace_file))
 
     @router.get("/card/{card_key}/original")
     def read_original_posting_card(

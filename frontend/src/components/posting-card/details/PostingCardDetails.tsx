@@ -386,7 +386,9 @@ export function PostingCardDetails({
           />}</div>
         </div>
 
-        <PostingCardImportSource key={card.card_key} cardKey={card.card_key} isReadOnly={isReadOnly}
+        <PostingCardImportSource key={`${card.card_key}:${postingCardEditWorkspace(card) ?? ''}`}
+          cardKey={card.card_key} importKey={card.import_key}
+          workspaceFile={postingCardEditWorkspace(card) ?? undefined} isReadOnly={isReadOnly}
           onSourceCheckObserved={onSourceCheckObserved && ((observation) => {
             if (dialogRef.current?.open) onSourceCheckObserved(observation)
           })}

@@ -105,8 +105,10 @@ class MarketObservationService:
                 file_sha256=observation.file_sha256, posting_id=posting_ids[0],
             )
 
-    def read_card_history(self, card_key: UUID) -> MarketCardHistory | None:
-        with self._store.transaction() as connection:
+    def read_card_history(
+        self, card_key: UUID, *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> MarketCardHistory | None:
+        with self._store.transaction(workspace_file=workspace_file) as connection:
             origin = self._store.original_card_link(connection, card_key)
             if origin is None:
                 return None

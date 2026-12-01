@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { SyntheticEvent } from 'react'
 import {
   getPostingSourceChecks,
+  PostingCardEditWorkspaceError,
   PostingSourceCheckUnavailableError,
   PostingSourceCheckUncertainError,
   recordPostingSourceCheck,
@@ -10,16 +11,18 @@ import { postingSourceCheckLabels } from '../../../../postings/sourceCheckLabels
 import type { PostingSourceCheck, PostingSourceCheckResult, PostingSourceObservation, RecordPostingSourceCheckRequest } from '../../../../postings/types/postingCard'
 
 type Recovery = { request: RecordPostingSourceCheckRequest; retryAllowed: boolean }
-type Feedback = { kind: 'success' | 'error'; message: string }
+type Feedback = { kind: 'success' | 'error' | 'workspace'; message: string }
 
 export function PostingCardSourceChecks({
   cardKey,
+  workspaceFile,
   isSourceOpen,
   canRecord,
   onSourceUnavailable,
   onSourceCheckObserved,
 }: {
   cardKey: string
+  workspaceFile?: string
   isSourceOpen: boolean
   canRecord: boolean
   onSourceUnavailable: () => void
@@ -62,10 +65,11 @@ export function PostingCardSourceChecks({
     if (recovery?.retryAllowed) setRecovery({ request: recovery.request, retryAllowed: false })
 
     try {
-      const checks = await getPostingSourceChecks(cardKey, controller.signal)
+      const checks = await getPostingSourceChecks(cardKey, controller.signal, workspaceFile)
       if (controller.signal.aborted || readRequest.current !== controller) return
       setHistory(checks)
       setReadError(false)
+      setFeedback(current => current?.kind === 'workspace' ? null : current)
       const latest = checks[0]
       if (latest && disclosure.current?.open) {
         onSourceCheckObserved?.({ result: latest.result, recorded_at: latest.recorded_at })
@@ -120,7 +124,7 @@ export function PostingCardSourceChecks({
     setFeedback(null)
 
     try {
-      const saved = await recordPostingSourceCheck(cardKey, request)
+      const saved = await recordPostingSourceCheck(cardKey, request, workspaceFile)
       if (!active.current) return
       setHistory((current) => [
         saved,
@@ -132,6 +136,9 @@ export function PostingCardSourceChecks({
       if (!active.current) return
       if (error instanceof PostingSourceCheckUncertainError) {
         setRecovery({ request, retryAllowed: false })
+      } else if (error instanceof PostingCardEditWorkspaceError) {
+        setReadError(true)
+        setFeedback({ kind: 'workspace', message: error.message })
       } else {
         if (error instanceof PostingSourceCheckUnavailableError) {
           if (document.activeElement === recordButton.current) summary.current?.focus({ preventScroll: true })
@@ -186,7 +193,7 @@ export function PostingCardSourceChecks({
           <button type="button" aria-disabled={isReading}
             onClick={(event) => void readHistory(recovery.request, event.currentTarget)}>Read source checks</button>
         </>)}
-        {feedback && <p role={feedback.kind === 'error' ? 'alert' : 'status'}>{feedback.message}</p>}
+        {feedback && <p role={feedback.kind === 'success' ? 'status' : 'alert'}>{feedback.message}</p>}
       </div>}
     </details>
   )

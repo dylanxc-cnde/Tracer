@@ -69,6 +69,8 @@ class PostingCardSourceReceipt(BaseModel):
     kind: Literal["url", "text"]
     submitted_at: AwareDatetime
     source_url: AnyHttpUrl | None
+    card_key: UUID | None = None
+    import_key: UUID | None = None
 
 
 class RecordPostingSourceCheckRequest(BaseModel):

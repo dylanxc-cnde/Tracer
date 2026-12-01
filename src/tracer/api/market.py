@@ -37,6 +37,7 @@ from .postings import (
     CARD_EDIT_WORKSPACE_FILE_HEADER,
     CARD_EDIT_WORKSPACE_FILE_PATTERN,
     EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER,
+    card_edit_workspace_changed,
 )
 
 
@@ -213,11 +214,21 @@ def create_market_router(*, database_path: Path) -> APIRouter:
         route_class_override=_CardOriginRoute,
     )
 
-    def read_market_card_history(card_key: UUID) -> MarketCardHistory | None:
+    def read_market_card_history(
+        card_key: UUID,
+        response: Response,
+        expected_workspace_file: _ExpectedWorkspaceFile = None,
+    ) -> MarketCardHistory | None:
         try:
-            return service.read_card_history(card_key)
+            workspace = expected_workspace(expected_workspace_file)
+            history = service.read_card_history(card_key, workspace_file=workspace)
+        except UserSettingsWorkspaceChanged:
+            raise card_edit_workspace_changed() from None
         except (sqlite3.Error, ValidationError):
             raise _storage_unavailable() from None
+        if workspace is not None:
+            response.headers[CARD_EDIT_WORKSPACE_FILE_HEADER] = workspace.scope
+        return history
 
     router.add_api_route(
         "/observation/card-history/{card_key}", read_market_card_history, methods=["GET"],

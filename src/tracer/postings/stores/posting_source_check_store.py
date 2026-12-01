@@ -1,10 +1,12 @@
 import sqlite3
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import AbstractContextManager
 from pathlib import Path
 from uuid import UUID
 
+from tracer.settings.workspace_file import ProfileWorkspaceFile
+
 from ..models.posting_source_check import PostingSourceCheck
+from .workspace_transaction import posting_transaction
 
 
 class PostingSourceCheckStore:
@@ -26,14 +28,10 @@ class PostingSourceCheckStore:
                 ON posting_source_checks(card_key, recorded_at, check_id)
             """)
 
-    @contextmanager
-    def transaction(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
-        with closing(sqlite3.connect(self._database_path)) as connection, connection:
-            if write:
-                connection.execute("PRAGMA foreign_keys = ON")
-            # A write reserves the lock before it reads eligibility or replay state.
-            connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            yield connection
+    def transaction(
+        self, *, write: bool = False, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> AbstractContextManager[sqlite3.Connection]:
+        return posting_transaction(self._database_path, workspace_file, write=write, foreign_keys=write)
 
     @staticmethod
     def read_all(

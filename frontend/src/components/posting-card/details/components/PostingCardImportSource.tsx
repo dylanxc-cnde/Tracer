@@ -11,8 +11,10 @@ import './PostingCardImportSource.css'
 type ReceiptRead = { status: 'loading' | 'retrying' | 'failed' }
   | { status: 'ready'; receipt: PostingImportReceipt | null }
 
-export function PostingCardImportSource({ cardKey, isReadOnly, onSourceCheckObserved }: {
+export function PostingCardImportSource({ cardKey, importKey, workspaceFile, isReadOnly, onSourceCheckObserved }: {
   cardKey: string
+  importKey: string
+  workspaceFile?: string
   isReadOnly: boolean
   onSourceCheckObserved?: (observation: PostingSourceObservation) => void
 }) {
@@ -31,7 +33,7 @@ export function PostingCardImportSource({ cardKey, isReadOnly, onSourceCheckObse
     // Start after React's development effect replay has cleaned up.
     queueMicrotask(() => {
       if (controller.signal.aborted) return
-      getPostingCardSourceReceipt(cardKey, controller.signal).then(
+      getPostingCardSourceReceipt(cardKey, controller.signal, workspaceFile ? { workspaceFile, importKey } : undefined).then(
         (receipt) => {
           if (controller.signal.aborted) return
           if (retryButton.current && retryButton.current === document.activeElement) {
@@ -45,7 +47,7 @@ export function PostingCardImportSource({ cardKey, isReadOnly, onSourceCheckObse
       )
     })
     return () => controller.abort()
-  }, [cardKey, isOpen, read])
+  }, [cardKey, importKey, workspaceFile, isOpen, read])
 
   function handleToggle(event: SyntheticEvent<HTMLDetailsElement>) {
     if (event.target !== event.currentTarget) return
@@ -86,9 +88,12 @@ export function PostingCardImportSource({ cardKey, isReadOnly, onSourceCheckObse
           onClick={() => { if (!isReading) setRead({ status: 'retrying' }) }}
         >Retry</button>}
       </div>}
-      {isOpen && <PostingCardOriginalMarketObservation key={sourceDisclosure.session} cardKey={cardKey} />}
+      {isOpen && <PostingCardOriginalMarketObservation
+        key={sourceDisclosure.session} cardKey={cardKey} workspaceFile={workspaceFile}
+      />}
       <PostingCardSourceChecks
         cardKey={cardKey}
+        workspaceFile={workspaceFile}
         isSourceOpen={isOpen}
         canRecord={!isReadOnly && safeSourceUrl !== null}
         onSourceUnavailable={() => setRead({ status: 'ready', receipt: null })}

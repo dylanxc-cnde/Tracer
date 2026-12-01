@@ -2,6 +2,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
+from tracer.settings.workspace_file import ProfileWorkspaceFile
+
 from ..models.posting_source_check import PostingSourceCheck, PostingSourceCheckResult
 from ..stores.posting_card_store import PostingCardStore
 from ..stores.posting_import_request_store import PostingImportRequestStore
@@ -20,8 +22,10 @@ class PostingSourceCheckService:
     def __init__(self, database_path: Path):
         self._store = PostingSourceCheckStore(database_path)
 
-    def list_for_card(self, card_key: UUID) -> tuple[PostingSourceCheck, ...] | None:
-        with self._store.transaction() as connection:
+    def list_for_card(
+        self, card_key: UUID, *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> tuple[PostingSourceCheck, ...] | None:
+        with self._store.transaction(workspace_file=workspace_file) as connection:
             if PostingCardStore.read_import_key(connection, card_key) is None:
                 return None
             return self._store.read_all(connection, card_key)
@@ -31,9 +35,11 @@ class PostingSourceCheckService:
         card_key: UUID,
         check_id: UUID,
         result: PostingSourceCheckResult,
+        *,
+        workspace_file: ProfileWorkspaceFile | None = None,
     ) -> tuple[PostingSourceCheck, bool] | None:
         """Return the observation and whether it was created, or None for a missing Card."""
-        with self._store.transaction(write=True) as connection:
+        with self._store.transaction(write=True, workspace_file=workspace_file) as connection:
             import_key = PostingCardStore.read_import_key(connection, card_key)
             if import_key is None:
                 return None
