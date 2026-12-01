@@ -1,10 +1,13 @@
 import sqlite3
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import UUID
 
+from tracer.errors.settings_errors import UserSettingsWorkspaceChanged
+
 from .models import AIProviderSettings, AITaskSettings, AppSettings, UserSettings
+from .workspace_file import ProfileWorkspaceFile
 
 
 _CREATE_SETTINGS_TABLE = """
@@ -42,9 +45,10 @@ class SettingsStore:
         database_path: The SQLite file to use; its parent directory must exist.
     """
 
-    def __init__(self, database_path: Path):
+    def __init__(self, database_path: Path, *, scope_profile_file: bool = False):
         self._database_path = database_path
         self._create_table()
+        self.profile_file = ProfileWorkspaceFile(database_path) if scope_profile_file else None
 
     def _create_table(self) -> None:
         connection = sqlite3.connect(self._database_path)
@@ -84,9 +88,20 @@ class SettingsStore:
         return row[0] if row is not None else 0
 
     def get_with_profile_revision(self) -> tuple[AppSettings | None, int]:
-        with closing(sqlite3.connect(self._database_path)) as connection:
-            connection.execute("BEGIN")
+        with self._profile_transaction() as connection:
             return self._read(connection), self._read_profile_revision(connection)
+
+    @contextmanager
+    def _profile_transaction(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        file = self.profile_file
+        opened = file.connect() if file is not None else sqlite3.connect(self._database_path)
+        with closing(opened) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            if file is not None:
+                file.check_snapshot(connection)
+            yield connection
+            if file is not None:
+                file.check_identity()
 
     def save(self, settings: AppSettings) -> None:
         """Insert or replace the complete validated settings snapshot.
@@ -107,10 +122,15 @@ class SettingsStore:
             current = self._read(connection) or AppSettings()
             self._write(connection, current.model_copy(update={"ai": settings.ai}))
 
-    def update_user(self, update: Callable[[UserSettings], UserSettings]) -> tuple[AppSettings, int]:
+    def update_user(
+        self, update: Callable[[UserSettings], UserSettings], *, expected_file: str | None = None,
+    ) -> tuple[AppSettings, int]:
         """Apply the identity check and edit to one committed settings snapshot."""
-        with closing(sqlite3.connect(self._database_path)) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with self._profile_transaction(write=True) as connection:
+            if expected_file is not None and (
+                self.profile_file is None or expected_file != self.profile_file.scope
+            ):
+                raise UserSettingsWorkspaceChanged()
             current = self._read(connection) or AppSettings()
             updated = current.model_copy(update={"user": update(current.user)})
             revision = self._read_profile_revision(connection)

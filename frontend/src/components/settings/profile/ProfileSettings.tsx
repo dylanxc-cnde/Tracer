@@ -49,6 +49,13 @@ export function ProfileSettings({ profile }: { profile: ReturnType<typeof usePro
     }
   }
 
+  async function handleCancel(trigger: HTMLButtonElement) {
+    if (await profile.cancel() &&
+      (document.activeElement === trigger || document.activeElement === document.body)) {
+      status.current?.focus({ preventScroll: true })
+    }
+  }
+
   return (
     <div className="profile-settings">
       <section aria-labelledby="settings-user-information-title">
@@ -101,7 +108,8 @@ export function ProfileSettings({ profile }: { profile: ReturnType<typeof usePro
                       : feedback ? feedbackText[feedback] : hasChanges ? 'Unsaved changes' : 'No unsaved changes.'}
                 </p>
                 <div className="profile-settings__actions">
-                  <button type="button" onClick={profile.cancel} disabled={working || readRequired || !hasChanges}>
+                  <button type="button" onClick={event => void handleCancel(event.currentTarget)}
+                    aria-disabled={working || (!readRequired && !hasChanges)}>
                     Cancel
                   </button>
                   <button type="submit" className="button--primary" disabled={working || readRequired || !hasChanges}>

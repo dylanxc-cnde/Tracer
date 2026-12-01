@@ -1957,3 +1957,101 @@ test('settings layout evidence at 1440x1000 shows long German content, menu, dra
 test('settings layout evidence at 900x1000 shows long German content, menu, draft, dialogs, error and empty states', async ({ page, context, baseURL }, testInfo) => {
   await captureSettingsLayoutEvidence({ page, context, baseURL }, testInfo, { width: 900, height: 1000 })
 })
+
+for (const width of [1440, 900]) {
+  test(`R049 profile draft stays scoped across a service restart and workspace switch at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const original = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const restarted = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const copied = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    const firstFile = '1'.repeat(64)
+    const copiedFile = '2'.repeat(64)
+    const unexpectedRequests = []
+    const writes = []
+    let runtime = original
+    let file = firstFile
+    let revision = 6
+    let user = { display_name: 'Synthetic original', surname: 'Neumann', avatar_character: null }
+    let identityReads = 0
+    let failIdentity = false
+    const reply = (route) => route.fulfill({
+      json: { user, ai: { providers: [], tasks: [] } },
+      headers: {
+        'X-Tracer-Profile-Revision': String(revision),
+        'X-Tracer-Profile-Workspace': runtime,
+        'X-Tracer-Profile-Workspace-File': file,
+        'Access-Control-Expose-Headers': 'X-Tracer-Profile-Revision, X-Tracer-Profile-Workspace, X-Tracer-Profile-Workspace-File',
+      },
+    })
+    await installMocks({
+      context, baseURL, unexpectedRequests,
+      settings: reply,
+      handlers: {
+        'GET http://127.0.0.1:8000/settings?include_identity=true': route => {
+          identityReads += 1
+          return failIdentity ? route.fulfill({ status: 503, json: { detail: 'Synthetic read failed' } }) : reply(route)
+        },
+        'PATCH http://127.0.0.1:8000/settings/user?include_identity=true': (route, request) => {
+          const headers = request.headers()
+          const scope = headers['x-tracer-expected-profile-workspace-file']
+          const body = request.postDataJSON()
+          writes.push({ runtime: headers['x-tracer-expected-profile-workspace'], file: scope, body })
+          if (scope !== file) return route.fulfill({ status: 409, json: { detail: { code: 'settings.profile_workspace_changed' } } })
+          user.surname = body.surname
+          revision += 1
+          return reply(route)
+        },
+      },
+    })
+    await page.goto('/')
+    await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Settings', exact: true }).press('Enter')
+    const profile = page.getByRole('region', { name: 'User information', exact: true })
+    const surname = profile.getByLabel('Surname', { exact: true })
+    const name = profile.getByLabel('Display name', { exact: true })
+    const avatar = page.getByRole('img', { name: 'Profile avatar', exact: true }).locator('bdi')
+    const save = profile.getByRole('button', { name: 'Save changes', exact: true })
+    const cancel = profile.getByRole('button', { name: 'Cancel', exact: true })
+    const read = profile.getByRole('button', { name: 'Read saved profile', exact: true })
+    await expect(surname).toHaveValue('Neumann')
+    await surname.fill('Bauer')
+    runtime = restarted
+    await save.press('Enter')
+    await expect(profile.getByRole('status')).toHaveText('Changes saved.')
+    await expect(avatar).toHaveText('B')
+    expect(writes).toEqual([{ runtime: original, file: firstFile, body: { surname: 'Bauer', expected: { surname: 'Neumann' } } }])
+    expect(identityReads).toBe(0)
+
+    await surname.fill('Old workspace draft')
+    runtime = copied
+    file = copiedFile
+    revision = 1
+    user = { display_name: 'Synthetic copy', surname: '王明', avatar_character: null }
+    if (width === 1440) {
+      await save.press('Enter')
+      await expect(read).toBeFocused()
+      await read.press('Enter')
+      await expect(profile.getByRole('alert')).toContainText('Cancel this draft')
+      await expect(surname).toHaveValue('Old workspace draft')
+      await expect(save).toBeDisabled()
+      await expect(avatar).toHaveText('王')
+      expect(writes).toHaveLength(2)
+    }
+    const beforeCancel = writes.length
+    failIdentity = true
+    await cancel.press('Enter')
+    await expect(profile.getByRole('alert')).toContainText('Your draft is still here')
+    await expect(surname).toHaveValue('Old workspace draft')
+    await expect(cancel).toBeFocused()
+    failIdentity = false
+    await cancel.press('Enter')
+    await expect(surname).toHaveValue('王明')
+    await expect(name).toHaveValue('Synthetic copy')
+    await expect(avatar).toHaveText('王')
+    await expect(profile.getByRole('status')).toHaveText('No unsaved changes.')
+    await expect(profile.getByRole('status')).toBeFocused()
+    await expect(save).toBeDisabled()
+    expect(identityReads).toBe(width === 1440 ? 3 : 2)
+    expect(writes).toHaveLength(beforeCancel)
+    expect(unexpectedRequests).toEqual([])
+  })
+}

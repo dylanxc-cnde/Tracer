@@ -29,7 +29,12 @@ from .postings import (
 )
 from .profiles import create_profiles_router
 from .search import create_search_router
-from .settings import PROFILE_REVISION_HEADER, PROFILE_WORKSPACE_HEADER, create_settings_router
+from .settings import (
+    PROFILE_REVISION_HEADER,
+    PROFILE_WORKSPACE_FILE_HEADER,
+    PROFILE_WORKSPACE_HEADER,
+    create_settings_router,
+)
 
 
 DEFAULT_DATABASE_PATH = Path(".local/tracer.sqlite3")
@@ -55,6 +60,7 @@ def create_app(
     """
     if commute_provider is None:
         commute_provider = create_otp_commute_provider_from_env()
+    database_path = database_path.resolve()
     database_path.parent.mkdir(parents=True, exist_ok=True)
 
     app = FastAPI()
@@ -123,6 +129,7 @@ def create_app(
         expose_headers=[
             PROFILE_REVISION_HEADER,
             PROFILE_WORKSPACE_HEADER,
+            PROFILE_WORKSPACE_FILE_HEADER,
             CARD_CREATION_ID_HEADER,
             CARD_CREATION_KEY_HEADER,
             CARD_CREATION_WORKSPACE_HEADER,

@@ -1,8 +1,9 @@
 import { useRef, useState } from 'react'
 import {
-  getProfileWorkspace, getSavedUserSettings, getSettings, updateUserSettings, UserSettingsConflictError,
+  getProfileEditingWorkspace, getSavedUserSettings, getSettings, sameProfileWorkspace, updateUserSettings, UserSettingsConflictError,
   UserSettingsFieldsMissingError, UserSettingsReceiptUncertainError,
 } from './api/settings'
+import type { ProfileWorkspace } from './api/settings'
 import type { UserSettings } from './types/appSettings'
 import { isAvatarCharacter, normalizeVisibleText } from './userAvatar'
 
@@ -45,7 +46,7 @@ export function useProfileSettings() {
   const [feedback, setFeedback] = useState<Feedback>(null)
   const [error, setError] = useState<string | null>(null)
   const active = useRef(false)
-  const profileWorkspace = useRef<string | null>(null)
+  const profileWorkspace = useRef<ProfileWorkspace>({ runtime: null, file: null })
 
   const normalized: ProfileValues = {
     display_name: trimIdentityText(draft.display_name) || null,
@@ -62,7 +63,7 @@ export function useProfileSettings() {
     setFeedback(null)
     try {
       const settings = await getSettings()
-      profileWorkspace.current = getProfileWorkspace(settings)
+      profileWorkspace.current = getProfileEditingWorkspace(settings)
       setUser(settings.user)
       setDraft(userDraft(settings.user))
       setReviewedFields([])
@@ -101,7 +102,7 @@ export function useProfileSettings() {
     setFeedback(null)
     try {
       const settings = await updateUserSettings({ ...edits, expected }, profileWorkspace.current)
-      profileWorkspace.current = getProfileWorkspace(settings)
+      profileWorkspace.current = getProfileEditingWorkspace(settings)
       setUser(settings.user)
       setDraft(userDraft(settings.user))
       setFeedback('saved')
@@ -127,13 +128,18 @@ export function useProfileSettings() {
     try {
       const attemptedFields = fields.filter(field => Object.hasOwn(attempt.edits, field))
       const settings = await getSavedUserSettings(attemptedFields)
+      const workspace = getProfileEditingWorkspace(settings)
+      if (!sameProfileWorkspace(profileWorkspace.current, workspace)) {
+        setError('The local workspace changed. Cancel this draft before editing the saved profile.')
+        return false
+      }
       const { user: saved } = settings
       const nextDraft = userDraft(saved)
       const remaining = attemptedFields.filter(field => saved[field] !== attempt.edits[field])
       const overlaps = remaining.filter(field => saved[field] !== attempt.expected[field])
       for (const field of remaining) nextDraft[field] = draft[field]
 
-      profileWorkspace.current = getProfileWorkspace(settings)
+      profileWorkspace.current = workspace
       setUser(saved)
       setDraft(nextDraft)
       setReviewedFields(overlaps)
@@ -158,12 +164,27 @@ export function useProfileSettings() {
     setFeedback(null)
   }
 
-  function cancel() {
-    if (active.current || attempt) return
-    setDraft(userDraft(user))
+  async function cancel() {
+    if (active.current || (!hasChanges && !attempt)) return false
+    active.current = true
+    setWork('read')
     setError(null)
     setFeedback(null)
-    setReviewedFields([])
+    try {
+      const settings = await getSavedUserSettings(fields)
+      profileWorkspace.current = getProfileEditingWorkspace(settings)
+      setUser(settings.user)
+      setDraft(userDraft(settings.user))
+      setReviewedFields([])
+      setAttempt(null)
+      return true
+    } catch {
+      setError('Could not read the saved profile. Your draft is still here.')
+      return false
+    } finally {
+      active.current = false
+      setWork(null)
+    }
   }
 
   return {

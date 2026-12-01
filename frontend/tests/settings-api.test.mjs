@@ -6,6 +6,7 @@ import {
   createAIProvider,
   deleteAIProvider,
   getInitialSettings,
+  getProfileEditingWorkspace,
   getProfileWorkspace,
   getSavedUserSettings,
   getSettings,
@@ -494,4 +495,47 @@ test('profile workspace changes allow a lower revision but retire delayed reads 
   assert.equal(getProfileWorkspace(await updateUserSettings({ surname: 'Bauer' }, after)), after)
   assert.deepEqual(writes, [before, after])
   assert.equal(readUserAvatar(), 'B')
+})
+
+test('R049 profile file scope survives a restart and rejects a copied workspace and retired identities', async () => {
+  const first = { runtime: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', file: '1'.repeat(64) }
+  const restarted = { ...first, runtime: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' }
+  const copied = { runtime: 'ffffffff-ffff-4fff-8fff-ffffffffffff', file: '2'.repeat(64) }
+  const writes = []
+  const payload = { surname: 'Bauer', expected: { surname: 'Neumann' } }
+  const reply = (scope, revision, surname) => Response.json({
+    user: { display_name: 'Synthetic', surname, avatar_character: null }, ai: { providers: [], tasks: [] },
+  }, { headers: {
+    'X-Tracer-Profile-Revision': String(revision), 'X-Tracer-Profile-Workspace': scope.runtime,
+    'X-Tracer-Profile-Workspace-File': scope.file,
+  } })
+  const delayedIdentity = Promise.withResolvers()
+  const gets = [reply(first, 6, 'Neumann'), delayedIdentity.promise, reply(copied, 1, '王明'), reply(copied, 0, 'Old')]
+  mock.method(globalThis, 'fetch', async (_url, options) => {
+    if (options.method === 'GET') return gets.shift()
+    const headers = new Headers(options.headers)
+    writes.push({
+      runtime: headers.get('X-Tracer-Expected-Profile-Workspace'),
+      file: headers.get('X-Tracer-Expected-Profile-Workspace-File'),
+    })
+    assert.deepEqual(JSON.parse(options.body), payload)
+    return reply(restarted, 7, 'Bauer')
+  })
+
+  const original = getProfileEditingWorkspace(await getSettings({ fresh: true }))
+  assert.deepEqual(original, first)
+  const originalRead = getSavedUserSettings(['display_name', 'surname', 'avatar_character'])
+  const rejectOriginalRead = assert.rejects(originalRead, UserSettingsConflictError)
+  const saved = await updateUserSettings(payload, original)
+  assert.deepEqual(getProfileEditingWorkspace(saved), restarted)
+  assert.equal(getProfileWorkspace(saved), restarted.runtime)
+  assert.equal(readUserAvatar(), 'B')
+  assert.deepEqual(writes, [first])
+  assert.deepEqual(getProfileEditingWorkspace(await getSettings({ fresh: true })), copied)
+  await assert.rejects(updateUserSettings(payload, restarted), UserSettingsConflictError)
+  delayedIdentity.resolve(reply(first, 9, 'Old'))
+  await rejectOriginalRead
+  await assert.rejects(getSavedUserSettings(['surname']), UserSettingsConflictError)
+  assert.equal(readUserAvatar(), '王')
+  assert.deepEqual(writes, [first])
 })

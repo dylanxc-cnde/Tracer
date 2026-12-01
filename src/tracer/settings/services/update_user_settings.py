@@ -19,7 +19,9 @@ class UpdateUserSettingsService:
     def update(self, request: "UpdateUserSettingsRequest") -> AppSettings:
         return self.update_with_profile_revision(request)[0]
 
-    def update_with_profile_revision(self, request: "UpdateUserSettingsRequest") -> tuple[AppSettings, int]:
+    def update_with_profile_revision(
+        self, request: "UpdateUserSettingsRequest", *, expected_file: str | None = None,
+    ) -> tuple[AppSettings, int]:
         fields = request.model_fields_set - {"expected"}
         expected = request.expected
         if expected is None and len(fields) > 1:
@@ -33,4 +35,4 @@ class UpdateUserSettingsService:
             changes = {field: getattr(request, field) for field in fields}
             return UserSettings.model_validate({**current.model_dump(), **changes})
 
-        return self._settings_store.update_user(apply)
+        return self._settings_store.update_user(apply, expected_file=expected_file)

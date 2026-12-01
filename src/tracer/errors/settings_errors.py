@@ -15,6 +15,13 @@ class UserSettingsRevisionConflict(TracerError):
     code = "settings.user_revision_conflict"
 
 
+class UserSettingsWorkspaceChanged(TracerError):
+    code = "settings.profile_workspace_changed"
+
+    def __init__(self):
+        super().__init__("The local workspace changed. Read the saved profile before saving.")
+
+
 class AIProviderCreationError(TracerError):
     """Provider creation failed; any newly written credential was cleaned up."""
 

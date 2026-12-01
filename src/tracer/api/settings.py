@@ -21,6 +21,7 @@ from tracer.errors.settings_errors import (
     UnsupportedAIProviderError,
     UserSettingsBaselineRequired,
     UserSettingsRevisionConflict,
+    UserSettingsWorkspaceChanged,
 )
 from tracer.settings.api_key_store import ApiKeyStore
 from tracer.settings.models import AIProviderSettings, AITaskSettings, AppSettings
@@ -45,13 +46,20 @@ from .models.settings_models import (
 PROFILE_REVISION_HEADER = "X-Tracer-Profile-Revision"
 PROFILE_WORKSPACE_HEADER = "X-Tracer-Profile-Workspace"
 EXPECTED_PROFILE_WORKSPACE_HEADER = "X-Tracer-Expected-Profile-Workspace"
+PROFILE_WORKSPACE_FILE_HEADER = "X-Tracer-Profile-Workspace-File"
+EXPECTED_PROFILE_WORKSPACE_FILE_HEADER = "X-Tracer-Expected-Profile-Workspace-File"
 
 
 def _profile_response(
-    snapshot: tuple[AppSettings, int], workspace: str, include_identity: bool, response: Response
+    snapshot: tuple[AppSettings, int], workspace: str, workspace_file: str,
+    include_identity: bool, response: Response,
 ) -> AppSettings | JSONResponse:
     settings, revision = snapshot
-    headers = {PROFILE_REVISION_HEADER: str(revision), PROFILE_WORKSPACE_HEADER: workspace}
+    headers = {
+        PROFILE_REVISION_HEADER: str(revision),
+        PROFILE_WORKSPACE_HEADER: workspace,
+        PROFILE_WORKSPACE_FILE_HEADER: workspace_file,
+    }
     if not include_identity:
         response.headers.update(headers)
         return settings
@@ -67,7 +75,9 @@ def create_settings_router(
     *, database_path: Path, profile_workspace: str, api_key_store: ApiKeyStore | None = None
 ) -> APIRouter:
     """Create settings routes backed by the supplied SQLite database."""
-    settings_store = SettingsStore(database_path)
+    settings_store = SettingsStore(database_path, scope_profile_file=True)
+    profile_file = settings_store.profile_file
+    assert profile_file is not None
     read_settings_service = ReadSettingsService(settings_store)
     update_user_settings_service = UpdateUserSettingsService(settings_store)
     credentials = api_key_store if api_key_store is not None else ApiKeyStore()
@@ -122,8 +132,12 @@ def create_settings_router(
 
     @router.get("", response_model=AppSettings)
     def read_settings(response: Response, include_identity: bool = False) -> AppSettings | JSONResponse:
+        try:
+            snapshot = read_settings_service.read_with_profile_revision()
+        except UserSettingsWorkspaceChanged as error:
+            raise HTTPException(status_code=409, detail=error.as_dict()) from None
         return _profile_response(
-            read_settings_service.read_with_profile_revision(), profile_workspace, include_identity, response
+            snapshot, profile_workspace, profile_file.scope, include_identity, response,
         )
 
     @router.patch("/user", response_model=AppSettings)
@@ -132,19 +146,20 @@ def create_settings_router(
         response: Response,
         include_identity: bool = False,
         expected_workspace: Annotated[str | None, Header(alias=EXPECTED_PROFILE_WORKSPACE_HEADER)] = None,
+        expected_file: Annotated[str | None, Header(alias=EXPECTED_PROFILE_WORKSPACE_FILE_HEADER)] = None,
     ) -> AppSettings | JSONResponse:
-        if expected_workspace is not None and expected_workspace != profile_workspace:
-            raise HTTPException(status_code=409, detail={
-                "code": "settings.profile_workspace_changed",
-                "message": "The local workspace changed. Read the saved profile before saving.",
-                "context": {},
-            })
         try:
+            if expected_file is None and expected_workspace not in (None, profile_workspace):
+                raise UserSettingsWorkspaceChanged()
             with settings_write_lock:
-                snapshot = update_user_settings_service.update_with_profile_revision(request)
-        except (UserSettingsBaselineRequired, UserSettingsRevisionConflict) as error:
+                snapshot = update_user_settings_service.update_with_profile_revision(
+                    request, expected_file=expected_file,
+                )
+        except (UserSettingsBaselineRequired, UserSettingsRevisionConflict, UserSettingsWorkspaceChanged) as error:
             raise HTTPException(status_code=409, detail=error.as_dict()) from None
-        return _profile_response(snapshot, profile_workspace, include_identity, response)
+        return _profile_response(
+            snapshot, profile_workspace, profile_file.scope, include_identity, response,
+        )
 
     @router.post("/ai/providers", status_code=201)
     def create_ai_provider(request: CreateAIProviderRequest) -> AIProviderSettings:
