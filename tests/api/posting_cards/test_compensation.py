@@ -39,10 +39,10 @@ def make_compensation_entry(**changes):
 
 
 @pytest.mark.parametrize(
-    ("new_entries", "expected_origins"),
+    ("new_entries", "expected_origins", "retained_source"),
     [
-        ([make_compensation_entry()], ["source"]),
-        ([make_compensation_entry(minimum_amount=19)], ["user_defined"]),
+        ([make_compensation_entry()], ["source"], True),
+        ([make_compensation_entry(minimum_amount=19)], ["user_defined"], False),
         (
             [
                 make_compensation_entry(
@@ -51,8 +51,9 @@ def make_compensation_entry(**changes):
                 make_compensation_entry(),
             ],
             ["user_defined", "source"],
+            True,
         ),
-        ([make_compensation_entry(), make_compensation_entry()], ["source", "source"]),
+        ([make_compensation_entry(), make_compensation_entry()], ["source", "user_defined"], True),
         (
             [
                 make_compensation_entry(compensation_type="bonus", period="one_time"),
@@ -61,6 +62,7 @@ def make_compensation_entry(**changes):
                 make_compensation_entry(compensation_type="other", pay_basis="net"),
             ],
             ["user_defined"] * 4,
+            False,
         ),
         (
             [make_compensation_entry(
@@ -69,15 +71,16 @@ def make_compensation_entry(**changes):
                 payment_conditions="After probation",
             )],
             ["user_defined"],
+            False,
         ),
-        ([make_compensation_entry(minimum_amount=0, maximum_amount=0)], ["user_defined"]),
-        ([make_compensation_entry(minimum_amount=None)], ["user_defined"]),
-        ([make_compensation_entry(maximum_amount=None)], ["user_defined"]),
-        ([], []),
+        ([make_compensation_entry(minimum_amount=0, maximum_amount=0)], ["user_defined"], False),
+        ([make_compensation_entry(minimum_amount=None)], ["user_defined"], False),
+        ([make_compensation_entry(maximum_amount=None)], ["user_defined"], False),
+        ([], [], False),
     ],
 )
 def test_http_updates_and_restores_compensation_entries(
-    tmp_path, new_entries, expected_origins
+    tmp_path, new_entries, expected_origins, retained_source
 ):
     database_path = tmp_path / "tracer.db"
     posting = make_posting_details().model_dump(mode="json")
@@ -132,7 +135,9 @@ def test_http_updates_and_restores_compensation_entries(
             for entry in card.posting.compensation.entries
         ]
         response = patch_current_card(client, f"/posting/card/{card.card_key}", json=request)
-        expected["posting"]["compensation"]["entries"] = original_entries
+        # Putting the same values back cannot restore a removed row's origin.
+        final_salary = original_entries[0] if retained_source else {**original_entries[0], "origin": "user_defined"}
+        expected["posting"]["compensation"]["entries"] = [final_salary, original_entries[1]]
         assert response.status_code == 200
         assert legacy_card_content(response.json()) == card_content(expected)
         assert len(response.json()["compensation_lineage"]) == len(original_entries)
@@ -541,6 +546,36 @@ def test_legacy_compensation_deletion_keeps_the_survivors_original_occurrence(tm
         assert removed.json()["compensation_lineage"] == edited["compensation_lineage"]
         assert reopened.get(path).json() == edited
         assert reopened.get(f"{path}/original").json() == baseline
+
+
+def test_legacy_reentry_of_deleted_salary_stays_manual_after_reopen(tmp_path):
+    database_path = tmp_path / "tracer.db"
+    salary = make_compensation_entry(maximum_amount=20)
+    bonus = make_compensation_entry(compensation_type="bonus", maximum_amount=31)
+    original = [{**salary, "origin": "source"}, {**bonus, "origin": "source"}]
+    card = seed_legacy_lineage_card(database_path, original)
+    path = f"/posting/card/{card.card_key}"
+
+    with TestClient(create_app(database_path=database_path)) as first:
+        removed = first.patch(path, json=make_card_update_request(
+            expected_revision=0, compensation_entries=[bonus],
+        ))
+        assert removed.status_code == 200, removed.text
+        assert removed.json()["compensation_lineage"] == [{"key": "row:1", "original": original[1]}]
+
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        restored_values = reopened.patch(path, json=make_card_update_request(
+            expected_revision=1, compensation_entries=[salary, bonus],
+        ))
+        assert restored_values.status_code == 200, restored_values.text
+        saved = restored_values.json()
+        assert saved["revision"] == 2
+        assert saved["posting"]["compensation"]["entries"] == [{**salary, "origin": "user_defined"}, original[1]]
+        new_row, kept_row = saved["compensation_lineage"]
+        assert new_row["key"].startswith("added:") and new_row["original"] is None
+        assert kept_row == {"key": "row:1", "original": original[1]}
+        assert reopened.get(path).json() == saved
+        assert reopened.get(f"{path}/original").json() == card.model_dump(mode="json")
 
 
 def test_modern_compensation_restores_source_after_unambiguous_legacy_amount_edit(tmp_path):

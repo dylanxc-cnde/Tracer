@@ -44,6 +44,13 @@
   padding-right: 28px;
 }
 
+.posting-card-compensation__origin {
+  display: block;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+  line-height: 1.5;
+}
+
 .posting-card-compensation__values {
   display: flex;
   flex-wrap: wrap;

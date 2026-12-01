@@ -100,7 +100,6 @@ def edit_compensation(
     if lineage is None:
         lineage = _lineage_from_snapshots(current, original)
 
-    legacy = indices is None
     if indices is None:
         display_indices = _match_legacy_rows(current_values, requested)
         indices = _match_legacy_lineage(current_values, requested, display_indices)
@@ -116,19 +115,11 @@ def edit_compensation(
         if displayed is not None and current_values[displayed] == entry:
             updated_entries.append(current[displayed])
         else:
-            # Legacy values can restore a displayed origin without claiming its row.
-            if linked is None:
-                sources = original if legacy else ()
-            else:
-                sources = (linked.original,) if linked.original is not None else ()
-            origin = next(
-                (
-                    source.origin
-                    for source in sources
-                    if source.model_dump(exclude={"origin"}) == entry
-                ),
-                FactOrigin.USER_DEFINED,
-            )
+            origin = FactOrigin.USER_DEFINED
+            # Matching values only restore the source of the same surviving row.
+            source = linked.original if linked is not None else None
+            if source is not None and source.model_dump(exclude={"origin"}) == entry:
+                origin = source.origin
             updated_entries.append(CompensationEntry(**entry, origin=origin))
         updated_lineage.append(
             linked or CompensationLineage(key=f"added:{uuid4()}", original=None)

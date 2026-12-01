@@ -221,6 +221,9 @@ function CompensationField({
             }
           />
         </strong>
+        {!isEditing && entry.saved && <span className="posting-card-compensation__origin">
+          {entry.saved.origin === 'source' ? 'From source' : 'User-entered'}
+        </span>}
         {isEditing && (
           <button
             className="posting-card-compensation__delete"

@@ -756,6 +756,13 @@ for (const [width, receiptIssue] of [[1440, null], [900, 'swapped'], [900, 'miss
       await tab.goto('/')
       await tab.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
       await tab.getByRole('button', { name: `View details: ${TITLE} at Unknown company`, exact: true }).press('Enter')
+      if (tab === page) {
+        const dialog = tab.getByRole('dialog')
+        const first = dialog.getByRole('listitem', { name: 'Salary entry 1', exact: true })
+        const second = dialog.getByRole('listitem', { name: 'Salary entry 2', exact: true })
+        await expect(first.getByText('From source', { exact: true })).toBeVisible()
+        await expect(second.getByText('User-entered', { exact: true })).toBeVisible()
+      }
       await tab.getByRole('dialog').getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
     }
     const mine = page.getByRole('dialog')
