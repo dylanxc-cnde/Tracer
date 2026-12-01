@@ -46,7 +46,7 @@ class CommuteEstimateError(ValueError):
     """The selected public evidence or local departure cannot be used."""
 
 
-def _berlin_departure(value: str) -> datetime:
+def parse_berlin_departure(value: str) -> datetime:
     if not _LOCAL_MINUTE.fullmatch(value):
         raise CommuteEstimateError("invalid_departure")
     try:
@@ -102,7 +102,7 @@ class MarketCommuteService:
         workplace = _workplace(
             observation, request.source_posting_id, request.workplace_index
         )
-        departure = _berlin_departure(request.departure_local)
+        departure = parse_berlin_departure(request.departure_local)
         if not source.service_start <= departure.date() <= source.service_end:
             return CommuteNoPlan(status="outside_service")
         try:

@@ -1,4 +1,5 @@
 import argparse
+import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -60,9 +61,60 @@ def serve_workspace(workspace: Path, port: int) -> None:
     uvicorn.run(app, host="127.0.0.1", port=port)
 
 
+def check_commute(
+    config: Path, origin: str, latitude: float, longitude: float, departure_local: str
+) -> int:
+    from tracer.market.commute import CommuteEstimateError, parse_berlin_departure
+    from tracer.market.commute_models import CommutePlanned, CommuteProviderUnavailable
+    from tracer.market.commute_otp import load_otp_commute_provider
+
+    if not -90 <= latitude <= 90:
+        raise ValueError("Latitude must be between -90 and 90.")
+    if not -180 <= longitude <= 180:
+        raise ValueError("Longitude must be between -180 and 180.")
+    try:
+        departure = parse_berlin_departure(departure_local)
+    except CommuteEstimateError:
+        raise ValueError(
+            "Use an unambiguous Berlin departure in YYYY-MM-DDTHH:MM form."
+        ) from None
+
+    provider = load_otp_commute_provider(config)
+    station = next(
+        (stop for stop in provider.source.stations if stop.id == origin), None
+    )
+    if station is None:
+        raise ValueError(
+            "Choose a feed-qualified starting station ID from the manifest."
+        )
+    output = {
+        "source": provider.source.model_dump(mode="json", exclude={"stations"}),
+        "origin": station.model_dump(mode="json"),
+        "destination": {"latitude": latitude, "longitude": longitude},
+        "requested_at": departure.isoformat(),
+    }
+    try:
+        result = provider.plan(
+            origin_stop_id=origin,
+            latitude=latitude,
+            longitude=longitude,
+            departure=departure,
+        )
+    except CommuteProviderUnavailable:
+        print(json.dumps({**output, "result": {"status": "unavailable"}}, indent=2))
+        print(
+            "Check that the configured local OTP graph is running and retry.",
+            file=sys.stderr,
+        )
+        return 3
+
+    print(json.dumps({**output, "result": result.model_dump(mode="json")}, indent=2))
+    return 0 if isinstance(result, CommutePlanned) else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Export and reopen an isolated Tracer workspace."
+        description="Move a Tracer workspace or check a local commute source."
     )
     commands = parser.add_subparsers(dest="command", required=True)
     export = commands.add_parser(
@@ -90,7 +142,31 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument(
         "--port", default=8000, type=int, help="Loopback HTTP port, default 8000."
     )
+    commute = commands.add_parser("check-commute", help="Check one route on local OTP.")
+    commute.add_argument(
+        "--config", type=Path, required=True, help="Local commute manifest."
+    )
+    commute.add_argument(
+        "--origin", required=True, help="Feed-qualified public stop ID."
+    )
+    commute.add_argument(
+        "--latitude", type=float, required=True, help="Destination latitude."
+    )
+    commute.add_argument(
+        "--longitude", type=float, required=True, help="Destination longitude."
+    )
+    commute.add_argument(
+        "--departure", required=True, help="Berlin date and time, YYYY-MM-DDTHH:MM."
+    )
     args = parser.parse_args(argv)
+
+    if args.command == "check-commute":
+        try:
+            return check_commute(
+                args.config, args.origin, args.latitude, args.longitude, args.departure
+            )
+        except ValueError as error:
+            commute.error(str(error))
 
     try:
         if args.command == "export":

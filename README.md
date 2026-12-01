@@ -153,7 +153,27 @@ source ID when any of those inputs changes. The manifest has this shape.
 The dates are inclusive. Use OTP's feed-qualified station IDs and check their
 labels against that graph. Distinguish stations that share a name in the labels.
 Keep the graph version, artifact hashes, source
-licenses and verified coverage with the manifest. Market shows why an estimate
+licenses and verified coverage with the manifest.
+
+With OTP running, check a known public station, a verified worksite and a Berlin
+departure inside the manifest's dates. Replace these example values with your
+verified inputs.
+
+```bash
+uv run --locked python -m tracer.workspace check-commute \
+  --config .local/commute.json --origin 1:example-central \
+  --latitude 52.54 --longitude 13.40 --departure 2026-12-01T09:00
+```
+
+The JSON output includes the source ID, service dates, attributions, queried
+coordinates and outcome. A planned result includes the time from the requested
+departure to arrival. Exit status `0` means a route was found, `1` means a known
+no-route or outside-service result, `2` means invalid input or configuration,
+and `3` means the local engine could not provide a verified answer. The check
+uses this manifest and contacts only its loopback engine for an in-date request.
+
+When the sample result matches the known service, use the same manifest as
+`TRACER_COMMUTE_CONFIG` for the Tracer backend. Market shows why an estimate
 is unavailable when the workplace, date or location is outside supported scope.
 An invalid explicit manifest prevents backend startup with a configuration
 error. Unset `TRACER_COMMUTE_CONFIG` to start with commute disabled.

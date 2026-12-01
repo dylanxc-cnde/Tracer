@@ -397,8 +397,11 @@ def create_otp_commute_provider_from_env() -> CommuteProvider | None:
     config_path = os.environ.get("TRACER_COMMUTE_CONFIG")
     if config_path is None:
         return None
+    return load_otp_commute_provider(Path(config_path))
+
+
+def load_otp_commute_provider(path: Path) -> CommuteProvider:
     try:
-        path = Path(config_path)
         if not path.is_file():
             raise ValueError()
         with path.open("rb") as manifest:
