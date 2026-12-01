@@ -6,10 +6,12 @@ from uuid import UUID
 
 from tracer.market.models import MarketObservedPostingReference
 from tracer.market.store import MarketObservationStore
+from tracer.settings.workspace_file import ProfileWorkspaceFile
 
 from ..models.posting_card import PostingCard
 from ..models.posting_import import PostingImportRequest
 from .posting_import_request_store import PostingImportRequestStore
+from .workspace_transaction import posting_transaction
 
 
 _CREATE_POSTING_CARD_TABLE = """
@@ -134,8 +136,9 @@ class PostingCardStore:
         database_path: The SQLite database file to use.
     """
 
-    def __init__(self, database_path: Path):
+    def __init__(self, database_path: Path, *, workspace_file: ProfileWorkspaceFile | None = None):
         self._database_path = database_path
+        self._workspace_file = workspace_file
         self._create_table()
 
     def _create_table(self) -> None:
@@ -155,7 +158,9 @@ class PostingCardStore:
         Args:
             card: The posting card to store.
         """
-        with closing(sqlite3.connect(self._database_path)) as connection, connection:
+        with posting_transaction(
+            self._database_path, self._workspace_file, write=True
+        ) as connection:
             self._insert(connection, card)
 
     def add_with_receipt(
@@ -169,21 +174,16 @@ class PostingCardStore:
         observed_posting: MarketObservedPostingReference | None = None,
     ) -> tuple[PostingCard, bool]:
         """Store one confirmation or replay its current card."""
-        with closing(sqlite3.connect(self._database_path)) as connection, connection:
-            if observed_posting is not None:
-                connection.execute("PRAGMA foreign_keys = ON")
-            connection.execute("BEGIN IMMEDIATE")
+        with posting_transaction(
+            self._database_path,
+            self._workspace_file,
+            write=True,
+            foreign_keys=observed_posting is not None,
+        ) as connection:
             connection.execute(_CREATE_CARD_CREATION_RECEIPTS)
-            row = connection.execute(
-                _SELECT_CARD_CREATION_RECEIPT, (str(creation_id),)
-            ).fetchone()
-            if row is not None:
-                saved_hash, payload_json = row
-                if request_hash != saved_hash:
-                    raise PostingCardCreationConflict()
-                if payload_json is None:
-                    raise PostingCardCreationGone()
-                return PostingCard.model_validate_json(payload_json), False
+            saved = self._read_creation(connection, creation_id, request_hash)
+            if saved is not None:
+                return saved, False
 
             imported = PostingImportRequestStore.read(connection, card.import_key)
             if imported is None and observed_posting is None:
@@ -201,6 +201,36 @@ class PostingCardStore:
                 (str(creation_id), request_hash, str(card.card_key)),
             )
             return card, True
+
+    def read_creation(self, creation_id: UUID, request_hash: str) -> PostingCard | None:
+        """Verify only an existing confirmation with its exact immutable request hash."""
+        with posting_transaction(
+            self._database_path, self._workspace_file
+        ) as connection:
+            exists = connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='posting_card_creation_receipts'"
+            ).fetchone()
+            if exists is None:
+                return None
+            return self._read_creation(connection, creation_id, request_hash)
+
+    @staticmethod
+    def _read_creation(
+        connection: sqlite3.Connection,
+        creation_id: UUID,
+        request_hash: str,
+    ) -> PostingCard | None:
+        row = connection.execute(
+            _SELECT_CARD_CREATION_RECEIPT, (str(creation_id),)
+        ).fetchone()
+        if row is None:
+            return None
+        saved_hash, payload_json = row
+        if request_hash != saved_hash:
+            raise PostingCardCreationConflict()
+        if payload_json is None:
+            raise PostingCardCreationGone()
+        return PostingCard.model_validate_json(payload_json)
 
     @staticmethod
     def _insert(connection: sqlite3.Connection, card: PostingCard) -> None:

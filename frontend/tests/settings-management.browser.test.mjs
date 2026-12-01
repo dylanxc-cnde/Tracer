@@ -1991,7 +1991,7 @@ for (const width of [1440, 900]) {
           identityReads += 1
           return failIdentity ? route.fulfill({ status: 503, json: { detail: 'Synthetic read failed' } }) : reply(route)
         },
-        'PATCH http://127.0.0.1:8000/settings/user?include_identity=true': (route, request) => {
+        'PATCH http://127.0.0.1:8000/settings/user/scoped?include_identity=true': (route, request) => {
           const headers = request.headers()
           const scope = headers['x-tracer-expected-profile-workspace-file']
           const body = request.postDataJSON()
@@ -2019,7 +2019,7 @@ for (const width of [1440, 900]) {
     await expect(profile.getByRole('status')).toHaveText('Changes saved.')
     await expect(avatar).toHaveText('B')
     expect(writes).toEqual([{ runtime: original, file: firstFile, body: { surname: 'Bauer', expected: { surname: 'Neumann' } } }])
-    expect(identityReads).toBe(0)
+    expect(identityReads).toBe(1)
 
     await surname.fill('Old workspace draft')
     runtime = copied
@@ -2034,7 +2034,7 @@ for (const width of [1440, 900]) {
       await expect(surname).toHaveValue('Old workspace draft')
       await expect(save).toBeDisabled()
       await expect(avatar).toHaveText('王')
-      expect(writes).toHaveLength(2)
+      expect(writes).toHaveLength(1)
     }
     const beforeCancel = writes.length
     failIdentity = true
@@ -2050,8 +2050,95 @@ for (const width of [1440, 900]) {
     await expect(profile.getByRole('status')).toHaveText('No unsaved changes.')
     await expect(profile.getByRole('status')).toBeFocused()
     await expect(save).toBeDisabled()
-    expect(identityReads).toBe(width === 1440 ? 3 : 2)
+    expect(identityReads).toBe(width === 1440 ? 5 : 3)
     expect(writes).toHaveLength(beforeCancel)
     expect(unexpectedRequests).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
+  test(`R050 a same-name legacy workspace cannot receive an attributed Profile draft at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const savedName = 'Stammdaten für barrierefreie Fahrgastinformation und Schienenverkehrsentwicklung (DEMO)'
+    const pendingName = 'Entwurf für den ursprünglichen lokalen Arbeitsbereich zur Verkehrsplanung (DEMO)'
+    const legacyEdit = 'Ausdrücklich bearbeitetes Profil im jetzt geöffneten Arbeitsbereich (DEMO)'
+    const original = { display_name: savedName, surname: 'Neumann', avatar_character: null }
+    let oldUser = width === 1440 ? { display_name: savedName, surname: 'Köhler', avatar_character: null } : { display_name: savedName }
+    let oldService = false
+    const unexpectedRequests = []
+    const requests = []
+    const warnings = []
+    page.on('pageerror', error => warnings.push(error.message))
+    page.on('console', message => { if (['warning', 'error'].includes(message.type())) warnings.push(message.text()) })
+    const reply = route => route.fulfill({
+      json: { user: oldService ? oldUser : original, ai: { providers: [], tasks: [] } },
+      headers: oldService ? {} : {
+        'X-Tracer-Profile-Workspace': 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        'X-Tracer-Profile-Revision': '6',
+        'X-Tracer-Profile-Workspace-File': '1'.repeat(64),
+        'Access-Control-Expose-Headers': 'X-Tracer-Profile-Workspace, X-Tracer-Profile-Revision, X-Tracer-Profile-Workspace-File',
+      },
+    })
+    await installMocks({ context, baseURL, unexpectedRequests, settings: route => {
+      requests.push('GET /settings')
+      return reply(route)
+    }, handlers: {
+      'GET http://127.0.0.1:8000/settings?include_identity=true': route => {
+        requests.push('GET /settings?include_identity=true')
+        return reply(route)
+      },
+      'PATCH http://127.0.0.1:8000/settings/user': (route, request) => {
+        const body = request.postDataJSON()
+        requests.push({ path: 'PATCH /settings/user', body, scope: request.headers()['x-tracer-expected-profile-workspace'] })
+        oldUser = { ...oldUser, display_name: body.display_name }
+        return reply(route)
+      },
+    } })
+    await page.goto('/')
+    await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Settings', exact: true }).press('Enter')
+    const profile = page.getByRole('region', { name: 'User information', exact: true })
+    const name = profile.getByLabel('Display name', { exact: true })
+    const surname = profile.getByLabel('Surname', { exact: true })
+    const save = profile.getByRole('button', { name: 'Save changes', exact: true })
+    const read = profile.getByRole('button', { name: 'Read saved profile', exact: true })
+    const attribution = profile.getByText('This draft belongs to the workspace where you started it.', { exact: true })
+    await expect(name).toHaveValue(savedName)
+    await expect(surname).toHaveValue('Neumann')
+    await name.fill(pendingName)
+    await expect(attribution).toBeVisible()
+    oldService = true
+    const beforeSwitch = requests.length
+    await save.press('Enter')
+    await expect(read).toBeFocused()
+    await expect(profile.getByRole('alert')).toContainText('The active service did not identify its workspace.')
+    await expect(attribution).toBeVisible()
+    await expect(name).toHaveValue(pendingName)
+    await expect(surname).toHaveValue('Neumann')
+    await expect(save).toBeDisabled()
+    expect(requests.slice(beforeSwitch)).toEqual(['GET /settings?include_identity=true'])
+    expect(oldUser.display_name).toBe(savedName)
+    await profile.getByRole('alert').scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('profile-unverified-workspace.png'), animations: 'disabled' })
+
+    await read.press('Enter')
+    await expect(profile.getByRole('alert')).toContainText('could not be verified in the original workspace')
+    await expect(name).toHaveValue(pendingName)
+    await expect(save).toBeDisabled()
+    await profile.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
+    await expect(name).toHaveValue(savedName)
+    await expect(surname).toHaveValue(width === 1440 ? 'Köhler' : '')
+    await expect(attribution).toHaveCount(0)
+    await expect(profile.getByRole('status')).toBeFocused()
+    expect(requests.slice(beforeSwitch)).toEqual(['GET /settings?include_identity=true', 'GET /settings', 'GET /settings?include_identity=true'])
+
+    await name.fill(legacyEdit)
+    await expect(profile.getByText('This draft started on a service without workspace identity.', { exact: true })).toBeVisible()
+    await save.press('Enter')
+    await expect(profile.getByRole('status')).toHaveText('Changes saved.')
+    expect(requests.at(-1)).toEqual({ path: 'PATCH /settings/user', body: { display_name: legacyEdit, expected: { display_name: savedName } }, scope: 'legacy' })
+    expect(oldUser.display_name).toBe(legacyEdit)
+    expect(unexpectedRequests).toEqual([])
+    expect(warnings).toEqual([])
   })
 }

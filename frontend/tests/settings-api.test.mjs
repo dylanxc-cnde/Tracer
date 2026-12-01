@@ -6,6 +6,7 @@ import {
   createAIProvider,
   deleteAIProvider,
   getInitialSettings,
+  getProfileAfterDiscard,
   getProfileEditingWorkspace,
   getProfileWorkspace,
   getSavedUserSettings,
@@ -19,6 +20,7 @@ import {
   UserSettingsConflictError,
   UserSettingsFieldsMissingError,
   UserSettingsReceiptUncertainError,
+  UserSettingsWorkspaceChangedError,
 } from '../src/settings/api/settings.ts'
 
 // Run with Node 24: node --test tests/settings-api.test.mjs
@@ -510,9 +512,11 @@ test('R049 profile file scope survives a restart and rejects a copied workspace 
     'X-Tracer-Profile-Workspace-File': scope.file,
   } })
   const delayedIdentity = Promise.withResolvers()
-  const gets = [reply(first, 6, 'Neumann'), delayedIdentity.promise, reply(copied, 1, '王明'), reply(copied, 0, 'Old')]
-  mock.method(globalThis, 'fetch', async (_url, options) => {
+  const gets = [reply(first, 6, 'Neumann'), delayedIdentity.promise, reply(restarted, 6, 'Neumann'),
+    reply(copied, 1, '王明'), reply(copied, 1, '王明'), reply(copied, 0, 'Old')]
+  mock.method(globalThis, 'fetch', async (url, options) => {
     if (options.method === 'GET') return gets.shift()
+    assert.equal(new URL(url).pathname, '/settings/user/scoped')
     const headers = new Headers(options.headers)
     writes.push({
       runtime: headers.get('X-Tracer-Expected-Profile-Workspace'),
@@ -538,4 +542,54 @@ test('R049 profile file scope survives a restart and rejects a copied workspace 
   await assert.rejects(getSavedUserSettings(['surname']), UserSettingsConflictError)
   assert.equal(readUserAvatar(), '王')
   assert.deepEqual(writes, [first])
+})
+
+test('R050 scoped Profile saves prove workspace without cache and never fall back to the legacy write', async () => {
+  const workspace = { runtime: '13572468-ace0-4ace-8ace-135724681001', file: 'e'.repeat(64) }
+  const user = { display_name: 'Synthetic same name', surname: 'Neumann', avatar_character: null }
+  const ai = { providers: [], tasks: [] }
+  const payload = { display_name: 'Synthetic original draft', expected: { display_name: user.display_name } }
+  const modern = { 'X-Tracer-Profile-Workspace': workspace.runtime, 'X-Tracer-Profile-Workspace-File': workspace.file, 'X-Tracer-Profile-Revision': '8' }
+  let servingLegacy = false
+  const operations = []
+  mock.method(globalThis, 'fetch', async (url, options) => {
+    operations.push([options.method, new URL(url).pathname + new URL(url).search, options.cache])
+    if (options.method === 'GET') return Response.json({ user, ai }, { headers: servingLegacy ? {} : modern })
+    return Response.json({ detail: 'Not Found' }, { status: 404 })
+  })
+
+  const origin = getProfileEditingWorkspace(await getSettings({ fresh: true }))
+  servingLegacy = true
+  await assert.rejects(updateUserSettings(payload, origin), /did not identify its workspace/)
+  servingLegacy = false
+  await assert.rejects(updateUserSettings(payload, origin), /does not support verified profile saves/)
+  assert.deepEqual(operations, [
+    ['GET', '/settings', 'no-store'],
+    ['GET', '/settings?include_identity=true', 'no-store'],
+    ['GET', '/settings?include_identity=true', 'no-store'],
+    ['PATCH', '/settings/user/scoped', undefined],
+  ])
+})
+
+test('R050 explicit discard adopts legacy settings without letting a delayed scoped response restore the old avatar', async () => {
+  const workspace = { runtime: '13572468-ace0-4ace-8ace-135724681002', file: 'f'.repeat(64) }
+  const modern = Response.json({ user: { display_name: 'Synthetic same name', surname: 'Neumann' }, ai: { providers: [], tasks: [] } }, {
+    headers: { 'X-Tracer-Profile-Workspace': workspace.runtime, 'X-Tracer-Profile-Workspace-File': workspace.file, 'X-Tracer-Profile-Revision': '8' },
+  })
+  const delayed = Promise.withResolvers()
+  const reads = [modern.clone(), delayed.promise, Response.json({ user: { display_name: 'Synthetic same name' }, ai: { providers: [], tasks: [] } })]
+  mock.method(globalThis, 'fetch', async (_url, options) => {
+    assert.equal(options.method, 'GET')
+    assert.equal(options.cache, 'no-store')
+    return reads.shift()
+  })
+
+  const origin = getProfileEditingWorkspace(await getSettings({ fresh: true }))
+  assert.equal(readUserAvatar(), 'N')
+  const oldRead = assert.rejects(getSettings({ fresh: true }), UserSettingsWorkspaceChangedError)
+  assert.deepEqual(getProfileEditingWorkspace(await getProfileAfterDiscard(origin)), { runtime: null, file: null })
+  assert.equal(readUserAvatar(), null)
+  delayed.resolve(modern)
+  await oldRead
+  assert.equal(readUserAvatar(), null)
 })

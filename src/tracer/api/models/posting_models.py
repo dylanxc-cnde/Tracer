@@ -32,6 +32,9 @@ from tracer.postings.models.posting_details import (
 from tracer.postings.models.posting_source_check import PostingSourceCheckResult
 
 
+WorkspaceFileScope = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{64}$")]
+
+
 class CreatePostingCardRequest(BaseModel):
     """User-confirmed data used to create one posting card."""
 
@@ -44,9 +47,20 @@ class CreatePostingCardRequest(BaseModel):
     tags: tuple[str, ...] = ()
     creation_id: UUID | None = None
     expected_workspace_id: UUID | None = None
+    expected_workspace_file: WorkspaceFileScope | None = None
     observed_posting: MarketObservedPostingReference | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+
+
+class VerifyPostingCardCreationRequest(CreatePostingCardRequest):
+    creation_id: UUID
+    expected_workspace_file: WorkspaceFileScope
+
+
+class PostingCardCreationWorkspace(BaseModel):
+    workspace_id: UUID
+    workspace_file: WorkspaceFileScope
 
 
 class PostingCardSourceReceipt(BaseModel):

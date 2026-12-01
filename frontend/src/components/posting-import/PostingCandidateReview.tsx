@@ -4,7 +4,7 @@ import {
 import type { CompensationCorrections, CompensationRangeDraft } from '../../postings/postingCompensationCorrection'
 import type { CompensationType, Requirement, RequirementImportance } from '../../postings/types/postingDetails'
 import type { ParsedPosting } from '../../postings/types/postingParse'
-import { formatRequirementItemRuleLabel } from '../posting-card/details/PostingCardFormatters'
+import { formatCompensationEntry, formatRequirementItemRuleLabel } from '../posting-card/details/PostingCardFormatters'
 import { PostingCardSourceEvidence } from '../posting-card/details/components/PostingCardSourceEvidence'
 import { getAmbiguityFieldLabel } from './PostingAmbiguityLabels'
 import './PostingCandidateReview.css'
@@ -41,13 +41,14 @@ function RequirementGroup({ group }: { group: Requirement }) {
 type PostingCandidateReviewProps = {
   posting: ParsedPosting
   titleId: string
+  isConfirmedRecovery?: boolean
   compensationCorrections?: CompensationCorrections
   onCompensationCorrection: (entryIndex: number, range: CompensationRangeDraft) => void
   isCorrectionDisabled: boolean
 }
 
 export function PostingCandidateReview({
-  posting, titleId, compensationCorrections, onCompensationCorrection, isCorrectionDisabled,
+  posting, titleId, isConfirmedRecovery, compensationCorrections, onCompensationCorrection, isCorrectionDisabled,
 }: PostingCandidateReviewProps) {
   const { details, parse_ambiguities: ambiguities } = posting
   const { role_content: role, requirements, classification, compensation } = details
@@ -57,7 +58,7 @@ export function PostingCandidateReview({
   const noticeId = `${titleId}-review-notice`
   const correctionNoticeId = `${titleId}-compensation-notice`
   const corrections = compensation.entries.flatMap((entry, index) => {
-    if (!needsCompensationCorrection(entry)) return []
+    if (isConfirmedRecovery || !needsCompensationCorrection(entry)) return []
     const range = compensationCorrections?.[index] ?? createCompensationRangeDraft(entry)
     return [{ entry, index, range, error: checkCompensationCorrection(range, entry).error }]
   })
@@ -100,6 +101,17 @@ export function PostingCandidateReview({
             </ul>
           </section>
         )}
+
+        {isConfirmedRecovery && compensation.entries.length > 0 && <section>
+          <h4>Confirmed compensation</h4>
+          <ul className="posting-candidate-review__entries">
+            {compensation.entries.map((entry, index) => <li key={index}>
+              <strong>{compensationLabels[entry.compensation_type]}</strong>
+              <p>{formatCompensationEntry(entry)}</p>
+              {entry.origin === 'user_defined' && <p>User-entered</p>}
+            </li>)}
+          </ul>
+        </section>}
 
         {corrections.length > 0 && <section>
           <h4>Compensation</h4>

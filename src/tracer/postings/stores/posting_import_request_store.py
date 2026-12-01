@@ -4,7 +4,10 @@ import sqlite3
 from pathlib import Path
 from uuid import UUID
 
+from tracer.settings.workspace_file import ProfileWorkspaceFile
+
 from ..models.posting_import import PostingImportRequest
+from .workspace_transaction import posting_transaction
 
 
 _CREATE_POSTING_IMPORT_TABLE = """
@@ -60,8 +63,11 @@ class PostingImportRequestStore:
         database_path: The SQLite database file to use.
     """
 
-    def __init__(self, database_path: Path):
+    def __init__(
+        self, database_path: Path, *, workspace_file: ProfileWorkspaceFile | None = None
+    ):
         self._database_path = database_path
+        self._workspace_file = workspace_file
         self._create_table()
 
     def _create_table(self) -> None:
@@ -80,8 +86,9 @@ class PostingImportRequestStore:
         Args:
             request: The posting import request to store.
         """
-        connection = sqlite3.connect(self._database_path)
-        try:
+        with posting_transaction(
+            self._database_path, self._workspace_file, write=True
+        ) as connection:
             connection.execute(
                 _INSERT_POSTING_IMPORT,
                 (
@@ -92,9 +99,6 @@ class PostingImportRequestStore:
                     request.model_dump_json(),
                 ),
             )
-            connection.commit()
-        finally:
-            connection.close()
 
     def get(self, import_key: UUID) -> PostingImportRequest | None:
         """Get one stored posting import request.

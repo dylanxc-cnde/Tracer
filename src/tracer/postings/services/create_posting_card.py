@@ -119,3 +119,26 @@ class CreatePostingCardService:
             validate,
             observed_posting=observed_posting,
         )
+
+    def verify_receipt(
+        self,
+        *,
+        import_key: UUID,
+        posting: PostingDetails,
+        posting_alias: str | None,
+        user_notes: str | None,
+        tags: tuple[str, ...],
+        creation_id: UUID,
+        observed_posting: MarketObservedPostingReference | None,
+    ) -> PostingCard | None:
+        card = PostingCard(
+            import_key=import_key,
+            posting=posting,
+            posting_alias=posting_alias,
+            user_notes=user_notes,
+            tags=tags,
+        )
+        return self._posting_card_store.read_creation(
+            creation_id,
+            confirmation_request_hash(card, observed_posting),
+        )

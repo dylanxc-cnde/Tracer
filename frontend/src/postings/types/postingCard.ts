@@ -21,6 +21,7 @@ export type CreatePostingCardRequest = {
   creation_id: string
   import_key: string
   expected_workspace_id?: string
+  expected_workspace_file?: string
   posting: PostingDetails
   posting_alias: string | null
   user_notes: string | null

@@ -161,6 +161,22 @@ def create_settings_router(
             snapshot, profile_workspace, profile_file.scope, include_identity, response,
         )
 
+    @router.patch("/user/scoped", response_model=AppSettings)
+    def update_scoped_user_settings(
+        request: UpdateUserSettingsRequest,
+        response: Response,
+        include_identity: bool = False,
+        expected_workspace: Annotated[str | None, Header(alias=EXPECTED_PROFILE_WORKSPACE_HEADER)] = None,
+        expected_file: Annotated[str | None, Header(alias=EXPECTED_PROFILE_WORKSPACE_FILE_HEADER)] = None,
+    ) -> AppSettings | JSONResponse:
+        # A downgraded service does not implement this route or apply the draft.
+        if expected_file is None and expected_workspace is None:
+            raise HTTPException(status_code=409, detail=UserSettingsWorkspaceChanged().as_dict())
+        if request.expected is None:
+            error = UserSettingsBaselineRequired("Reload the profile before saving these fields.")
+            raise HTTPException(status_code=409, detail=error.as_dict())
+        return update_user_settings(request, response, include_identity, expected_workspace, expected_file)
+
     @router.post("/ai/providers", status_code=201)
     def create_ai_provider(request: CreateAIProviderRequest) -> AIProviderSettings:
         try:

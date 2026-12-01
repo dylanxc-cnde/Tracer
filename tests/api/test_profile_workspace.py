@@ -17,6 +17,29 @@ EXPECTED_WORKSPACE_FILE = "X-Tracer-Expected-Profile-Workspace-File"
 ORIGIN = {"Origin": "http://127.0.0.1:5173"}
 
 
+def test_scoped_profile_write_requires_a_workspace_and_baseline(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    with TestClient(create_app(database_path=database)) as client:
+        settings = client.get("/settings")
+        before = database.read_bytes()
+        url = "/settings/user/scoped"
+        edit = {"display_name": "Synthetischer Name", "expected": {"display_name": None}}
+        missing_scope = client.patch(url, json=edit)
+        assert missing_scope.status_code == 409
+        assert missing_scope.json()["detail"]["code"] == "settings.profile_workspace_changed"
+        missing_baseline = client.patch(url, json={"display_name": edit["display_name"]}, headers={
+            EXPECTED_WORKSPACE_FILE: settings.headers[WORKSPACE_FILE],
+        })
+        assert missing_baseline.status_code == 409
+        assert missing_baseline.json()["detail"]["code"] == "settings.user_baseline_required"
+        assert database.read_bytes() == before
+        saved = client.patch(url, json=edit, headers={
+            EXPECTED_WORKSPACE: settings.headers[WORKSPACE],
+        })
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["user"]["display_name"] == edit["display_name"]
+
+
 def test_profile_settings_receipts_and_edits_identify_the_active_workspace(tmp_path):
     first_db = tmp_path / "first.sqlite3"
     restored_db = tmp_path / "restored.sqlite3"
@@ -86,7 +109,7 @@ def test_profile_file_scope_survives_restart_and_preserves_runtime_card_scope(tm
     with TestClient(create_app(database_path=database)) as restarted:
         assert database.read_bytes() == before
         guard = {**ORIGIN, EXPECTED_WORKSPACE: runtime, EXPECTED_WORKSPACE_FILE: file_scope}
-        saved = restarted.patch("/settings/user?include_identity=true", json=edits, headers=guard)
+        saved = restarted.patch("/settings/user/scoped?include_identity=true", json=edits, headers=guard)
         assert saved.status_code == 200, saved.text
         assert saved.json()["user"]["surname"] == "Neumann"
         assert saved.headers[WORKSPACE] != runtime
@@ -146,11 +169,11 @@ def test_profile_file_scope_rejects_copies_with_matching_profile_baseline(tmp_pa
         assert current.headers[WORKSPACE_FILE] != original.headers[WORKSPACE_FILE]
         assert current.headers["X-Tracer-Profile-Revision"] == original.headers["X-Tracer-Profile-Revision"]
         before = copied.read_bytes()
-        stale = client.patch("/settings/user", json=edits, headers=guard)
+        stale = client.patch("/settings/user/scoped", json=edits, headers=guard)
         assert stale.status_code == 409
         assert stale.json()["detail"]["code"] == "settings.profile_workspace_changed"
         assert copied.read_bytes() == before
-        verified = client.patch("/settings/user", json=edits, headers={
+        verified = client.patch("/settings/user/scoped", json=edits, headers={
             EXPECTED_WORKSPACE: current.headers[WORKSPACE],
             EXPECTED_WORKSPACE_FILE: current.headers[WORKSPACE_FILE],
         })

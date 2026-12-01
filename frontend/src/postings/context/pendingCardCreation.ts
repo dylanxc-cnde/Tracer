@@ -14,6 +14,8 @@ function isUuid(value: unknown): value is string {
 
 function isPendingRequest(value: unknown): value is CreatePostingCardRequest & { expected_workspace_id: string } {
   if (!isRecord(value) || !isUuid(value.creation_id) || !isUuid(value.import_key) || !isUuid(value.expected_workspace_id)
+    || (value.expected_workspace_file !== undefined && (typeof value.expected_workspace_file !== 'string'
+      || !/^[0-9a-f]{64}$/.test(value.expected_workspace_file)))
     || !isPostingDetailsResponse(value.posting) || (value.posting_alias !== null && typeof value.posting_alias !== 'string')
     || (value.user_notes !== null && typeof value.user_notes !== 'string') || !Array.isArray(value.tags)
     || !value.tags.every(tag => typeof tag === 'string')) return false

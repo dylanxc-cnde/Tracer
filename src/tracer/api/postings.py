@@ -5,8 +5,9 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Response, status
 from openai import OpenAI
+from pydantic import ValidationError
 
-from tracer.errors.settings_errors import PostingParserConfigurationError
+from tracer.errors.settings_errors import PostingParserConfigurationError, UserSettingsWorkspaceChanged
 from tracer.market.card_confirmation import (
     MarketObservedPostingAlreadyLinked,
     MarketObservedPostingMismatch,
@@ -47,21 +48,26 @@ from tracer.postings.stores.posting_import_request_store import (
     PostingImportRequestStore,
 )
 from tracer.postings.stores.posting_watchlist_store import PostingWatchlistStore
+from tracer.postings.stores.workspace_transaction import posting_transaction
 from tracer.settings.api_key_store import ApiKeyStore
 from tracer.settings.settings_store import SettingsStore
 
 from .models.posting_models import (
     CreatePostingCardRequest,
+    PostingCardCreationWorkspace,
     PostingCardSourceReceipt,
     RecordPostingSourceCheckRequest,
     UpdatePostingCardRequest,
+    VerifyPostingCardCreationRequest,
 )
 
 
 CARD_CREATION_ID_HEADER = "Tracer-Card-Creation-Id"
 CARD_CREATION_KEY_HEADER = "Tracer-Card-Creation-Key"
 CARD_CREATION_WORKSPACE_HEADER = "Tracer-Card-Creation-Workspace"
+CARD_CREATION_WORKSPACE_FILE_HEADER = "Tracer-Card-Creation-Workspace-File"
 CARD_CREATION_INVALID_DETAIL = "posting.card_content_invalid"
+CARD_CREATION_WORKSPACE_CHANGED = "posting.card_creation_workspace_changed"
 
 
 def create_postings_router(
@@ -84,19 +90,20 @@ def create_postings_router(
     Returns:
         The configured postings router.
     """
-    posting_import_request_store = PostingImportRequestStore(database_path)
-    posting_card_store = PostingCardStore(database_path)
-    create_posting_card_service = CreatePostingCardService(
-        posting_card_store
+    settings_store = SettingsStore(database_path, scope_profile_file=True)
+    workspace_file = settings_store.profile_file
+    assert workspace_file is not None
+    posting_import_request_store = PostingImportRequestStore(
+        database_path, workspace_file=workspace_file
     )
-    update_posting_card_service = UpdatePostingCardService(
-        posting_card_store
-    )
+    posting_card_store = PostingCardStore(database_path, workspace_file=workspace_file)
+    create_posting_card_service = CreatePostingCardService(posting_card_store)
+    update_posting_card_service = UpdatePostingCardService(posting_card_store)
     source_checks = PostingSourceCheckService(database_path)
     watchlist = PostingWatchlistStore(database_path)
     router = APIRouter(prefix="/posting", tags=["postings"])
     resolve_posting_parser_service = ResolvePostingParserService(
-        SettingsStore(database_path),
+        settings_store,
         api_key_store if api_key_store is not None else ApiKeyStore(),
         # Keep client creation lazy and use the same constructor boundary as the
         # existing runtime, including callers that replace it with a fake SDK.
@@ -131,6 +138,27 @@ def create_postings_router(
             )
         return card
 
+    @router.get("/card-creation-workspace")
+    def read_card_creation_workspace(
+        response: Response,
+    ) -> PostingCardCreationWorkspace:
+        headers = {"Cache-Control": "no-store"}
+        try:
+            with posting_transaction(database_path, workspace_file):
+                identity = PostingCardCreationWorkspace(
+                    workspace_id=UUID(workspace_id), workspace_file=workspace_file.scope
+                )
+        except UserSettingsWorkspaceChanged:
+            raise HTTPException(
+                409, detail=CARD_CREATION_WORKSPACE_CHANGED, headers=headers
+            ) from None
+        except sqlite3.Error:
+            raise HTTPException(
+                503, detail="posting.card_storage_unavailable", headers=headers
+            ) from None
+        response.headers.update(headers)
+        return identity
+
     @router.post(
         "/import",
         status_code=status.HTTP_201_CREATED,
@@ -143,8 +171,12 @@ def create_postings_router(
             import_key=uuid4(),
             source=source,
         )
-        posting_import_request_store.add(request)
+        try:
+            posting_import_request_store.add(request)
+        except UserSettingsWorkspaceChanged:
+            raise HTTPException(409, detail=CARD_CREATION_WORKSPACE_CHANGED) from None
         response.headers[CARD_CREATION_WORKSPACE_HEADER] = workspace_id
+        response.headers[CARD_CREATION_WORKSPACE_FILE_HEADER] = workspace_file.scope
 
         return request
 
@@ -211,7 +243,9 @@ def create_postings_router(
             status.HTTP_409_CONFLICT: {
                 "description": "The workspace changed or the confirmation conflicts with saved data."
             },
-            status.HTTP_410_GONE: {"description": "The card for this creation ID was deleted."},
+            status.HTTP_410_GONE: {
+                "description": "The card for this creation ID was deleted."
+            },
         },
     )
     def create_posting_card(
@@ -221,10 +255,17 @@ def create_postings_router(
         receipt_headers = {}
         if request.creation_id is not None:
             receipt_headers[CARD_CREATION_ID_HEADER] = str(request.creation_id)
-        if request.expected_workspace_id is not None and str(request.expected_workspace_id) != workspace_id:
+        expected_file = request.expected_workspace_file
+        expected_id = request.expected_workspace_id
+        matches_workspace = (
+            expected_file == workspace_file.scope
+            if expected_file is not None
+            else expected_id is None or str(expected_id) == workspace_id
+        )
+        if not matches_workspace:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
-                detail="posting.card_creation_workspace_changed",
+                detail=CARD_CREATION_WORKSPACE_CHANGED,
                 headers=receipt_headers,
             )
         if request.creation_id is None and request.observed_posting is None:
@@ -244,6 +285,12 @@ def create_postings_router(
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=CARD_CREATION_INVALID_DETAIL if receipt_headers else str(error),
+                headers=receipt_headers,
+            ) from None
+        except UserSettingsWorkspaceChanged:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail=CARD_CREATION_WORKSPACE_CHANGED,
                 headers=receipt_headers,
             ) from None
         except PostingCardImportNotFound:
@@ -297,6 +344,57 @@ def create_postings_router(
             record_activity("card_saved", card)
         else:
             response.status_code = status.HTTP_200_OK
+        return card
+
+    @router.post("/card/creation-receipt")
+    def read_card_creation_receipt(
+        request: VerifyPostingCardCreationRequest,
+        response: Response,
+    ) -> PostingCard:
+        headers = {
+            "Cache-Control": "no-store",
+            CARD_CREATION_ID_HEADER: str(request.creation_id),
+        }
+        if request.expected_workspace_file != workspace_file.scope:
+            raise HTTPException(
+                409, detail=CARD_CREATION_WORKSPACE_CHANGED, headers=headers
+            )
+        try:
+            card = create_posting_card_service.verify_receipt(
+                import_key=request.import_key,
+                posting=request.posting,
+                posting_alias=request.posting_alias,
+                user_notes=request.user_notes,
+                tags=request.tags,
+                creation_id=request.creation_id,
+                observed_posting=request.observed_posting,
+            )
+        except UserSettingsWorkspaceChanged:
+            raise HTTPException(
+                409, detail=CARD_CREATION_WORKSPACE_CHANGED, headers=headers
+            ) from None
+        except PostingCardCreationConflict:
+            raise HTTPException(
+                409, detail="posting.card_creation_conflict", headers=headers
+            ) from None
+        except PostingCardCreationGone:
+            raise HTTPException(
+                410, detail="posting.card_creation_gone", headers=headers
+            ) from None
+        except InvalidPostingCardContent:
+            raise HTTPException(
+                422, detail=CARD_CREATION_INVALID_DETAIL, headers=headers
+            ) from None
+        except (sqlite3.Error, ValidationError):
+            raise HTTPException(
+                503, detail="posting.card_storage_unavailable", headers=headers
+            ) from None
+        if card is None:
+            raise HTTPException(
+                404, detail="posting.card_creation_receipt_not_found", headers=headers
+            )
+        response.headers.update(headers)
+        response.headers[CARD_CREATION_KEY_HEADER] = str(card.card_key)
         return card
 
     @router.get("/card/{card_key}")

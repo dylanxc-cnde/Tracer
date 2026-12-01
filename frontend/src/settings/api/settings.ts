@@ -73,12 +73,12 @@ export function sameProfileWorkspace(before: ProfileWorkspace, after: ProfileWor
   return before.file !== null ? before.file === after.file : before.runtime === after.runtime
 }
 
-function publishUserAvatar(settings: AppSettings, observation: number, { revision, workspace, file }: ReturnType<typeof readProfileScope>) {
+function publishUserAvatar(settings: AppSettings, observation: number, { revision, workspace, file }: ReturnType<typeof readProfileScope>, allowUnscoped = false) {
   if (workspace !== acceptedProfileWorkspace) {
-    if (workspace === null || retiredProfileWorkspaces.has(workspace) || observation < acceptedAvatarObservation) {
+    if ((workspace === null ? !allowUnscoped : retiredProfileWorkspaces.has(workspace)) || observation < acceptedAvatarObservation) {
       throw new UserSettingsWorkspaceChangedError()
     }
-    if (acceptedProfileWorkspace !== null) retiredProfileWorkspaces.add(acceptedProfileWorkspace)
+    if (workspace !== null && acceptedProfileWorkspace !== null) retiredProfileWorkspaces.add(acceptedProfileWorkspace)
     acceptedProfileWorkspace = workspace
     initialSettings = null
   } else if (acceptedProfileRevision === null
@@ -125,13 +125,14 @@ async function loadSettings(query: string) {
   }
 }
 
-function readSettings(requiredFields: readonly (keyof UserSettings)[] = [], requireCurrent = false): Promise<AppSettings> {
+function readSettings(requiredFields: readonly (keyof UserSettings)[] = [], requireCurrent = false, allowUnscoped = false): Promise<AppSettings> {
   const observation = ++nextAvatarObservation
   return loadSettings(identityQuery(requiredFields)).then(({ settings, scope }) => {
-    if (requiredFields.some(field => !Object.hasOwn(settings.user, field))) {
+    const fields = allowUnscoped && scope.workspace === null ? ['display_name'] as const : requiredFields
+    if (fields.some(field => !Object.hasOwn(settings.user, field))) {
       throw new UserSettingsFieldsMissingError()
     }
-    if (!publishUserAvatar(settings, observation, scope) && requireCurrent) throw new UserSettingsConflictError()
+    if (!publishUserAvatar(settings, observation, scope, allowUnscoped) && requireCurrent) throw new UserSettingsConflictError()
     profileWorkspaces.set(settings, { runtime: scope.workspace, file: scope.file })
     return settings
   })
@@ -160,6 +161,10 @@ export function getSavedUserSettings(fields: readonly (keyof UserSettings)[]): P
   return readSettings(fields, true)
 }
 
+export function getProfileAfterDiscard(workspace: ProfileWorkspace): Promise<AppSettings> {
+  return readSettings(workspace.runtime === null ? ['display_name'] : profileFields, true, true)
+}
+
 export class UserSettingsFieldsMissingError extends Error {
   constructor() { super('The saved profile did not include every edited field. Your draft is still here.') }
 }
@@ -168,12 +173,28 @@ export class UserSettingsConflictError extends Error {
   constructor(message = 'The saved profile changed. Read the saved profile before saving your draft.') { super(message) }
 }
 
-class UserSettingsWorkspaceChangedError extends UserSettingsConflictError {
-  constructor() { super('The local workspace changed. Read the saved profile before saving your draft.') }
+export class UserSettingsWorkspaceChangedError extends UserSettingsConflictError {
+  constructor(message = 'The local workspace changed. Read the saved profile before saving your draft.') { super(message) }
 }
 
 export class UserSettingsReceiptUncertainError extends Error {
   constructor() { super('Could not confirm your saved profile. Read the saved profile before trying again.') }
+}
+
+async function verifyProfileWorkspace(expected: ProfileWorkspace) {
+  const observation = ++nextAvatarObservation
+  let result: Awaited<ReturnType<typeof loadSettings>>
+  try {
+    result = await loadSettings(identityQuery(profileFields))
+  } catch {
+    throw new UserSettingsWorkspaceChangedError('Could not verify the active workspace. Read the saved profile or cancel this draft.')
+  }
+  const { settings, scope } = result
+  if (scope.workspace === null) {
+    throw new UserSettingsWorkspaceChangedError('The active service did not identify its workspace. Reopen the original workspace or cancel this draft.')
+  }
+  if (!sameProfileWorkspace(expected, { runtime: scope.workspace, file: scope.file })) throw new UserSettingsWorkspaceChangedError()
+  if (!publishUserAvatar(settings, observation, scope)) throw new UserSettingsConflictError()
 }
 
 export async function updateUserSettings(
@@ -182,6 +203,8 @@ export async function updateUserSettings(
 ): Promise<AppSettings> {
   const strictReceipt = typeof expectedWorkspace === 'object' && expectedWorkspace !== null
   const expected = strictReceipt ? expectedWorkspace : { runtime: expectedWorkspace, file: null }
+  const scoped = strictReceipt && expectedWorkspace.runtime !== null
+  if (scoped) await verifyProfileWorkspace(expectedWorkspace)
   if (acceptedProfileWorkspace !== null && expected.runtime !== undefined) {
     const fileMatches = expected.file !== null && expected.file === acceptedProfileFile
     if ((expected.runtime !== acceptedProfileWorkspace && !fileMatches) ||
@@ -191,7 +214,7 @@ export async function updateUserSettings(
   const editedFields = profileFields.filter(field => request[field] !== undefined)
   let response: Response
   try {
-    response = await fetch(`${API_BASE_URL}/settings/user${identityQuery(editedFields)}`, {
+    response = await fetch(`${API_BASE_URL}/settings/user${scoped ? '/scoped' : ''}${identityQuery(editedFields)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json',
         ...(expected.runtime !== undefined ? { [expectedProfileWorkspaceHeader]: expected.runtime ?? 'legacy' } : {}),
@@ -200,6 +223,10 @@ export async function updateUserSettings(
     })
   } catch {
     throw new UserSettingsReceiptUncertainError()
+  }
+
+  if (scoped && (response.status === 404 || response.status === 405)) {
+    throw new UserSettingsWorkspaceChangedError('The active service does not support verified profile saves. Reopen the original workspace with a current service or cancel this draft.')
   }
 
   if (response.status === 422) {

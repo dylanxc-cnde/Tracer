@@ -4,6 +4,7 @@ import type { CompensationCorrections, CompensationRangeDraft } from '../posting
 import type { CreatePostingCardRequest, PostingCard } from '../types/postingCard'
 import type { PostingImportSource } from '../types/postingImport'
 import type { PostingParseResult } from '../types/postingParse'
+import type { RecoveryAction } from './cardCreationRecovery'
 
 export type PostingImportSession = {
   sourceKind: PostingImportSource['kind']
@@ -20,6 +21,8 @@ export type PostingImportSession = {
   isCheckingCardRecovery: boolean
   recoveredPosting: CreatePostingCardRequest | null
   cardCreationRecoveryTitle: string | null
+  cardCreationRecoveryAction: RecoveryAction | null
+  cardCreationRecoveryMessage: string | null
   createdCard: PostingCard | null
   isDeletingCreatedCard: boolean
   selectPostingSource: (kind: PostingImportSource['kind']) => void

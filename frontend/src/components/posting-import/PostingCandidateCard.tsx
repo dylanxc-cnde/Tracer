@@ -9,6 +9,7 @@ type PostingCandidateCardProps = {
   posting: ParsedPosting
   isSelected: boolean
   isObservedReview?: boolean
+  isConfirmedRecovery?: boolean
   isSelectionDisabled: boolean
   onSelect: () => void
   compensationCorrections?: CompensationCorrections
@@ -19,6 +20,7 @@ export function PostingCandidateCard({
   posting,
   isSelected,
   isObservedReview,
+  isConfirmedRecovery,
   isSelectionDisabled,
   onSelect,
   compensationCorrections,
@@ -66,6 +68,7 @@ export function PostingCandidateCard({
       <PostingCandidateReview
         posting={posting}
         titleId={titleId}
+        isConfirmedRecovery={isConfirmedRecovery}
         compensationCorrections={compensationCorrections}
         onCompensationCorrection={onCompensationCorrection}
         isCorrectionDisabled={isSelectionDisabled}

@@ -1,6 +1,7 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from shutil import copyfile
 from threading import Barrier
 from uuid import uuid4
 
@@ -21,11 +22,18 @@ def database(tmp_path):
     return tmp_path / "tracer.db"
 
 
-def create_request(client, *, bind_workspace=False):
+WORKSPACE_PATH = "/posting/card-creation-workspace"
+RECEIPT_PATH = "/posting/card/creation-receipt"
+WORKSPACE_FILE_HEADER = "Tracer-Card-Creation-Workspace-File"
+
+
+def create_request(client, *, bind_workspace=False, bind_file=False):
     imported = client.post(
         "/posting/import",
         json={"kind": "text", "text": "Werkstudent:in Verkehr (DEMO)"},
-        headers={"Origin": "http://127.0.0.1:5173"} if bind_workspace else None,
+        headers={"Origin": "http://127.0.0.1:5173"}
+        if bind_workspace or bind_file
+        else None,
     )
     assert imported.status_code == 201, imported.text
     request = {
@@ -38,7 +46,26 @@ def create_request(client, *, bind_workspace=False):
         assert workspace_header in imported.headers["Access-Control-Expose-Headers"]
         request["expected_workspace_id"] = imported.headers[workspace_header]
         settings = client.get("/settings")
-        assert request["expected_workspace_id"] == settings.headers["X-Tracer-Profile-Workspace"]
+        assert (
+            request["expected_workspace_id"]
+            == settings.headers["X-Tracer-Profile-Workspace"]
+        )
+    if bind_file:
+        assert (
+            WORKSPACE_FILE_HEADER in imported.headers["Access-Control-Expose-Headers"]
+        )
+        request["expected_workspace_file"] = imported.headers[WORKSPACE_FILE_HEADER]
+        identity = client.get(WORKSPACE_PATH)
+        assert identity.status_code == 200, identity.text
+        assert identity.headers["Cache-Control"] == "no-store"
+        assert identity.json() == {
+            "workspace_id": imported.headers["Tracer-Card-Creation-Workspace"],
+            "workspace_file": request["expected_workspace_file"],
+        }
+        assert (
+            identity.json()["workspace_file"]
+            == client.get("/settings").headers["X-Tracer-Profile-Workspace-File"]
+        )
     return request
 
 
@@ -117,7 +144,11 @@ def test_workspace_bound_creation_replays_once_in_the_same_app(database):
         request = create_request(client, bind_workspace=True)
         created = client.post("/posting/card", json=request)
         replay = client.post("/posting/card", json=request)
-        unbound_request = {key: value for key, value in request.items() if key != "expected_workspace_id"}
+        unbound_request = {
+            key: value
+            for key, value in request.items()
+            if key != "expected_workspace_id"
+        }
         unbound_replay = client.post("/posting/card", json=unbound_request)
 
         assert created.status_code == 201, created.text
@@ -142,7 +173,9 @@ def test_workspace_bound_creation_rejects_a_restored_app_before_writes(database)
     restore_workspace(archive, restored)
 
     with TestClient(create_app(database_path=restored / DATABASE_FILENAME)) as client:
-        current_workspace = client.get("/settings").headers["X-Tracer-Profile-Workspace"]
+        current_workspace = client.get("/settings").headers[
+            "X-Tracer-Profile-Workspace"
+        ]
         assert current_workspace != request["expected_workspace_id"]
         assert client.get(f"/posting/import/{request['import_key']}").status_code == 200
 
@@ -154,7 +187,9 @@ def test_workspace_bound_creation_rejects_a_restored_app_before_writes(database)
         assert conflict.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
         assert "Tracer-Card-Creation-Key" not in conflict.headers
 
-        without_receipt = {key: value for key, value in request.items() if key != "creation_id"}
+        without_receipt = {
+            key: value for key, value in request.items() if key != "creation_id"
+        }
         missing_import = client.post(
             "/posting/card", json={**without_receipt, "import_key": str(uuid4())}
         )
@@ -167,10 +202,206 @@ def test_workspace_bound_creation_rejects_a_restored_app_before_writes(database)
         assert saved_activity(client) == []
 
         retried = client.post(
-            "/posting/card", json={**request, "expected_workspace_id": current_workspace}
+            "/posting/card",
+            json={**request, "expected_workspace_id": current_workspace},
         )
         assert retried.status_code == 201, retried.text
         assert saved_activity(client) == [retried.json()["card_key"]]
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_file_scoped_creation_replays_same_physical_database_after_restart(
+    database, deleted
+):
+    with TestClient(create_app(database_path=database)) as first:
+        request = create_request(first, bind_workspace=True, bind_file=True)
+        request["posting"]["compensation"]["entries"] = [
+            {
+                "origin": "user_defined",
+                "compensation_type": "base_salary",
+                "minimum_amount": 21.5,
+                "maximum_amount": 25.25,
+                "currency": "EUR",
+                "period": "hour",
+                "pay_basis": "gross",
+                "applicable_groups": [],
+                "payment_conditions": None,
+            }
+        ]
+        created = first.post("/posting/card", json=request)
+        assert created.status_code == 201, created.text
+        card = created.json()
+        assert (
+            card["posting"]["compensation"]["entries"]
+            == request["posting"]["compensation"]["entries"]
+        )
+        if deleted:
+            assert first.delete(f"/posting/card/{card['card_key']}").status_code == 204
+
+    with TestClient(create_app(database_path=database)) as restarted:
+        identity = restarted.get(WORKSPACE_PATH).json()
+        assert identity["workspace_id"] != request["expected_workspace_id"]
+        assert identity["workspace_file"] == request["expected_workspace_file"]
+        before = database.read_bytes()
+        replay = restarted.post("/posting/card", json=request)
+        assert replay.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
+        if deleted:
+            assert (replay.status_code, replay.json()) == (
+                410,
+                {"detail": "posting.card_creation_gone"},
+            )
+            assert "Tracer-Card-Creation-Key" not in replay.headers
+            assert restarted.get("/posting/card").json() == []
+        else:
+            assert (replay.status_code, replay.json()) == (200, card)
+            assert replay.headers["Tracer-Card-Creation-Key"] == card["card_key"]
+            assert restarted.get("/posting/card").json() == [card]
+        assert saved_activity(restarted) == [card["card_key"]]
+        assert database.read_bytes() == before
+
+
+@pytest.mark.parametrize("restore", [False, True], ids=["byte-copy", "archive-restore"])
+def test_file_scoped_confirmation_and_proof_reject_copied_workspaces(database, restore):
+    with TestClient(create_app(database_path=database)) as original:
+        request = create_request(original, bind_workspace=True, bind_file=True)
+        saved = original.post("/posting/card", json=request)
+        assert saved.status_code == 201, saved.text
+        card = saved.json()
+
+    if restore:
+        archive = database.parent / "original.tracer-workspace"
+        restored = database.parent / "restored"
+        export_workspace(database, archive)
+        restore_workspace(archive, restored)
+        replacement = restored / DATABASE_FILENAME
+    else:
+        replacement = database.parent / "byte-copy.db"
+        copyfile(database, replacement)
+        assert database.read_bytes() == replacement.read_bytes()
+
+    with TestClient(create_app(database_path=replacement)) as copied:
+        current = copied.get(WORKSPACE_PATH).json()
+        assert current["workspace_file"] != request["expected_workspace_file"]
+        before = replacement.read_bytes()
+        for route, body in (
+            ("/posting/card", request),
+            ("/posting/card", {**request, "creation_id": str(uuid4())}),
+            (RECEIPT_PATH, request),
+        ):
+            rejected = copied.post(route, json=body)
+            assert (rejected.status_code, rejected.json()) == (
+                409,
+                {"detail": "posting.card_creation_workspace_changed"},
+            )
+            assert rejected.headers["Tracer-Card-Creation-Id"] == body["creation_id"]
+            assert "Tracer-Card-Creation-Key" not in rejected.headers
+        assert copied.get("/posting/card").json() == [card]
+        assert saved_activity(copied) == [card["card_key"]]
+        assert replacement.read_bytes() == before
+
+
+def test_live_workspace_replacement_rejects_card_and_origin_import_before_writes(
+    database,
+):
+    with TestClient(create_app(database_path=database)) as running:
+        request = create_request(running, bind_workspace=True, bind_file=True)
+        replacement = database.parent / "replacement.db"
+        copyfile(database, replacement)
+        replacement.replace(database)
+        before = database.read_bytes()
+        for rejected in (
+            running.get(WORKSPACE_PATH),
+            running.post("/posting/card", json=request),
+            running.post(RECEIPT_PATH, json=request),
+            running.post(
+                "/posting/import",
+                json={"kind": "text", "text": "Second synthetic role"},
+            ),
+        ):
+            assert (rejected.status_code, rejected.json()) == (
+                409,
+                {"detail": "posting.card_creation_workspace_changed"},
+            )
+        assert database.read_bytes() == before
+
+
+def test_read_only_card_receipt_confirms_legacy_attempts_without_recreating(database):
+    with TestClient(create_app(database_path=database)) as first:
+        request = create_request(first, bind_workspace=True)
+        saved = first.post("/posting/card", json=request)
+        assert saved.status_code == 201, saved.text
+        card = saved.json()
+
+    with TestClient(create_app(database_path=database)) as restarted:
+        assert restarted.post("/posting/card", json=request).status_code == 409
+        scope = restarted.get(WORKSPACE_PATH).json()["workspace_file"]
+        verified = {**request, "expected_workspace_file": scope}
+        before = database.read_bytes()
+        proof = restarted.post(RECEIPT_PATH, json=verified)
+        assert (proof.status_code, proof.json()) == (200, card)
+        assert proof.headers["Cache-Control"] == "no-store"
+        assert proof.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
+        assert proof.headers["Tracer-Card-Creation-Key"] == card["card_key"]
+        mismatch = restarted.post(
+            RECEIPT_PATH, json={**verified, "user_notes": "Different draft"}
+        )
+        assert (mismatch.status_code, mismatch.json()) == (
+            409,
+            {"detail": "posting.card_creation_conflict"},
+        )
+        missing = restarted.post(
+            RECEIPT_PATH, json={**verified, "creation_id": str(uuid4())}
+        )
+        assert (missing.status_code, missing.json()) == (
+            404,
+            {"detail": "posting.card_creation_receipt_not_found"},
+        )
+        assert restarted.get("/posting/card").json() == [card]
+        assert saved_activity(restarted) == [card["card_key"]]
+        assert database.read_bytes() == before
+        assert restarted.delete(f"/posting/card/{card['card_key']}").status_code == 204
+        deleted = restarted.post(RECEIPT_PATH, json=verified)
+        assert (deleted.status_code, deleted.json()) == (
+            410,
+            {"detail": "posting.card_creation_gone"},
+        )
+        assert deleted.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
+        assert "Tracer-Card-Creation-Key" not in deleted.headers
+
+
+def test_no_receipt_lookup_creates_neither_storage_nor_card_and_hides_invalid_scope(
+    database,
+):
+    with TestClient(create_app(database_path=database)) as client:
+        request = create_request(client, bind_file=True)
+        before = database.read_bytes()
+        for route in ("/posting/card", RECEIPT_PATH):
+            malformed = client.post(
+                route,
+                json={**request, "expected_workspace_file": "Private invalid input"},
+            )
+            assert (malformed.status_code, malformed.json()) == (
+                422,
+                {"detail": "posting.card_content_invalid"},
+            )
+            assert (
+                malformed.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
+            )
+        missing = client.post(RECEIPT_PATH, json=request)
+        assert (missing.status_code, missing.json()) == (
+            404,
+            {"detail": "posting.card_creation_receipt_not_found"},
+        )
+        with closing(sqlite3.connect(database)) as connection:
+            assert (
+                connection.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE name='posting_card_creation_receipts'",
+                ).fetchone()
+                is None
+            )
+        assert client.get("/posting/card").json() == []
+        assert saved_activity(client) == []
+        assert database.read_bytes() == before
 
 
 def test_attempt_mismatch_and_deleted_receipt_never_create_another_card(database):

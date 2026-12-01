@@ -57,6 +57,8 @@ export function PostingImportPage({ marketSource, onDismissMarketSource, onBackT
     isCheckingCardRecovery,
     recoveredPosting,
     cardCreationRecoveryTitle,
+    cardCreationRecoveryAction,
+    cardCreationRecoveryMessage,
     createdCard,
     isDeletingCreatedCard,
     selectPostingSource,
@@ -127,6 +129,8 @@ export function PostingImportPage({ marketSource, onDismissMarketSource, onBackT
     if (createdCard) return 'Saved'
     if (isCreatingCard) return 'Saving…'
     if (isCheckingCardRecovery) return 'Checking previous save…'
+    if (cardCreationRecoveryAction === 'check-workspace') return 'Check workspace again'
+    if (cardCreationRecoveryAction === 'check-receipt') return 'Check for saved receipt'
     if (isCardCreationUncertain) return 'Retry same request'
     return 'Confirm and save'
   }
@@ -263,6 +267,7 @@ export function PostingImportPage({ marketSource, onDismissMarketSource, onBackT
           <PostingCandidateCard
             posting={{ details: recoveredPosting.posting, parse_ambiguities: [] }}
             isSelected
+            isConfirmedRecovery
             isObservedReview={recoveredPosting.observed_posting !== undefined}
             isSelectionDisabled
             onSelect={() => {}}
@@ -273,8 +278,8 @@ export function PostingImportPage({ marketSource, onDismissMarketSource, onBackT
 
       {isCheckingCardRecovery && <p id={recoveryMessage} role="status">Checking the previous Card save…</p>}
       {isCardCreationUncertain && !isCheckingCardRecovery && <p id={recoveryMessage} role="alert">
-        Save outcome unknown. Retry the same request to recover the Card.
-        {cardCreationRecoveryTitle && <> Retry applies to {cardCreationRecoveryTitle}.</>}
+        {cardCreationRecoveryMessage ?? 'Save outcome unknown. Retry the same request to recover the Card.'}
+        {cardCreationRecoveryAction === 'retry' && cardCreationRecoveryTitle && <> Retry applies to {cardCreationRecoveryTitle}.</>}
       </p>}
       {(hasCandidates || isCreatingCard || isCardCreationUncertain) && <button
         ref={saveButton}

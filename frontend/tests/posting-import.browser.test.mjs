@@ -178,7 +178,7 @@ async function openImport(
   {
     releaseA, releaseCard, releaseDelete, resultA, failFirstParse, failFirstCard = false,
     uncertainFirstCard, cardReply, handleCard, replaceMissingA, updateSavedCard, mismatchFirstLink,
-    getWorkspace, enableObserved = false,
+    getWorkspace, getWorkspaceFile, handleCreationReceipt, enableObserved = false,
   } = {},
 ) {
   const imports = []
@@ -186,12 +186,19 @@ async function openImport(
   const cards = []
   const deletes = []
   const observedReads = []
+  const workspaceReads = []
   const unexpected = []
   const savedFixtures = replaceMissingA ? [...fixtures, REPLACEMENT_A] : fixtures
 
   await context.route('**/*', async (route) => {
     const request = route.request()
     const url = new URL(request.url())
+    if (url.origin === API && request.method() === 'GET' && url.pathname === '/posting/card-creation-workspace' && getWorkspaceFile) {
+      const workspace_file = getWorkspaceFile()
+      workspaceReads.push(workspace_file)
+      return route.fulfill(workspace_file ? { json: { workspace_id: getWorkspace(), workspace_file } }
+        : { status: 503, json: { detail: 'Synthetic workspace unavailable' } })
+    }
     if (url.origin === API && request.method() === 'GET' && enableObserved) {
       if (url.pathname === observedPath) return route.fulfill({ json: observedBatch })
       if (url.pathname + url.search === observedDraftPath) {
@@ -215,11 +222,13 @@ async function openImport(
             } })
             return
           }
+          const workspaceFile = getWorkspaceFile?.()
           await route.fulfill({
             status: 201,
             ...(getWorkspace && { headers: {
               'Tracer-Card-Creation-Workspace': getWorkspace(),
-              'Access-Control-Expose-Headers': 'Tracer-Card-Creation-Workspace',
+              ...(workspaceFile && { 'Tracer-Card-Creation-Workspace-File': workspaceFile }),
+              'Access-Control-Expose-Headers': 'Tracer-Card-Creation-Workspace, Tracer-Card-Creation-Workspace-File',
             } }),
             json: { import_key: savedPosting.importKey, schema_version: 1, submitted_at: CREATED_AT, source: savedPosting.importSource },
           })
@@ -279,6 +288,9 @@ async function openImport(
           return
         }
       }
+      if (url.pathname === '/posting/card/creation-receipt' && handleCreationReceipt) {
+        return handleCreationReceipt(route, request.postDataJSON())
+      }
     }
     if (url.origin === API && request.method() === 'PATCH' && url.pathname === oldCardPath && updateSavedCard) {
       await route.fulfill({ json: updateSavedCard(request.postDataJSON()) })
@@ -329,7 +341,7 @@ async function openImport(
     input: page.getByPlaceholder('Paste a job posting here'),
     analyze: page.getByRole('button', { name: 'Analyze', exact: true }),
     confirm: page.getByRole('button', { name: 'Confirm and save', exact: true }),
-    imports, parses, cards, deletes, unexpected, observedReads,
+    imports, parses, cards, deletes, unexpected, observedReads, workspaceReads,
   }
 }
 
@@ -990,7 +1002,6 @@ for (const { width, observed, replacesWorkspace, inFlight, settingsUnavailable, 
         async handleCard(route, body) {
           attempts.push(route.request().postData())
           const previous = receipts.get(body.creation_id)
-          if (previous && settingsUnavailable && attempts.length === 2) return route.abort('connectionreset')
           if (previous) return route.fulfill({ status: 200, headers: creationReceiptHeaders(body.creation_id, CARD_KEY), json: previous })
           receipts.set(body.creation_id, {
             card_key: CARD_KEY, created_at: CREATED_AT, schema_version: 1, revision: 0,
@@ -1043,7 +1054,8 @@ for (const { width, observed, replacesWorkspace, inFlight, settingsUnavailable, 
     if (replacesWorkspace) {
       await expect(page.getByRole('main').getByRole('alert')).toContainText(/workspace/i)
       await expect(retry).toHaveCount(0)
-      await expect(input).toBeEditable()
+      await expect(page.getByRole('button', { name: 'Check for saved receipt', exact: true })).toBeEnabled()
+      await expect(input).toBeDisabled()
       await expect(input).toHaveValue('')
       await expect(candidate).toHaveCount(0)
       expect(cards).toEqual([originalRequest])
@@ -1052,13 +1064,12 @@ for (const { width, observed, replacesWorkspace, inFlight, settingsUnavailable, 
       expect(unexpected).toEqual([])
       return
     }
-    await expect(retry).toBeEnabled()
-    await expect(retry).toHaveAccessibleDescription(/Save outcome unknown/)
     if (settingsUnavailable) {
       const main = page.getByRole('main')
       const alert = main.getByRole('alert')
+      const checkWorkspace = main.getByRole('button', { name: 'Check workspace again', exact: true })
       const assertConcealed = async () => {
-        await expect(alert).toContainText('the previously confirmed posting')
+        await expect(alert).toContainText('Could not verify the local workspace.')
         await expect(main).not.toContainText(fixture.title)
         await expect(main.getByRole('heading', { name: 'Previously confirmed posting', exact: true })).toHaveCount(0)
         await expect(candidate).toHaveCount(0)
@@ -1067,23 +1078,28 @@ for (const { width, observed, replacesWorkspace, inFlight, settingsUnavailable, 
       }
       await assertConcealed()
       expect(cards).toEqual([originalRequest])
-      await retry.press('Enter')
-      await expect.poll(() => cards.length).toBe(2)
-      await expect(retry).toBeEnabled()
+      await checkWorkspace.press('Enter')
+      await expect(checkWorkspace).toBeEnabled()
       await assertConcealed()
-      expect(attempts).toEqual([attempts[0], attempts[0]])
+      expect(cards).toEqual([originalRequest])
+      workspace = WORKSPACE
+      await checkWorkspace.press('Enter')
+      await expect(retry).toBeEnabled()
+      expect(cards).toEqual([originalRequest])
       await retry.press('Enter')
       const exactCard = main.getByRole('article').filter({ has: page.getByRole('heading', { name: fixture.title, exact: true, level: 2 }) })
       await expect(exactCard.getByRole('button', { name: 'View details', exact: true })).toBeVisible()
       await expect(retry).toHaveCount(0)
       expect(receipts.size).toBe(1)
-      expect(attempts).toEqual([attempts[0], attempts[0], attempts[0]])
+      expect(attempts).toEqual([attempts[0], attempts[0]])
       expect(imports).toEqual([fixture.importSource])
       expect(parses).toEqual([])
       expect(observedReads).toEqual([observedDraftPath])
       expect(unexpected).toEqual([])
       return
     }
+    await expect(retry).toBeEnabled()
+    await expect(retry).toHaveAccessibleDescription(/Save outcome unknown/)
     await expect(page.getByRole('main').getByRole('alert')).toContainText(fixture.title)
     await expect(analyze).toBeDisabled()
     await expect(candidate.getByRole('button', { name: 'Selected', exact: true })).toBeDisabled()
@@ -1118,6 +1134,143 @@ for (const { width, observed, replacesWorkspace, inFlight, settingsUnavailable, 
     await expect(analyze).toBeVisible()
     await expect(retry).toHaveCount(0)
     expect(cards).toHaveLength(2)
+    expect(unexpected).toEqual([])
+  })
+}
+
+test('R050-21 a pending legacy save can check a receipt without writing to another runtime', async ({ page, context, baseURL }) => {
+  let runtime = WORKSPACE
+  let workspaceFile = null
+  const lookedUp = []
+  const { input, analyze, confirm, cards, unexpected } = await openImport({ page, context, baseURL }, {
+    getWorkspace: () => runtime,
+    getWorkspaceFile: () => workspaceFile,
+    uncertainFirstCard: 'transport',
+    handleCreationReceipt(route, request) {
+      lookedUp.push(request)
+      return route.fulfill({ status: 404, headers: creationReceiptHeaders(request.creation_id), json: {
+        detail: 'posting.card_creation_receipt_not_found',
+      } })
+    },
+  })
+  await input.fill(A.importSource.text)
+  await analyze.press('Enter')
+  const candidate = page.getByRole('article', { name: A.title, exact: true })
+  await candidate.getByRole('button', { name: 'Select', exact: true }).press('Enter')
+  await confirm.press('Enter')
+  const retry = page.getByRole('button', { name: 'Retry same request', exact: true })
+  await expect(retry).toBeEnabled()
+
+  runtime = OTHER_WORKSPACE
+  workspaceFile = 'b'.repeat(64)
+  await page.reload()
+  const checkReceipt = page.getByRole('button', { name: 'Check for saved receipt', exact: true })
+  const alert = page.getByRole('main').getByRole('alert')
+  await expect(checkReceipt).toBeEnabled()
+  await expect(candidate).toHaveCount(0)
+  await checkReceipt.press('Enter')
+  await expect(alert).toContainText('No matching save receipt was found in this workspace.')
+  await expect(checkReceipt).toBeEnabled()
+  await expect(checkReceipt).toBeFocused()
+  await expect(candidate).toHaveCount(0)
+  expect(cards).toHaveLength(1)
+  expect(lookedUp).toEqual([{ ...cards[0], expected_workspace_file: workspaceFile }])
+
+  runtime = WORKSPACE
+  workspaceFile = 'a'.repeat(64)
+  await checkReceipt.press('Enter')
+  await expect(retry).toBeEnabled()
+  expect(cards).toHaveLength(1)
+  expect(lookedUp).toHaveLength(1)
+  await retry.press('Enter')
+  await expect(page.getByRole('button', { name: 'View details', exact: true })).toBeVisible()
+  expect(cards).toEqual([cards[0], cards[0]])
+  expect(unexpected).toEqual([])
+})
+
+for (const { width, gone } of [{ width: 1440, gone: false }, { width: 900, gone: true }]) {
+  test(`R050-21/22/23 restores the exact confirmed Card from the same workspace file at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const originalFile = 'a'.repeat(64)
+    const copyFile = 'b'.repeat(64)
+    let runtime = WORKSPACE
+    let file = originalFile
+    const bytes = []
+    const details = structuredClone(A.details)
+    const salary = {
+      origin: 'source', compensation_type: 'base_salary', minimum_amount: 25, maximum_amount: 18,
+      currency: 'EUR', period: 'hour', pay_basis: 'gross', applicable_groups: [], payment_conditions: null,
+    }
+    details.compensation.entries = [salary]
+    const resultA = {
+      status: 'complete', postings: [{ details, parse_ambiguities: [] }],
+      refinement_reason: null, refinement_suggestions: [],
+    }
+    const { input, analyze, confirm, imports, parses, cards, workspaceReads, unexpected } = await openImport(
+      { page, context, baseURL }, {
+        resultA, getWorkspace: () => runtime, getWorkspaceFile: () => file,
+        handleCard(route, request) {
+          bytes.push(route.request().postData())
+          if (bytes.length === 1) return route.abort('connectionreset')
+          if (gone) return route.fulfill({
+            status: 410, headers: creationReceiptHeaders(request.creation_id), json: { detail: 'posting.card_creation_gone' },
+          })
+          return route.fulfill({ status: 200, headers: creationReceiptHeaders(request.creation_id, CARD_KEY), json: {
+            card_key: CARD_KEY, created_at: CREATED_AT, schema_version: 1, revision: 0,
+            import_key: request.import_key, posting: request.posting, posting_alias: null, user_notes: null, tags: [],
+          } })
+        },
+      },
+    )
+    await input.fill(A.importSource.text)
+    await analyze.press('Enter')
+    const candidate = page.getByRole('article', { name: A.title, exact: true })
+    await candidate.getByRole('button', { name: 'Select', exact: true }).press('Enter')
+    await candidate.getByText('Review proposal', { exact: true }).press('Enter')
+    await candidate.getByRole('textbox', { name: 'Maximum amount', exact: true }).fill('30,5')
+    await confirm.press('Enter')
+    const retry = page.getByRole('button', { name: 'Retry same request', exact: true })
+    const check = page.getByRole('button', { name: 'Check workspace again', exact: true })
+    const alert = page.getByRole('main').getByRole('alert')
+    await expect(retry).toBeEnabled()
+    expect(cards[0]).toMatchObject({ expected_workspace_id: WORKSPACE, expected_workspace_file: originalFile })
+
+    runtime = OTHER_WORKSPACE
+    file = copyFile
+    await page.reload()
+    await expect(check).toBeEnabled()
+    await expect(alert).toContainText('Return to the original workspace and check again')
+    await expect(candidate).toHaveCount(0)
+    await expect(page.getByText('Confirmed compensation', { exact: true })).toHaveCount(0)
+    await check.press('Enter')
+    await expect.poll(() => workspaceReads.length).toBe(2)
+    await expect(check).toBeEnabled()
+    expect(cards).toHaveLength(1)
+
+    file = originalFile
+    await check.press('Enter')
+    await expect(retry).toBeEnabled()
+    expect(cards).toHaveLength(1)
+    await candidate.getByText('Review proposal', { exact: true }).press('Enter')
+    await expect(candidate.getByRole('heading', { name: 'Confirmed compensation', exact: true })).toBeVisible()
+    await expect(candidate.getByText('25–30.5 EUR per hour gross', { exact: true })).toBeVisible()
+    await expect(candidate.getByText('User-entered', { exact: true })).toBeVisible()
+    await expect(candidate.getByRole('textbox', { name: 'Maximum amount', exact: true })).toHaveCount(0)
+    await candidate.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('exact-confirmed-compensation.png'), animations: 'disabled' })
+
+    await retry.press('Enter')
+    if (gone) {
+      await expect(alert).toHaveText('This Card was deleted. Enter the posting source and analyze it again to create a new Card.')
+      await expect(input).toBeEditable()
+      await expect(confirm).toHaveCount(0)
+    } else {
+      await expect(page.getByRole('button', { name: 'View details', exact: true })).toBeVisible()
+    }
+    expect(bytes).toEqual([bytes[0], bytes[0]])
+    expect(workspaceReads).toEqual([copyFile, copyFile, originalFile, originalFile])
+    expect(imports).toEqual([A.importSource])
+    expect(parses).toEqual([A.importKey])
     expect(unexpected).toEqual([])
   })
 }

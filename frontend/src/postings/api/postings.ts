@@ -53,6 +53,14 @@ export class PostingCardCreationWorkspaceChangedError extends Error {
   constructor() { super('The local workspace changed. Check the Card Library in the original workspace for the previous save.') }
 }
 
+export class PostingCardCreationGoneError extends Error {
+  constructor() { super('This Card was deleted.') }
+}
+
+export class PostingCardCreationReceiptNotFoundError extends Error {
+  constructor() { super('No matching save receipt was found in this workspace.') }
+}
+
 export class PostingSourceCheckUncertainError extends Error {
   constructor() { super('Save outcome unknown. Read source checks before trying again.') }
 }
@@ -84,9 +92,24 @@ function matchesPostingImportSource(candidate: unknown, source: PostingImportSou
         (candidate.source_url === null || typeof candidate.source_url === 'string') && sameHttpUrl(candidate.source_url, source.source_url)
 }
 
+const creationWorkspaceId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+const creationWorkspaceFile = /^[0-9a-f]{64}$/
+
+export async function readCardCreationWorkspace(signal?: AbortSignal): Promise<{ workspaceId: string; workspaceFile: string }> {
+  const response = await fetch(`${API_BASE_URL}/posting/card-creation-workspace`, { signal, cache: 'no-store', redirect: 'error' })
+  if (response.status !== 200) throw new Error('Could not verify the local workspace.')
+  const scope: unknown = await response.json()
+  if (!scope || typeof scope !== 'object'
+    || !('workspace_id' in scope) || typeof scope.workspace_id !== 'string' || !creationWorkspaceId.test(scope.workspace_id)
+    || !('workspace_file' in scope) || typeof scope.workspace_file !== 'string' || !creationWorkspaceFile.test(scope.workspace_file)) {
+    throw new Error('Could not verify the local workspace.')
+  }
+  return { workspaceId: scope.workspace_id, workspaceFile: scope.workspace_file }
+}
+
 export async function createPostingImport(
     source: PostingImportSource,
-): Promise<PostingImportRequest & { workspaceId: string | null }> {
+): Promise<PostingImportRequest & { workspaceId: string | null; workspaceFile: string | null }> {
     const response = await fetch(`${API_BASE_URL}/posting/import`, {
             method: 'POST',
             headers: {
@@ -112,9 +135,14 @@ export async function createPostingImport(
         !('source' in receipt) || !matchesPostingImportSource(receipt.source, source)) {
         throw new Error('Could not verify the imported posting source. Try again.')
     }
-    const workspaceId = response.headers.get('Tracer-Card-Creation-Workspace')
+    const runtime = response.headers.get('Tracer-Card-Creation-Workspace')
+    const workspaceId = runtime && creationWorkspaceId.test(runtime) ? runtime : null
+    const workspaceFile = response.headers.get('Tracer-Card-Creation-Workspace-File')
+    if (workspaceFile !== null && (!workspaceId || !creationWorkspaceFile.test(workspaceFile))) {
+        throw new Error('Could not verify the workspace for this imported source. Try again.')
+    }
     return { import_key: receipt.import_key, schema_version: receipt.schema_version, submitted_at: receipt.submitted_at, source: receipt.source,
-      workspaceId: workspaceId && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(workspaceId) ? workspaceId : null,
+      workspaceId, workspaceFile,
     }
 }
 
@@ -181,9 +209,19 @@ export async function createPostingCard(
   request: CreatePostingCardRequest,
   isRetry: boolean,
 ): Promise<PostingCard> {
+  return sendCardCreation('/posting/card', request, isRetry)
+}
+
+export async function readPostingCardCreationReceipt(
+  request: CreatePostingCardRequest, workspaceFile: string,
+): Promise<PostingCard> {
+  return sendCardCreation('/posting/card/creation-receipt', { ...request, expected_workspace_file: workspaceFile }, true, true)
+}
+
+async function sendCardCreation(path: string, request: CreatePostingCardRequest, isRetry: boolean, receiptOnly = false): Promise<PostingCard> {
   let response: Response
   try {
-    response = await fetch(`${API_BASE_URL}/posting/card`, {
+    response = await fetch(API_BASE_URL + path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
@@ -195,7 +233,7 @@ export async function createPostingCard(
 
   const matchesCreationId = response.headers.get('Tracer-Card-Creation-Id') === request.creation_id
   const body: unknown = await response.json().catch(() => null)
-  if (response.status === 200 || response.status === 201) {
+  if (response.status === 200 || (!receiptOnly && response.status === 201)) {
     if (!matchesCreationId || typeof body !== 'object' || body === null || !('card_key' in body)
       || typeof body.card_key !== 'string' || !isPostingCardResponse(body, body.card_key)
       || response.headers.get('Tracer-Card-Creation-Key') !== body.card_key
@@ -204,7 +242,7 @@ export async function createPostingCard(
       throw new PostingCardCreationUncertainError()
     }
     if (isCurrentPostingCardMissing(body.card_key)) {
-      throw new Error('This Card was deleted. Confirm and save to create a new Card.')
+      throw new PostingCardCreationGoneError()
     }
     return body.revision === undefined ? body : rememberCurrentPostingCard(body)
   }
@@ -213,6 +251,9 @@ export async function createPostingCard(
   if (!matchesCreationId) throw new PostingCardCreationUncertainError()
   if (response.status === 409 && detail === 'posting.card_creation_workspace_changed') {
     throw new PostingCardCreationWorkspaceChangedError()
+  }
+  if (receiptOnly && response.status === 404 && detail === 'posting.card_creation_receipt_not_found') {
+    throw new PostingCardCreationReceiptNotFoundError()
   }
   if (request.observed_posting) {
     if (response.status === 409 && detail === 'market.observed_posting_stale') {
@@ -232,7 +273,7 @@ export async function createPostingCard(
     throw new Error('This save identifier belongs to a different request. Review the posting before saving again.')
   }
   if (response.status === 410 && detail === 'posting.card_creation_gone') {
-    throw new Error('This Card was deleted. Confirm and save to create a new Card.')
+    throw new PostingCardCreationGoneError()
   }
   if (!isRetry && response.status === 422 && detail === 'posting.card_content_invalid') {
     throw new Error('Could not save the Card. Review the posting and try again.')

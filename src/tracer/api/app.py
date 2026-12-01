@@ -24,6 +24,7 @@ from .postings import (
     CARD_CREATION_ID_HEADER,
     CARD_CREATION_INVALID_DETAIL,
     CARD_CREATION_KEY_HEADER,
+    CARD_CREATION_WORKSPACE_FILE_HEADER,
     CARD_CREATION_WORKSPACE_HEADER,
     create_postings_router,
 )
@@ -83,19 +84,26 @@ def create_app(
             )
         if request.url.path == "/home" or request.url.path.startswith("/home/"):
             return JSONResponse(status_code=422, content={"detail": "home.invalid_request"})
-        if request.method == "POST" and request.url.path == "/posting/card" and isinstance(error.body, dict):
-            creation_id = error.body.get("creation_id")
+        if request.method == "POST" and request.url.path in {"/posting/card", "/posting/card/creation-receipt"}:
+            headers: dict[str, str] = {}
+            body = error.body if isinstance(error.body, dict) else {}
+            creation_id = body.get("creation_id")
             if isinstance(creation_id, str):
                 try:
-                    validated_id = str(UUID(creation_id))
+                    headers[CARD_CREATION_ID_HEADER] = str(UUID(creation_id))
                 except ValueError:
                     pass
-                else:
-                    return JSONResponse(
-                        status_code=422,
-                        content={"detail": CARD_CREATION_INVALID_DETAIL},
-                        headers={CARD_CREATION_ID_HEADER: validated_id},
-                    )
+            if (
+                request.url.path == "/posting/card/creation-receipt"
+                or "expected_workspace_file" in body
+                or headers
+            ):
+                headers["Cache-Control"] = "no-store"
+                return JSONResponse(
+                    status_code=422,
+                    content={"detail": CARD_CREATION_INVALID_DETAIL},
+                    headers=headers,
+                )
         if request.url.path in {"/profile", "/goal"} or request.url.path.startswith(
             "/matching/card/"
         ):
@@ -133,6 +141,7 @@ def create_app(
             CARD_CREATION_ID_HEADER,
             CARD_CREATION_KEY_HEADER,
             CARD_CREATION_WORKSPACE_HEADER,
+            CARD_CREATION_WORKSPACE_FILE_HEADER,
         ],
     )
 

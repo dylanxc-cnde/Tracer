@@ -17,7 +17,7 @@ const feedbackText = {
 } as const
 
 export function ProfileSettings({ profile }: { profile: ReturnType<typeof useProfileSettings> }) {
-  const { user: userSettings, draft, work, error, readRequired, reviewedFields, hasChanges, feedback } = profile
+  const { user: userSettings, draft, draftAttribution, work, error, readRequired, reviewedFields, hasChanges, feedback } = profile
   const form = useRef<HTMLFormElement>(null)
   const status = useRef<HTMLParagraphElement>(null)
   const readButton = useRef<HTMLButtonElement>(null)
@@ -97,6 +97,7 @@ export function ProfileSettings({ profile }: { profile: ReturnType<typeof usePro
                   </div>
                 )
               })}
+              {draftAttribution && <p className="profile-settings__draft-attribution">{draftAttribution}</p>}
               {error && <p className="profile-settings__error" role="alert">{error}</p>}
               {readRequired && <div className="profile-settings__recovery">
                 <button ref={readButton} type="button" aria-disabled={working} onClick={() => void handleReadSaved()}>Read saved profile</button>

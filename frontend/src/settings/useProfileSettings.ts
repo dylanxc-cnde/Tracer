@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import {
-  getProfileEditingWorkspace, getSavedUserSettings, getSettings, sameProfileWorkspace, updateUserSettings, UserSettingsConflictError,
-  UserSettingsFieldsMissingError, UserSettingsReceiptUncertainError,
+  getProfileAfterDiscard, getProfileEditingWorkspace, getSavedUserSettings, getSettings, sameProfileWorkspace, updateUserSettings,
+  UserSettingsConflictError, UserSettingsFieldsMissingError, UserSettingsReceiptUncertainError, UserSettingsWorkspaceChangedError,
 } from './api/settings'
 import type { ProfileWorkspace } from './api/settings'
 import type { UserSettings } from './types/appSettings'
@@ -147,9 +147,9 @@ export function useProfileSettings() {
       setAttempt(null)
       return true
     } catch (failure) {
-      setError(failure instanceof UserSettingsFieldsMissingError
-        ? failure.message
-        : 'Could not read the saved profile. Your draft is still here.')
+      setError(failure instanceof UserSettingsWorkspaceChangedError
+        ? 'The saved profile could not be verified in the original workspace. Reopen it or cancel this draft.'
+        : failure instanceof UserSettingsFieldsMissingError ? failure.message : 'Could not read the saved profile. Your draft is still here.')
       return false
     } finally {
       active.current = false
@@ -171,9 +171,7 @@ export function useProfileSettings() {
     setError(null)
     setFeedback(null)
     try {
-      // A legacy unscoped backend may return only the display name.
-      const requiredFields = profileWorkspace.current.runtime === null ? ['display_name'] as const : fields
-      const settings = await getSavedUserSettings(requiredFields)
+      const settings = await getProfileAfterDiscard(profileWorkspace.current)
       profileWorkspace.current = getProfileEditingWorkspace(settings)
       setUser(settings.user)
       setDraft(userDraft(settings.user))
@@ -191,6 +189,9 @@ export function useProfileSettings() {
 
   return {
     user, draft, work, error, hasChanges, feedback, reviewedFields,
+    draftAttribution: hasChanges || attempt ? profileWorkspace.current.runtime === null
+      ? 'This draft started on a service without workspace identity.'
+      : 'This draft belongs to the workspace where you started it.' : null,
     readRequired: attempt !== null,
     load, save, readSaved, changeField, cancel,
   }
