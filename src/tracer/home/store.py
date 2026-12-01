@@ -968,7 +968,7 @@ class HomeStore:
         connection: sqlite3.Connection,
         events: tuple[ActivityEvent, ...],
         event_counts: Counter[UUID],
-    ) -> tuple[dict[str, UUID], ...]:
+    ) -> tuple[dict[str, UUID | str], ...]:
         candidates = {
             str(event.event_id): event
             for event in events
@@ -1030,7 +1030,7 @@ class HomeStore:
                 or event.created_at != activity.occurred_at
             ):
                 continue
-            verified[activity_id] = event.event_id, application_id
+            verified[activity_id] = event, application_id
             application_ids[application_key] = application_id
         if not verified:
             return ()
@@ -1055,12 +1055,14 @@ class HomeStore:
             origin = verified.get(activity_id)
             if origin is None:
                 continue
-            event_id, application_id = origin
+            event, application_id = origin
             if verified_cards.get(str(application_id)) == str(activity.card_key):
                 origins.append(
                     {
                         "activity_id": activity.event_id,
-                        "event_id": event_id,
+                        "event_id": event.event_id,
+                        "title": event.title,
+                        "starts_at": event.starts_at.isoformat(),
                         "application_id": application_id,
                     }
                 )

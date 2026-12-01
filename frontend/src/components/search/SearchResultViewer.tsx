@@ -30,6 +30,11 @@ function RecordDialog({ children, initialFocusRef, contentState, homeRead, dialo
   // Individual note panels animate in flow. The dialog follows those frames.
   const { frameRef, contentRef, animateHeight } = useInformationHeight(false)
   useLayoutEffect(animateHeight, [animateHeight, contentState, homeRead])
+  useLayoutEffect(() => {
+    const target = initialFocusRef?.current
+    if (target && document.activeElement === target) target.scrollIntoView({ block: 'nearest' })
+  }, [initialFocusRef])
+
   function handleClose(finish = onClose) {
     close(finish, onCloseStart)
   }

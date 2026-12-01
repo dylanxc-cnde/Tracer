@@ -420,8 +420,9 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
   </li>
 }
 
-export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicationActivity, applicationHistoryReturn, onOpenMarketObservation }: {
+export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, onViewApplicationActivity, applicationHistoryReturn, onOpenMarketObservation }: {
   data: HomeOverview; today: string; refresh: HomeRecordsRefresh; homeIntent?: HomeCardIntent
+  overviewStatus: 'loading' | 'failed' | 'ready'
   onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
   applicationHistoryReturn?: HomeApplicationHistoryReturn
   onOpenMarketObservation?: (origin: MarketCardOrigin) => void
@@ -429,6 +430,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   const currentCards = useSyncExternalStore(subscribeCurrentPostingCards, readCurrentPostingCards)
   const [eventEditor, setEventEditor] = useState<EventEditor | null>(() =>
     homeIntent?.kind === 'follow-up' ? { kind: 'create', initialJob: homeIntent.card } : null)
+  const [todayEventReturn, setTodayEventReturn] = useState<{ eventId: string; saved: boolean } | null>(null)
   const [interviewRefresh, setInterviewRefresh] = useState<Record<string, number>>({})
   const [changedInterviewApplication, setChangedInterviewApplication] = useState<string | null>(null)
   const initialEventJobKey = eventEditor?.kind === 'create' ? eventEditor.interview?.cardKey ?? eventEditor.initialJob?.card_key : undefined
@@ -469,6 +471,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   const handledApplicationHistoryReturn = useRef<HomeApplicationHistoryReturn>(undefined)
   const originalApplicationUnavailable = useRef<HTMLParagraphElement>(null)
   const eventHeading = useRef<HTMLHeadingElement>(null)
+  const schedule = useRef<HTMLDivElement>(null)
   const canPlanApplicationFollowUp = eventEditor === null && openedJob !== null && data.applications.some(({ record, card_missing }) =>
     !card_missing && openedJob.card.card_key === record.card_key && openedJob.opener.sourceKey === `application:${record.application_id}`)
   const confirmedApplication = applicationEditor?.kind === 'fixed'
@@ -598,6 +601,10 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
     if (saved && applicationId) setInterviewRefresh(current => ({ ...current, [applicationId]: (current[applicationId] ?? 0) + 1 }))
     if (laterChange && applicationId) setChangedInterviewApplication(applicationId)
     setEventEditor(null)
+    if (eventEditor?.kind === 'adjust' && eventEditor.fromToday) {
+      setTodayEventReturn({ eventId: eventEditor.event.event_id, saved })
+      return
+    }
     requestAnimationFrame(() => {
       const trigger = interview?.trigger
       if (trigger?.isConnected && !trigger.closest('[hidden]')) {
@@ -704,13 +711,34 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
   useLayoutEffect(resizeTodayCard, [nextEvent, resizeTodayCard])
   useLayoutEffect(resizeTodayTasks, [data.today.tasks, data.today.completed_count, data.today.completed_tasks, resizeTodayTasks])
   useLayoutEffect(resizeUpcomingList, [data.upcoming.events, data.upcoming.tasks, resizeUpcomingList])
+  useLayoutEffect(() => {
+    if (!todayEventReturn) return
+    const canRestore = !eventEditor && (document.activeElement === document.body || document.activeElement === eventHeading.current)
+    if (canRestore && todayEventReturn.saved && overviewStatus === 'loading') {
+      eventHeading.current?.focus({ preventScroll: true })
+      return
+    }
+    setTodayEventReturn(null)
+    if (!canRestore) return
+
+    // Today precedes Upcoming when the same event has an action in both.
+    if (!todayEventReturn.saved || overviewStatus === 'ready') {
+      const eventId = CSS.escape(todayEventReturn.eventId)
+      const action = schedule.current?.querySelector<HTMLButtonElement>(`[data-adjust-event="${eventId}"]`)
+      if (action && !action.disabled) {
+        action.focus()
+        if (document.activeElement === action) return
+      }
+    }
+    eventHeading.current?.focus({ preventScroll: true })
+  }, [todayEventReturn, eventEditor, overviewStatus])
   // Measure this branch independently so the schedule and recent jobs can resize alongside it.
   useLayoutEffect(() => {
     if (applicationHistory.current?.open) resizeHistory()
   }, [data.applications, resizeHistory])
   useLayoutEffect(resizeRecentJobs, [currentCards, data.recent_jobs, resizeRecentJobs])
   return <>
-    <div className="home-page__schedule-columns">
+    <div className="home-page__schedule-columns" ref={schedule}>
       <section className="home-page__today" aria-labelledby="home-today-title">
         <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-today-title">Today</h2><span className="home-page__count">{data.today.tasks.length} tasks</span></div>
         <div className="home-page__featured-event" ref={todayCard}>
@@ -718,7 +746,8 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
             {nextEvent ? <article className="home-page__featured-event-content" data-home-record={`event:${nextEvent.event.event_id}`}>
               <span className="home-page__eyebrow">Next up · {nextEvent.event.kind}</span><strong>{nextEvent.event.title}</strong>
               <span>{dateTime(nextEvent.event.starts_at)}{nextEvent.card_missing ? ' · Job deleted' : ''}</span>
-              <button className="home-page__record-action" type="button" disabled={eventEditor !== null} onClick={() => setEventEditor({ kind: 'adjust', event: nextEvent.event })}>Adjust event</button>
+              <button className="home-page__record-action" type="button" disabled={eventEditor !== null} data-adjust-event={nextEvent.event.event_id}
+                onClick={() => setEventEditor({ kind: 'adjust', event: nextEvent.event, fromToday: true })}>Adjust event</button>
               {renderLinkedJobAction(`today:${nextEvent.event.event_id}`, nextEvent.event.card_key, nextEvent.event.title, nextEvent.card_missing)}
             </article> : <div className="home-page__featured-event-content home-page__featured-event--empty">
               <p className="home-page__empty">No more events scheduled today. Add one in Upcoming.</p>
@@ -743,7 +772,7 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
             {upcoming.length === 0 ? <p className="home-page__empty">No recorded deadlines or events in the next 14 days.</p> : <ul className="home-page__upcoming-list" aria-label="Upcoming records">{upcoming.map(item => <li className="home-page__upcoming-row home-page__record-upcoming" key={item.key} data-home-record={`${item.event ? 'event' : 'task'}:${item.key}`}>
               <div className="home-page__row-copy"><time dateTime={item.date}>{dateTime(item.date)}</time><strong>{item.title}</strong><span>{item.detail}</span></div>
               {item.event && <div className="home-page__record-actions">
-                <button className="home-page__record-action" type="button" disabled={eventEditor !== null}
+                <button className="home-page__record-action" type="button" disabled={eventEditor !== null} data-adjust-event={item.event.event_id}
                   onClick={() => { if (item.event) setEventEditor({ kind: 'adjust', event: item.event }) }}>Adjust</button>
                 {renderLinkedJobAction(`upcoming:${item.event.event_id}`, item.event.card_key, item.event.title, item.cardMissing)}
               </div>}

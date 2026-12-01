@@ -3008,8 +3008,170 @@ test('HF-EVENT-ADJ adjusting an event validates first, then moves Today, Upcomin
   await expect(region(page, 'Recent activity').getByRole('listitem').first()).toContainText('Event adjusted')
   await expect(heatCell(page, dateOf(0), '2 recorded workspace operations')).toHaveCount(1)
   expect(posts(), 'adjusting must not create a second event').toHaveLength(1)
-  await expect(heading(page, 'Upcoming')).toBeFocused()
+  await expect(upcoming.filter({ hasText: LONG_EVENT }).getByRole('button', { name: 'Adjust', exact: true })).toBeFocused()
   expect(state.unexpected, 'All non-Vite requests must be explicitly mocked').toEqual([])
+})
+
+for (const viewport of VIEWPORTS) {
+  test(`R051-03 restores focus to the same interview after it moves from Today at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }, testInfo) => {
+    const recover = viewport.width === 900
+    const first = event(35, LONG_EVENT, 'interview', iso(0, 13))
+    const second = event(36, LONG_EVENT, 'interview', iso(0, 15))
+    const upcomingPeer = event(37, LONG_EVENT, 'interview', iso(2, 10))
+    const state = makeState({ events: [first, second, upcomingPeer] })
+    const releaseOverview = deferred()
+    const overviewPending = deferred()
+    await installHome({ context, baseURL, state, routes: {
+      'GET /home/overview': async (_route, _request, ok) => {
+        if (state.adjustments) {
+          overviewPending.resolve()
+          await releaseOverview.promise
+        }
+        return ok()
+      },
+      'PATCH /home/events/:id': async (route, request, ok) => {
+        if (!recover) return ok()
+        const receipt = state.patchEvent(idOf(request), request.postDataJSON())
+        expect(receipt.status).toBe(200)
+        await route.abort('failed')
+      },
+    } })
+    if (recover) await page.emulateMedia({ reducedMotion: 'reduce' })
+    await openHome(page, viewport)
+    const today = region(page, 'Today')
+    const upcoming = region(page, 'Upcoming')
+    const eventRow = (section, saved) => section.locator(`[data-home-record="event:${saved.event_id}"]`)
+    const originalAction = eventRow(today, first).getByRole('button', { name: 'Adjust event', exact: true })
+    const currentAction = eventRow(upcoming, first).getByRole('button', { name: 'Adjust', exact: true })
+    const form = upcoming.getByRole('form', { name: 'Adjust event', exact: true })
+    await originalAction.press('Enter')
+    await expect(form.getByLabel('Event title')).toBeFocused()
+    await form.getByLabel('Starts (local time)').fill(localInput(3, 13, 30))
+    try {
+      await form.getByRole('button', { name: 'Save event', exact: true }).press('Enter')
+      if (recover) {
+        await form.getByRole('button', { name: 'Read saved event', exact: true }).press('Enter')
+      }
+      await overviewPending.promise
+      await expect(form).toHaveCount(0)
+      await expect(originalAction).not.toBeFocused()
+    } finally {
+      releaseOverview.resolve()
+    }
+    await expect(eventRow(today, second)).toBeVisible()
+    await expect(eventRow(upcoming, first).getByRole('time')).toHaveAttribute('datetime', iso(3, 13, 30))
+    await expect(currentAction).toBeFocused()
+    await expect(currentAction).toBeInViewport()
+    await page.screenshot({ path: testInfo.outputPath('adjusted-today-interview-focus.png'), animations: 'disabled' })
+    expect(state.writes).toEqual([{ key: 'PATCH /home/events/:id', path: `/home/events/${first.event_id}`, body: {
+      starts_at: iso(3, 13, 30), expected_revision: 0, adjustment_id: expect.stringMatching(UUID_PATTERN),
+    } }])
+    expect(count(state, 'GET /home/events/:id')).toBe(recover ? 1 : 0)
+    expect(count(state, 'GET /home/events/:id/adjustments/:adjustment_id')).toBe(recover ? 1 : 0)
+    expect(state.events.find(item => item.event_id === second.event_id)).toEqual(second)
+    expect(state.events.find(item => item.event_id === upcomingPeer.event_id)).toEqual(upcomingPeer)
+    expect(state.unexpected).toEqual([])
+  })
+}
+
+test('R051-03 keeps a rejected draft, finds an earlier-today row and falls back outside the Home schedule', async ({ page, context, baseURL }) => {
+  const first = event(38, LONG_EVENT, 'interview', iso(0, 13))
+  const second = event(39, LONG_EVENT, 'interview', iso(0, 15))
+  const state = makeState({ events: [first, second] })
+  let failOverview = false
+  let rejectSave = false
+  await installHome({ context, baseURL, state, routes: {
+    'PATCH /home/events/:id': (route, _request, ok) => rejectSave
+      ? route.fulfill({ status: 422, json: { detail: 'home.invalid_request' } }) : ok(),
+    'GET /home/overview': (route, _request, ok) => failOverview
+      ? route.fulfill({ status: 503, json: { detail: 'home.storage_unavailable' } }) : ok(),
+  } })
+  await openHome(page, VIEWPORTS[0])
+  const today = region(page, 'Today')
+  const upcoming = region(page, 'Upcoming')
+  const firstToday = today.locator(`[data-home-record="event:${first.event_id}"]`).getByRole('button', { name: 'Adjust event', exact: true })
+  const firstUpcoming = upcoming.locator(`[data-home-record="event:${first.event_id}"]`)
+  const secondUpcoming = upcoming.locator(`[data-home-record="event:${second.event_id}"]`)
+  const form = upcoming.getByRole('form', { name: 'Adjust event', exact: true })
+  const save = form.getByRole('button', { name: 'Save event', exact: true })
+  const start = form.getByLabel('Starts (local time)')
+
+  await firstToday.press('Enter')
+  await form.getByRole('button', { name: 'Cancel editing', exact: true }).press('Enter')
+  await expect(firstToday).toBeFocused()
+  await firstToday.press('Enter')
+  await start.fill(localInput(0, 13, 30))
+  await save.press('Enter')
+  await expect(firstToday).toBeFocused()
+  await expect(firstUpcoming.getByRole('time')).toHaveAttribute('datetime', iso(0, 13, 30))
+
+  await firstToday.press('Enter')
+  await start.fill(localInput(0, 10))
+  rejectSave = true
+  await save.press('Enter')
+  await expect(form.getByRole('alert')).toHaveText('Check the title, dates and selected job. Your draft is still here.')
+  await expect(start).toHaveValue(localInput(0, 10))
+  await expect(save).toBeFocused()
+  expect(state.adjustments).toBe(1)
+  rejectSave = false
+  await save.press('Enter')
+  await expect(firstUpcoming.getByRole('time')).toHaveAttribute('datetime', iso(0, 10))
+  await expect(firstUpcoming.getByRole('button', { name: 'Adjust', exact: true })).toBeFocused()
+
+  await today.locator(`[data-home-record="event:${second.event_id}"]`).getByRole('button', { name: 'Adjust event', exact: true }).press('Enter')
+  failOverview = true
+  await start.fill(localInput(-1, 15))
+  await save.press('Enter')
+  const retryHome = page.getByRole('button', { name: 'Retry Home', exact: true })
+  await expect(retryHome).toBeEnabled()
+  await expect(heading(page, 'Upcoming')).toBeFocused()
+  await expect(secondUpcoming).toBeVisible()
+  failOverview = false
+  await retryHome.press('Enter')
+  await expect(secondUpcoming).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Refresh UI', exact: true })).toBeFocused()
+  expect(state.writes.map(write => write.path)).toEqual([
+    `/home/events/${first.event_id}`, `/home/events/${first.event_id}`, `/home/events/${first.event_id}`, `/home/events/${second.event_id}`,
+  ])
+  expect(state.adjustments).toBe(3)
+  expect(state.unexpected).toEqual([])
+})
+
+test('R051-03 does not take focus after the user moves during the overview refresh', async ({ page, context, baseURL }) => {
+  const first = event(40, LONG_EVENT, 'interview', iso(0, 13))
+  const state = makeState({ events: [first] })
+  const releaseOverview = deferred()
+  const overviewPending = deferred()
+  await installHome({ context, baseURL, state, routes: {
+    'GET /home/overview': async (_route, _request, ok) => {
+      if (state.adjustments) {
+        overviewPending.resolve()
+        await releaseOverview.promise
+      }
+      return ok()
+    },
+  } })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await openHome(page, VIEWPORTS[1])
+  const upcoming = region(page, 'Upcoming')
+  await region(page, 'Today').getByRole('button', { name: 'Adjust event', exact: true }).press('Enter')
+  const form = upcoming.getByRole('form', { name: 'Adjust event', exact: true })
+  await form.getByLabel('Starts (local time)').fill(localInput(2, 10))
+  const taskTitle = taskForm(page).getByLabel('Task title')
+  try {
+    await form.getByRole('button', { name: 'Save event', exact: true }).press('Enter')
+    await overviewPending.promise
+    await expect(form).toHaveCount(0)
+    await taskTitle.focus()
+    await page.keyboard.type('Nächster Schritt')
+  } finally {
+    releaseOverview.resolve()
+  }
+  await expect(upcoming.getByRole('time')).toHaveAttribute('datetime', iso(2, 10))
+  await expect(taskTitle).toBeFocused()
+  await expect(taskTitle).toHaveValue('Nächster Schritt')
+  expect(state.writes).toHaveLength(1)
+  expect(state.unexpected).toEqual([])
 })
 
 // -------------------------------------------------------------------- in flight

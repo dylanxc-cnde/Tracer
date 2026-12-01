@@ -1903,3 +1903,58 @@ test('Activity retries a failed read explicitly and then reports an empty period
   expect(cardReads).toEqual([])
   expect(unexpected).toEqual([])
 })
+
+for (const width of [1440, 900]) {
+  test(`R051-01 Activity distinguishes same-title interviews by their saved dates at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const title = 'Bewerbungsgespräch zur regionalen ÖPNV-Planung (DEMO)'
+    const applicationId = 'a0000000-0000-4000-8000-000000000074'
+    const sessions = [
+      ['a0000000-0000-4000-8000-000000000076', '2026-12-25T23:15:00+00:00', '26 Dec 2026, 00:15'],
+      ['a0000000-0000-4000-8000-000000000077', '2026-12-27T09:45:00+00:00', '27 Dec 2026, 10:45'],
+    ]
+    const events = sessions.map(([eventId], index) => ({
+      ...operation(51 + index, 'event_recorded', '2026-12-31T23:15:00.000Z', CARD_KEY),
+      subject_key: `event_recorded:${eventId}`,
+    }))
+    const reads = []
+    const { navigation, cardReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+      events,
+      readLinkedJobs: () => [{ card_key: CARD_KEY, card_title: JOB_TITLE, card_missing: false }],
+      interviewOrigins: sessions.map(([eventId, startsAt], index) => ({
+        activity_id: events[index].event_id, event_id: eventId, application_id: applicationId, title, starts_at: startsAt,
+      })),
+      readSavedRecord: (route, path) => {
+        reads.push(path)
+        const session = sessions.find(([eventId]) => path === `/search/records/event/${eventId}`)
+        if (!session) throw new Error(`Unexpected saved record read ${path}`)
+        return route.fulfill({ json: {
+          type: 'event', id: session[0], title, card_key: CARD_KEY, card_missing: false, source: 'Home',
+          fields: [{ label: 'Starts at', value: session[1] }],
+          interview: { application_id: applicationId, has_saved_reflection: false },
+        } })
+      },
+    })
+    await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+    const main = page.getByRole('main')
+    const buttons = sessions.map(([, , date]) => main.getByRole('button', { name: `Open saved interview: ${title} · ${date}`, exact: true }))
+    for (const [index, button] of buttons.entries()) {
+      await expect(button).toBeInViewport()
+      const row = button.locator('..')
+      await expect(row.getByText(sessions[index][2], { exact: true })).toHaveAttribute('datetime', sessions[index][1])
+    }
+    expect(reads).toEqual([])
+    await page.screenshot({ path: testInfo.outputPath('interview-schedule-context.png') })
+    const exact = buttons[1]
+    await exact.press('Enter')
+    const interview = page.getByRole('dialog', { name: 'Saved interview', exact: true })
+    await expect(interview.getByRole('heading', { name: title, exact: true })).toBeVisible()
+    await expect(interview.getByText(sessions[1][1], { exact: true })).toBeVisible()
+    await interview.getByRole('button', { name: 'Close interview', exact: true }).press('Enter')
+    await expect(exact).toBeFocused()
+    expect(reads).toEqual([`/search/records/event/${sessions[1][0]}`])
+    expect(cardReads).toEqual([])
+    expect(unexpected).toEqual([])
+  })
+}

@@ -13,7 +13,7 @@ import type { HomeRecordsRefresh } from './useRecordWrite'
 type InterviewOrigin = { applicationId: string; cardKey: string; title: string; trigger: HTMLButtonElement }
 export type EventEditor =
   | { kind: 'create'; initialJob: PostingCard | null; focusTitle?: boolean; interview?: InterviewOrigin }
-  | { kind: 'adjust'; event: ScheduleEvent }
+  | { kind: 'adjust'; event: ScheduleEvent; fromToday?: boolean }
 
 const eventTime = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
 const eventKinds = { interview: 'Interview', deadline: 'Deadline', other: 'Other' } satisfies Record<ScheduleEvent['kind'], string>

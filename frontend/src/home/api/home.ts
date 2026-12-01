@@ -160,7 +160,10 @@ export function getHomeActivityInWindow(start: Date, end: Date, options: {
         && (item.transition_origin === undefined || (record(item.transition_origin)
           && isUuid(item.transition_origin.application_id) && isUuid(item.transition_origin.transition_id)))))
       && (v.interview_origins === undefined || list(v.interview_origins, item => record(item)
-        && isUuid(item.activity_id) && isUuid(item.event_id) && isUuid(item.application_id))), undefined, options.signal,
+        && isUuid(item.activity_id) && isUuid(item.event_id) && isUuid(item.application_id)
+        && ((item.title === undefined && item.starts_at === undefined)
+          || (text(item.title) && item.title.trim() !== '' && text(item.starts_at)
+            && /(?:Z|[+-]\d{2}:\d{2})$/.test(item.starts_at) && Number.isFinite(Date.parse(item.starts_at)))))), undefined, options.signal,
   )
 }
 export const getHomeActivity = (year: number) => getHomeActivityInWindow(new Date(year, 0, 1), new Date(year + 1, 0, 1))

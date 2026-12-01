@@ -123,6 +123,7 @@ def test_activity_reads_exact_saved_interview_origins_without_note_or_material_b
             },
         )
         assert changed.status_code == 200, changed.text
+        first_rescheduled = changed.json()
         assert (
             client.delete(f"/posting/card/{application['card_key']}").status_code == 204
         )
@@ -172,8 +173,10 @@ def test_activity_reads_exact_saved_interview_origins_without_note_or_material_b
                     "activity_id": recording_for(legacy, event["event_id"])["event_id"],
                     "event_id": event["event_id"],
                     "application_id": application["application_id"],
+                    "title": event["title"],
+                    "starts_at": event["starts_at"].replace("Z", "+00:00"),
                 }
-                for event in (first, second)
+                for event in (first_rescheduled, second)
             ],
         }
         assert empty == {
@@ -301,6 +304,8 @@ def test_activity_interview_origins_fail_closed_without_removing_valid_neighbors
                     "activity_id": neighbor_recording["event_id"],
                     "event_id": neighbor["event_id"],
                     "application_id": neighbor_application["application_id"],
+                    "title": neighbor["title"],
+                    "starts_at": neighbor["starts_at"].replace("Z", "+00:00"),
                 }
             ],
         }

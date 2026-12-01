@@ -232,6 +232,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
             </div>
             {overview && <HomeRecordPresentation data={overview} skipIntro={!!homeIntent || !!applicationHistoryReturn}>
               <HomeRecords data={overview} today={date} homeIntent={homeIntent} onViewApplicationActivity={onViewApplicationActivity}
+                overviewStatus={overviewLoading ? 'loading' : overviewError ? 'failed' : 'ready'}
                 applicationHistoryReturn={waitingForSearchApplication ? undefined : applicationHistoryReturn}
                 onOpenMarketObservation={onOpenMarketObservation}
                 refresh={{ generation: overviewGeneration, isCurrent: isCurrentOverview, start: refreshRecords }} />

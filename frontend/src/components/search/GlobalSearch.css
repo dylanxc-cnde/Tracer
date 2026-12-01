@@ -133,6 +133,15 @@
 .search-record dd { margin: 4px 0 0; white-space: pre-wrap; }
 .search-record__actions { margin-top: 24px; }
 .search-record__interview-note { margin-top: 16px; }
+.search-record:has(.search-record__interview-note > [aria-expanded='true']) {
+  scroll-padding-block-start: 56px;
+}
+.search-record__interview-note > button[aria-expanded='true'] {
+  position: sticky;
+  inset-block-start: 4px;
+  z-index: 1;
+  background-color: var(--color-surface);
+}
 .search-record__interview-note section {
   margin-top: 8px;
   padding: 12px;

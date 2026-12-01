@@ -1247,3 +1247,80 @@ for (const width of [1440, 900]) {
     expect(unexpected).toEqual([])
   })
 }
+
+for (const width of [1440, 900]) {
+  test(`R051-02 keeps a visible return in long saved interview notes at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const applicationId = 'a0000000-0000-4000-8000-000000000041'
+    const noteRoute = `/home/applications/${applicationId}/interviews/${EVENT_ID}`
+    const applicationPath = `/search/records/application/${applicationId}`
+    const kinds = ['preparation', 'reflection']
+    const reads = []
+    const { input, recordReads, unexpected } = await openSearch({ page, context, baseURL }, {
+      results: [RESULTS[1]], linkedCard: CARD, eventDetail: {
+        interview: { application_id: applicationId, has_saved_reflection: true, has_saved_preparation: true },
+      },
+      applicationPath,
+      readApplication: route => route.fulfill({ json: {
+        type: 'application', id: applicationId, source: 'Home', title: 'Exact interview application',
+        card_key: CARD_KEY, card_missing: false, fields: [{ label: 'Status', value: 'applied' }],
+      } }),
+      readHome: async (route, path) => {
+        if (!kinds.some(kind => path === `${noteRoute}/${kind}`)) return false
+        reads.push(path)
+        const text = Array.from({ length: 84 }, (_, index) =>
+          `Abschnitt ${index + 1}: Rückfragen zur praktischen Arbeitszeit und Zuständigkeit klären.`).join('\n')
+        await route.fulfill({ json: { application_id: applicationId, event_id: EVENT_ID, text, revision: 1 } })
+        return true
+      },
+    })
+    await input.fill('gespräch')
+    await expect(page.getByRole('option')).toHaveCount(1)
+    await input.press('Enter')
+    const record = page.getByRole('dialog', { name: 'Search record', exact: true })
+    expect(reads).toEqual([])
+    for (const kind of kinds) {
+      const view = record.getByRole('button', { name: `View saved ${kind}`, exact: true })
+      await view.press('Enter')
+      const panel = record.getByRole('region', { name: `Saved interview ${kind}`, exact: true })
+      await expect(panel.locator(`.search-record__${kind}-text`)).toContainText('Abschnitt 84')
+      const returnAction = record.getByRole('button', { name: `Close saved ${kind}`, exact: true })
+      await record.evaluate(dialog => { dialog.scrollTop = dialog.scrollHeight })
+      await expect(returnAction).toBeInViewport()
+      const bounds = await returnAction.evaluate(button => {
+        const rect = button.getBoundingClientRect()
+        const modal = button.closest('dialog').getBoundingClientRect()
+        return { height: rect.height, width: rect.width, withinDialog: rect.top >= modal.top && rect.bottom <= modal.bottom }
+      })
+      expect(bounds).toMatchObject({ withinDialog: true })
+      expect(bounds.height).toBeGreaterThanOrEqual(44)
+      expect(bounds.width).toBeGreaterThanOrEqual(44)
+      await page.screenshot({ path: testInfo.outputPath(`long-${kind}-return.png`) })
+      if (kind === 'reflection') {
+        const original = panel.getByRole('button', { name: 'Open original application', exact: true })
+        await original.press('Enter')
+        await expect(record.getByRole('heading', { name: 'Exact interview application', exact: true })).toBeVisible()
+        await record.getByRole('button', { name: 'Back to interview', exact: true }).press('Enter')
+        await expect(original).toBeFocused()
+        await expect(original).toBeInViewport()
+        await expect(returnAction).toBeInViewport()
+      }
+      await returnAction.press('Enter')
+      await expect(view).toBeFocused()
+      await expect(panel).toHaveCount(0)
+      if (kind === 'reflection') {
+        await view.press('Enter')
+        await expect(panel.locator('.search-record__reflection-text')).toContainText('Abschnitt 84')
+        await page.keyboard.press('Escape')
+        await expect(view).toBeFocused()
+        await expect(panel).toHaveCount(0)
+      }
+    }
+    await page.keyboard.press('Escape')
+    await expect(input).toBeFocused()
+    expect(recordReads).toEqual([EVENT_PATH, applicationPath])
+    expect(reads).toEqual([...kinds, 'reflection'].map(kind => `${noteRoute}/${kind}`))
+    expect(unexpected).toEqual([])
+  })
+}

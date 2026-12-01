@@ -13,6 +13,9 @@ import type { PostingCard } from '../postings/types/postingCard'
 import './ActivityPage.css'
 
 const activityRanges = [7, 30, 90] as const
+const interviewScheduleFormat = new Intl.DateTimeFormat('en-GB', {
+  dateStyle: 'medium', timeStyle: 'short',
+})
 type ActivityRange = typeof activityRanges[number]
 
 function activityWindow(days: ActivityRange) {
@@ -304,7 +307,9 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
               const application = isApplicationEvent(event) ? applicationStatuses.get(event.event_id) : undefined
               const materials = isApplicationRecorded ? application : undefined
               const cardKey = event.card_key
-              const interview = event.kind === 'event_recorded' ? interviewOrigins.get(event.event_id) : undefined
+              const origin = event.kind === 'event_recorded' ? interviewOrigins.get(event.event_id) : undefined
+              const interview = origin && cardKey && event.subject_key === `event_recorded:${origin.event_id}` ? origin : undefined
+              const scheduledAt = interview?.starts_at ? interviewScheduleFormat.format(new Date(interview.starts_at)) : null
               const originalApplicationId = materials?.application_id
               const recordedApplicationId = originalApplicationId && event.subject_key === `application_recorded:${originalApplicationId}`
                 ? originalApplicationId : undefined
@@ -326,6 +331,9 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
                 <div className="activity-page__entry">
                   <span id={entryId}>{activityLabels[event.kind]}{application && ` · ${applicationStatusLabels[application.status]}`}</span>
                   {jobLabel && <small id={jobLabelId}>{jobLabel}</small>}
+                  {interview?.title && scheduledAt && <small>
+                    Interview: {interview.title} · <time dateTime={interview.starts_at}>{scheduledAt}</time>
+                  </small>}
                   {cvVersion && <small>CV version: {cvVersion}</small>}
                   {coverLetterVersion && <small>Cover letter version: {coverLetterVersion}</small>}
                 </div>
@@ -338,8 +346,9 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
                   onClick={() => onOpenOriginalApplication(applicationId, cardKey)}>
                   Open recorded application
                 </button>}
-                {interview && cardKey && event.subject_key === `event_recorded:${interview.event_id}` &&
+                {interview && cardKey &&
                   <button type="button" className="activity-page__interview-action" aria-haspopup="dialog"
+                    aria-label={interview.title && scheduledAt ? `Open saved interview: ${interview.title} · ${scheduledAt}` : undefined}
                     aria-describedby={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
                     onClick={e => {
                       cancelCardRead()
