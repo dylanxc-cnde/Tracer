@@ -1,0 +1,230 @@
+import { expect, test } from '@playwright/test'
+import { answerAppSettings } from './fixtures/app-settings.mjs'
+import { postingFixture } from './fixtures/posting.mjs'
+
+const api = 'http://127.0.0.1:8000'
+const observations = '/market/observation'
+const cards = '/posting/card'
+const now = '2026-11-29T12:00:00.000Z'
+const source = 'https://observations.example.test'
+const title = 'Werkstudentin für barrierefreie Fahrgastinformation und regionale Verkehrsplanung (DEMO)'
+const employer = 'Berliner Verkehrsforschungsgesellschaft (DEMO)'
+const otherEmployer = 'Hamburger Verkehrsforschungsgesellschaft (DEMO)'
+const followUp = 'Nachfrage zum Bewerbungsstand im Verkehrsprojekt (DEMO)'
+const cardKey = 'a0000000-0000-4000-8000-000000000071'
+const siblingKey = 'a0000000-0000-4000-8000-000000000072'
+const originPath = `${observations}/card-origin/${cardKey}`
+const storageKey = 'tracer.market.filters.v1'
+const filterSettings = JSON.stringify({ region: 'DE-HH', role: 'Werkstudent' })
+const posting = postingFixture('a0000000-0000-4000-8000-000000000073', title, { kind: 'url', url: `${source}/shared-posting` })
+posting.details.identity.company_name = { value: employer, origin: 'source' }
+const card = { card_key: cardKey, import_key: posting.importKey, schema_version: 1, created_at: now,
+  posting: posting.details, posting_alias: null, user_notes: null, tags: [] }
+const siblingCard = {
+  ...card, card_key: siblingKey, import_key: 'a0000000-0000-4000-8000-000000000074',
+  posting: { ...card.posting, identity: { ...card.posting.identity, company_name: { value: otherEmployer, origin: 'source' } } },
+}
+const savedEvent = {
+  event_id: 'a0000000-0000-4000-8000-000000000075', title: followUp, kind: 'other', card_key: cardKey,
+  starts_at: '2026-11-30T10:30:00.000Z', ends_at: null, cancelled: false, revision: 0, created_at: now,
+}
+
+const postingId = 'berlin-posting'
+const row = (id, key, region, company) => ({
+  source_posting_id: id, title, employer: company, role: 'Werkstudent', industry: 'Verkehr (DEMO)',
+  source_url: `${source}/shared-posting`, source_record_url: `${source}/records/${id}`,
+  work_mode: null, workplace: null, region, published_on: '2026-11-24', period: 'current', card_key: key,
+})
+const target = row(postingId, cardKey, 'DE-BE', employer)
+const sibling = row('hamburg-posting', siblingKey, 'DE-HH', otherEmployer)
+const batch = {
+  file_sha256: 'a'.repeat(64), schema_version: 1, observed_on: '2026-11-29', imported_at: now, comparable: true,
+  source: { name: 'Synthetisches Karriereportal (DEMO)', url: `${source}/bulletin`, reuse_basis: 'licensed',
+    license_url: `${source}/license`, attribution: 'Synthetischer Verlag (DEMO)' },
+  cohort: { label: 'Beobachtete studentische Verkehrsstellen (DEMO)', method_version: 'documented-2026-11', country_code: 'DE' },
+  previous: { start_on: '2026-11-15', end_before: '2026-11-22', complete: true },
+  current: { start_on: '2026-11-22', end_before: '2026-11-29', complete: true },
+  jobs: [sibling, target],
+}
+const verified = { file_sha256: batch.file_sha256, posting_id: postingId, card_key: cardKey }
+
+async function openSavedAction({ page, context, baseURL }, { readOrigin, observation = batch, today = false }) {
+  const requests = []
+  const unexpected = []
+  const diagnostics = []
+  const upcomingEvents = today ? [] : [{ event: savedEvent, card_missing: false }]
+  const todayEvents = today ? [{ event: { ...savedEvent, starts_at: '2026-11-29T16:30:00.000Z' }, card_missing: false }] : []
+  await page.clock.setFixedTime(new Date(now))
+  await page.addInitScript(({ storageKey, filterSettings }) => localStorage.setItem(storageKey, filterSettings),
+    { storageKey, filterSettings })
+  page.on('pageerror', error => diagnostics.push(error.message))
+  page.on('console', entry => {
+    if (!['warning', 'error'].includes(entry.type())) return
+    if (entry.location().url === api + originPath && /status of 503/.test(entry.text())) return
+    diagnostics.push(entry.text())
+  })
+  await context.route('**/*', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.origin === api && request.method() === 'GET') {
+      requests.push(url.pathname)
+      if (url.pathname === originPath) return readOrigin(route)
+      if (url.pathname === observations) return route.fulfill({ json: observation })
+      if (url.pathname === cards) return route.fulfill({ json: [siblingCard, card] })
+      if (url.pathname === `${cards}/${cardKey}`) return route.fulfill({ json: card })
+      if (url.pathname === '/home/overview') return route.fulfill({ json: {
+        today: { tasks: [], completed_tasks: [], completed_count: 0, events: todayEvents },
+        upcoming: { tasks: [], events: upcomingEvents },
+        your_search: { active: 0, awaiting_reply: 0, interviews: 0 },
+        applications: [], recent_jobs: [], recent_activity: [],
+        ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+      } })
+      if (url.pathname === '/home/activity') return route.fulfill({ json: { events: [], recording_started_at: null } })
+    }
+    if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) return route.continue()
+    unexpected.push(`${request.method()} ${request.url()}`)
+    return route.abort('blockedbyclient')
+  })
+  await context.routeWebSocket('**/*', socket => {
+    const url = new URL(socket.url())
+    if (url.origin === baseURL.replace('http:', 'ws:') && url.pathname === '/') socket.connectToServer()
+    else { unexpected.push(`WebSocket ${socket.url()}`); socket.close() }
+  })
+  await answerAppSettings(context)
+  await page.goto('/')
+  const nav = page.getByRole('navigation', { name: 'Main navigation' })
+  await nav.getByRole('button', { name: 'Home', exact: true }).press('Enter')
+  const events = page.getByRole('region', { name: today ? 'Today' : 'Upcoming', exact: true })
+  const linkedJob = events.getByRole('button', { name: `View linked job: ${followUp}`, exact: true })
+  const dialog = page.getByRole('dialog')
+  const openOrigin = dialog.getByRole('button', { name: 'Open Market observation', exact: true })
+  const retryOrigin = dialog.getByRole('button', { name: 'Retry Market observation', exact: true })
+  await linkedJob.press('Enter')
+  await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+  return { nav, dialog, linkedJob, openOrigin, retryOrigin, reads: path => requests.filter(request => request === path).length,
+    unexpected, diagnostics }
+}
+
+const marketExplorer = page => page.locator('.market-evidence')
+const observedRow = (explorer, company) => explorer.getByRole('list', { name: 'Observed job results', exact: true })
+  .getByRole('article', { name: title, exact: true }).filter({ hasText: company })
+
+async function expectExactMarketRow(page) {
+  const explorer = marketExplorer(page)
+  await expect(explorer).toHaveAttribute('open', '')
+  const targetRow = observedRow(explorer, employer)
+  const siblingRow = observedRow(explorer, otherEmployer)
+  await expect(targetRow.locator('..')).toBeFocused()
+  await expect(siblingRow).toBeVisible()
+  await expect(targetRow.getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', target.source_url)
+  await expect(siblingRow.getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', target.source_url)
+  await expect(targetRow.getByRole('link', { name: 'View observation source', exact: true })).toHaveAttribute('href', target.source_record_url)
+  await expect(explorer.getByRole('combobox', { name: 'Region', exact: true })).toHaveValue('')
+  await expect(explorer.getByRole('combobox', { name: 'Role', exact: true })).toHaveValue('Werkstudent')
+  expect(await page.evaluate(key => localStorage.getItem(key), storageKey)).toBe(filterSettings)
+}
+
+test('NS-06 retries the saved action origin and focuses the exact observed row at 1440×1000', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  let fail = true
+  const { dialog, openOrigin, retryOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+    readOrigin: route => fail ? route.fulfill({ status: 503, json: { detail: 'Synthetic storage error' } })
+      : route.fulfill({ json: verified }),
+  })
+  expect(reads(originPath)).toBe(0)
+  expect(reads(observations)).toBe(0)
+  expect((await openOrigin.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+  await openOrigin.press('Enter')
+  await expect(dialog.getByRole('alert')).toHaveText('Could not verify the Market observation. Try again.')
+  await expect(retryOrigin).toBeFocused()
+  expect(reads(originPath)).toBe(1)
+  expect(reads(observations)).toBe(0)
+  fail = false
+  await retryOrigin.press('Enter')
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => reads(observations)).toBe(1)
+  await expectExactMarketRow(page)
+  await page.screenshot({ path: testInfo.outputPath('exact-market-origin.png'), animations: 'disabled' })
+  expect(reads(originPath)).toBe(2)
+  expect(reads(observations)).toBe(1)
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
+
+test('NS-06 keeps the Home Card for absent origin and cancels the pending read at 900×1000', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const pending = Promise.withResolvers()
+  const pendingFinished = Promise.withResolvers()
+  let result = 'absent'
+  const { nav, dialog, linkedJob, openOrigin, retryOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+    today: true,
+    async readOrigin(route) {
+      if (result === 'absent') return route.fulfill({ json: null })
+      if (result === 'pending') {
+        await pending.promise
+        try { return await route.fulfill({ json: verified }) }
+        finally { pendingFinished.resolve() }
+      }
+      return route.fulfill({ json: verified })
+    },
+  })
+  await openOrigin.press('Enter')
+  await expect(dialog.getByRole('status')).toHaveText('No current Market observation is linked to this Card.')
+  await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+  await expect(retryOrigin).toBeFocused()
+  expect(reads(observations)).toBe(0)
+
+  result = 'pending'
+  const aborted = page.waitForEvent('requestfailed', { timeout: 5000, predicate: request => request.url() === api + originPath })
+  try {
+    await retryOrigin.press('Enter')
+    await expect.poll(() => reads(originPath)).toBe(2)
+    await expect(dialog.getByRole('status')).toHaveText('Checking the Market observation…')
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(linkedJob).toBeFocused()
+  } finally {
+    pending.resolve()
+  }
+  expect((await aborted).failure()?.errorText).toBe('net::ERR_ABORTED')
+  await pendingFinished.promise
+  await expect(nav.getByRole('button', { name: 'Home', exact: true })).toHaveAttribute('aria-current', 'page')
+  expect(reads(observations)).toBe(0)
+
+  result = 'verified'
+  await linkedJob.press('Enter')
+  await openOrigin.press('Enter')
+  await expect.poll(() => reads(observations)).toBe(1)
+  await expectExactMarketRow(page)
+  await page.screenshot({ path: testInfo.outputPath('exact-market-origin.png'), animations: 'disabled' })
+  expect(reads(originPath)).toBe(3)
+  expect(reads(observations)).toBe(1)
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
+
+for (const [mismatch, observation] of [
+  ['changed digest', { ...batch, file_sha256: 'b'.repeat(64), observed_on: '2026-11-30' }],
+  ['changed Card', { ...batch, jobs: [sibling, { ...target, card_key: siblingKey }] }],
+]) {
+  test(`NS-06 reports an invalid origin after Market rechecks the ${mismatch}`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width: 900, height: 1000 })
+    const { openOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+      readOrigin: route => route.fulfill({ json: verified }), observation,
+    })
+    await openOrigin.press('Enter')
+    await expect.poll(() => reads(observations)).toBe(1)
+    const explorer = marketExplorer(page)
+    await expect(explorer.getByText('The Card no longer links to this Market observation.', { exact: true })).toBeVisible()
+    await expect(explorer.getByText('Explore observed jobs', { exact: true })).toBeFocused()
+    await expect(explorer.getByRole('combobox', { name: 'Region', exact: true })).toHaveValue('DE-HH')
+    await expect(observedRow(explorer, employer)).toHaveCount(0)
+    await expect(observedRow(explorer, otherEmployer)).toBeVisible()
+    expect(await page.evaluate(key => localStorage.getItem(key), storageKey)).toBe(filterSettings)
+    expect(reads(originPath)).toBe(1)
+    expect(reads(observations)).toBe(1)
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}

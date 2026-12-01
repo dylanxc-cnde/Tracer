@@ -7,6 +7,7 @@ import type {
 } from '../../../postings/types/postingCard'
 import type { PostingDetails } from '../../../postings/types/postingDetails'
 import { getOriginalPostingCard } from '../../../postings/api/postings'
+import type { MarketCardOrigin } from '../../../market/observationCardOrigin'
 import {
   PostingCardUserArea,
 } from './components/PostingCardUserArea'
@@ -41,6 +42,7 @@ import { PostingCardImportSource } from './components/PostingCardImportSource'
 import { PostingCardSaveError } from './components/PostingCardSaveError'
 import { PostingCardSaveRecovery } from './components/PostingCardSaveRecovery'
 import { PostingCardMatch } from './components/PostingCardMatch'
+import { PostingCardMarketOriginAction } from './components/PostingCardMarketOriginAction'
 import { useModalSurface } from '../../motion/useModalSurface'
 
 type PostingCardDetailsProps = {
@@ -60,6 +62,7 @@ type PostingCardDetailsProps = {
   onRecordApplication?: (card: PostingCard) => void
   onCompareSavedJob?: (card: PostingCard) => void
   onViewActivity?: (card: PostingCard) => void
+  onOpenMarketObservation?: (origin: MarketCardOrigin) => void
 }
 
 type SourceInspection = { cardKey: string }
@@ -82,9 +85,14 @@ export function PostingCardDetails({
   onRecordApplication,
   onCompareSavedJob,
   onViewActivity,
+  onOpenMarketObservation,
 }: PostingCardDetailsProps) {
   const { dialog: dialogRef, close: closeDialog } = useModalSurface('dialog')
-  const liveCardActions = useRef<{ card: PostingCard; onClose: () => void; actions: Partial<Record<CardAction, (card: PostingCard) => void>> }>(null)
+  const liveCardActions = useRef<{
+    card: PostingCard; onClose: () => void; onOpenMarketObservation?: (origin: MarketCardOrigin) => void
+    actions: Partial<Record<CardAction, (card: PostingCard) => void>>
+  }>(null)
+  const marketOriginRequest = useRef<AbortController>(null)
   // Keep focus in the dialog if a refresh removes its focused action.
   const bindLiveActionButton = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return
@@ -125,6 +133,7 @@ export function PostingCardDetails({
     liveCardActions.current = {
       card,
       onClose,
+      onOpenMarketObservation,
       actions: {
         planFollowUp: onPlanFollowUp,
         recordApplication: onRecordApplication,
@@ -133,7 +142,7 @@ export function PostingCardDetails({
         openMatchInLibrary: onOpenMatchInLibrary && (job => onOpenMatchInLibrary(job.card_key)),
       },
     }
-  }, [card, onClose, onOpenMatchInLibrary, onPlanFollowUp, onRecordApplication, onCompareSavedJob, onViewActivity])
+  }, [card, onClose, onOpenMatchInLibrary, onPlanFollowUp, onRecordApplication, onCompareSavedJob, onViewActivity, onOpenMarketObservation])
 
   useEffect(() => {
     if (sourceInspection?.cardKey !== card.card_key || isOriginalSnapshot) {
@@ -163,7 +172,22 @@ export function PostingCardDetails({
   }
 
   function handleClose() {
-    closeDialog(onClose)
+    closeDialog(onClose, abortMarketOriginRead)
+  }
+
+  function abortMarketOriginRead() {
+    marketOriginRequest.current?.abort()
+    marketOriginRequest.current = null
+  }
+
+  function handleOpenMarketObservation(origin: MarketCardOrigin, trigger: HTMLButtonElement) {
+    closeDialog(() => {
+      const current = liveCardActions.current
+      if (!current) return
+      const canFollow = current.card.card_key === origin.cardKey && trigger.isConnected && trigger.closest('dialog') === dialogRef.current
+      current.onClose()
+      if (canFollow) current.onOpenMarketObservation?.(origin)
+    }, abortMarketOriginRead)
   }
 
   function handleCardAction(action: CardAction, trigger: HTMLButtonElement) {
@@ -175,7 +199,7 @@ export function PostingCardDetails({
         !trigger.disabled && trigger.getAttribute('aria-disabled') !== 'true'
       current.onClose()
       if (canFollow) current.actions[action]?.(current.card)
-    })
+    }, abortMarketOriginRead)
   }
 
   function handleEdit() {
@@ -298,7 +322,7 @@ export function PostingCardDetails({
           </button>
         </div>
 
-        {!isOriginalSnapshot && !editor.isEditing && (onPlanFollowUp || onRecordApplication || onCompareSavedJob || onViewActivity) && (
+        {!isOriginalSnapshot && !editor.isEditing && (onPlanFollowUp || onRecordApplication || onCompareSavedJob || onViewActivity || onOpenMarketObservation) && (
           <div className="posting-card-details__job-actions">
             {onCompareSavedJob && (
               <button ref={bindLiveActionButton} type="button" onClick={event => handleCardAction('compareSavedJob', event.currentTarget)}>
@@ -320,6 +344,8 @@ export function PostingCardDetails({
                 View activity
               </button>
             )}
+            {onOpenMarketObservation && <PostingCardMarketOriginAction key={card.card_key} cardKey={card.card_key}
+              request={marketOriginRequest} onOpen={handleOpenMarketObservation} />}
           </div>
         )}
 

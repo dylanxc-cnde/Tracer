@@ -7,6 +7,7 @@ import { HomeActivity } from '../components/home/HomeActivity'
 import { HomeMarketBrief } from '../components/home/HomeMarketBrief'
 import { getHomeActivity, getHomeOverview, HomeApiError, localDate, overviewWindow } from '../home/api/home'
 import type { ApplicationActivityIntent, HomeActivityData, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview } from '../home/types/home'
+import type { MarketCardOrigin } from '../market/observationCardOrigin'
 import { getSettings } from '../settings/api/settings'
 import type { AppSettings } from '../settings/types/appSettings'
 import {
@@ -38,11 +39,13 @@ function homeSummary(data: HomeOverview): string {
   return `${tasks} pending ${tasks === 1 ? 'task' : 'tasks'} for today, ${events} scheduled ${events === 1 ? 'event' : 'events'} and ${data.your_search.active} active ${data.your_search.active === 1 ? 'application' : 'applications'}.`
 }
 
-export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity, applicationHistoryReturn, onOpenMarketBrief, onBackToMarketObservation }: {
+export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity, applicationHistoryReturn, onOpenMarketBrief,
+  onBackToMarketObservation, onOpenMarketObservation }: {
   homeIntent?: HomeCardIntent; refreshAnchor: HTMLDivElement | null; onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
   applicationHistoryReturn?: HomeApplicationHistoryReturn
   onOpenMarketBrief: (fileSha256: string | null) => void
   onBackToMarketObservation?: () => void
+  onOpenMarketObservation?: (origin: MarketCardOrigin) => void
 }) {
   const [hasScrolledDiscover, setHasScrolledDiscover] = useState(false)
   const [displayName, setDisplayName] = useState<string | null>(null)
@@ -230,6 +233,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
             {overview && <HomeRecordPresentation data={overview} skipIntro={!!homeIntent || !!applicationHistoryReturn}>
               <HomeRecords data={overview} today={date} homeIntent={homeIntent} onViewApplicationActivity={onViewApplicationActivity}
                 applicationHistoryReturn={waitingForSearchApplication ? undefined : applicationHistoryReturn}
+                onOpenMarketObservation={onOpenMarketObservation}
                 refresh={{ generation: overviewGeneration, isCurrent: isCurrentOverview, start: refreshRecords }} />
             </HomeRecordPresentation>}
           </div>

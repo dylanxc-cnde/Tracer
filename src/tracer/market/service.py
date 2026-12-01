@@ -1,6 +1,7 @@
 from datetime import UTC, date, datetime
 from hashlib import sha256
 from sqlite3 import Connection
+from uuid import UUID
 
 from .card_draft import create_market_card_draft
 from .models import (
@@ -8,6 +9,7 @@ from .models import (
     ImportedMarketObservationJob,
     MarketCardDraft,
     MarketObservation,
+    MarketObservedPostingReference,
     MarketSnapshotRef,
     MarketTracking,
     MarketTrackingSettings,
@@ -71,6 +73,22 @@ class MarketObservationService:
         return create_market_card_draft(
             job, observation.source.url, observation.file_sha256
         )
+
+    def read_card_origin(self, card_key: UUID) -> MarketObservedPostingReference | None:
+        with self._store.transaction() as connection:
+            observation = self._store.get(connection)
+            if observation is None:
+                return None
+            verified_links = self._store.linked_cards(connection, observation.file_sha256)
+            posting_ids = [
+                job.source_posting_id for job in observation.jobs
+                if verified_links.get(job.source_posting_id) == card_key
+            ]
+            if len(posting_ids) != 1:
+                return None
+            return MarketObservedPostingReference(
+                file_sha256=observation.file_sha256, posting_id=posting_ids[0],
+            )
 
     def import_json(self, payload: bytes) -> ImportedMarketObservation:
         source = MarketObservation.model_validate_json(payload)

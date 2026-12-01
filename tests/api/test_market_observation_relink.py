@@ -8,10 +8,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tracer.api.app import create_app
+from tracer.market.store import MarketObservationStore
 
 
 OBSERVATION = "/market/observation"
 RELINK = f"{OBSERVATION}/relink"
+CARD_ORIGIN = f"{OBSERVATION}/card-origin"
 CARDS = "/posting/card"
 IMPORTS = "/posting/import"
 JSON_HEADERS = {"content-type": "application/json"}
@@ -135,6 +137,87 @@ def market_state(client, cards):
         assert response.status_code == 200, response.text
         state.append(response.json())
     return state
+
+
+def card_origin(client, card_key):
+    response = client.get(f"{CARD_ORIGIN}/{card_key}")
+    assert response.status_code == 200, response.text
+    assert response.headers["Cache-Control"] == "no-store"
+    return response.json()
+
+
+def test_card_origin_resolves_only_the_exact_current_direct_or_relinked_card(
+    client, database_path, batch,
+):
+    assert card_origin(client, uuid4()) is None
+    # The common displayed name and URL cannot identify the exact observation.
+    batch["jobs"][1]["title"] = batch["jobs"][0]["title"]
+    original, _ = import_batch(client, batch)
+    first, _ = create_observed_card(client, original, "mobility")
+    sibling, _ = create_observed_card(client, original, "accessibility")
+    first_key, sibling_key = first["card_key"], sibling["card_key"]
+    before = database_path.read_bytes()
+    assert card_origin(client, first_key) == {
+        "file_sha256": original, "posting_id": "mobility", "card_key": first_key,
+    }
+    assert card_origin(client, sibling_key) == {
+        "file_sha256": original, "posting_id": "accessibility", "card_key": sibling_key,
+    }
+    assert card_origin(client, uuid4()) is None
+    assert database_path.read_bytes() == before
+
+    active, _ = import_batch(client, batch, indent=2)
+    assert active != original
+    assert card_origin(client, first_key) is None
+    assert card_origin(client, sibling_key) is None
+    relinked = client.put(RELINK, params={
+        "file_sha256": active, "posting_id": "mobility",
+        "original_file_sha256": original, "card_key": first_key,
+    })
+    assert relinked.status_code == 200, relinked.text
+    with TestClient(create_app(database_path=database_path)) as reopened:
+        assert card_origin(reopened, first_key) == {
+            "file_sha256": active, "posting_id": "mobility", "card_key": first_key,
+        }
+        assert card_origin(reopened, sibling_key) is None
+        assert reopened.delete(f"{CARDS}/{first_key}").status_code == 204
+        assert card_origin(reopened, first_key) is None
+
+
+def test_card_origin_ignores_a_live_card_hint_in_an_uploaded_observation(client, batch):
+    original, _ = import_batch(client, batch)
+    card, _ = create_observed_card(client, original, "mobility")
+    card_key = card["card_key"]
+    batch["jobs"][1]["card_key"] = card_key
+    active, _ = import_batch(client, batch)
+    assert active != original
+    assert current_links(client)["accessibility"] == card_key
+    assert card_origin(client, card_key) is None
+
+
+def test_card_origin_returns_null_when_two_current_rows_claim_one_card(client, batch, monkeypatch):
+    import_batch(client, batch)
+    card_key = uuid4()
+    links = {"mobility": card_key, "accessibility": card_key}
+    monkeypatch.setattr(
+        MarketObservationStore, "linked_cards", staticmethod(lambda _connection, _digest: links),
+    )
+    assert card_origin(client, card_key) is None
+
+
+def test_card_origin_hides_invalid_parameters_and_observation_read_errors(client, database_path, batch):
+    invalid = client.get(f"{CARD_ORIGIN}/not-a-card")
+    assert invalid.status_code == 422
+    assert invalid.json() == {"detail": {"code": "market.card_origin_invalid_request"}}
+    assert invalid.headers["Cache-Control"] == "no-store"
+
+    import_batch(client, batch)
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute("UPDATE market_observation SET payload_json = '{}'")
+    unavailable = client.get(f"{CARD_ORIGIN}/{uuid4()}")
+    assert unavailable.status_code == 503
+    assert unavailable.json() == {"detail": {"code": "market.storage_unavailable"}}
+    assert unavailable.headers["Cache-Control"] == "no-store"
 
 
 def test_relink_reformatted_observation_preserves_exact_same_url_cards_and_receipts(

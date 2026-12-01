@@ -34,16 +34,18 @@ _MAX_BODY_BYTES = 1024 * 1024
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
-class _RelinkRoute(APIRoute):
+class _NoStoreMarketRoute(APIRoute):
+    invalid_request_code: str
+
     def get_route_handler(self):
         handle = super().get_route_handler()
 
-        async def handle_relink(request: Request) -> Response:
+        async def handle_without_cache(request: Request) -> Response:
             try:
                 response = await handle(request)
             except RequestValidationError:
                 raise HTTPException(
-                    422, detail={"code": "market.relink_invalid_request"}, headers=_NO_STORE,
+                    422, detail={"code": self.invalid_request_code}, headers=_NO_STORE,
                 ) from None
             except HTTPException as error:
                 error.headers = {**(error.headers or {}), **_NO_STORE}
@@ -51,7 +53,19 @@ class _RelinkRoute(APIRoute):
             response.headers.update(_NO_STORE)
             return response
 
-        return handle_relink
+        return handle_without_cache
+
+
+class _RelinkRoute(_NoStoreMarketRoute):
+    invalid_request_code = "market.relink_invalid_request"
+
+
+class _CardOriginRoute(_NoStoreMarketRoute):
+    invalid_request_code = "market.card_origin_invalid_request"
+
+
+class MarketCardOrigin(MarketObservedPostingReference):
+    card_key: UUID
 
 
 def _invalid_observation(issues: list[dict]) -> HTTPException:
@@ -117,6 +131,22 @@ def create_market_router(*, database_path: Path) -> APIRouter:
             return service.read()
         except sqlite3.Error:
             raise _storage_unavailable() from None
+
+    def read_market_card_origin(card_key: UUID) -> MarketCardOrigin | None:
+        try:
+            reference = service.read_card_origin(card_key)
+        except sqlite3.Error:
+            raise _storage_unavailable() from None
+        if reference is None:
+            return None
+        return MarketCardOrigin(
+            file_sha256=reference.file_sha256, posting_id=reference.posting_id, card_key=card_key,
+        )
+
+    router.add_api_route(
+        "/observation/card-origin/{card_key}", read_market_card_origin, methods=["GET"],
+        route_class_override=_CardOriginRoute,
+    )
 
     @router.get("/observation/card-draft")
     def read_market_card_draft(

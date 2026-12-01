@@ -3,6 +3,7 @@ import { PostingCardDetails } from '../components/posting-card/details/PostingCa
 import { MarketEvidenceExplorer } from '../market/MarketEvidenceExplorer'
 import { MarketNationalContext } from '../market/MarketNationalContext'
 import type { MarketObservationReturn, ObservedPostingReference } from '../market/observationNavigation'
+import type { MarketCardOrigin } from '../market/observationCardOrigin'
 import { getPostingCard, listPostingCards, MissingPostingCardError } from '../postings/api/postings'
 import { preferCurrentPostingCard, rememberMissingPostingCard } from '../postings/currentPostingCards'
 import type { PostingCard } from '../postings/types/postingCard'
@@ -44,12 +45,13 @@ function restoreJobFocus(targets: FocusTargets, preventScroll = true) {
 
 const emptyCards: PostingCard[] = []
 
-export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary, returnTo, briefFileSha256, onReviewObservedSource }: {
+export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary, returnTo, briefFileSha256, cardOrigin, onReviewObservedSource }: {
   onPlanFollowUp: (card: PostingCard, returnTo?: MarketObservationReturn) => void
   onRecordApplication: (card: PostingCard, returnTo?: MarketObservationReturn) => void
   onOpenMatchInLibrary: (cardKey: string) => void
   returnTo?: MarketObservationReturn
   briefFileSha256?: string | null
+  cardOrigin?: MarketCardOrigin
   onReviewObservedSource: (source: ObservedPostingReference, returnTo: MarketObservationReturn) => void
 }) {
   const [savedJobs, setSavedJobs] = useState<SavedJobs>({ status: 'loading' })
@@ -312,7 +314,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   return (
     <div className="market-page">
       <h1 className="page-title">Market</h1>
-      <MarketEvidenceExplorer returnTo={returnTo} briefFileSha256={briefFileSha256} onReviewSource={(source, snapshot) => {
+      <MarketEvidenceExplorer returnTo={returnTo} briefFileSha256={briefFileSha256} cardOrigin={cardOrigin} onReviewSource={(source, snapshot) => {
         comparisonActions.current?.cancelAction()
         discardPendingDetail()
         onReviewObservedSource(source, snapshot)

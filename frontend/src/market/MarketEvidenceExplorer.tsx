@@ -1,4 +1,4 @@
-import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { MarketObservedJob } from './MarketObservedJob'
 import { MarketObservationTrends } from './MarketObservationTrends'
 import { MarketTrackingPanel } from './MarketTrackingPanel'
@@ -8,6 +8,7 @@ import type { MarketObservationReturn, ObservationPeriodSelection, ObservationRe
   ObservedPostingReference, TrackedPostingReturn } from './observationNavigation'
 import type { TrackingConditions } from './marketTracking'
 import type { MarketRelinkCandidate } from './marketCardRelink'
+import type { MarketCardOrigin } from './observationCardOrigin'
 import type { MarketJobRead } from '../pages/marketJobs'
 import './MarketEvidenceExplorer.css'
 
@@ -49,25 +50,39 @@ function matchesObservationScope(job: ObservedJob, conditions: ObservationView['
     (!conditions.role || conditions.role === job.role) && (!industry || industry === job.industry)
 }
 
+function viewForPosting(job: ObservedJob, jobs: ObservedJob[], active: ObservationView): ObservationView {
+  const conditions = {
+    region: matchesObservationRegion(job, active.conditions.region) ? active.conditions.region : '',
+    role: active.conditions.role === job.role ? active.conditions.role : '',
+  }
+  const industry = active.industry === job.industry ? active.industry : ''
+  const period = active.period === 'all' || active.period === job.period ? active.period : job.period
+  const index = jobs.filter(item => matchesObservationScope(item, conditions, industry) && (period === 'all' || item.period === period))
+    .findIndex(item => item.source_posting_id === job.source_posting_id)
+  return { conditions, industry, period, view: 'list', selectedId: null,
+    limit: Math.max(active.limit, Math.ceil((index + 1) / pageSize) * pageSize) }
+}
+
 function applyRelink(batch: MarketObservation | null, link: MarketRelinkCandidate) {
   if (batch?.file_sha256 !== link.file_sha256) return batch
   return { ...batch, jobs: batch.jobs.map(job => job.source_posting_id === link.posting_id ? { ...job, card_key: link.card_key } : job) }
 }
 
-export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTrackingCard, onReviewSource, returnTo, briefFileSha256, cardRead, missingCardKeys }: {
+export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTrackingCard, onReviewSource, returnTo, briefFileSha256, cardOrigin, cardRead, missingCardKeys }: {
   onOpenCard: (key: string, trigger: HTMLButtonElement, returnTo?: MarketObservationReturn) => void
   onDismissCard: () => void
   onDismissTrackingCard: (disclosure: HTMLDetailsElement) => void
   onReviewSource: (source: ObservedPostingReference, returnTo: MarketObservationReturn) => void
   returnTo?: MarketObservationReturn
   briefFileSha256?: string | null
+  cardOrigin?: MarketCardOrigin
   cardRead: MarketJobRead | null
   missingCardKeys: ReadonlySet<string>
 }) {
   const [observation, setObservation] = useState<MarketObservation | null>(returnTo?.observation ?? null)
   const [hasRead, setHasRead] = useState(Boolean(returnTo && !returnTo.recheckBeforeFocus))
   const [observationRecheck, setObservationRecheck] = useState(0)
-  const [expanded, setExpanded] = useState(Boolean(returnTo) || briefFileSha256 !== undefined)
+  const [expanded, setExpanded] = useState(Boolean(returnTo || cardOrigin) || briefFileSha256 !== undefined)
   const [action, setAction] = useState<'read' | 'import' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState('')
@@ -81,6 +96,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const [trackedPosting, setTrackedPosting] = useState(returnTo?.trackedPosting ?? null)
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(() => returnTo?.recheckBeforeFocus ? null : returnTo?.focus ?? null)
   const awaitingReturn = useRef(returnTo?.recheckBeforeFocus ? returnTo : null)
+  const awaitingCardOrigin = useRef(cardOrigin)
   const fileInput = useRef<HTMLInputElement>(null)
   const refreshObservations = useRef<HTMLButtonElement>(null)
   const selectedFile = useRef<File | null>(null)
@@ -98,11 +114,21 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const backToTracking = useRef<HTMLButtonElement>(null)
   const activeTrackedPosting = useRef(trackedPosting)
   const postingRows = useRef(new Map<string, HTMLLIElement>())
+  const readCardOriginBatch = useEffectEvent(() => {
+    firstRead.current = true
+    void handleObservation()
+  })
 
   useLayoutEffect(() => () => activeRequest.current?.abort(), [])
+  useEffect(() => {
+    if (!cardOrigin) return
+    let mounted = true
+    queueMicrotask(() => { if (mounted) readCardOriginBatch() })
+    return () => { mounted = false }
+  }, [cardOrigin])
   useLayoutEffect(() => {
-    if (briefFileSha256 !== undefined || returnTo?.recheckBeforeFocus) summary.current?.focus()
-  }, [briefFileSha256, returnTo?.recheckBeforeFocus])
+    if (briefFileSha256 !== undefined || returnTo?.recheckBeforeFocus || cardOrigin) summary.current?.focus()
+  }, [briefFileSha256, returnTo?.recheckBeforeFocus, cardOrigin])
   useLayoutEffect(() => {
     if (!hasRead || !awaitingBriefFocus.current) return
     awaitingBriefFocus.current = false
@@ -127,14 +153,18 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     }
   }, [focusRequest])
 
+  function applyView(next: ObservationView) {
+    setConditions(next.conditions)
+    setPeriod(next.period)
+    setIndustry(next.industry)
+    setView(next.view)
+    setSelectedId(next.selectedId)
+    setLimit(next.limit)
+  }
+
   function restoreTrackedView(previous: ObservationView) {
     activeTrackedPosting.current = null
-    setConditions(previous.conditions)
-    setPeriod(previous.period)
-    setIndustry(previous.industry)
-    setView(previous.view)
-    setSelectedId(previous.selectedId)
-    setLimit(previous.limit)
+    applyView(previous)
     setTrackedPosting(null)
   }
 
@@ -153,6 +183,11 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
       const returning = nextFile ? null : awaitingReturn.current
       awaitingReturn.current = null
       const originChanged = returning !== null && returning.observation.file_sha256 !== batch?.file_sha256
+      const origin = nextFile ? undefined : awaitingCardOrigin.current
+      awaitingCardOrigin.current = undefined
+      const matchingJob = origin && batch?.file_sha256 === origin.fileSha256
+        ? batch.jobs.find(job => job.source_posting_id === origin.postingId && job.card_key === origin.cardKey)
+        : undefined
       if (returning && !originChanged && document.activeElement === summary.current && summary.current?.closest('details')?.open) {
         setFocusRequest(returning.focus)
       }
@@ -177,12 +212,17 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
       }
       setObservation(batch)
       setHasRead(true)
+      if (matchingJob && batch && summary.current?.closest('details')?.open) {
+        applyView(viewForPosting(matchingJob, batch.jobs, { conditions, period, industry, view, selectedId, limit }))
+        if (document.activeElement === summary.current) setFocusRequest({ target: 'posting', id: matchingJob.source_posting_id })
+      }
       if (nextFile && selectedFile.current === nextFile) {
         selectedFile.current = null
         setFile(null)
         if (fileInput.current) fileInput.current.value = ''
       }
-      if (originChanged) setMessage('The Market observation changed while you were away.')
+      if (origin && !matchingJob) setMessage('The Card no longer links to this Market observation.')
+      else if (originChanged) setMessage('The Market observation changed while you were away.')
       else if (batch) setMessage(nextFile ? 'Observation imported.' : 'Saved observation loaded.')
     } catch (reason) {
       if (!request.signal.aborted) {
@@ -249,26 +289,14 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     if (!observation || observation.file_sha256 !== fileSha256) return
     const job = observation.jobs.find(item => item.source_posting_id === postingId)
     if (!job) return
-    const previous = trackedPosting?.previous ?? { conditions, period, industry, view, selectedId, limit }
+    const active: ObservationView = { conditions, period, industry, view, selectedId, limit }
+    const previous = trackedPosting?.previous ?? active
     const target: TrackedPostingReturn = { fileSha256, previous }
-    const nextConditions = {
-      region: matchesObservationRegion(job, conditions.region) ? conditions.region : '',
-      role: conditions.role === job.role ? conditions.role : '',
-    }
-    const nextIndustry = industry === job.industry ? industry : ''
-    const nextPeriod = period === 'all' || period === job.period ? period : job.period
-    const index = observation.jobs.filter(item => matchesObservationScope(item, nextConditions, nextIndustry) &&
-      (nextPeriod === 'all' || item.period === nextPeriod)).findIndex(item => item.source_posting_id === postingId)
     onDismissCard()
     trackingOpener.current = opener
     activeTrackedPosting.current = target
     setTrackedPosting(target)
-    setConditions(nextConditions)
-    setIndustry(nextIndustry)
-    setPeriod(nextPeriod)
-    setView('list')
-    setSelectedId(null)
-    setLimit(Math.max(limit, Math.ceil((index + 1) / pageSize) * pageSize))
+    applyView(viewForPosting(job, observation.jobs, active))
     setFocusRequest({ target: 'posting', id: postingId })
   }
 
@@ -311,7 +339,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     const open = event.currentTarget.open
     setExpanded(open)
     if (!open || event.oldState === 'open') onDismissCard()
-    if (!open || firstRead.current) return
+    if (!open || firstRead.current || cardOrigin) return
     firstRead.current = true
     void handleObservation()
   }}>

@@ -16,6 +16,7 @@ import type {
   CreateApplicationRequest, CreateTaskRequest, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview, Task,
 } from '../../home/types/home'
 import type { PostingCard } from '../../postings/types/postingCard'
+import type { MarketCardOrigin } from '../../market/observationCardOrigin'
 import { getPostingCard, MissingPostingCardError } from '../../postings/api/postings'
 import {
   isCurrentPostingCardMissing, preferCurrentPostingCard, readCurrentPostingCards,
@@ -419,10 +420,11 @@ function ApplicationRow({ record, title, savedStatus, refresh, linkedJobAction, 
   </li>
 }
 
-export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicationActivity, applicationHistoryReturn }: {
+export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicationActivity, applicationHistoryReturn, onOpenMarketObservation }: {
   data: HomeOverview; today: string; refresh: HomeRecordsRefresh; homeIntent?: HomeCardIntent
   onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
   applicationHistoryReturn?: HomeApplicationHistoryReturn
+  onOpenMarketObservation?: (origin: MarketCardOrigin) => void
 }) {
   const currentCards = useSyncExternalStore(subscribeCurrentPostingCards, readCurrentPostingCards)
   const [eventEditor, setEventEditor] = useState<EventEditor | null>(() =>
@@ -840,6 +842,8 @@ export function HomeRecords({ data, today, refresh, homeIntent, onViewApplicatio
     </section>
     {openedJob && <PostingCardDetails card={openedJob.card} isReadOnly
       onUpdate={async () => { throw new Error('Edit this job in Card library.') }} onClose={handleCloseOpenedCard}
+      onOpenMarketObservation={openedJob.opener.sourceKey?.startsWith('today:') || openedJob.opener.sourceKey?.startsWith('upcoming:')
+        ? onOpenMarketObservation : undefined}
       onPlanFollowUp={canPlanApplicationFollowUp ? handlePlanApplicationFollowUp : undefined} />}
   </>
 }

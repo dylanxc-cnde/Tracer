@@ -1,0 +1,13 @@
+.posting-card-market-origin__action {
+  min-height: 44px;
+}
+
+.posting-card-market-origin__status {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--color-text-secondary);
+}
+
+.posting-card-market-origin__status[role='alert'] {
+  color: var(--color-danger);
+}

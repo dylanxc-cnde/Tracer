@@ -8,6 +8,7 @@ import { MarketPage } from './pages/MarketPage'
 import { GlobalSearch } from './components/search/GlobalSearch'
 import type { ActivityIntent, HomeApplicationHistoryReturn, HomeCardIntent } from './home/types/home'
 import type { MarketObservationReturn, ObservedPostingReference } from './market/observationNavigation'
+import type { MarketCardOrigin } from './market/observationCardOrigin'
 import type { PostingCard } from './postings/types/postingCard'
 import { getInitialSettings, readUserAvatar, subscribeUserAvatar } from './settings/api/settings'
 import { useProfileSettings } from './settings/useProfileSettings'
@@ -29,6 +30,7 @@ type AppLocation = {
   page: AppPage; homeIntent?: HomeCardIntent; activityIntent?: ActivityIntent; applicationHistoryReturn?: HomeApplicationHistoryReturn
   matchReviewCardKey?: string
   marketBriefFileSha256?: string | null
+  marketCardOrigin?: MarketCardOrigin
   marketSource?: ObservedPostingReference
   marketReturn?: MarketObservationReturn
 }
@@ -190,10 +192,11 @@ function App() {
         {currentPage === 'home' && <Suspense fallback={<p role="status">Loading Home…</p>}>
           <HomePage homeIntent={location.homeIntent} refreshAnchor={homeActionAnchor} onViewApplicationActivity={handleOpenActivity}
             applicationHistoryReturn={location.applicationHistoryReturn} onOpenMarketBrief={handleOpenMarketBrief}
-            onBackToMarketObservation={location.marketReturn ? () => navigate('market') : undefined} />
+            onBackToMarketObservation={location.marketReturn ? () => navigate('market') : undefined}
+            onOpenMarketObservation={marketCardOrigin => setLocation({ page: 'market', marketCardOrigin })} />
         </Suspense>}
         {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
-          returnTo={location.marketReturn} briefFileSha256={location.marketBriefFileSha256}
+          returnTo={location.marketReturn} briefFileSha256={location.marketBriefFileSha256} cardOrigin={location.marketCardOrigin}
           onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={handleReviewObservedSource} />}
         {currentPage === 'posting-import' && <Suspense fallback={<p role="status">Loading import…</p>}>
           <PostingImportPage marketSource={location.marketSource}
