@@ -211,3 +211,124 @@ test('NS-08 retires pending history on either disclosure closing and handles leg
   expect(unexpected).toEqual([])
   expect(diagnostics).toEqual([])
 })
+
+async function readHistoryMotion(inner, sample = false) {
+  return inner.evaluate((element, sample) => {
+    const summary = element.querySelector(':scope > summary')
+    const sourceChecks = element.closest('.posting-card-import-source')
+      .querySelector('.posting-card-import-source__checks > summary')
+    const offset = () => sourceChecks.getBoundingClientRect().top - summary.getBoundingClientRect().top
+    const animations = element.getAnimations({ subtree: true }).filter(animation =>
+      animation.effect?.getKeyframes().some(frame => ['blockSize', 'height', 'gridTemplateRows'].some(property => property in frame)))
+    const frames = []
+    if (sample && animations.length) {
+      for (const animation of animations) animation.pause()
+      for (const progress of [0, 0.5, 0.99]) {
+        for (const animation of animations) animation.currentTime = Number(animation.effect.getTiming().duration) * progress
+        frames.push(offset())
+      }
+      for (const animation of animations) animation.currentTime = Number(animation.effect.getTiming().duration) / 2
+    }
+    return { count: animations.length, offset: offset(), frames }
+  }, sample)
+}
+
+async function finishHistoryMotion(inner) {
+  await inner.evaluate(async element => {
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    for (const animation of element.getAnimations({ subtree: true })) animation.finish()
+    await new Promise(resolve => requestAnimationFrame(resolve))
+  })
+}
+
+for (const width of [1440, 900]) {
+  test(`NS-08 moves later Card information as history changes at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const reduced = width === 900
+    await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' })
+    const held = Promise.withResolvers()
+    const { reads, unexpected, diagnostics } = await openLibrary({ page, context, baseURL }, async route => {
+      await held.promise
+      return route.fulfill({ json: firstHistory })
+    })
+    const { outer, inner, summary } = await revealImportSource(page, first)
+    const sourceChecks = outer.getByText('Source checks', { exact: true })
+    const closed = (await readHistoryMotion(inner)).offset
+    try {
+      await summary.press('Enter')
+      await expect.poll(() => reads(historyPath(first))).toBe(1)
+      await expect(inner.getByRole('status')).toHaveText('Reading original Market observation…')
+      await expect.poll(async () => (await readHistoryMotion(inner)).offset - closed).toBeGreaterThan(10)
+      await expect.poll(async () => (await readHistoryMotion(inner)).count).toBe(0)
+      const loading = (await readHistoryMotion(inner)).offset
+
+      // Give the browser time to expose its real transitions before sampling their timeline.
+      await page.addStyleTag({ content: '.posting-card-market-history { --motion-information-ms: 10000; }' })
+      held.resolve()
+      await expect(inner.getByText(firstHistory.posting_id, { exact: true })).toHaveCount(1)
+      if (reduced) {
+        const ready = await readHistoryMotion(inner)
+        expect(ready.count).toBe(0)
+        expect(ready.offset - loading).toBeGreaterThan(10)
+      } else {
+        await expect.poll(async () => (await readHistoryMotion(inner)).count).toBeGreaterThan(0)
+        const { frames: [start, midpoint, end] } = await readHistoryMotion(inner, true)
+        expect(start).toBeCloseTo(loading, 0)
+        expect(midpoint - start).toBeGreaterThan(5)
+        expect(end - midpoint).toBeGreaterThan(5)
+        await expect(inner.locator('dl.information-reveal > div').first()).toHaveCSS('opacity', '1')
+        await page.screenshot({ path: testInfo.outputPath('history-growth-midframe.png'), animations: 'allow' })
+        await finishHistoryMotion(inner)
+      }
+      await expectHistory(inner, firstHistory)
+      await expect(inner.locator('dl dt')).toHaveText([
+        'Observation date', 'Recorded publication date', 'Recorded source', 'Source record',
+        'Original posting', 'Posting ID', 'Observation file SHA-256',
+      ])
+      const rowMotion = await inner.locator('dl.information-reveal > div').evaluateAll(rows => rows.map(row => {
+        const style = getComputedStyle(row)
+        return { name: style.animationName, delay: Number.parseFloat(style.animationDelay) }
+      }))
+      expect(rowMotion.map(row => row.name)).toEqual(Array(7).fill(reduced ? 'none' : 'information-enter'))
+      if (!reduced) {
+        for (let index = 1; index < rowMotion.length; index += 1) {
+          expect(rowMotion[index].delay).toBeGreaterThan(rowMotion[index - 1].delay)
+        }
+      }
+      await summary.focus()
+      for (const linkName of [publisher, 'Open recorded source record', 'Open original posting']) {
+        await page.keyboard.press('Tab')
+        await expect(inner.getByRole('link', { name: linkName, exact: true })).toBeFocused()
+      }
+      await page.keyboard.press('Tab')
+      await expect(sourceChecks).toBeFocused()
+
+      const expanded = (await readHistoryMotion(inner)).offset
+      await page.addStyleTag({ content: '.posting-card-market-history { --motion-information-duration: 1200ms; }' })
+      await summary.press('Enter')
+      await expect(inner).not.toHaveAttribute('open', '')
+      if (reduced) {
+        const settled = await readHistoryMotion(inner)
+        expect(settled.count).toBe(0)
+        expect(settled.offset).toBeCloseTo(closed, 0)
+      } else {
+        // Chromium's animation list omits native ::details-content transitions.
+        const distance = expanded - closed
+        expect(distance).toBeGreaterThan(20)
+        await expect.poll(async () => {
+          const { offset } = await readHistoryMotion(inner)
+          const remaining = (offset - closed) / distance
+          return remaining > 0.25 && remaining < 0.75
+        }, { intervals: [16] }).toBe(true)
+        await page.screenshot({ path: testInfo.outputPath('history-collapse-midframe.png'), animations: 'allow' })
+        await expect.poll(async () => (await readHistoryMotion(inner)).offset).toBeCloseTo(closed, 0)
+      }
+      await expect(summary).toBeFocused()
+      expect(reads(historyPath(first))).toBe(1)
+      expect(unexpected).toEqual([])
+      expect(diagnostics).toEqual([])
+    } finally {
+      held.resolve()
+    }
+  })
+}

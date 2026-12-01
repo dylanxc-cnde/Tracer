@@ -12,6 +12,9 @@
   cursor: pointer;
 }
 
+.posting-card-market-history[open]:has(> summary:focus)::details-content { overflow: clip; }
+.posting-card-market-history[open] > .information-height[inert] { visibility: hidden; }
+
 .posting-card-market-history__content {
   display: grid;
   justify-items: start;
@@ -27,10 +30,19 @@
   display: grid;
   grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
   gap: 5px 14px;
-  align-items: baseline;
   min-width: 0;
   width: 100%;
 }
+
+.posting-card-market-history__content dl > div {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+}
+
+.posting-card-market-history__content .information-reveal > :nth-child(6) { --information-order: 5; }
+.posting-card-market-history__content .information-reveal > :nth-child(7) { --information-order: 6; }
 
 .posting-card-market-history__content :is(dt, dd, a, button) { overflow-wrap: anywhere; }
 .posting-card-market-history__content dt { font-weight: 700; }
