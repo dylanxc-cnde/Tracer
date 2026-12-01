@@ -23,11 +23,13 @@ type SavedJobs =
 type DetailScope = 'related' | 'watchlist' | 'role-domains' | 'observation'
 type FocusTargets = (HTMLElement | null)[]
 type ObservationPosition = { viewport: HTMLElement; openerTop: number }
-type ObservationComparison = { card: PostingCard; focusTargets: FocusTargets; position?: ObservationPosition; previousReference: string }
+type ObservationComparison = { card: PostingCard; focusTargets: FocusTargets; position?: ObservationPosition;
+  previousReference: string; returnTo?: MarketObservationReturn }
 type Comparison = { reference: PostingCard; related: PostingCard; manuallySelected: boolean; referenceDistinction?: string; relatedDistinction?: string }
 type Detail = (
   | (MarketJobRead & { missing?: boolean; focusTargets?: FocusTargets })
-  | { status: 'opened'; card: PostingCard; focusTargets: FocusTargets; observationPosition?: ObservationPosition }
+  | { status: 'opened'; card: PostingCard; focusTargets: FocusTargets; observationPosition?: ObservationPosition;
+    observationReturn?: MarketObservationReturn }
 ) & { scope: DetailScope }
 
 function restoreJobFocus(targets: FocusTargets, preventScroll = true) {
@@ -43,8 +45,8 @@ function restoreJobFocus(targets: FocusTargets, preventScroll = true) {
 const emptyCards: PostingCard[] = []
 
 export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary, returnTo, briefFileSha256, onReviewObservedSource }: {
-  onPlanFollowUp: (card: PostingCard) => void
-  onRecordApplication: (card: PostingCard) => void
+  onPlanFollowUp: (card: PostingCard, returnTo?: MarketObservationReturn) => void
+  onRecordApplication: (card: PostingCard, returnTo?: MarketObservationReturn) => void
   onOpenMatchInLibrary: (cardKey: string) => void
   returnTo?: MarketObservationReturn
   briefFileSha256?: string | null
@@ -175,6 +177,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     opener: HTMLButtonElement,
     scope: DetailScope,
     groupTrigger: HTMLButtonElement | null = null,
+    observationReturn?: MarketObservationReturn,
   ) {
     if (detailRequest.current?.cardKey === cardKey && detailRequest.current.scope === scope) return
     comparisonActions.current?.cancelAction()
@@ -204,7 +207,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
       if (isCurrent()) {
         reconcileSavedJob(cardKey, card)
         watchlist.current?.observeCardIdentity(cardKey, card)
-        setDetail({ status: 'opened', card, focusTargets, scope, observationPosition })
+        setDetail({ status: 'opened', card, focusTargets, scope, observationPosition, observationReturn })
       }
     } catch (error) {
       if (isCurrent()) {
@@ -235,11 +238,16 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     restoreJobFocus(detail.focusTargets)
   }
 
-  function handleCompareObservedJob(card: PostingCard, focusTargets: FocusTargets, position?: ObservationPosition) {
+  function handleCompareObservedJob(opened: Extract<Detail, { status: 'opened' }>, card: PostingCard) {
     handleReferenceChange(card.card_key)
-    setObservationComparison(current => ({ card, focusTargets, position, previousReference: current?.previousReference ?? referenceKey }))
+    setObservationComparison(current => ({ card, focusTargets: opened.focusTargets, position: opened.observationPosition,
+      previousReference: current?.previousReference ?? referenceKey, returnTo: opened.observationReturn }))
     heading.current?.scrollIntoView({ block: 'start' })
     heading.current?.focus({ preventScroll: true })
+  }
+
+  function homeReturn(snapshot?: MarketObservationReturn): MarketObservationReturn | undefined {
+    if (snapshot) return { ...snapshot, missingCardKeys, recheckBeforeFocus: true }
   }
 
   function handleBackToObservation() {
@@ -309,7 +317,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         discardPendingDetail()
         onReviewObservedSource(source, snapshot)
       }}
-        onOpenCard={(cardKey, opener) => void handleOpenJob(cardKey, opener, 'observation')}
+        onOpenCard={(cardKey, opener, snapshot) => void handleOpenJob(cardKey, opener, 'observation', null, snapshot)}
         onDismissCard={() => dismissDetails('observation')}
         onDismissTrackingCard={discardPendingDetail}
         missingCardKeys={missingCardKeys}
@@ -341,7 +349,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         </label>}
         {referenceTitle && <p className="market-page__reference-title" aria-hidden="true">{referenceTitle}</p>}
         {resultStatus && <p className="market-page__result-status" role="status">{resultStatus}</p>}
-        {observationComparison && <MarketObservationComparisonControls key={referenceKey}
+        {observationComparison && <MarketObservationComparisonControls key={`observation:${referenceKey}`}
           cards={cards} referenceKey={reference?.card.card_key} distinctions={optionDistinctions}
           onBack={handleBackToObservation} onCompare={(card, trigger) => handleCompareJob(card, trigger, true)} />}
         {detail?.scope === 'related' && missingNotice && <p className="market-page__error" role="alert">{missingNotice}</p>}
@@ -389,7 +397,9 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
           relatedDistinction={currentRelated ? optionDistinctions.get(currentRelated.card_key) : comparison.relatedDistinction}
           missingCardKeys={missingCardKeys} onClose={handleCloseComparison}
           onActionStart={discardPendingDetail} onCardMissing={handleMissingCard}
-          onPlanFollowUp={onPlanFollowUp} onRecordApplication={onRecordApplication} onOpenMatchInLibrary={onOpenMatchInLibrary} />}
+          onPlanFollowUp={card => onPlanFollowUp(card, homeReturn(observationComparison?.returnTo))}
+          onRecordApplication={card => onRecordApplication(card, homeReturn(observationComparison?.returnTo))}
+          onOpenMatchInLibrary={onOpenMatchInLibrary} />}
       </section>
       {savedJobs.status === 'ready' && <MarketRoleDomains
         cards={domainCards}
@@ -401,10 +411,10 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
       {detail?.status === 'opened' && <PostingCardDetails
         card={detail.card}
         isReadOnly
-        onPlanFollowUp={onPlanFollowUp}
-        onRecordApplication={onRecordApplication}
+        onPlanFollowUp={card => onPlanFollowUp(card, homeReturn(detail.observationReturn))}
+        onRecordApplication={card => onRecordApplication(card, homeReturn(detail.observationReturn))}
         onCompareSavedJob={detail.scope === 'observation'
-          ? card => handleCompareObservedJob(card, detail.focusTargets, detail.observationPosition) : undefined}
+          ? card => handleCompareObservedJob(detail, card) : undefined}
         onSourceCheckObserved={detail.scope === 'watchlist'
           ? (observation) => watchlist.current?.observeSourceCheck(detail.card.card_key, observation)
           : undefined}

@@ -55,7 +55,7 @@ function applyRelink(batch: MarketObservation | null, link: MarketRelinkCandidat
 }
 
 export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTrackingCard, onReviewSource, returnTo, briefFileSha256, cardRead, missingCardKeys }: {
-  onOpenCard: (key: string, trigger: HTMLButtonElement) => void
+  onOpenCard: (key: string, trigger: HTMLButtonElement, returnTo?: MarketObservationReturn) => void
   onDismissCard: () => void
   onDismissTrackingCard: (disclosure: HTMLDetailsElement) => void
   onReviewSource: (source: ObservedPostingReference, returnTo: MarketObservationReturn) => void
@@ -65,7 +65,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   missingCardKeys: ReadonlySet<string>
 }) {
   const [observation, setObservation] = useState<MarketObservation | null>(returnTo?.observation ?? null)
-  const [hasRead, setHasRead] = useState(Boolean(returnTo))
+  const [hasRead, setHasRead] = useState(Boolean(returnTo && !returnTo.recheckBeforeFocus))
   const [observationRecheck, setObservationRecheck] = useState(0)
   const [expanded, setExpanded] = useState(Boolean(returnTo) || briefFileSha256 !== undefined)
   const [action, setAction] = useState<'read' | 'import' | null>(null)
@@ -79,7 +79,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const [selectedId, setSelectedId] = useState<string | null>(returnTo?.selectedId ?? null)
   const [limit, setLimit] = useState(returnTo?.limit ?? pageSize)
   const [trackedPosting, setTrackedPosting] = useState(returnTo?.trackedPosting ?? null)
-  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(() => returnTo?.focus ?? null)
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(() => returnTo?.recheckBeforeFocus ? null : returnTo?.focus ?? null)
+  const awaitingReturn = useRef(returnTo?.recheckBeforeFocus ? returnTo : null)
   const fileInput = useRef<HTMLInputElement>(null)
   const refreshObservations = useRef<HTMLButtonElement>(null)
   const selectedFile = useRef<File | null>(null)
@@ -100,8 +101,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
 
   useLayoutEffect(() => () => activeRequest.current?.abort(), [])
   useLayoutEffect(() => {
-    if (briefFileSha256 !== undefined) summary.current?.focus()
-  }, [briefFileSha256])
+    if (briefFileSha256 !== undefined || returnTo?.recheckBeforeFocus) summary.current?.focus()
+  }, [briefFileSha256, returnTo?.recheckBeforeFocus])
   useLayoutEffect(() => {
     if (!hasRead || !awaitingBriefFocus.current) return
     awaitingBriefFocus.current = false
@@ -149,6 +150,12 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
       const loaded = nextFile ? await importMarketObservation(nextFile, request.signal) : await getMarketObservation(request.signal)
       if (request.signal.aborted) return
       const batch = relinksDuringRead.current.reduce(applyRelink, loaded)
+      const returning = nextFile ? null : awaitingReturn.current
+      awaitingReturn.current = null
+      const originChanged = returning !== null && returning.observation.file_sha256 !== batch?.file_sha256
+      if (returning && !originChanged && document.activeElement === summary.current && summary.current?.closest('details')?.open) {
+        setFocusRequest(returning.focus)
+      }
       if (observation?.file_sha256 !== batch?.file_sha256) {
         const activeElement = document.activeElement
         // A tracked visit can start or end while the batch read is in flight.
@@ -175,9 +182,13 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
         setFile(null)
         if (fileInput.current) fileInput.current.value = ''
       }
-      if (batch) setMessage(nextFile ? 'Observation imported.' : 'Saved observation loaded.')
+      if (originChanged) setMessage('The Market observation changed while you were away.')
+      else if (batch) setMessage(nextFile ? 'Observation imported.' : 'Saved observation loaded.')
     } catch (reason) {
-      if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : 'Could not read the observation batch. Try again.')
+      if (!request.signal.aborted) {
+        if (awaitingReturn.current) setHasRead(true)
+        setError(reason instanceof Error ? reason.message : 'Could not read the observation batch. Try again.')
+      }
     } finally {
       if (activeRequest.current === request) {
         activeRequest.current = null
@@ -219,14 +230,19 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     setFocusRequest({ target: 'posting', id })
   }
 
+  function snapshotFor(focus: ObservationReturnFocus): MarketObservationReturn | undefined {
+    if (observation) return { observation, conditions, period, industry, view, selectedId, focus, limit, missingCardKeys,
+      ...(trackedPosting ? { trackedPosting } : {}) }
+  }
+
   function handleReviewSource(job: ObservedJob, focus: ObservationReturnFocus) {
-    if (!observation) return
+    const snapshot = snapshotFor(focus)
+    if (!snapshot) return
     onReviewSource({
-      fileSha256: observation.file_sha256, postingId: job.source_posting_id, sourceUrl: job.source_url,
-      evidenceUrl: job.source_record_url ?? observation.source.url, title: job.title, employer: job.employer,
+      fileSha256: snapshot.observation.file_sha256, postingId: job.source_posting_id, sourceUrl: job.source_url,
+      evidenceUrl: job.source_record_url ?? snapshot.observation.source.url, title: job.title, employer: job.employer,
       publishedOn: job.published_on, workMode: job.work_mode, postedWorkplaceAddress: job.posted_workplace_address ?? null,
-    }, { observation, conditions, period, industry, view, selectedId, focus, limit, missingCardKeys,
-      ...(trackedPosting ? { trackedPosting } : {}) })
+    }, snapshot)
   }
 
   function handleShowTrackedPosting(fileSha256: string, postingId: string, opener: HTMLButtonElement) {
@@ -323,7 +339,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
         {briefChanged && 'The batch shown on Home is no longer available. '}
         Import a dated batch of job observations with its source and reuse terms.
       </p>}
-      {observation && <>
+      {observation && hasRead && <>
         <p className="market-evidence__source">{observation.cohort.label} · Germany · Observed {formatDay(observation.observed_on)} ·
           {' '}{observation.source.reuse_basis === 'licensed' ? 'Licensed source declared' : 'User-provided observations'}</p>
         <div className="market-evidence__filters" role="group" aria-label="Observation filters">
@@ -339,11 +355,12 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
           {industry && <button type="button" onClick={() => { setIndustry(''); setLimit(pageSize) }}>Clear industry filter {industry}</button>}
         </div>
       </>}
-      <MarketTrackingPanel observation={observation} conditions={{ region: trackingRegion, role: trackingConditions.role || null }}
+      {!(initialReadPending && returnTo?.recheckBeforeFocus) && <MarketTrackingPanel observation={observation}
+        conditions={{ region: trackingRegion, role: trackingConditions.role || null }}
         onOpenCard={onOpenCard} onDismissCard={onDismissTrackingCard} cardRead={cardRead} missingCardKeys={missingCardKeys}
-        disclosure={trackingDisclosure} initiallyOpen={Boolean(returnTo?.trackedPosting)} onShowCurrent={handleShowTrackedPosting} />
+        disclosure={trackingDisclosure} initiallyOpen={Boolean(returnTo?.trackedPosting)} onShowCurrent={handleShowTrackedPosting} />}
       {cardRead?.status === 'failed' && <p role="alert" className="market-evidence__error">{cardRead.message}</p>}
-      {observation && <>
+      {observation && hasRead && <>
         <MarketObservationTrends observation={observation} jobs={scopedJobs} briefHeading={briefHeading} briefChanged={briefChanged} onPeriod={handleDrilldown}
           onIndustry={next => handleDrilldown('current', next)} />
         <h3 ref={resultsTitle} tabIndex={-1}>Observed postings</h3>
@@ -374,7 +391,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
                 }}><MarketObservedJob job={job} places={places}
                 opening={cardRead?.status === 'loading' && cardRead.cardKey === job.card_key}
                 linkedCardUnavailable={job.card_key !== null && missingCardKeys.has(job.card_key)}
-                onShowMap={index => handleShowWorkplace(job, index)} onOpenCard={onOpenCard}
+                onShowMap={index => handleShowWorkplace(job, index)}
+                onOpenCard={(key, trigger) => onOpenCard(key, trigger, snapshotFor({ target: 'posting', id: job.source_posting_id }))}
                 relinkReference={{ fileSha256: observation.file_sha256, postingId: job.source_posting_id, observedOn: observation.observed_on }}
                 onRelink={handleRelink}
                 onReviewSource={() => handleReviewSource(job, { target: 'posting', id: job.source_posting_id })} /></li>)}
@@ -391,7 +409,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
                 linkedCardUnavailable={selected.job.card_key !== null && missingCardKeys.has(selected.job.card_key)}
                 relinkReference={{ fileSha256: observation.file_sha256, postingId: selected.job.source_posting_id, observedOn: observation.observed_on }}
                 onRelink={handleRelink}
-                onOpenCard={onOpenCard} onReviewSource={() => handleReviewSource(selected.job, { target: 'selection' })} onShowInList={handleShowList} />
+                onOpenCard={(key, trigger) => onOpenCard(key, trigger, snapshotFor({ target: 'selection' }))}
+                onReviewSource={() => handleReviewSource(selected.job, { target: 'selection' })} onShowInList={handleShowList} />
               {expanded && <Suspense fallback={null}><MarketCommute key={observation.file_sha256 + selected.id}
                 batch={observation.file_sha256} selection={selected} observationRecheck={observationRecheck}
                 onFocusObservationRefresh={() => refreshObservations.current?.focus()} /></Suspense>}

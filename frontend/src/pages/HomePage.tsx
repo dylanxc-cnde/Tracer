@@ -38,10 +38,11 @@ function homeSummary(data: HomeOverview): string {
   return `${tasks} pending ${tasks === 1 ? 'task' : 'tasks'} for today, ${events} scheduled ${events === 1 ? 'event' : 'events'} and ${data.your_search.active} active ${data.your_search.active === 1 ? 'application' : 'applications'}.`
 }
 
-export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity, applicationHistoryReturn, onOpenMarketBrief }: {
+export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity, applicationHistoryReturn, onOpenMarketBrief, onBackToMarketObservation }: {
   homeIntent?: HomeCardIntent; refreshAnchor: HTMLDivElement | null; onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
   applicationHistoryReturn?: HomeApplicationHistoryReturn
   onOpenMarketBrief: (fileSha256: string | null) => void
+  onBackToMarketObservation?: () => void
 }) {
   const [hasScrolledDiscover, setHasScrolledDiscover] = useState(false)
   const [displayName, setDisplayName] = useState<string | null>(null)
@@ -213,6 +214,8 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
         <div className="home-page__overview home-page__scroll-region" role="region" aria-label="Personal overview" tabIndex={0}>
           <div className="home-page__first-screen">
             <header className="home-page__intro">
+              {onBackToMarketObservation && <button className="home-page__market-return" type="button"
+                onClick={onBackToMarketObservation}>Back to Market observation</button>}
               <div className="home-page__intro-topline">
                 <time className="home-page__eyebrow" dateTime={date}>{displayDate}</time>
               </div>

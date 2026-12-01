@@ -35,4 +35,5 @@ export type MarketObservationReturn = ObservationView & {
   focus: ObservationReturnFocus
   missingCardKeys: ReadonlySet<string>
   trackedPosting?: TrackedPostingReturn
+  recheckBeforeFocus?: true
 }

@@ -311,6 +311,12 @@ button:disabled {
   text-transform: uppercase;
 }
 
+.home-page__market-return {
+  min-height: 44px;
+  min-width: 44px;
+  margin-block-end: 4px;
+}
+
 .home-page__settings-feedback {
   display: flex;
   flex-wrap: wrap;

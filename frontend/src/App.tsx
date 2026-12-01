@@ -47,7 +47,7 @@ function App() {
   function navigate(page: AppPage) {
     setLocation((current) => {
       if (current.page === page) return current
-      if (current.page === 'posting-import' && page === 'market' && current.marketReturn) {
+      if ((current.page === 'posting-import' || current.page === 'home') && page === 'market' && current.marketReturn) {
         return { page, marketReturn: current.marketReturn }
       }
       return { page }
@@ -68,12 +68,12 @@ function App() {
       : current)
   }
 
-  function handlePlanFollowUp(card: PostingCard) {
-    setLocation({ page: 'home', homeIntent: { kind: 'follow-up', card } })
+  function handlePlanFollowUp(card: PostingCard, marketReturn?: MarketObservationReturn) {
+    setLocation({ page: 'home', homeIntent: { kind: 'follow-up', card }, marketReturn })
   }
 
-  function handleRecordApplication(card: PostingCard) {
-    setLocation({ page: 'home', homeIntent: { kind: 'application', card } })
+  function handleRecordApplication(card: PostingCard, marketReturn?: MarketObservationReturn) {
+    setLocation({ page: 'home', homeIntent: { kind: 'application', card }, marketReturn })
   }
 
   function handleOpenActivity(intent: ActivityIntent) {
@@ -189,7 +189,8 @@ function App() {
       <main key={currentPage} className={`app-shell__content app-shell__content--${currentPage}`}>
         {currentPage === 'home' && <Suspense fallback={<p role="status">Loading Home…</p>}>
           <HomePage homeIntent={location.homeIntent} refreshAnchor={homeActionAnchor} onViewApplicationActivity={handleOpenActivity}
-            applicationHistoryReturn={location.applicationHistoryReturn} onOpenMarketBrief={handleOpenMarketBrief} />
+            applicationHistoryReturn={location.applicationHistoryReturn} onOpenMarketBrief={handleOpenMarketBrief}
+            onBackToMarketObservation={location.marketReturn ? () => navigate('market') : undefined} />
         </Suspense>}
         {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
           returnTo={location.marketReturn} briefFileSha256={location.marketBriefFileSha256}
