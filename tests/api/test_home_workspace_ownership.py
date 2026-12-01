@@ -390,13 +390,21 @@ def test_concurrent_workspace_status_changes_compare_one_current_baseline(tmp_pa
         path = f"/home/applications/{application['application_id']}"
         barrier = Barrier(2)
 
-        def change(body):
-            with open_workspace(database) as incoming:
-                barrier.wait(timeout=10)
-                return incoming.patch(f"{path}/workspace-status", json=body, headers={EXPECTED: scope})
+        def change(pair):
+            incoming, body = pair
+            barrier.wait(timeout=10)
+            return incoming.patch(f"{path}/workspace-status", json=body, headers={EXPECTED: scope})
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            first, second = tuple(pool.map(change, (event, another)))
+        with open_workspace(database) as first_client, open_workspace(database) as second_client:
+            # Build the lazy HTTP schemas before comparing concurrent SQLite operations.
+            for incoming in (first_client, second_client):
+                warmed = incoming.patch(f"{path}/workspace-status", headers={EXPECTED: scope}, json={
+                    **event, "change_id": str(uuid4()), "status": application["status"],
+                })
+                assert warmed.status_code == 409
+                assert warmed.json() == {"detail": "home.application_status_unchanged"}
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first, second = tuple(pool.map(change, ((first_client, event), (second_client, another))))
         committed = [response for response in (first, second) if response.status_code == 200]
         if replay:
             assert len(committed) == 2
