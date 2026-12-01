@@ -972,7 +972,16 @@ class HomeStore:
                     == f"application_status_changed:{transition.event_id}"
                     and activity.occurred_at == transition.occurred_at
                 ):
-                    return {"event_id": activity.event_id, "status": transition.status}
+                    entry: dict[str, object] = {
+                        "event_id": activity.event_id,
+                        "status": transition.status,
+                    }
+                    if include_application_origins:
+                        entry["transition_origin"] = {
+                            "application_id": transition.application_id,
+                            "transition_id": transition.event_id,
+                        }
+                    return entry
         except ValidationError:
             pass
         return None

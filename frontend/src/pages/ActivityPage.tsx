@@ -303,8 +303,12 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
               const materials = isApplicationRecorded ? application : undefined
               const cardKey = event.card_key
               const originalApplicationId = materials?.application_id
-              const applicationId = originalApplicationId && event.subject_key === `application_recorded:${originalApplicationId}`
+              const recordedApplicationId = originalApplicationId && event.subject_key === `application_recorded:${originalApplicationId}`
                 ? originalApplicationId : undefined
+              const transition = event.kind === 'application_status_changed' ? application?.transition_origin : undefined
+              const transitionApplicationId = transition && event.subject_key === `application_status_changed:${transition.transition_id}`
+                ? transition.application_id : undefined
+              const applicationId = recordedApplicationId ?? transitionApplicationId
               const assessment = materials?.assessment
               const cvVersion = visiblePostingText(materials?.cv_version)
               const coverLetterVersion = visiblePostingText(materials?.cover_letter_version)

@@ -155,7 +155,9 @@ export function getHomeActivityInWindow(start: Date, end: Date, options: {
         && (item.assessment === undefined || item.assessment === null || isApplicationAssessment(item.assessment))
         && (item.application_id === undefined || (isUuid(item.application_id)
           && (isApplicationDate(item.applied_on) || isApplicationAssessment(item.assessment))))
-        && (item.applied_on === undefined || (isUuid(item.application_id) && isApplicationDate(item.applied_on))))), undefined, options.signal,
+        && (item.applied_on === undefined || (isUuid(item.application_id) && isApplicationDate(item.applied_on)))
+        && (item.transition_origin === undefined || (record(item.transition_origin)
+          && isUuid(item.transition_origin.application_id) && isUuid(item.transition_origin.transition_id))))), undefined, options.signal,
   )
 }
 export const getHomeActivity = (year: number) => getHomeActivityInWindow(new Date(year, 0, 1), new Date(year + 1, 0, 1))

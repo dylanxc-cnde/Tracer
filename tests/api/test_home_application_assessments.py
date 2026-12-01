@@ -350,7 +350,27 @@ def test_application_reads_the_chosen_revision_after_new_evaluation_and_card_del
         "/home/activity",
         params={**activity_params, "include_application_origins": True},
     )
-    assert (with_origins.status_code, with_origins.json()) == (200, activity.json())
+    transition = next(
+        event
+        for event in activity.json()["events"]
+        if event["kind"] == "application_status_changed"
+    )
+    assert (with_origins.status_code, with_origins.json()) == (
+        200,
+        {
+            **activity.json(),
+            "application_statuses": [
+                recorded_status,
+                {
+                    **changed_status,
+                    "transition_origin": {
+                        "application_id": request["application_id"],
+                        "transition_id": transition["subject_key"].split(":", 1)[1],
+                    },
+                },
+            ],
+        },
+    )
 
 
 def test_unavailable_reference_keeps_the_application_retryable(workspace):

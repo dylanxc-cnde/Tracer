@@ -118,6 +118,13 @@ def get_activity(client, params=None):
     return response.json()
 
 
+def transition_origin(event, application_id):
+    return {
+        "application_id": application_id,
+        "transition_id": event["subject_key"].split(":", 1)[1],
+    }
+
+
 def activity_kinds(client):
     return Counter(event["kind"] for event in get_activity(client)["events"])
 
@@ -1120,6 +1127,10 @@ def test_activity_projects_original_application_status_and_exact_transitions(cli
             "include_application_origins": False,
         },
     ) == {**linked, "application_statuses": expected}
+    expected_transitions = [
+        {**status, "transition_origin": transition_origin(event, application_id)}
+        for event, status in zip(application_events[1:], expected[1:], strict=True)
+    ]
     assert get_activity(
         client,
         {
@@ -1135,7 +1146,7 @@ def test_activity_projects_original_application_status_and_exact_transitions(cli
                 "application_id": application_id,
                 "applied_on": "2030-06-09",
             },
-            *expected[1:],
+            *expected_transitions,
         ],
     }
     assert get_overview(client)["applications"] == [
@@ -1150,7 +1161,7 @@ def test_activity_projects_original_application_status_and_exact_transitions(cli
     assert get_activity(client, window) == {
         "events": [application_events[1]],
         "recording_started_at": legacy["recording_started_at"],
-        "application_statuses": [expected[1]],
+        "application_statuses": [expected_transitions[0]],
     }
 
 
@@ -1231,7 +1242,11 @@ def test_activity_projects_document_versions_from_the_original_application_recei
                 "applied_on": "2030-06-09",
                 **submitted,
             },
-            {"event_id": transition["event_id"], "status": "interviewing"},
+            {
+                "event_id": transition["event_id"],
+                "status": "interviewing",
+                "transition_origin": transition_origin(transition, application_id),
+            },
         ],
     }
 
@@ -1249,8 +1264,13 @@ def test_activity_omits_original_application_when_its_immutable_identity_is_unve
     key = save_card(client)["card_key"]
     recorded = post_application(client, key)
     assert recorded.status_code == 201
-    legacy = get_activity(client)
     application_id = recorded.json()["application_id"]
+    if field is None:
+        transition = client.patch(
+            f"/home/applications/{application_id}", json={"status": "offer"}
+        )
+        assert transition.status_code == 200, transition.text
+    legacy = get_activity(client)
     with closing(sqlite3.connect(database_path)) as connection, connection:
         if field is None:
             connection.execute(
@@ -1293,6 +1313,13 @@ def test_activity_identifies_two_same_title_applications_after_archive_restore(
     )
     assert (retained.status_code, deleted.status_code) == (201, 201)
     assert client.delete(f"/posting/card/{deleted_key}").status_code == 204
+    retained_after = client.patch(
+        f"/home/applications/{retained_id}", json={"status": "interviewing"}
+    )
+    deleted_after = client.patch(
+        f"/home/applications/{deleted_id}", json={"status": "offer"}
+    )
+    assert (retained_after.status_code, deleted_after.status_code) == (200, 200)
     archived = tmp_path / "two-recorded.tracer-workspace"
     restored = tmp_path / "restored"
     export_workspace(database_path, archived)
@@ -1315,6 +1342,28 @@ def test_activity_identifies_two_same_title_applications_after_archive_restore(
             for event in result["events"]
             if event["kind"] == "application_recorded"
         }
+        transitions = [
+            event
+            for event in result["events"]
+            if event["kind"] == "application_status_changed"
+        ]
+        assert [event["card_key"] for event in transitions] == [
+            retained_key,
+            deleted_key,
+        ]
+        transition_statuses = [
+            {
+                "event_id": event["event_id"],
+                "status": status,
+                "transition_origin": transition_origin(event, application_id),
+            }
+            for event, status, application_id in zip(
+                transitions,
+                ("interviewing", "offer"),
+                (retained_id, deleted_id),
+                strict=True,
+            )
+        ]
         assert result["application_statuses"] == [
             {
                 "event_id": events[retained_key],
@@ -1328,18 +1377,32 @@ def test_activity_identifies_two_same_title_applications_after_archive_restore(
                 "application_id": deleted_id,
                 "applied_on": "2030-06-06",
             },
+            *transition_statuses,
         ]
+        assert get_activity(
+            reopened,
+            {
+                **WIDE_RANGE,
+                "from": transitions[0]["occurred_at"],
+                "include_application_statuses": True,
+                "include_application_origins": True,
+            },
+        ) == {
+            "events": transitions,
+            "recording_started_at": result["recording_started_at"],
+            "application_statuses": transition_statuses,
+        }
         rows = {
             item["record"]["application_id"]: item
             for item in get_overview(reopened)["applications"]
         }
         assert rows[retained_id] == {
-            "record": retained.json(),
+            "record": retained_after.json(),
             "card_title": identical_title,
             "card_missing": False,
         }
         assert rows[deleted_id] == {
-            "record": deleted.json(),
+            "record": deleted_after.json(),
             "card_title": None,
             "card_missing": True,
         }
@@ -1354,7 +1417,7 @@ def test_activity_does_not_infer_status_when_historical_source_is_unverified(
     assert recorded.status_code == 201
     application_id = recorded.json()["application_id"]
     path = f"/home/applications/{application_id}"
-    for status in ("interviewing", "offer", "withdrawn"):
+    for status in ("interviewing", "offer", "rejected", "applied", "withdrawn"):
         assert client.patch(path, json={"status": status}).status_code == 200
     legacy = get_activity(client)
     transitions = [
@@ -1362,9 +1425,11 @@ def test_activity_does_not_infer_status_when_historical_source_is_unverified(
         for event in legacy["events"]
         if event["kind"] == "application_status_changed"
     ]
-    first, second, last = transitions
+    first, second, wrong_transition, wrong_card, last = transitions
     first_source = first["subject_key"].split(":")[1]
     second_source = second["subject_key"].split(":")[1]
+    wrong_transition_source = wrong_transition["subject_key"].split(":")[1]
+    wrong_card["card_key"] = str(uuid4())
     with closing(sqlite3.connect(database_path)) as connection, connection:
         connection.execute(
             "UPDATE home_applications SET request_json = json_remove(request_json, '$.status') "
@@ -1379,6 +1444,15 @@ def test_activity_does_not_infer_status_when_historical_source_is_unverified(
             "json_set(payload_json, '$.application_id', ?) WHERE event_id = ?",
             (str(uuid4()), second_source),
         )
+        connection.execute(
+            "UPDATE home_application_events SET payload_json = "
+            "json_set(payload_json, '$.event_id', ?) WHERE event_id = ?",
+            (str(uuid4()), wrong_transition_source),
+        )
+        connection.execute(
+            "UPDATE home_activity_events SET payload_json = ? WHERE event_id = ?",
+            (json.dumps(wrong_card), wrong_card["event_id"]),
+        )
         # Unrelated application records are not part of this projection.
         connection.execute(
             "INSERT INTO home_applications VALUES (?, ?, ?, ?)",
@@ -1391,7 +1465,15 @@ def test_activity_does_not_infer_status_when_historical_source_is_unverified(
     }
     params = {**WIDE_RANGE, "include_application_statuses": True}
     assert get_activity(client, params) == expected
-    assert get_activity(client, {**params, "include_application_origins": True}) == expected
+    assert get_activity(client, {**params, "include_application_origins": True}) == {
+        **expected,
+        "application_statuses": [
+            {
+                **expected["application_statuses"][0],
+                "transition_origin": transition_origin(last, application_id),
+            },
+        ],
+    }
 
 
 def test_activity_omits_status_for_ambiguous_ids_and_unverified_activity_times(
@@ -1444,12 +1526,21 @@ def test_activity_omits_status_for_ambiguous_ids_and_unverified_activity_times(
     assert len(legacy["events"]) == len(original["events"]) + 1
     assert all(event in legacy["events"] for event in original["events"])
     assert duplicate in legacy["events"]
-    assert get_activity(
-        client, {**WIDE_RANGE, "include_application_statuses": True}
-    ) == {
+    status = {"event_id": supported["event_id"], "status": "withdrawn"}
+    params = {**WIDE_RANGE, "include_application_statuses": True}
+    assert get_activity(client, params) == {
+        **legacy,
+        "application_statuses": [status],
+    }
+    assert get_activity(client, {**params, "include_application_origins": True}) == {
         **legacy,
         "application_statuses": [
-            {"event_id": supported["event_id"], "status": "withdrawn"}
+            {
+                **status,
+                "transition_origin": transition_origin(
+                    supported, saved.json()["application_id"]
+                ),
+            },
         ],
     }
 
@@ -1462,13 +1553,16 @@ def test_activity_projects_current_titles_only_for_linked_jobs_in_the_window(
     unknown_key = save_card(client, "Title to be cleared")["card_key"]
     deleted_key = save_card(client, "Title of deleted job")["card_key"]
     assert post_application(client, live_key).status_code == 201
-    assert patch_current_card(
-        client,
-        f"/posting/card/{live_key}",
-        json=make_card_update_request(
-            position_title="Aktuelle Stelle", posting_alias="  Meine Auswahl  "
-        ),
-    ).status_code == 200
+    assert (
+        patch_current_card(
+            client,
+            f"/posting/card/{live_key}",
+            json=make_card_update_request(
+                position_title="Aktuelle Stelle", posting_alias="  Meine Auswahl  "
+            ),
+        ).status_code
+        == 200
+    )
     assert patch_current_card(
         client,
         f"/posting/card/{unknown_key}",

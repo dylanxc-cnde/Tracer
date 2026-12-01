@@ -54,6 +54,7 @@ export type ActivityApplicationStatus = {
   event_id: string; status: ApplicationStatus
   cv_version?: string | null; cover_letter_version?: string | null
   application_id?: string; applied_on?: string; assessment?: ApplicationAssessment | null
+  transition_origin?: { application_id: string; transition_id: string }
 }
 export type HomeActivityData = {
   events: ActivityEvent[]; recording_started_at: string | null; linked_jobs?: ActivityLinkedJob[]

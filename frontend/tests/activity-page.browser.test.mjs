@@ -421,6 +421,81 @@ test('Activity reveals the original application after it leaves the prior status
   expect(unexpected).toEqual([])
 })
 
+test('NS-06 Activity reopens the exact application from a recent status change', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const applicationId = 'a0000000-0000-4000-8000-000000000074'
+  const otherApplicationId = 'a0000000-0000-4000-8000-000000000075'
+  const transitionId = 'a0000000-0000-4000-8000-000000000076'
+  const unrelatedTransitionId = 'a0000000-0000-4000-8000-000000000077'
+  const recorded = {
+    ...operation(46, 'application_recorded', '2026-12-20T15:00:00.000Z', MISSING_CARD_KEY),
+    subject_key: `application_recorded:${applicationId}`,
+  }
+  const changed = {
+    ...operation(47, 'application_status_changed', '2026-12-31T23:15:00.000Z', MISSING_CARD_KEY),
+    subject_key: `application_status_changed:${transitionId}`,
+  }
+  const mismatch = {
+    ...operation(48, 'application_status_changed', '2026-12-31T23:14:00.000Z', CARD_KEY),
+    subject_key: `application_status_changed:${unrelatedTransitionId}`,
+  }
+  const previous = operation(49, 'application_status_changed', '2026-12-31T23:12:00.000Z', CARD_KEY)
+  const events = [recorded, changed, mismatch, previous]
+  const statuses = [
+    { event_id: recorded.event_id, status: 'applied', application_id: applicationId, applied_on: '2026-12-20' },
+    { event_id: changed.event_id, status: 'withdrawn', transition_origin: { application_id: applicationId, transition_id: transitionId } },
+    { event_id: mismatch.event_id, status: 'rejected', transition_origin: { application_id: otherApplicationId, transition_id: transitionId } },
+    { event_id: previous.event_id, status: 'offer' },
+  ]
+  const linkedJobs = [
+    { card_key: CARD_KEY, card_title: JOB_TITLE, card_missing: false },
+    { card_key: MISSING_CARD_KEY, card_title: null, card_missing: true },
+  ]
+  const record = {
+    application_id: applicationId, card_key: MISSING_CARD_KEY, status: 'withdrawn', applied_on: '2026-12-20',
+    created_at: recorded.occurred_at, updated_at: changed.occurred_at, cv_version: 'Exact CV',
+  }
+  const { navigation, activityReads, cardReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+    readActivity: (route, query) => {
+      if (query.include_application_statuses !== 'true') return route.fulfill({ json: { events, recording_started_at: recorded.occurred_at } })
+      const visible = events.filter(event => event.occurred_at >= query.from)
+      return route.fulfill({ json: {
+        events: visible, recording_started_at: recorded.occurred_at, linked_jobs: linkedJobs,
+        application_statuses: statuses.filter(status => visible.some(event => event.event_id === status.event_id)),
+      } })
+    },
+    readOverview: route => route.fulfill({ json: {
+      today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] },
+      upcoming: { tasks: [], events: [] }, your_search: { active: 1, awaiting_reply: 1, interviews: 0 },
+      recent_jobs: [], recent_activity: [],
+      applications: [
+        { record: { ...record, application_id: otherApplicationId, card_key: CARD_KEY, status: 'offer', cv_version: 'Other CV' }, card_title: JOB_TITLE, card_missing: false },
+        { record, card_title: JOB_TITLE, card_missing: true },
+      ],
+      ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+    } }),
+  })
+  await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+  const main = page.getByRole('main')
+  await expect(main.getByText('Application recorded · Applied', { exact: true })).toBeVisible()
+  await main.getByRole('combobox', { name: 'Time range', exact: true }).selectOption('7')
+  await expect(main.getByText('Application recorded · Applied', { exact: true })).toHaveCount(0)
+  const row = main.getByRole('listitem').filter({ hasText: 'Application status changed · Withdrawn' })
+  await expect(row.getByText('Job deleted', { exact: true })).toBeVisible()
+  await expect(row.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
+  const open = row.getByRole('button', { name: 'Open recorded application', exact: true })
+  await expect(main.getByRole('button', { name: 'Open recorded application', exact: true })).toHaveCount(1)
+  expect(activityReads.slice(0, 2)).toEqual([RANGE, WINTER_WEEK])
+  await open.press('Enter')
+  const original = main.locator(`[data-home-record="application:${applicationId}"]`)
+  await expect(original.getByRole('button', { name: 'View application activity', exact: true })).toBeFocused()
+  await expect(original.getByText('CV version: Exact CV', { exact: true })).toBeVisible()
+  await expect(original.getByText('CV version: Other CV', { exact: true })).toHaveCount(0)
+  expect(cardReads).toEqual([])
+  expect(unexpected).toEqual([])
+})
+
 for (const width of [1440, 900]) {
   test(`Activity reads a saved match without editing it at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
