@@ -55,11 +55,15 @@ def _edge(start, end, *modes):
     return {"node": {"start": start, "end": end, "legs": legs}}
 
 
-def _response(edges=(), errors=()):
+def _response(edges=(), errors=(), *, next_cursor=None):
     return {
         "data": {
             "planConnection": {
                 "edges": list(edges),
+                "pageInfo": {
+                    "hasNextPage": next_cursor is not None,
+                    "endCursor": next_cursor,
+                },
                 "routingErrors": [{"code": code} for code in errors],
             }
         }
@@ -75,10 +79,19 @@ def otp_server():
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append((self.path, request))
+            cursor = request["variables"].get("after")
+            if "pages" in reply:
+                body = reply["pages"].get(cursor)
+                if body is None:
+                    self.send_error(502)
+                    return
+            else:
+                body = reply["document"]
+            if delay := reply.get("page_delays", {}).get(cursor):
+                sleep(delay)
             self.send_response(reply["status"])
             if "redirect" in reply:
                 self.send_header("Location", reply["redirect"])
-            body = reply["document"]
             if not isinstance(body, bytes):
                 body = json.dumps(body).encode()
             self.send_header("Content-Length", str(len(body)))
@@ -216,6 +229,229 @@ def _plan_winter_commute(provider):
         longitude=13.40,
         departure=datetime.fromisoformat("2026-12-01T09:00:00+01:00"),
     )
+
+
+def _booking_page(*, next_cursor=None):
+    arranged = [
+        _edge(
+            f"2026-12-01T09:{minute:02d}:00+01:00",
+            f"2026-12-01T09:{minute + 10:02d}:00+01:00",
+            "BUS",
+        )
+        for minute in range(5)
+    ]
+    for edge in arranged:
+        edge["node"]["legs"][0]["pickupType"] = "CALL_AGENCY"
+    return _response(arranged, next_cursor=next_cursor)
+
+
+def test_otp_finds_the_sixth_ordinary_transit_option_through_the_cursor(
+    tmp_path, monkeypatch, otp_server
+):
+    origin, reply, requests = otp_server
+    reply["pages"] = {
+        None: _booking_page(next_cursor="after-page+1/="),
+        "after-page+1/=": _response(
+            [
+                _edge(
+                    "2026-12-01T09:18:00+01:00",
+                    "2026-12-01T09:28:00+01:00",
+                    "RAIL",
+                    "WALK",
+                )
+            ],
+            next_cursor="not-needed",
+        ),
+    }
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    assert _plan_winter_commute(provider).model_dump(mode="json") == {
+        "status": "planned",
+        "requested_at": "2026-12-01T09:00:00+01:00",
+        "departure_at": "2026-12-01T09:18:00+01:00",
+        "arrival_at": "2026-12-01T09:28:00+01:00",
+        "elapsed_seconds": 1680,
+        "modes": ["RAIL", "WALK"],
+    }
+    [(first_path, first), (second_path, second)] = requests
+    assert first_path == second_path == "/otp/gtfs/v1"
+    assert first["query"] == second["query"]
+    assert all(
+        fragment in first["query"]
+        for fragment in (
+            "first: 5",
+            'searchWindow: "PT2H"',
+            "after: $after",
+            "pageInfo",
+        )
+    )
+    assert "after" not in first["variables"]
+    assert second["variables"] == {**first["variables"], "after": "after-page+1/="}
+
+
+def test_otp_reports_booking_only_after_a_terminal_page(
+    tmp_path, monkeypatch, otp_server
+):
+    origin, reply, requests = otp_server
+    terminal = _response()
+    terminal["data"]["planConnection"]["pageInfo"]["endCursor"] = "terminal-end"
+    reply["pages"] = {
+        None: _booking_page(next_cursor="first"),
+        "first": _booking_page(next_cursor="second"),
+        "second": terminal,
+    }
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    assert _plan_winter_commute(provider).model_dump() == {"status": "booking_required"}
+    assert [request["variables"].get("after") for _, request in requests] == [
+        None,
+        "first",
+        "second",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("page_info", "count"),
+    [
+        (None, 2),
+        ({"hasNextPage": True}, 2),
+        ({"hasNextPage": True, "endCursor": None}, 2),
+        ({"hasNextPage": True, "endCursor": ""}, 2),
+        ({"hasNextPage": "true", "endCursor": "second"}, 2),
+        ({"hasNextPage": True, "endCursor": "first"}, 2),
+        ({"hasNextPage": True, "endCursor": "second"}, 3),
+    ],
+    ids=[
+        "missing-page-info",
+        "missing-cursor",
+        "null-cursor",
+        "empty-cursor",
+        "bad-flag",
+        "repeat",
+        "cycle",
+    ],
+)
+def test_otp_cannot_report_booking_only_from_invalid_pagination(
+    tmp_path, monkeypatch, otp_server, page_info, count
+):
+    origin, reply, requests = otp_server
+    broken = _booking_page()
+    plan = broken["data"]["planConnection"]
+    if page_info is None:
+        del plan["pageInfo"]
+    else:
+        plan["pageInfo"] = page_info
+    reply["pages"] = {
+        None: _booking_page(next_cursor="first"),
+        "first": broken,
+        "second": _booking_page(next_cursor="first"),
+    }
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    with pytest.raises(CommuteProviderUnavailable):
+        _plan_winter_commute(provider)
+    assert len(requests) == count
+
+
+def test_otp_requires_exhaustion_within_the_page_bound(
+    tmp_path, monkeypatch, otp_server
+):
+    origin, reply, requests = otp_server
+    reply["pages"] = {
+        cursor: _booking_page(next_cursor=f"page-{index + 1}")
+        for index, cursor in enumerate([None, "page-1", "page-2", "page-3", "page-4"])
+    }
+    reply["pages"]["page-5"] = _booking_page()
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    with pytest.raises(CommuteProviderUnavailable):
+        _plan_winter_commute(provider)
+    assert [request["variables"].get("after") for _, request in requests] == [
+        None,
+        "page-1",
+        "page-2",
+        "page-3",
+        "page-4",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("departure", "expected"),
+    [
+        ("10:59:59", "planned"),
+        ("11:00:00", "booking_required"),
+        ("11:00:01", "booking_required"),
+    ],
+)
+def test_otp_pages_keep_the_original_two_hour_departure_cutoff(
+    tmp_path, monkeypatch, otp_server, departure, expected
+):
+    origin, reply, requests = otp_server
+    reply["pages"] = {
+        None: _booking_page(next_cursor="first"),
+        "first": _response(
+            [
+                _edge(
+                    f"2026-12-01T{departure}+01:00", "2026-12-01T11:20:00+01:00", "RAIL"
+                )
+            ]
+        ),
+    }
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    result = _plan_winter_commute(provider)
+    assert result.status == expected
+    if expected == "planned":
+        assert result.elapsed_seconds == 8400
+    assert len(requests) == 2
+    assert {request["variables"]["departure"] for _, request in requests} == {
+        "2026-12-01T09:00:00+01:00"
+    }
+
+
+@pytest.mark.parametrize(
+    ("late_connection", "outcome"),
+    [(True, "outside_search_window"), (False, "no_stop_access")],
+    ids=["verified-late-connection", "empty-late-page"],
+)
+def test_otp_requires_evidence_to_report_a_connection_outside_the_original_window(
+    tmp_path, monkeypatch, otp_server, late_connection, outcome
+):
+    origin, reply, requests = otp_server
+    edges = (
+        [_edge("2026-12-01T11:00:01+01:00", "2026-12-01T11:20:00+01:00", "RAIL")]
+        if late_connection
+        else []
+    )
+    late = _response(
+        edges,
+        ["OUTSIDE_SERVICE_PERIOD"],
+        next_cursor="later-still",
+    )
+    late["data"]["planConnection"]["searchDateTime"] = "2026-12-01T11:00:00+01:00"
+    reply["pages"] = {
+        None: _response(errors=["NO_STOPS_IN_RANGE"], next_cursor="first"),
+        "first": late,
+    }
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    assert _plan_winter_commute(provider).model_dump() == {"status": outcome}
+    assert len(requests) == 2
+
+
+def test_otp_cursor_pages_share_one_absolute_response_budget(
+    tmp_path, monkeypatch, otp_server
+):
+    origin, reply, requests = otp_server
+    reply["pages"] = {
+        None: _booking_page(next_cursor="first"),
+        "first": _response(
+            [_edge("2026-12-01T09:18:00+01:00", "2026-12-01T09:28:00+01:00", "RAIL")]
+        ),
+    }
+    reply["page_delays"] = {None: 0.30, "first": 0.30}
+    monkeypatch.setattr("tracer.market.commute_otp._REQUEST_TIMEOUT", 0.50)
+    provider = _provider(tmp_path, monkeypatch, _manifest(f"{origin}/otp/gtfs/v1"))
+    with pytest.raises(CommuteProviderUnavailable):
+        _plan_winter_commute(provider)
+    assert [request["variables"].get("after") for _, request in requests] == [
+        None,
+        "first",
+    ]
 
 
 @pytest.mark.parametrize(

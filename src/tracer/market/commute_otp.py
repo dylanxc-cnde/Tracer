@@ -1,7 +1,8 @@
 import json
 import os
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from http.client import HTTPConnection, HTTPException
 from math import ceil
 from pathlib import Path
@@ -36,14 +37,17 @@ _PATH = "/otp/gtfs/v1"
 _BERLIN = ZoneInfo("Europe/Berlin")
 _MAX_BYTES = 256 * 1024
 _REQUEST_TIMEOUT = 3.0
+_MAX_PLAN_PAGES = 5
+_DEPARTURE_WINDOW = timedelta(hours=2)
 _QUERY = """
 query TracerCommute(
   $originStopId: String!,
   $latitude: CoordinateValue!, $longitude: CoordinateValue!,
-  $departure: OffsetDateTime!
+  $departure: OffsetDateTime!, $after: String
 ) {
   planConnection(
     first: 5,
+    after: $after,
     origin: {location: {stopLocation: {stopLocationId: $originStopId}}},
     destination: {location: {coordinate: {latitude: $latitude, longitude: $longitude}}},
     dateTime: {earliestDeparture: $departure},
@@ -73,6 +77,8 @@ query TracerCommute(
         }
       }
     }
+    searchDateTime
+    pageInfo { hasNextPage endCursor }
     routingErrors { code }
   }
 }
@@ -169,9 +175,16 @@ class _RoutingError(BaseModel):
     ]
 
 
+class _PageInfo(BaseModel):
+    has_next_page: bool = Field(alias="hasNextPage")
+    end_cursor: str | None = Field(default=None, alias="endCursor", max_length=4096)
+
+
 class _Plan(BaseModel):
     edges: Annotated[tuple[_Edge, ...], Field(max_length=5)]
     routingErrors: tuple[_RoutingError, ...]
+    page_info: _PageInfo = Field(alias="pageInfo")
+    search_datetime: AwareDatetime | None = Field(default=None, alias="searchDateTime")
 
 
 class _Data(BaseModel):
@@ -181,6 +194,46 @@ class _Data(BaseModel):
 class _Payload(BaseModel):
     data: _Data | None = None
     errors: list[object] | None = None
+
+
+@dataclass
+class _PageOptions:
+    ordinary: list[CommutePlanned]
+    booking_required: bool = False
+    later_transit: bool = False
+
+
+def _page_options(
+    page: _Plan, requested_departure: datetime, requested_instant: datetime, window_end: datetime,
+) -> _PageOptions:
+    options = _PageOptions(ordinary=[])
+    for edge in page.edges:
+        itinerary = edge.node
+        access_rules = tuple(itinerary.boarding_and_alighting_rules())
+        if not access_rules:
+            continue
+        start = itinerary.start.astimezone(UTC)
+        end = itinerary.end.astimezone(UTC)
+        if not requested_instant <= start < end:
+            raise CommuteProviderUnavailable()
+        if any(rule == "NONE" for rule, _ in access_rules):
+            continue
+        if start >= window_end:
+            options.later_transit = True
+            continue
+        if any(rule != "SCHEDULED" or booking is not None for rule, booking in access_rules):
+            options.booking_required = True
+            continue
+        options.ordinary.append(
+            CommutePlanned(
+                requested_at=requested_departure,
+                departure_at=start.astimezone(_BERLIN),
+                arrival_at=end.astimezone(_BERLIN),
+                elapsed_seconds=ceil((end - requested_instant).total_seconds()),
+                modes=tuple(leg.mode for leg in itinerary.legs),
+            )
+        )
+    return options
 
 
 def _interrupt_exchange(peer: socket) -> None:
@@ -196,9 +249,11 @@ class _OtpCommuteProvider:
         self._host = host
         self._port = port
 
-    def _read_plan(self, variables: dict[str, str | float]) -> _Plan:
-        deadline = monotonic() + _REQUEST_TIMEOUT
-        connection = HTTPConnection(self._host, self._port, timeout=_REQUEST_TIMEOUT)
+    def _read_plan(self, variables: dict[str, str | float], deadline: float) -> _Plan:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise CommuteProviderUnavailable()
+        connection = HTTPConnection(self._host, self._port, timeout=remaining)
         watchdog = None
         try:
             connection.connect()
@@ -236,6 +291,22 @@ class _OtpCommuteProvider:
             raise CommuteProviderUnavailable()
         return payload.data.planConnection
 
+    def _plan_pages(
+        self, variables: dict[str, str | float], deadline: float,
+    ) -> Iterator[_Plan]:
+        cursors: set[str] = set()
+        for _ in range(_MAX_PLAN_PAGES):
+            page = self._read_plan(variables, deadline)
+            yield page
+            if not page.page_info.has_next_page:
+                return
+            cursor = page.page_info.end_cursor
+            if not cursor or not cursor.strip() or cursor in cursors:
+                raise CommuteProviderUnavailable()
+            cursors.add(cursor)
+            variables = {**variables, "after": cursor}
+        raise CommuteProviderUnavailable()
+
     def plan(
         self,
         *,
@@ -251,57 +322,52 @@ class _OtpCommuteProvider:
             <= self.source.service_end
         ):
             return CommuteNoPlan(status="outside_service")
-        plan = self._read_plan(
+        deadline = monotonic() + _REQUEST_TIMEOUT
+        pages = self._plan_pages(
             {
                 "originStopId": origin_stop_id,
                 "latitude": latitude,
                 "longitude": longitude,
                 "departure": requested_departure.isoformat(),
-            }
+            },
+            deadline,
         )
-        codes = {error.code for error in plan.routingErrors}
-        if "OUTSIDE_SERVICE_PERIOD" in codes:
-            return CommuteNoPlan(status="outside_service")
-        if "OUTSIDE_BOUNDS" in codes:
-            return CommuteNoPlan(status="outside_graph")
-        if "LOCATION_NOT_FOUND" in codes:
-            return CommuteNoPlan(status="location_not_found")
-
         requested_instant = requested_departure.astimezone(UTC)
-        estimates = []
+        window_end = requested_instant + _DEPARTURE_WINDOW
+        codes: set[str] = set()
         booking_required = False
-        for edge in plan.edges:
-            itinerary = edge.node
-            access_rules = tuple(itinerary.boarding_and_alighting_rules())
-            if not access_rules:
-                continue
-            start = itinerary.start.astimezone(UTC)
-            end = itinerary.end.astimezone(UTC)
-            if not requested_instant <= start < end:
+        later_transit = False
+        for page in pages:
+            # OTP advances its search and can change the window on each cursor.
+            past_window = (
+                page.search_datetime is not None
+                and page.search_datetime.astimezone(UTC) >= window_end
+            )
+            if not past_window:
+                codes.update(error.code for error in page.routingErrors)
+                if "OUTSIDE_SERVICE_PERIOD" in codes:
+                    return CommuteNoPlan(status="outside_service")
+                if "OUTSIDE_BOUNDS" in codes:
+                    return CommuteNoPlan(status="outside_graph")
+                if "LOCATION_NOT_FOUND" in codes:
+                    return CommuteNoPlan(status="location_not_found")
+            options = _page_options(page, requested_departure, requested_instant, window_end)
+            if monotonic() >= deadline:
                 raise CommuteProviderUnavailable()
-            if any(rule == "NONE" for rule, _ in access_rules):
-                continue
-            if any(
-                rule != "SCHEDULED" or booking is not None
-                for rule, booking in access_rules
-            ):
-                booking_required = True
-                continue
-            estimates.append(
-                CommutePlanned(
-                    requested_at=requested_departure,
-                    departure_at=start.astimezone(_BERLIN),
-                    arrival_at=end.astimezone(_BERLIN),
-                    elapsed_seconds=ceil((end - requested_instant).total_seconds()),
-                    modes=tuple(leg.mode for leg in itinerary.legs),
+            later_transit = later_transit or options.later_transit
+            if past_window:
+                if options.ordinary or options.booking_required:
+                    raise CommuteProviderUnavailable()
+                break
+            if options.ordinary:
+                return min(
+                    options.ordinary, key=lambda estimate: estimate.arrival_at.astimezone(UTC)
                 )
-            )
-        if estimates:
-            return min(
-                estimates, key=lambda estimate: estimate.arrival_at.astimezone(UTC)
-            )
+            booking_required = booking_required or options.booking_required
         if booking_required:
             return CommuteNoPlan(status="booking_required")
+        if later_transit:
+            return CommuteNoPlan(status="outside_search_window")
         if "NO_STOPS_IN_RANGE" in codes:
             return CommuteNoPlan(status="no_stop_access")
         if "WALKING_BETTER_THAN_TRANSIT" in codes:
