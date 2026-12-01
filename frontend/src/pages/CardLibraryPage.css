@@ -86,6 +86,11 @@
   outline: none;
 }
 
+.card-library-page__handoff button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
 .card-library__rows {
   margin: 0;
   padding: 0;

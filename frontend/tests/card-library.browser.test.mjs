@@ -117,6 +117,55 @@ for (const width of [1440, 900]) {
   })
 }
 
+for (const width of [1440, 900]) {
+  test(`R051-11 distinguishes identical saved job titles by confirmed address and Card ID at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const company = 'Verkehrsverbund für nachhaltige Mobilität (DEMO)'
+    const berlin = 'Alexanderplatz 1, 10178 Berlin, Deutschland'
+    const dresden = 'Wiener Platz 4, 01069 Dresden, Deutschland'
+    const collocatedKey = 'a0000000-0000-4000-8000-000000000055'
+    const matched = [
+      [A_KEY, A_IMPORT, berlin, 'Erster Berliner Standort (DEMO)'],
+      [B_KEY, B_IMPORT, dresden, 'Exakt diese Dresdner Stelle (DEMO)'],
+      [collocatedKey, 'a0000000-0000-4000-8000-000000000056', berlin, 'Zweite Berliner Stelle (DEMO)'],
+    ].map(([key, importKey, address, note]) => {
+      const card = savedCard(key, importKey, A_CURRENT)
+      card.posting.identity.company_name = { origin: 'source', value: company }
+      card.posting.work_conditions.primary_address = { origin: 'source', value: address }
+      card.user_notes = note
+      return card
+    })
+    const unique = savedCard('a0000000-0000-4000-8000-000000000057', A_IMPORT, B_CURRENT)
+    const { calls, unexpected } = await openCardLibrary({ page, context, baseURL }, {
+      [`GET ${LIST_PATH}`]: route => route.fulfill({ json: [...matched, unique] }),
+      [`GET ${B_PATH}`]: route => route.fulfill({ json: matched[1] }),
+    })
+    const saved = page.getByRole('region', { name: 'Saved jobs' })
+    const rows = saved.getByRole('listitem')
+    await expect(rows).toHaveCount(4)
+    const distinctions = [`${berlin} · Card ID: ${A_KEY.slice(-8)}`, dresden, `${berlin} · Card ID: ${collocatedKey.slice(-8)}`]
+    for (const [index, distinction] of distinctions.entries()) {
+      const row = rows.nth(index)
+      for (const action of ['View details', 'Show original', 'Delete']) {
+        const name = `${action}: ${A_CURRENT} at ${company} · ${distinction}`
+        await expect(row.getByRole('button', { name, exact: true })).toBeVisible()
+      }
+    }
+    await expect(rows.nth(3).getByRole('button', { name: `View details: ${B_CURRENT} at Unknown company`, exact: true })).toBeVisible()
+    await expect(rows.nth(3).getByRole('button', { name: `Show original: ${B_CURRENT}`, exact: true })).toBeVisible()
+    const opener = saved.getByRole('button', { name: `View details: ${A_CURRENT} at ${company} · ${dresden}`, exact: true })
+    await opener.press('Enter')
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByText(matched[1].user_notes, { exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(opener).toBeFocused()
+    expect(calls).toEqual([`GET ${LIST_PATH}`, `GET ${B_PATH}`])
+    expect(unexpected).toEqual([])
+  })
+}
+
 for (const { width, action, regionName, formName, field, cancel } of [
   { width: 1440, action: 'Plan follow-up', regionName: 'Upcoming', formName: 'Add event', field: 'Event title', cancel: 'Cancel editing' },
   { width: 900, action: 'Record application', regionName: 'Your search', formName: 'Record application', field: 'Application date', cancel: 'Cancel' },

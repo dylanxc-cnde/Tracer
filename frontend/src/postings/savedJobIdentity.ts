@@ -19,7 +19,10 @@ export function savedJobIdentity(card: PostingCard) {
   }
 }
 
-export function jobIdentityDistinctions(jobs: ReturnType<typeof savedJobIdentity>[]) {
+export function jobIdentityDistinctions(
+  jobs: ReturnType<typeof savedJobIdentity>[],
+  fallback?: (cardKey: string) => string,
+) {
   const jobCounts = new Map<string, number>()
   const addressCounts = new Map<string, number>()
   const entries = jobs.map(({ cardKey, title, company, address, jobId }) => {
@@ -35,7 +38,7 @@ export function jobIdentityDistinctions(jobs: ReturnType<typeof savedJobIdentity
   for (const { cardKey, address, jobId, jobKey, addressKey } of entries) {
     if (jobCounts.get(jobKey) === 1) continue
     const needsJobId = !address || (addressCounts.get(addressKey) ?? 0) > 1
-    const jobIdLabel = needsJobId && jobId ? `Job ID: ${jobId}` : null
+    const jobIdLabel = needsJobId ? fallback?.(cardKey) ?? (jobId ? `Job ID: ${jobId}` : null) : null
     const distinction = [address, jobIdLabel].filter(Boolean).join(' · ') || 'No distinguishing details recorded'
     distinctions.set(cardKey, distinction)
   }

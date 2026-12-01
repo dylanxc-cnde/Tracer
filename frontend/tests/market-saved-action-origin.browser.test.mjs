@@ -18,6 +18,12 @@ const siblingOriginPath = `${observations}/card-origin/${siblingKey}`
 const searchQuery = 'Verkehrsplanung'
 const storageKey = 'tracer.market.filters.v1'
 const filterSettings = JSON.stringify({ region: 'DE-HH', role: 'Werkstudent' })
+const expectedWorkspaceHeader = 'tracer-expected-card-edit-workspace-file'
+const workspaceHeader = 'Tracer-Card-Edit-Workspace-File'
+const workspaceScope = 'c'.repeat(64)
+const scopedCard = (json, scope = workspaceScope) => ({
+  json, headers: { [workspaceHeader]: scope, 'Access-Control-Expose-Headers': workspaceHeader },
+})
 const posting = postingFixture('a0000000-0000-4000-8000-000000000073', title, { kind: 'url', url: `${source}/shared-posting` })
 posting.details.identity.company_name = { value: employer, origin: 'source' }
 const card = { card_key: cardKey, import_key: posting.importKey, schema_version: 1, created_at: now,
@@ -59,7 +65,8 @@ async function openSearchCard(page, company) {
 }
 
 async function openSavedAction({ page, context, baseURL }, {
-  readOrigin, readSiblingOrigin, observation = batch, readObservation, importObservation, today = false, entry = 'home', prepareExplorer,
+  readOrigin, readSiblingOrigin, observation = batch, readObservation, readCard, importObservation,
+  today = false, entry = 'home', prepareExplorer, watchedKey = cardKey,
 }) {
   const requests = []
   const unexpected = []
@@ -73,6 +80,7 @@ async function openSavedAction({ page, context, baseURL }, {
   page.on('console', entry => {
     if (!['warning', 'error'].includes(entry.type())) return
     if ([originPath, siblingOriginPath, observations].some(path => entry.location().url === api + path) && /status of 503/.test(entry.text())) return
+    if (readCard && entry.location().url === `${api}${cards}/${cardKey}` && /status of (409|503)/.test(entry.text())) return
     diagnostics.push(entry.text())
   })
   await context.route('**/*', async route => {
@@ -87,7 +95,7 @@ async function openSavedAction({ page, context, baseURL }, {
       if (url.pathname === siblingOriginPath && readSiblingOrigin) return readSiblingOrigin(route)
       if (url.pathname === observations) return readObservation ? readObservation(route) : route.fulfill({ json: observation })
       if (url.pathname === cards) return route.fulfill({ json: [siblingCard, card] })
-      if (url.pathname === `${cards}/${cardKey}`) return route.fulfill({ json: card })
+      if (url.pathname === `${cards}/${cardKey}`) return readCard ? readCard(route) : route.fulfill({ json: card })
       if (url.pathname === `${cards}/${siblingKey}`) return route.fulfill({ json: siblingCard })
       if (url.pathname === '/search') return route.fulfill({ json: {
         results: [[otherEmployer, siblingKey], [employer, cardKey]].map(([company, key]) => ({
@@ -95,7 +103,7 @@ async function openSavedAction({ page, context, baseURL }, {
         })), has_more: false,
       } })
       if (url.pathname === '/posting/watchlist') return route.fulfill({ json: [{
-        card_key: cardKey, watch_id: 'a0000000-0000-4000-8000-000000000076', watched_at: now,
+        card_key: watchedKey, watch_id: 'a0000000-0000-4000-8000-000000000076', watched_at: now,
       }] })
       if (url.pathname === '/home/overview') return route.fulfill({ json: {
         today: { tasks: [], completed_tasks: [], completed_count: 0, events: todayEvents },
@@ -166,6 +174,7 @@ for (const width of [1440, 900]) {
 }
 
 const marketExplorer = page => page.locator('.market-evidence')
+const backToSavedCard = page => page.getByRole('button', { name: 'Back to saved Card', exact: true })
 const observedRow = (explorer, company) => explorer.getByRole('list', { name: 'Observed job results', exact: true })
   .getByRole('article', { name: title, exact: true }).filter({ hasText: company })
 
@@ -221,6 +230,149 @@ test('NS-08 Card library opens the exact current observation and returns from it
   expect(reads(`${cards}/${cardKey}`)).toBe(2)
   expect(reads(originPath)).toBe(2)
   expect(reads(observations)).toBe(1)
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
+
+test('R051-12 returns from an exact Market observation to the latest editable library Card at 1440×1000', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const newerNote = 'Arbeitszeiten und Tätigkeit sind im aktuellen Card bestätigt. (DEMO)'
+  const readScopes = []
+  const { nav, dialog, linkedJob, openOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+    entry: 'library',
+    readOrigin: route => route.fulfill({ json: verified }),
+    readCard(route) {
+      readScopes.push(route.request().headers()[expectedWorkspaceHeader])
+      const current = readScopes.length === 1 ? { ...card, revision: 0 } : { ...card, revision: 1, user_notes: newerNote }
+      return route.fulfill(scopedCard(current))
+    },
+  })
+  await openOrigin.press('Enter')
+  await expectExactMarketRow(page)
+  expect(readScopes).toEqual([undefined])
+  const back = backToSavedCard(page)
+  await expect(back).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('market-explicit-library-return.png'), animations: 'disabled' })
+  await back.press('Enter')
+
+  await expect(nav.getByRole('button', { name: 'Card library', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+  await expect(dialog.getByText(newerNote, { exact: true })).toBeVisible()
+  const edit = dialog.getByRole('button', { name: 'Edit card', exact: true })
+  await expect(edit).toBeFocused()
+  await edit.press('Enter')
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Cancel editing', exact: true }).press('Enter')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(linkedJob).toBeFocused()
+  expect(readScopes).toEqual([undefined, workspaceScope])
+  expect(reads(`${cards}/${siblingKey}`)).toBe(0)
+  expect(reads(originPath)).toBe(1)
+  expect(reads(observations)).toBe(1)
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
+
+test('R051-12 retries an exact library return, masks mismatched workspace and aborts a late retry at 900×1000', async ({ page, context, baseURL }, testInfo) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const pending = Promise.withResolvers()
+  const finished = Promise.withResolvers()
+  const readScopes = []
+  const currentPath = `${cards}/${cardKey}`
+  const copiedTitle = 'Fremde, gleichschlüsselige Karte (DEMO)'
+  const copiedCard = { ...card, revision: 0, posting_alias: copiedTitle }
+  const { nav, dialog, openOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+    entry: 'library',
+    readOrigin: route => route.fulfill({ json: verified }),
+    async readCard(route) {
+      readScopes.push(route.request().headers()[expectedWorkspaceHeader])
+      if (readScopes.length === 2) return route.fulfill({ status: 503, json: { detail: 'Synthetic exact Card read outage' } })
+      if (readScopes.length === 4) return route.fulfill(scopedCard(copiedCard, 'd'.repeat(64)))
+      if (readScopes.length === 5) {
+        await pending.promise
+        try { return await route.fulfill(scopedCard({ ...card, revision: 0 })) }
+        finally { finished.resolve() }
+      }
+      return route.fulfill(scopedCard({ ...card, revision: 0 }))
+    },
+  })
+  await openOrigin.press('Enter')
+  await expectExactMarketRow(page)
+  await backToSavedCard(page).press('Enter')
+  const library = page.getByRole('region', { name: 'Saved jobs' })
+  const retry = library.getByRole('button', { name: 'Retry opening saved Card', exact: true })
+  await expect(library.getByRole('alert')).toHaveText('Could not open the saved Card. Try again.')
+  await expect(dialog).toHaveCount(0)
+  await expect(retry).toBeFocused()
+  await retry.press('Enter')
+  await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toBeFocused()
+  await openOrigin.press('Enter')
+  await expectExactMarketRow(page)
+  await backToSavedCard(page).press('Enter')
+  await expect(library.getByRole('alert')).toHaveText('The local workspace changed. Reopen the original workspace and try again.')
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText(copiedTitle, { exact: true })).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('library-workspace-mismatch.png'), animations: 'disabled' })
+
+  const aborted = page.waitForEvent('requestfailed', { predicate: request => request.url() === api + currentPath })
+  try {
+    await retry.press('Enter')
+    await expect.poll(() => reads(currentPath)).toBe(5)
+    await nav.getByRole('button', { name: 'Home', exact: true }).press('Enter')
+    await expect(nav.getByRole('button', { name: 'Home', exact: true })).toHaveAttribute('aria-current', 'page')
+  } finally {
+    pending.resolve()
+  }
+  expect((await aborted).failure()?.errorText).toBe('net::ERR_ABORTED')
+  await finished.promise
+  await nav.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+  await expect(library).toBeVisible()
+  await expect(library.getByRole('alert')).toHaveCount(0)
+  await expect(dialog).toHaveCount(0)
+  expect(readScopes).toEqual([undefined, workspaceScope, workspaceScope, workspaceScope, workspaceScope])
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
+
+test('R051-12 drops the older library return after a Watchlist or Search origin at 900×1000', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const siblingOrigin = { file_sha256: batch.file_sha256, posting_id: sibling.source_posting_id, card_key: siblingKey }
+  const { nav, dialog, linkedJob, openOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+    entry: 'library',
+    readOrigin: route => route.fulfill({ json: verified }),
+    readSiblingOrigin: route => route.fulfill({ json: siblingOrigin }),
+    watchedKey: siblingKey,
+  })
+  const explorer = marketExplorer(page)
+  const siblingRow = observedRow(explorer, otherEmployer)
+  await openOrigin.press('Enter')
+  await expectExactMarketRow(page)
+  await expect(backToSavedCard(page)).toBeVisible()
+
+  await page.getByText('Watchlist', { exact: true }).press('Enter')
+  const watched = page.getByRole('list', { name: 'Watched jobs', exact: true })
+  await watched.getByRole('button', { name: /^View saved job:/ }).press('Enter')
+  await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+  await openOrigin.press('Enter')
+  await expect(siblingRow.locator('..')).toBeFocused()
+  await expect(backToSavedCard(page)).toHaveCount(0)
+
+  await nav.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+  await linkedJob.press('Enter')
+  await openOrigin.press('Enter')
+  await expectExactMarketRow(page)
+  await expect(backToSavedCard(page)).toBeVisible()
+  const search = await openSearchCard(page, otherEmployer)
+  await openOrigin.press('Enter')
+  await expect(siblingRow.locator('..')).toBeFocused()
+  await expect(backToSavedCard(page)).toHaveCount(0)
+  await expect(search).toHaveValue(searchQuery)
+  expect(await page.evaluate(key => localStorage.getItem(key), storageKey)).toBe(filterSettings)
+  expect(reads(originPath)).toBe(2)
+  expect(reads(siblingOriginPath)).toBe(2)
   expect(unexpected).toEqual([])
   expect(diagnostics).toEqual([])
 })

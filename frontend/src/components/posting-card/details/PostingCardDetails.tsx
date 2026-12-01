@@ -52,6 +52,7 @@ type PostingCardDetailsProps = {
   showSavedMatch?: boolean
   showMatchHistory?: boolean
   openMatchInitially?: boolean
+  focusEditOnOpen?: boolean
   onMatchCardMissing?: (cardKey: string) => void
   onOpenMatchInLibrary?: (cardKey: string) => void
   onClose: () => void
@@ -75,6 +76,7 @@ export function PostingCardDetails({
   showSavedMatch = false,
   showMatchHistory = false,
   openMatchInitially = false,
+  focusEditOnOpen = false,
   onMatchCardMissing,
   onOpenMatchInLibrary,
   onClose,
@@ -87,7 +89,8 @@ export function PostingCardDetails({
   onViewActivity,
   onOpenMarketObservation,
 }: PostingCardDetailsProps) {
-  const { dialog: dialogRef, close: closeDialog } = useModalSurface('dialog')
+  const initialEditButton = useRef<HTMLButtonElement>(null)
+  const { dialog: dialogRef, close: closeDialog } = useModalSurface(focusEditOnOpen ? initialEditButton : 'dialog')
   const liveCardActions = useRef<{
     card: PostingCard; onClose: () => void; onOpenMarketObservation?: (origin: MarketCardOrigin) => void
     actions: Partial<Record<CardAction, (card: PostingCard) => void>>
@@ -101,6 +104,15 @@ export function PostingCardDetails({
       if (dialog?.open && document.activeElement === button) dialog.focus({ preventScroll: true })
     }
   }, [dialogRef])
+  const bindEditButton = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return
+    initialEditButton.current = button
+    const unbind = bindLiveActionButton(button)
+    return () => {
+      if (initialEditButton.current === button) initialEditButton.current = null
+      unbind?.()
+    }
+  }, [bindLiveActionButton])
   const saveButton = useRef<HTMLButtonElement>(null)
   const [openMatchOnMount, setOpenMatchOnMount] = useState(openMatchInitially)
   const [sourceInspection, setSourceInspection] = useState<SourceInspection | null>(null)
@@ -271,7 +283,7 @@ export function PostingCardDetails({
         isEditing={editor.isEditing}
         isSavingCardChanges={editor.isSaving}
         isRecoveryLocked={editor.isRecoveryLocked}
-        editButton={bindLiveActionButton}
+        editButton={bindEditButton}
         saveButton={saveButton}
         hasChanges={editor.hasChanges}
         onCancel={editor.cancelEditing}

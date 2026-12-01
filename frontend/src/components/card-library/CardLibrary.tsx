@@ -1,4 +1,5 @@
 import { IconBuilding, IconChevronRight, IconHistory, IconTrash } from '@tabler/icons-react'
+import { jobIdentityDistinctions, savedJobIdentity } from '../../postings/savedJobIdentity'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { formatAddressPreview, formatEnumValue, visiblePostingText } from '../posting-card/details/PostingCardFormatters'
 
@@ -19,13 +20,37 @@ export function CardLibrary({
   onOpen,
   onShowOriginal,
 }: CardLibraryProps) {
+  const rows = cards.map(card => {
+    const identity = savedJobIdentity(card)
+    const title = visiblePostingText(identity.title) ?? 'Unknown position'
+    return {
+      card, ...identity, title,
+      titleKey: title.normalize('NFC').trim().replace(/\s+/g, ' '),
+      address: identity.address?.trim().replace(/\s+/g, ' ') ?? null,
+    }
+  })
+  const titleCounts = new Map<string, number>()
+  const shortIdCounts = new Map<string, number>()
+  for (const { cardKey, titleKey } of rows) {
+    titleCounts.set(titleKey, (titleCounts.get(titleKey) ?? 0) + 1)
+    const suffix = cardKey.slice(-8)
+    shortIdCounts.set(suffix, (shortIdCounts.get(suffix) ?? 0) + 1)
+  }
+  const cardIds = new Map<string, string>()
+  const distinctions = jobIdentityDistinctions(rows, cardKey => {
+    const suffix = cardKey.slice(-8)
+    const label = `Card ID: ${shortIdCounts.get(suffix) === 1 ? suffix : cardKey}`
+    cardIds.set(cardKey, label)
+    return label
+  })
   return (
     <ul className="card-library__rows">
-      {cards.map((card) => {
+      {rows.map(({ card, cardKey, title, company, titleKey }) => {
         const posting = card.posting
-        const title = visiblePostingText(card.posting_alias) ??
-          visiblePostingText(posting.identity.position_title?.value) ?? 'Unknown position'
-        const company = posting.identity.company_name?.value ?? 'Unknown company'
+        const distinction = distinctions.get(cardKey)
+        const detailsLabel = [`${title} at ${company}`, distinction].filter(Boolean).join(' · ')
+        const secondaryLabel = titleCounts.get(titleKey) === 1 ? title : detailsLabel
+        const cardId = cardIds.get(cardKey)
         const location = formatAddressPreview(posting.work_conditions.primary_address?.value ?? null) ?? 'Unknown location'
         const workModes = posting.work_conditions.work_modes?.value ?? []
         const workMode = workModes.length > 0
@@ -45,7 +70,8 @@ export function CardLibrary({
               }}
               disabled={isDeleting}
               aria-disabled={isOpening}
-              aria-label={`View details: ${title} at ${company}`}
+              data-card-key={cardKey}
+              aria-label={`View details: ${detailsLabel}`}
               aria-haspopup="dialog"
             >
               <span className="card-library__company-mark" aria-hidden="true">
@@ -58,7 +84,7 @@ export function CardLibrary({
                 </span>
                 <span className="card-library__location-details">
                   <span className="card-library__location" title={location}>{location}</span>
-                  <span className="card-library__work-mode">{workMode}</span>
+                  <span className="card-library__work-mode">{workMode}{cardId && ` · ${cardId}`}</span>
                 </span>
               </span>
               <IconChevronRight className="card-library__chevron" aria-hidden="true" focusable="false" />
@@ -69,7 +95,7 @@ export function CardLibrary({
                 type="button"
                 onClick={() => onShowOriginal(card.card_key)}
                 disabled={isDeleting}
-                aria-label={`Show original: ${title}`}
+                aria-label={`Show original: ${secondaryLabel}`}
                 title="Show original"
                 aria-haspopup="dialog"
               >
@@ -80,7 +106,7 @@ export function CardLibrary({
                 type="button"
                 onClick={() => onDelete(card.card_key)}
                 disabled={isDeleting}
-                aria-label={isDeleting ? `Deleting: ${title}` : `Delete: ${title}`}
+                aria-label={`${isDeleting ? 'Deleting' : 'Delete'}: ${secondaryLabel}`}
                 title={isDeleting ? 'Deleting…' : 'Delete card'}
               >
                 <IconTrash aria-hidden="true" focusable="false" />

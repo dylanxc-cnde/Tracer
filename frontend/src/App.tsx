@@ -3,6 +3,7 @@ import { IconClock, IconCompass, IconCopy, IconDownload, IconHistory, IconHome, 
 import './App.css'
 import { ActivityPage } from './pages/ActivityPage'
 import { CardLibraryPage } from './pages/CardLibraryPage'
+import type { CardLibraryReturn } from './pages/CardLibraryPage'
 import { ImportHistoryPage } from './pages/ImportHistoryPage'
 import { MarketPage } from './pages/MarketPage'
 import { GlobalSearch } from './components/search/GlobalSearch'
@@ -29,6 +30,7 @@ type AppPage =
 type AppLocation = {
   page: AppPage; homeIntent?: HomeCardIntent; activityIntent?: ActivityIntent; applicationHistoryReturn?: HomeApplicationHistoryReturn
   matchReviewCardKey?: string
+  libraryCardReturn?: CardLibraryReturn
   marketBriefFileSha256?: string | null
   marketCardOrigin?: MarketCardOrigin
   marketSource?: ObservedPostingReference
@@ -65,9 +67,23 @@ function App() {
   }
 
   function handleOpenMarketObservation(marketCardOrigin: MarketCardOrigin) {
-    setLocation(current => current.page === 'market'
-      ? { ...current, marketCardOrigin }
-      : { page: 'market', marketCardOrigin })
+    setLocation(current => {
+      if (current.page !== 'market') return { page: 'market', marketCardOrigin }
+      const previous = current.marketCardOrigin
+      const sameOrigin = previous?.cardKey === marketCardOrigin.cardKey &&
+        previous.postingId === marketCardOrigin.postingId && previous.fileSha256 === marketCardOrigin.fileSha256
+      return { ...current, marketCardOrigin, libraryCardReturn: sameOrigin ? current.libraryCardReturn : undefined }
+    })
+  }
+
+  function handleOpenMarketFromLibrary(marketCardOrigin: MarketCardOrigin, libraryCardReturn: CardLibraryReturn) {
+    setLocation({ page: 'market', marketCardOrigin, libraryCardReturn })
+  }
+
+  function handleReturnToSavedCard() {
+    setLocation(current => current.page === 'market' && current.libraryCardReturn
+      ? { page: 'card-library', libraryCardReturn: current.libraryCardReturn }
+      : current)
   }
 
   function handleDismissMarketSource() {
@@ -205,7 +221,8 @@ function App() {
         {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
           returnTo={location.marketReturn} briefFileSha256={location.marketBriefFileSha256} cardOrigin={location.marketCardOrigin}
           onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={handleReviewObservedSource}
-          onOpenMarketObservation={handleOpenMarketObservation} />}
+          onOpenMarketObservation={handleOpenMarketObservation}
+          onBackToSavedCard={location.libraryCardReturn ? handleReturnToSavedCard : undefined} />}
         {currentPage === 'posting-import' && <Suspense fallback={<p role="status">Loading import…</p>}>
           <PostingImportPage marketSource={location.marketSource}
             onDismissMarketSource={handleDismissMarketSource} onBackToMarket={location.marketReturn ? () => navigate('market') : undefined} />
@@ -213,10 +230,11 @@ function App() {
         {currentPage === 'card-library' && (
           <CardLibraryPage
             matchReviewCardKey={location.matchReviewCardKey}
+            marketReturn={location.libraryCardReturn}
             onPlanFollowUp={handlePlanFollowUp}
             onRecordApplication={handleRecordApplication}
             onViewActivity={card => handleOpenActivity({ kind: 'job', card })}
-            onOpenMarketObservation={handleOpenMarketObservation}
+            onOpenMarketObservation={handleOpenMarketFromLibrary}
           />
         )}
         {currentPage === 'activity' && <ActivityPage initialIntent={location.activityIntent} onPlanFollowUp={handlePlanFollowUp}

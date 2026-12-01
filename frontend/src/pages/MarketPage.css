@@ -73,7 +73,8 @@
   cursor: pointer;
 }
 
-.market-page__job > .market-page__action {
+.market-page__job > .market-page__action,
+.market-page__library-return {
   min-width: 44px;
   min-height: 44px;
 }
