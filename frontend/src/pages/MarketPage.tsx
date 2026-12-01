@@ -4,7 +4,7 @@ import { MarketEvidenceExplorer } from '../market/MarketEvidenceExplorer'
 import { MarketNationalContext } from '../market/MarketNationalContext'
 import type { MarketObservationReturn, ObservedPostingReference } from '../market/observationNavigation'
 import type { MarketCardOrigin } from '../market/observationCardOrigin'
-import { getPostingCard, listPostingCards, MissingPostingCardError } from '../postings/api/postings'
+import { getPostingCard, listPostingCards, MissingPostingCardError, PostingCardEditWorkspaceError } from '../postings/api/postings'
 import { preferCurrentPostingCard, rememberMissingPostingCard } from '../postings/currentPostingCards'
 import type { PostingCard } from '../postings/types/postingCard'
 import { savedCardsWithRoleDomains, savedJobCompany, savedJobDistinctions, savedJobTitle } from './marketJobs'
@@ -46,13 +46,14 @@ function restoreJobFocus(targets: FocusTargets, preventScroll = true) {
 const emptyCards: PostingCard[] = []
 
 export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary, returnTo, briefFileSha256, cardOrigin,
-  onReviewObservedSource, onOpenMarketObservation, returnAction }: {
+  observationWorkspaceFile, onReviewObservedSource, onOpenMarketObservation, returnAction }: {
   onPlanFollowUp: (card: PostingCard, returnTo?: MarketObservationReturn) => void
   onRecordApplication: (card: PostingCard, returnTo?: MarketObservationReturn) => void
   onOpenMatchInLibrary: (cardKey: string) => void
   returnTo?: MarketObservationReturn
   briefFileSha256?: string | null
   cardOrigin?: MarketCardOrigin
+  observationWorkspaceFile?: string
   onReviewObservedSource: (source: ObservedPostingReference, returnTo: MarketObservationReturn) => void
   onOpenMarketObservation: (origin: MarketCardOrigin) => void
   returnAction?: { label: string; onReturn: () => void }
@@ -208,7 +209,8 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     }
 
     try {
-      const card = await getPostingCard(cardKey, request.controller.signal)
+      const card = await getPostingCard(cardKey, request.controller.signal,
+        scope === 'observation' ? observationWorkspaceFile : undefined)
       if (isCurrent()) {
         reconcileSavedJob(cardKey, card)
         watchlist.current?.observeCardIdentity(cardKey, card)
@@ -226,7 +228,9 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
           focusTargets: missing && document.activeElement === opener ? focusTargets : undefined,
           message: missing
             ? 'This saved job is no longer available.'
-            : 'Could not open the saved job. Try again.',
+            : error instanceof PostingCardEditWorkspaceError && scope === 'observation' && observationWorkspaceFile
+              ? 'Could not verify the original workspace. Reopen it and try this job again.'
+              : 'Could not open the saved job. Try again.',
         })
       }
     } finally {
@@ -320,7 +324,8 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
       {returnAction && <div className="market-page__return">
         <button className="market-page__action" type="button" onClick={returnAction.onReturn}>{returnAction.label}</button>
       </div>}
-      <MarketEvidenceExplorer returnTo={returnTo} briefFileSha256={briefFileSha256} cardOrigin={cardOrigin} onReviewSource={(source, snapshot) => {
+      <MarketEvidenceExplorer returnTo={returnTo} briefFileSha256={briefFileSha256} cardOrigin={cardOrigin} workspaceFile={observationWorkspaceFile}
+        onReviewSource={(source, snapshot) => {
         comparisonActions.current?.cancelAction()
         discardPendingDetail()
         onReviewObservedSource(source, snapshot)

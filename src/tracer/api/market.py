@@ -41,6 +41,9 @@ from .postings import (
 
 _MAX_BODY_BYTES = 1024 * 1024
 _NO_STORE = {"Cache-Control": "no-store"}
+_ExpectedWorkspaceFile = Annotated[str | None, Header(
+    alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER, pattern=CARD_EDIT_WORKSPACE_FILE_PATTERN,
+)]
 
 
 class _NoStoreMarketRoute(APIRoute):
@@ -71,6 +74,10 @@ class _RelinkRoute(_NoStoreMarketRoute):
 
 class _CardOriginRoute(_NoStoreMarketRoute):
     invalid_request_code = "market.card_origin_invalid_request"
+
+
+class _ObservationReadRoute(_NoStoreMarketRoute):
+    invalid_request_code = "market.observation_invalid_request"
 
 
 class _CardHistoryRoute(_NoStoreMarketRoute):
@@ -139,33 +146,44 @@ def create_market_router(*, database_path: Path) -> APIRouter:
     relink_service = MarketRelinkService(store)
     relinks = APIRouter(route_class=_RelinkRoute)
 
-    @router.get("/observation")
-    def read_market_observation() -> ImportedMarketObservation | None:
+    def expected_workspace(scope: str | None) -> ProfileWorkspaceFile | None:
+        if scope is None:
+            return None
+        if scope != workspace_file.scope:
+            raise UserSettingsWorkspaceChanged()
+        return workspace_file
+
+    def read_market_observation(
+        response: Response, expected_workspace_file: _ExpectedWorkspaceFile = None,
+    ) -> ImportedMarketObservation | None:
         try:
-            return service.read()
+            workspace = expected_workspace(expected_workspace_file)
+            observation = service.read(workspace_file=workspace)
+        except UserSettingsWorkspaceChanged:
+            raise HTTPException(409, detail={"code": "market.observation_workspace_changed"}) from None
         except sqlite3.Error:
             raise _storage_unavailable() from None
+        if workspace is not None:
+            response.headers[CARD_EDIT_WORKSPACE_FILE_HEADER] = workspace.scope
+        return observation
+
+    router.add_api_route("/observation", read_market_observation, methods=["GET"],
+                         route_class_override=_ObservationReadRoute)
 
     def read_market_card_origin(
         card_key: UUID,
         response: Response,
-        expected_workspace_file: Annotated[str | None, Header(
-            alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER,
-            pattern=CARD_EDIT_WORKSPACE_FILE_PATTERN,
-        )] = None,
+        expected_workspace_file: _ExpectedWorkspaceFile = None,
     ) -> MarketCardOrigin | None:
         try:
-            if expected_workspace_file is not None and expected_workspace_file != workspace_file.scope:
-                raise UserSettingsWorkspaceChanged()
-            reference = service.read_card_origin(
-                card_key, workspace_file=workspace_file if expected_workspace_file is not None else None,
-            )
+            workspace = expected_workspace(expected_workspace_file)
+            reference = service.read_card_origin(card_key, workspace_file=workspace)
         except UserSettingsWorkspaceChanged:
             raise HTTPException(409, detail={"code": "market.card_origin_workspace_changed"}) from None
         except sqlite3.Error:
             raise _storage_unavailable() from None
-        if expected_workspace_file is not None:
-            response.headers[CARD_EDIT_WORKSPACE_FILE_HEADER] = workspace_file.scope
+        if workspace is not None:
+            response.headers[CARD_EDIT_WORKSPACE_FILE_HEADER] = workspace.scope
         if reference is None:
             return None
         return MarketCardOrigin(

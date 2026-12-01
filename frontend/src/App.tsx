@@ -244,6 +244,7 @@ function App() {
         </Suspense>}
         {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
           returnTo={location.marketReturn} briefFileSha256={location.marketBriefFileSha256} cardOrigin={location.marketCardOrigin}
+          observationWorkspaceFile={location.activityCardReturn?.workspaceFile ?? undefined}
           onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={handleReviewObservedSource}
           onOpenMarketObservation={handleOpenMarketObservation}
           returnAction={location.activityCardReturn ? { label: 'Back to Activity', onReturn: handleReturnToActivity }

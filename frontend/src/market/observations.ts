@@ -1,3 +1,5 @@
+import { EXPECTED_CARD_EDIT_WORKSPACE_HEADER, readPostingCardEditWorkspace } from '../postings/cardEditWorkspace'
+
 export const regions = {
   'DE-BW': 'Baden-Württemberg', 'DE-BY': 'Bayern', 'DE-BE': 'Berlin', 'DE-BB': 'Brandenburg',
   'DE-HB': 'Bremen', 'DE-HH': 'Hamburg', 'DE-HE': 'Hessen', 'DE-MV': 'Mecklenburg-Vorpommern',
@@ -142,8 +144,24 @@ async function readResponse(response: Response, acceptsEmpty: boolean) {
   return body
 }
 
-export async function getMarketObservation(signal: AbortSignal) {
-  return readResponse(await fetch(api, { signal, cache: 'no-store' }), true)
+export class MarketObservationWorkspaceError extends Error {
+  constructor() {
+    super('Could not verify the original workspace. Reopen it and retry the observation read.')
+  }
+}
+
+export async function getMarketObservation(signal: AbortSignal, workspaceFile?: string) {
+  const response = await fetch(api, {
+    signal, cache: 'no-store',
+    ...(workspaceFile && {
+      redirect: 'error',
+      headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile },
+    }),
+  })
+  if (workspaceFile && (response.status === 409 || (response.ok && readPostingCardEditWorkspace(response) !== workspaceFile))) {
+    throw new MarketObservationWorkspaceError()
+  }
+  return readResponse(response, true)
 }
 
 export async function importMarketObservation(file: File, signal: AbortSignal) {

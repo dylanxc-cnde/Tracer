@@ -260,6 +260,50 @@ def test_card_origin_rejects_a_wrong_scope_and_preserves_the_unscoped_contract(c
     assert absent.headers["Cache-Control"] == "no-store"
 
 
+def test_scoped_destination_rechecks_workspace_after_a_verified_card_origin(client, database_path, batch):
+    digest, _ = import_batch(client, batch)
+    card, _ = create_observed_card(client, digest, "mobility")
+    key = card["card_key"]
+    scope = client.get(f"{CARDS}/{key}").headers[CARD_WORKSPACE_HEADER]
+    headers = {EXPECTED_CARD_WORKSPACE_HEADER: scope, "Origin": "http://localhost:5173"}
+    origin = client.get(f"{CARD_ORIGIN}/{key}", headers=headers)
+    assert (origin.status_code, origin.json()) == (200, {
+        "file_sha256": digest, "posting_id": "mobility", "card_key": key,
+    })
+    assert origin.headers[CARD_WORKSPACE_HEADER] == scope
+    unscoped = client.get(OBSERVATION)
+    assert unscoped.status_code == 200
+    assert CARD_WORKSPACE_HEADER not in unscoped.headers
+    batch_before = unscoped.json()
+    assert batch_before["jobs"][0]["card_key"] == key
+
+    before = database_path.read_bytes()
+    displaced = database_path.with_name("verified-original.sqlite3")
+    replacement = database_path.with_name("copy-before-market.sqlite3")
+    copyfile(database_path, replacement)
+    assert replacement.read_bytes() == before
+    database_path.replace(displaced)
+    replacement.replace(database_path)
+    try:
+        rejected = client.get(OBSERVATION, headers=headers)
+        assert database_path.read_bytes() == displaced.read_bytes() == before
+    finally:
+        database_path.replace(replacement)
+        displaced.replace(database_path)
+
+    assert (rejected.status_code, rejected.json()) == (
+        409, {"detail": {"code": "market.observation_workspace_changed"}},
+    )
+    assert rejected.headers["Cache-Control"] == "no-store"
+    assert CARD_WORKSPACE_HEADER not in rejected.headers
+    retried = client.get(OBSERVATION, headers=headers)
+    assert (retried.status_code, retried.json()) == (200, batch_before)
+    assert retried.headers[CARD_WORKSPACE_HEADER] == scope
+    assert retried.headers["Cache-Control"] == "no-store"
+    assert CARD_WORKSPACE_HEADER in retried.headers["Access-Control-Expose-Headers"]
+    assert database_path.read_bytes() == replacement.read_bytes() == before
+
+
 def test_card_origin_returns_null_when_two_current_rows_claim_one_card(client, batch, monkeypatch):
     import_batch(client, batch)
     card_key = uuid4()

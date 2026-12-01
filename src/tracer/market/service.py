@@ -68,8 +68,8 @@ class MarketObservationService:
     def __init__(self, store: MarketObservationStore):
         self._store = store
 
-    def read(self) -> ImportedMarketObservation | None:
-        with self._store.transaction() as connection:
+    def read(self, *, workspace_file: ProfileWorkspaceFile | None = None) -> ImportedMarketObservation | None:
+        with self._store.transaction(workspace_file=workspace_file) as connection:
             observation = self._store.get(connection)
             if observation is None:
                 return None

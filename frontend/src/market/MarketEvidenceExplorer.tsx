@@ -2,7 +2,8 @@ import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, use
 import { MarketObservedJob } from './MarketObservedJob'
 import { MarketObservationTrends } from './MarketObservationTrends'
 import { MarketTrackingPanel } from './MarketTrackingPanel'
-import { formatDay, getMarketObservation, importMarketObservation, matchesObservationRegion, observedWorkplaceChoices, regions } from './observations'
+import { formatDay, getMarketObservation, importMarketObservation, MarketObservationWorkspaceError,
+  matchesObservationRegion, observedWorkplaceChoices, regions } from './observations'
 import type { MarketObservation, ObservedJob, ObservedPeriod } from './observations'
 import type { MarketObservationReturn, ObservationPeriodSelection, ObservationReturnFocus, ObservationView,
   ObservedPostingReference, TrackedPostingReturn } from './observationNavigation'
@@ -68,7 +69,8 @@ function applyRelink(batch: MarketObservation | null, link: MarketRelinkCandidat
   return { ...batch, jobs: batch.jobs.map(job => job.source_posting_id === link.posting_id ? { ...job, card_key: link.card_key } : job) }
 }
 
-export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTrackingCard, onReviewSource, returnTo, briefFileSha256, cardOrigin, cardRead, missingCardKeys }: {
+export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTrackingCard, onReviewSource, returnTo,
+  briefFileSha256, cardOrigin, workspaceFile, cardRead, missingCardKeys }: {
   onOpenCard: (key: string, trigger: HTMLButtonElement, returnTo?: MarketObservationReturn) => void
   onDismissCard: () => void
   onDismissTrackingCard: (disclosure: HTMLDetailsElement) => void
@@ -76,6 +78,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   returnTo?: MarketObservationReturn
   briefFileSha256?: string | null
   cardOrigin?: MarketCardOrigin
+  workspaceFile?: string
   cardRead: MarketJobRead | null
   missingCardKeys: ReadonlySet<string>
 }) {
@@ -85,6 +88,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const [expanded, setExpanded] = useState(Boolean(returnTo || cardOrigin) || briefFileSha256 !== undefined)
   const [action, setAction] = useState<'read' | 'import' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [workspaceUnavailable, setWorkspaceUnavailable] = useState(false)
   const [message, setMessage] = useState('')
   const [file, setFile] = useState<File | null>(null)
   const [conditions, setConditions] = useState(() => returnTo?.conditions ?? readConditions())
@@ -188,8 +192,10 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     setError(null)
     setMessage('')
     try {
-      const loaded = nextFile ? await importMarketObservation(nextFile, request.signal) : await getMarketObservation(request.signal)
+      const loaded = nextFile ? await importMarketObservation(nextFile, request.signal)
+        : await getMarketObservation(request.signal, workspaceFile)
       if (request.signal.aborted) return
+      setWorkspaceUnavailable(false)
       const batch = relinksDuringRead.current.reduce(applyRelink, loaded)
       const returning = nextFile ? null : awaitingReturn.current
       awaitingReturn.current = null
@@ -199,7 +205,9 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
       const matchingJob = origin && batch?.file_sha256 === origin.fileSha256
         ? batch.jobs.find(job => job.source_posting_id === origin.postingId && job.card_key === origin.cardKey)
         : undefined
-      if (returning && !originChanged && document.activeElement === summary.current && summary.current?.closest('details')?.open) {
+      const retryingReturn = workspaceFile && manualRefresh && error !== null && document.activeElement === refreshObservations.current
+      if (returning && !originChanged && (document.activeElement === summary.current || retryingReturn)
+         && summary.current?.closest('details')?.open) {
         setFocusRequest(returning.focus)
       }
       if (observation?.file_sha256 !== batch?.file_sha256) {
@@ -240,7 +248,10 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
       else if (batch) setMessage(nextFile ? 'Observation imported.' : 'Saved observation loaded.')
     } catch (reason) {
       if (!request.signal.aborted) {
-        if (awaitingReturn.current) setHasRead(true)
+        if (reason instanceof MarketObservationWorkspaceError) {
+          setWorkspaceUnavailable(true)
+          onDismissCard()
+        } else if (awaitingReturn.current) setHasRead(true)
         setError(reason instanceof Error ? reason.message : 'Could not read the observation batch. Try again.')
       }
     } finally {
@@ -340,6 +351,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     latitude: place.workplace.latitude, longitude: place.workplace.longitude, precision: place.workplace.precision,
   })))
   const selected = mapped.find(point => point.id === selectedId)
+  const showBatch = hasRead && !workspaceUnavailable
   const mappedJobs = visiblePlaces.filter(({ places }) => places.length > 0).length
   const initialReadPending = !hasRead && !error
   const briefChanged = hasRead && !action && !error && briefFileSha256 != null
@@ -376,12 +388,12 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
       </form>
       {(action || initialReadPending) && <p role="status">{action === 'import' ? 'Checking observation file…' : 'Reading saved observations…'}</p>}
       {message && <p role="status">{message}</p>}
-      {error && <p role="alert" className="market-evidence__error">{error}{observation ? ' The last loaded batch is still available.' : ''}</p>}
+      {error && <p role="alert" className="market-evidence__error">{error}{observation && showBatch ? ' The last loaded batch is still available.' : ''}</p>}
       {hasRead && !observation && !error && !action && <p role={briefChanged ? 'status' : undefined}>
         {briefChanged && 'The batch shown on Home is no longer available. '}
         Import a dated batch of job observations with its source and reuse terms.
       </p>}
-      {observation && hasRead && <>
+      {observation && showBatch && <>
         <p className="market-evidence__source">{observation.cohort.label} · Germany · Observed {formatDay(observation.observed_on)} ·
           {' '}{observation.source.reuse_basis === 'licensed' ? 'Licensed source declared' : 'User-provided observations'}</p>
         <div className="market-evidence__filters" role="group" aria-label="Observation filters">
@@ -397,12 +409,12 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
           {industry && <button type="button" onClick={() => { setIndustry(''); setLimit(pageSize) }}>Clear industry filter {industry}</button>}
         </div>
       </>}
-      {!(initialReadPending && returnTo?.recheckBeforeFocus) && <MarketTrackingPanel observation={observation}
+      {!workspaceUnavailable && !(initialReadPending && returnTo?.recheckBeforeFocus) && <MarketTrackingPanel observation={observation}
         conditions={{ region: trackingRegion, role: trackingConditions.role || null }}
         onOpenCard={onOpenCard} onDismissCard={onDismissTrackingCard} cardRead={cardRead} missingCardKeys={missingCardKeys}
         disclosure={trackingDisclosure} initiallyOpen={Boolean(returnTo?.trackedPosting)} onShowCurrent={handleShowTrackedPosting} />}
       {cardRead?.status === 'failed' && <p role="alert" className="market-evidence__error">{cardRead.message}</p>}
-      {observation && hasRead && <>
+      {observation && showBatch && <>
         <MarketObservationTrends observation={observation} jobs={scopedJobs} briefHeading={briefHeading} briefChanged={briefChanged} onPeriod={handleDrilldown}
           onIndustry={next => handleDrilldown('current', next)} />
         <h3 ref={resultsTitle} tabIndex={-1}>Observed postings</h3>

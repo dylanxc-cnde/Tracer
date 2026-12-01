@@ -219,14 +219,17 @@ for (const width of [1440, 900]) {
       label: 'Arbeitsstätte Berlin (DEMO)', precision: 'worksite', latitude: 52.5186, longitude: 13.4081,
       source_url: `${source}/workplaces/berlin`,
     }
+    const observedBatch = { ...batch, jobs: [sibling, { ...target, workplace, work_mode: 'hybrid' }] }
+    const copiedEmployer = 'Nicht bestätigte Arbeitsumgebung (DEMO)'
+    const copiedBatch = { ...observedBatch, jobs: [sibling, { ...observedBatch.jobs[1], employer: copiedEmployer }] }
     const freshNote = 'Die zuletzt gespeicherte Notiz zur Berliner Arbeitsstätte (DEMO)'
     const unrelatedNote = 'Gleichschlüssige Karte aus anderer Arbeitsumgebung (DEMO)'
     const editScopes = []
     const originScopes = []
+    const observationScopes = []
     const releaseScopedRead = Promise.withResolvers()
     const { nav, dialog, linkedJob, openOrigin, retryOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
       entry: 'activity',
-      observation: { ...batch, jobs: [sibling, { ...target, workplace, work_mode: 'hybrid' }] },
       async prepareActivity() {
         await expect(range).toHaveValue('30')
         await expect(activityRow(older)).toBeVisible()
@@ -253,6 +256,12 @@ for (const width of [1440, 900]) {
         return checkWorkspace ? route.fulfill(scopedCard(verified, 'd'.repeat(64)))
           : route.fulfill({ status: 503, json: { detail: 'Synthetic current observation outage' } })
       },
+      readObservation(route) {
+        observationScopes.push(route.request().headers()[expectedWorkspaceHeader])
+        if (checkWorkspace && observationScopes.length === 1) return route.fulfill(scopedCard(copiedBatch, 'd'.repeat(64)))
+        if (checkWorkspace && observationScopes.length === 2) return route.fulfill({ json: copiedBatch })
+        return route.fulfill(scopedCard(observedBatch))
+      },
       async readCard(route) {
         editScopes.push(route.request().headers()[expectedWorkspaceHeader])
         if (editScopes.length === 1) return route.fulfill(scopedCard({ ...card, revision: 0 }))
@@ -276,12 +285,24 @@ for (const width of [1440, 900]) {
     expect(reads(observations)).toBe(0)
     await retryOrigin.press('Enter')
     await expect(dialog).toHaveCount(0)
-    await expectExactMarketRow(page)
     const explorer = marketExplorer(page)
+    const back = page.getByRole('button', { name: 'Back to Activity', exact: true })
+    if (checkWorkspace) {
+      const retryObservation = explorer.getByRole('button', { name: 'Retry observation read', exact: true })
+      for (const rejected of [1, 2]) {
+        await expect.poll(() => reads(observations)).toBe(rejected)
+        await expect(explorer.getByRole('alert')).toContainText('Could not verify the original workspace. Reopen it and retry the observation read.')
+        await expect(retryObservation).toBeEnabled()
+        await expect(back).toBeInViewport({ ratio: 1 })
+        await expect(main.getByText(copiedEmployer, { exact: true })).toHaveCount(0)
+        await expect(explorer.getByRole('heading', { name: 'Selected workplace', exact: true })).toHaveCount(0)
+        await retryObservation.press('Enter')
+      }
+    }
+    await expectExactMarketRow(page)
     await observedRow(explorer, employer).getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
     const selected = explorer.getByRole('heading', { name: 'Selected workplace', exact: true }).locator('..')
     await expect(selected.getByRole('link', { name: workplace.label, exact: true })).toHaveAttribute('href', workplace.source_url)
-    const back = page.getByRole('button', { name: 'Back to Activity', exact: true })
     await expect(back).toBeInViewport({ ratio: 1 })
     await page.screenshot({ path: testInfo.outputPath('activity-exact-market-workplace.png'), animations: 'disabled' })
 
@@ -326,7 +347,8 @@ for (const width of [1440, 900]) {
     expect(activityReads.length).toBeGreaterThan(earlierReadCount)
     for (const query of activityReads.slice(earlierReadCount)) expect(query).toEqual(priorWeek)
     expect(originScopes).toEqual([workspaceScope, workspaceScope])
-    expect(reads(observations)).toBe(1)
+    expect(observationScopes).toEqual(checkWorkspace
+      ? [workspaceScope, workspaceScope, workspaceScope] : [workspaceScope])
     expect(reads(`${cards}/${siblingKey}`)).toBe(0)
     expect(unexpected).toEqual([])
     expect(diagnostics).toEqual([])
@@ -347,14 +369,15 @@ for (const width of [1440, 900]) {
       label: 'Arbeitsstätte Berlin (DEMO)', precision: 'worksite', latitude: 52.5186, longitude: 13.4081,
       source_url: `${source}/workplaces/berlin`,
     }
+    const observedBatch = { ...batch, jobs: [sibling, { ...target, workplace, work_mode: 'hybrid' }] }
     const main = page.getByRole('main')
     const range = main.getByRole('combobox', { name: 'Time range', exact: true })
     const editScopes = []
     const originScopes = []
+    const observationScopes = []
     const latestNote = 'Aktuelle Notiz nach dem Ausflug vom ursprünglichen Aktivitätseintrag (DEMO)'
-    const { nav, dialog, linkedJob, openOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+    const { nav, dialog, linkedJob, openOrigin, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
       entry: 'activity',
-      observation: { ...batch, jobs: [sibling, { ...target, workplace, work_mode: 'hybrid' }] },
       async prepareActivity() {
         await expect(range).toHaveValue('30')
         await range.press('Home')
@@ -372,10 +395,15 @@ for (const width of [1440, 900]) {
         originScopes.push(route.request().headers()[expectedWorkspaceHeader])
         return route.fulfill(scopedCard(verified))
       },
+      readObservation(route) {
+        observationScopes.push(route.request().headers()[expectedWorkspaceHeader])
+        if (tablet && observationScopes.length === 2) return route.fulfill(scopedCard(observedBatch, 'd'.repeat(64)))
+        return route.fulfill(scopedCard(observedBatch))
+      },
       readCard(route) {
-        const expected = route.request().headers()[expectedWorkspaceHeader]
-        editScopes.push(expected)
-        return route.fulfill(scopedCard(expected ? { ...card, revision: 1, user_notes: latestNote } : { ...card, revision: 0 }))
+        editScopes.push(route.request().headers()[expectedWorkspaceHeader])
+        return route.fulfill(scopedCard(editScopes.length === 3
+          ? { ...card, revision: 1, user_notes: latestNote } : { ...card, revision: 0 }))
       },
     })
     await openOrigin.press('Enter')
@@ -397,9 +425,15 @@ for (const width of [1440, 900]) {
     await form.getByRole('button', { name: tablet ? 'Cancel' : 'Cancel editing', exact: true }).press('Enter')
     await expect(form).toHaveCount(0)
     await page.getByRole('button', { name: 'Back to Market observation', exact: true }).press('Enter')
+    const back = page.getByRole('button', { name: 'Back to Activity', exact: true })
+    if (tablet) {
+      await expect(explorer.getByRole('alert')).toContainText('Could not verify the original workspace. Reopen it and retry the observation read.')
+      await expect(selectedWorkplace).toHaveCount(0)
+      await expect(back).toBeInViewport({ ratio: 1 })
+      await explorer.getByRole('button', { name: 'Retry observation read', exact: true }).press('Enter')
+    }
     await expect(selectedWorkplace).toBeFocused()
     await expect(mapJob.getByRole('link', { name: workplace.label, exact: true })).toHaveAttribute('href', workplace.source_url)
-    const back = page.getByRole('button', { name: 'Back to Activity', exact: true })
     await expect(back).toBeInViewport({ ratio: 1 })
     await page.screenshot({ path: testInfo.outputPath('market-return-after-home-draft.png'), animations: 'disabled' })
 
@@ -411,9 +445,9 @@ for (const width of [1440, 900]) {
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
     await expect(linkedJob).toBeFocused()
-    expect(editScopes).toEqual([undefined, undefined, workspaceScope])
+    expect(editScopes).toEqual([undefined, workspaceScope, workspaceScope])
     expect(originScopes).toEqual([workspaceScope])
-    expect(reads(observations)).toBe(2)
+    expect(observationScopes).toEqual(tablet ? [workspaceScope, workspaceScope, workspaceScope] : [workspaceScope, workspaceScope])
     expect(unexpected).toEqual([])
     expect(diagnostics).toEqual([])
   })
