@@ -18,7 +18,8 @@ import type {
 import type { PostingParseResult } from '../types/postingParse'
 import { isPostingCardResponse } from './postingCardResponse'
 import {
-  bindPostingCardEditWorkspace, EXPECTED_CARD_EDIT_WORKSPACE_HEADER, postingCardEditWorkspace, readPostingCardEditWorkspace,
+  bindPostingCardEditWorkspace, EXPECTED_CARD_EDIT_WORKSPACE_HEADER, hasCardEditWorkspaceConflict,
+  postingCardEditWorkspace, PostingCardEditWorkspaceError, readPostingCardEditWorkspace, requirePostingCardEditWorkspace,
 } from '../cardEditWorkspace'
 import { postingCardUpdateReceiptMatches, sameHttpUrl } from '../postingCardFieldComparisons'
 import {
@@ -44,14 +45,7 @@ export class PostingCardRevisionConflictError extends Error {
   constructor() { super('The saved Card changed while you were editing.') }
 }
 
-export class PostingCardEditWorkspaceError extends Error {
-  readonly issue: 'workspace-changed' | 'workspace-unverified'
-
-  constructor(issue: PostingCardEditWorkspaceError['issue']) {
-    super('Could not verify the original Card workspace.')
-    this.issue = issue
-  }
-}
+export { PostingCardEditWorkspaceError } from '../cardEditWorkspace'
 
 function knownCardInEditWorkspace(cardKey: string, file: string | null): PostingCard | undefined {
   const known = readCurrentPostingCards().get(cardKey)
@@ -302,13 +296,29 @@ async function sendCardCreation(path: string, request: CreatePostingCardRequest,
   throw new PostingCardCreationUncertainError()
 }
 
-export async function listPostingCards(): Promise<PostingCard[]> {
+export async function listPostingCards(signal?: AbortSignal, expectedWorkspaceFile?: string): Promise<PostingCard[]> {
     const response = await fetch(`${API_BASE_URL}/posting/card`,
         {
             method: 'GET',
             cache: 'no-store',
+            signal,
+            ...(expectedWorkspaceFile && {
+              redirect: 'error',
+              headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: expectedWorkspaceFile },
+            }),
         }
     )
+    if (expectedWorkspaceFile) {
+      await requirePostingCardEditWorkspace(response, expectedWorkspaceFile, signal)
+      if (!response.ok) throw new Error('Could not load saved jobs.')
+      const cards: unknown = await response.json()
+      signal?.throwIfAborted()
+      if (!Array.isArray(cards) || !cards.every(card => isPostingCardResponse(card, card?.card_key))) {
+        throw new Error('Could not read the saved jobs.')
+      }
+      for (const card of cards) bindPostingCardEditWorkspace(card, expectedWorkspaceFile)
+      return cards
+    }
     if (!response.ok) {
         const errorBody = await response.text()
 
@@ -317,6 +327,7 @@ export async function listPostingCards(): Promise<PostingCard[]> {
         )
     }
     const responseBody: PostingCard[] = await response.json()
+    signal?.throwIfAborted()
     if (!Array.isArray(responseBody)) return responseBody
     const value = responseBody.filter(card => !isCurrentPostingCardMissing(card?.card_key))
     const current = readCurrentPostingCards()
@@ -602,9 +613,4 @@ export async function updatePostingCard(
   if (isCurrentPostingCardMissing(cardKey)) throw new MissingPostingCardError()
   bindPostingCardEditWorkspace(card, workspaceFile)
   return rememberCurrentPostingCard(card)
-}
-
-function hasCardEditWorkspaceConflict(error: unknown) {
-  return typeof error === 'object' && error !== null && 'detail' in error &&
-    error.detail === 'posting.card_edit_workspace_changed'
 }

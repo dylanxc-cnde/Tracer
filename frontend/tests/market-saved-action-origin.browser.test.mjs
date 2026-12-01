@@ -21,9 +21,11 @@ const filterSettings = JSON.stringify({ region: 'DE-HH', role: 'Werkstudent' })
 const expectedWorkspaceHeader = 'tracer-expected-card-edit-workspace-file'
 const workspaceHeader = 'Tracer-Card-Edit-Workspace-File'
 const workspaceScope = 'c'.repeat(64)
+const copiedWorkspaceScope = 'd'.repeat(64)
 const scopedCard = (json, scope = workspaceScope) => ({
   json, headers: { [workspaceHeader]: scope, 'Access-Control-Expose-Headers': workspaceHeader },
 })
+const matchPath = key => `/matching/card/${key}`
 const posting = postingFixture('a0000000-0000-4000-8000-000000000073', title, { kind: 'url', url: `${source}/shared-posting` })
 posting.details.identity.company_name = { value: employer, origin: 'source' }
 const card = { card_key: cardKey, import_key: posting.importKey, schema_version: 1, created_at: now,
@@ -65,7 +67,7 @@ async function openSearchCard(page, company) {
 }
 
 async function openSavedAction({ page, context, baseURL }, {
-  readOrigin, readSiblingOrigin, observation = batch, readObservation, readCard, importObservation,
+  readOrigin, readSiblingOrigin, observation = batch, readObservation, readCard, readSiblingCard, readCards, readMatch, importObservation,
   today = false, entry = 'home', prepareExplorer, watchedKey = cardKey, readActivity, prepareActivity,
 }) {
   const requests = []
@@ -81,6 +83,8 @@ async function openSavedAction({ page, context, baseURL }, {
     if (!['warning', 'error'].includes(entry.type())) return
     if ([originPath, siblingOriginPath, observations].some(path => entry.location().url === api + path) && /status of 503/.test(entry.text())) return
     if (readCard && entry.location().url === `${api}${cards}/${cardKey}` && /status of (409|503)/.test(entry.text())) return
+    if (readSiblingCard && entry.location().url === `${api}${cards}/${siblingKey}` && /status of 409/.test(entry.text())) return
+    if (readMatch && [cardKey, siblingKey].some(key => entry.location().url === api + matchPath(key)) && /status of 503/.test(entry.text())) return
     diagnostics.push(entry.text())
   })
   await context.route('**/*', async route => {
@@ -94,9 +98,16 @@ async function openSavedAction({ page, context, baseURL }, {
       if (url.pathname === originPath) return readOrigin(route)
       if (url.pathname === siblingOriginPath && readSiblingOrigin) return readSiblingOrigin(route)
       if (url.pathname === observations) return readObservation ? readObservation(route) : route.fulfill({ json: observation })
-      if (url.pathname === cards) return route.fulfill({ json: [siblingCard, card] })
+      if (url.pathname === cards) {
+        if (readCards) return readCards(route)
+        const available = [siblingCard, card]
+        return route.fulfill(request.headers()[expectedWorkspaceHeader] ? scopedCard(available) : { json: available })
+      }
       if (url.pathname === `${cards}/${cardKey}`) return readCard ? readCard(route) : route.fulfill({ json: card })
-      if (url.pathname === `${cards}/${siblingKey}`) return route.fulfill({ json: siblingCard })
+      if (url.pathname === `${cards}/${siblingKey}`) return readSiblingCard ? readSiblingCard(route) : route.fulfill({ json: siblingCard })
+      if (readMatch && [cardKey, siblingKey].some(key => url.pathname === matchPath(key))) {
+        return readMatch(route, url.pathname.split('/').at(-1))
+      }
       if (url.pathname === '/search') return route.fulfill({ json: {
         results: [[otherEmployer, siblingKey], [employer, cardKey]].map(([company, key]) => ({
           type: 'job', source: 'Card library', title, snippet: company, target: { kind: 'card', id: key }, card_missing: false,
@@ -448,6 +459,141 @@ for (const width of [1440, 900]) {
     expect(editScopes).toEqual([undefined, workspaceScope, workspaceScope])
     expect(originScopes).toEqual([workspaceScope])
     expect(observationScopes).toEqual(tablet ? [workspaceScope, workspaceScope, workspaceScope] : [workspaceScope, workspaceScope])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
+function savedComparisonMatch(savedCard, version) {
+  const inputs = { fingerprint: `inputs-${savedCard.card_key}`, posting_revision: 'current-card',
+    profile_revision: 1, goal_revision: 1, rule_revision: 'confirmed-rules' }
+  return { current_inputs: inputs, stale: false, stale_reasons: [], match: {
+    match_id: `b${savedCard.card_key.slice(1)}`, card_key: savedCard.card_key, version, revision: 1,
+    created_at: now, updated_at: now, mode: 'local_review', inputs, posting_snapshot: savedCard.posting,
+    profile_snapshot: { profile_id: 'a0000000-0000-4000-8000-000000000095', revision: 1, confirmed_at: now, evidence: [] },
+    goal_snapshot: { goal_id: 'a0000000-0000-4000-8000-000000000096', revision: 1, confirmed_at: now, objective: null, constraints: [] },
+    groups: [], judgments: [],
+    summary: { groups: [], qualification_warnings: [], capability_gaps: [], preference_conflicts: [],
+      evidence_coverage: { total: 0, linked: 0, unknown: 0, explicitly_not_applicable: 0 } },
+  } }
+}
+
+for (const width of [1440, 900]) {
+  test(`NS-13 Activity verifies the workspace for Market comparisons at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const tablet = width === 900
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const workplace = {
+      label: 'Arbeitsstätte Berlin (DEMO)', precision: 'worksite', latitude: 52.5186, longitude: 13.4081,
+      source_url: `${source}/workplaces/berlin`,
+    }
+    const observed = { ...batch, jobs: [sibling, { ...target, workplace, work_mode: 'hybrid' }] }
+    const otherTitle = 'Vergleichsstelle für regionale Infrastruktur (DEMO)'
+    const otherCard = { ...siblingCard, posting_alias: otherTitle, revision: 0 }
+    const copiedTitle = 'Vergleichsstelle aus der kopierten Datenbank (DEMO)'
+    const copiedCard = { ...otherCard, posting_alias: copiedTitle, revision: 2 }
+    const exactTime = '2026-11-29T09:30:00.000Z'
+    const event = { event_id: savedEvent.event_id, occurred_at: exactTime, kind: 'card_updated',
+      subject_key: 'synthetic-operation:comparison', card_key: cardKey }
+    const activityBody = { events: [event], recording_started_at: exactTime,
+      linked_jobs: [{ card_key: cardKey, card_title: title, card_missing: false }] }
+    const main = page.getByRole('main')
+    const range = main.getByRole('combobox', { name: 'Time range', exact: true })
+    const listScopes = []
+    const matchScopes = new Map([[cardKey, []], [siblingKey, []]])
+    const actionScopes = []
+    const scope = route => route.request().headers()[expectedWorkspaceHeader]
+    const { nav, dialog, linkedJob, openOrigin, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+      entry: 'activity',
+      async prepareActivity() {
+        await expect(range).toHaveValue('30')
+        await range.press('Home')
+        return main.getByRole('listitem').filter({ has: page.locator(`time[datetime="${exactTime}"]`) })
+          .getByRole('button', { name: 'Open job', exact: true })
+      },
+      readActivity: (route, query) => route.fulfill({ json: query.include_linked_jobs ? activityBody : {
+        events: [], recording_started_at: null,
+      } }),
+      readOrigin: route => route.fulfill(scopedCard(verified)),
+      readObservation: route => route.fulfill(scopedCard(observed)),
+      readCard: route => route.fulfill(scopedCard({ ...card, revision: 0 })),
+      readCards(route) {
+        listScopes.push(scope(route))
+        if (listScopes.length > 1) return route.fulfill(scopedCard([card, otherCard]))
+        return route.fulfill(tablet ? { json: [card, copiedCard] } : scopedCard([card, copiedCard], copiedWorkspaceScope))
+      },
+      readMatch(route, key) {
+        const attempts = matchScopes.get(key)
+        attempts.push(scope(route))
+        if (attempts.length > 1) return route.fulfill(scopedCard(savedComparisonMatch(key === cardKey ? card : otherCard,
+          key === cardKey ? 2 : 4)))
+        if (key === siblingKey) return route.fulfill({ status: 503, json: { detail: 'Synthetic comparison read outage' } })
+        const copy = savedComparisonMatch(card, 9)
+        return route.fulfill(tablet ? { json: copy } : scopedCard(copy, copiedWorkspaceScope))
+      },
+      readSiblingCard(route) {
+        actionScopes.push(scope(route))
+        if (actionScopes.length > 1) return route.fulfill(scopedCard(otherCard))
+        if (tablet) return route.fulfill({ json: copiedCard })
+        return actionScopes[0] === workspaceScope
+          ? route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+          : route.fulfill(scopedCard(copiedCard, copiedWorkspaceScope))
+      },
+    })
+    await openOrigin.press('Enter')
+    await expectExactMarketRow(page)
+    const explorer = marketExplorer(page)
+    const related = main.getByRole('region', { name: 'Related saved jobs', exact: true })
+    const copiedOption = related.getByRole('option', { name: new RegExp(copiedTitle.replace(' (DEMO)', '')) })
+    const listRetry = related.getByRole('button', { name: 'Retry loading saved jobs', exact: true })
+    await expect.poll(async () => ({ canRetry: await listRetry.isVisible(), offeredCopy: await copiedOption.count() }))
+      .toEqual({ canRetry: true, offeredCopy: 0 })
+    await expect(related.getByRole('alert')).toContainText('original workspace')
+    await listRetry.press('Enter')
+    await expect(related.getByRole('combobox', { name: 'Reference saved job', exact: true }).locator(`option[value="${siblingKey}"]`))
+      .toContainText(otherTitle)
+    expect(listScopes).toEqual([workspaceScope, workspaceScope])
+
+    await observedRow(explorer, employer).getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+    const selectedWorkplace = explorer.getByRole('heading', { name: 'Selected workplace', exact: true })
+    const mapJob = selectedWorkplace.locator('..').getByRole('article', { name: title, exact: true })
+    await expect(mapJob.getByRole('link', { name: workplace.label, exact: true })).toHaveAttribute('href', workplace.source_url)
+    await mapJob.getByRole('button', { name: 'Open saved Card', exact: true }).press('Enter')
+    await dialog.getByRole('button', { name: 'Compare with a saved job', exact: true }).press('Enter')
+    await related.getByRole('combobox', { name: 'Other saved job', exact: true }).selectOption(siblingKey)
+    await related.getByRole('button', { name: 'Compare selected jobs', exact: true }).press('Enter')
+    const comparison = related.getByRole('region', { name: 'Saved match comparison', exact: true })
+    const reference = comparison.getByRole('article', { name: title, exact: true })
+    const compared = comparison.getByRole('article', { name: otherTitle, exact: true })
+    await expect(reference.getByRole('alert')).toContainText('original workspace')
+    await expect(reference.getByText(/^Review 9,/)).toHaveCount(0)
+    await expect(compared.getByRole('alert')).toContainText('Could not load this saved match')
+    await reference.getByRole('button', { name: 'Retry saved match', exact: true }).press('Enter')
+    await compared.getByRole('button', { name: 'Retry saved match', exact: true }).press('Enter')
+    await expect(reference.getByText(/^Review 2,/)).toBeVisible()
+    await expect(compared.getByText(/^Review 4,/)).toBeVisible()
+    await expect(comparison.getByText('Both saved matches use the same confirmed Profile, Goal and rules.')).toBeVisible()
+    expect([...matchScopes.values()]).toEqual([[workspaceScope, workspaceScope], [workspaceScope, workspaceScope]])
+
+    const action = compared.getByRole('button', { name: tablet ? 'Record application' : 'Plan follow-up', exact: true })
+    const form = page.getByRole('form', { name: tablet ? 'Record application' : 'Add event', exact: true })
+    await action.press('Enter')
+    await expect(compared.getByRole('alert')).toContainText('original workspace')
+    await expect(nav.getByRole('button', { name: 'Market', exact: true })).toHaveAttribute('aria-current', 'page')
+    await expect(form).toHaveCount(0)
+    await action.press('Enter')
+    await expect(form.getByText(/^Selected job:/)).toContainText(otherTitle)
+    await expect(form.getByText(copiedTitle, { exact: true })).toHaveCount(0)
+    expect(actionScopes).toEqual([workspaceScope, workspaceScope])
+    await form.getByRole('button', { name: tablet ? 'Cancel' : 'Cancel editing', exact: true }).press('Enter')
+    await page.getByRole('button', { name: 'Back to Market observation', exact: true }).press('Enter')
+    await expect(selectedWorkplace).toBeFocused()
+    await expect(mapJob.getByRole('link', { name: workplace.label, exact: true })).toHaveAttribute('href', workplace.source_url)
+    await page.getByRole('button', { name: 'Back to Activity', exact: true }).press('Enter')
+    await expect(range).toHaveValue('7')
+    await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(linkedJob).toBeFocused()
     expect(unexpected).toEqual([])
     expect(diagnostics).toEqual([])
   })

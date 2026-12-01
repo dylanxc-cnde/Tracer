@@ -1,5 +1,6 @@
 import type { CandidateProfile, JobSearchGoal, MatchRecord, MatchView, SaveGoalRequest, SaveJudgmentRequest, SaveProfileRequest } from '../types/profileMatch'
 import { constraintKinds, evidenceKinds, statusLabels } from '../types/profileMatch'
+import { EXPECTED_CARD_EDIT_WORKSPACE_HEADER, requirePostingCardEditWorkspace } from '../../postings/cardEditWorkspace'
 
 const API_BASE_URL = 'http://127.0.0.1:8000'
 export class PersonalApiError extends Error {
@@ -118,16 +119,22 @@ function matchHistory(v: unknown, key: string, includeRevisions: boolean): boole
   })
 }
 
-async function request<T>(path: string, method: 'GET' | 'PUT' | 'POST', validate: (v: unknown) => boolean, body?: object, signal?: AbortSignal): Promise<T> {
+async function request<T>(path: string, method: 'GET' | 'PUT' | 'POST', validate: (v: unknown) => boolean,
+  body?: object, signal?: AbortSignal, expectedWorkspaceFile?: string): Promise<T> {
   const writing = method !== 'GET'
   let response: Response
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, { method, signal, ...(body ? {
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    } : {}) })
+    const headers: HeadersInit | undefined = body ? { 'Content-Type': 'application/json' }
+      : expectedWorkspaceFile ? { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: expectedWorkspaceFile } : undefined
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      method, signal,
+      ...(headers && { headers }), ...(body && { body: JSON.stringify(body) }),
+      ...(expectedWorkspaceFile && { cache: 'no-store', redirect: 'error' }),
+    })
   } catch {
     throw new PersonalApiError(writing ? 'Save outcome unknown. Read saved data before another write.' : 'Could not load local data. Try again.', writing)
   }
+  if (expectedWorkspaceFile) await requirePostingCardEditWorkspace(response, expectedWorkspaceFile, signal)
   if (!response.ok) {
     // Never display response bodies, personal values or storage exception text.
     if (response.status === 409) throw new PersonalApiError('Inputs changed. Read saved data and compare before confirming again.', true)
@@ -148,7 +155,8 @@ export const getJobSearchGoal = () => request<JobSearchGoal | null>('/goal', 'GE
 export const saveCandidateProfile = (body: SaveProfileRequest) => request<CandidateProfile>('/profile', 'PUT', v => v !== null && profile(v), body)
 export const saveJobSearchGoal = (body: SaveGoalRequest) => request<JobSearchGoal>('/goal', 'PUT', v => v !== null && goal(v), body)
 const base = (key: string) => `/matching/card/${encodeURIComponent(key)}`
-export const getPostingMatch = (key: string, signal?: AbortSignal) => request<MatchView>(base(key), 'GET', v => matchForCard(v, key), undefined, signal)
+export const getPostingMatch = (key: string, signal?: AbortSignal, expectedWorkspaceFile?: string) =>
+  request<MatchView>(base(key), 'GET', v => matchForCard(v, key), undefined, signal, expectedWorkspaceFile)
 export async function getPostingMatchHistory(key: string, signal: AbortSignal, { includeRevisions = false } = {}): Promise<{
   records: MatchRecord[]; cardMissing: boolean; earlierInputs: ReadonlySet<string>
 }> {

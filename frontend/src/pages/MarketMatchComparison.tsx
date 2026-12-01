@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import type { Ref } from 'react'
 import { PostingCardMatchEvidence } from '../components/posting-card/details/components/PostingCardMatchEvidence'
-import { getPostingCard, MissingPostingCardError } from '../postings/api/postings'
+import { getPostingCard, MissingPostingCardError, PostingCardEditWorkspaceError } from '../postings/api/postings'
 import type { PostingCard } from '../postings/types/postingCard'
 import { getPostingMatch, MissingPostingMatchCardError } from '../profile/api/profileMatch'
 import { importanceLabels, matchDimensionLabels } from '../profile/types/profileMatch'
@@ -10,15 +10,16 @@ import { savedJobCompany, savedJobTitle } from './marketJobs'
 import './MarketMatchComparison.css'
 
 type Side = 'reference' | 'related'
-type MatchRead = { status: 'loading' | 'failed' } | { status: 'ready'; view: MatchView }
+type MatchRead = { status: 'loading' } | { status: 'failed'; workspace?: boolean } | { status: 'ready'; view: MatchView }
 type CardAction = 'follow-up' | 'application'
-type ActionRead = { kind: CardAction; status: 'loading' | 'failed' }
+type ActionRead = { kind: CardAction; status: 'loading' } | { kind: CardAction; status: 'failed'; workspace?: boolean }
 export type MarketMatchComparisonHandle = { cancelAction: () => void; focus: () => void }
 type Props = {
   ref?: Ref<MarketMatchComparisonHandle>
   reference: PostingCard
   related: PostingCard
   revealOnOpen?: boolean
+  workspaceFile?: string
   relatedLabel?: string
   referenceDistinction?: string
   relatedDistinction?: string
@@ -74,7 +75,9 @@ function MarketMatchColumn({ card, side, label, distinction, read, action, busy,
     <p>{[savedJobCompany(card), distinction].filter(Boolean).join(' · ')}</p>
     {!missing && read.status === 'loading' && <p role="status">Loading saved match…</p>}
     {!missing && read.status === 'failed' && <div>
-      <p role="alert" className="posting-match__error">Could not load this saved match.</p>
+      <p role="alert" className="posting-match__error">{read.workspace
+        ? 'Could not verify the original workspace. Reopen it and retry this saved match.'
+        : 'Could not load this saved match.'}</p>
       <button className="market-page__action" type="button" onClick={event => {
         if (document.activeElement === event.currentTarget) heading.current?.focus({ preventScroll: true })
         onRetry()
@@ -106,13 +109,14 @@ function MarketMatchColumn({ card, side, label, distinction, read, action, busy,
     </>}
     {action?.status === 'loading' && <p role="status">Reading current Card…</p>}
     {action?.status === 'failed' && <p role="alert" className="posting-match__error">
-      {action.kind === 'follow-up' ? 'Could not read the current Card. Try planning again.'
-        : 'Could not read the current Card. Try recording again.'}
+      {action.workspace ? 'Could not verify the original workspace. Reopen it and try this action again.'
+        : action.kind === 'follow-up' ? 'Could not read the current Card. Try planning again.'
+          : 'Could not read the current Card. Try recording again.'}
     </p>}
   </article>
 }
 
-export function MarketMatchComparison({ ref, reference, related, revealOnOpen = false, relatedLabel = 'Related job', referenceDistinction, relatedDistinction, missingCardKeys,
+export function MarketMatchComparison({ ref, reference, related, revealOnOpen = false, workspaceFile, relatedLabel = 'Related job', referenceDistinction, relatedDistinction, missingCardKeys,
   onClose, onCardMissing, onActionStart, onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary }: Props) {
   const [reads, setReads] = useState<Record<Side, MatchRead>>({ reference: { status: 'loading' }, related: { status: 'loading' } })
   const [actions, setActions] = useState<Partial<Record<Side, ActionRead>>>({})
@@ -161,16 +165,16 @@ export function MarketMatchComparison({ ref, reference, related, revealOnOpen = 
     matchRequests.current.set(side, controller)
     setReads(current => ({ ...current, [side]: { status: 'loading' } }))
     try {
-      const view = await getPostingMatch(key, controller.signal)
+      const view = await getPostingMatch(key, controller.signal, workspaceFile)
       if (!controller.signal.aborted) setReads(current => ({ ...current, [side]: { status: 'ready', view } }))
     } catch (error) {
       if (controller.signal.aborted) return
       if (error instanceof MissingPostingMatchCardError) onCardMissing(key)
-      else setReads(current => ({ ...current, [side]: { status: 'failed' } }))
+      else setReads(current => ({ ...current, [side]: { status: 'failed', workspace: error instanceof PostingCardEditWorkspaceError } }))
     } finally {
       if (matchRequests.current.get(side) === controller) matchRequests.current.delete(side)
     }
-  }, [onCardMissing])
+  }, [onCardMissing, workspaceFile])
 
   useEffect(() => {
     let active = true
@@ -189,7 +193,7 @@ export function MarketMatchComparison({ ref, reference, related, revealOnOpen = 
     actionRequest.current = request
     setActions(current => ({ ...current, [side]: { kind, status: 'loading' } }))
     try {
-      const card = await getPostingCard(cardKey, request.controller.signal)
+      const card = await getPostingCard(cardKey, request.controller.signal, workspaceFile)
       if (actionRequest.current === request && !request.controller.signal.aborted) {
         if (kind === 'follow-up') onPlanFollowUp(card)
         else onRecordApplication(card)
@@ -199,7 +203,7 @@ export function MarketMatchComparison({ ref, reference, related, revealOnOpen = 
       if (error instanceof MissingPostingCardError) {
         onCardMissing(cardKey)
         setActions(current => ({ ...current, [side]: undefined }))
-      } else setActions(current => ({ ...current, [side]: { kind, status: 'failed' } }))
+      } else setActions(current => ({ ...current, [side]: { kind, status: 'failed', workspace: error instanceof PostingCardEditWorkspaceError } }))
     } finally {
       if (actionRequest.current === request) actionRequest.current = null
     }

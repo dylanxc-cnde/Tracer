@@ -28,6 +28,7 @@ from .postings import (
     CARD_CREATION_WORKSPACE_FILE_HEADER,
     CARD_CREATION_WORKSPACE_HEADER,
     CARD_EDIT_WORKSPACE_FILE_HEADER,
+    EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER,
     create_postings_router,
 )
 from .profiles import create_profiles_router
@@ -116,8 +117,9 @@ def create_app(
                     content={"detail": CARD_CREATION_INVALID_DETAIL},
                     headers=headers,
                 )
-        if getattr(request.scope.get("route"), "name", None) in {
-            "read_posting_card", "update_posting_card_in_workspace",
+        route_name = getattr(request.scope.get("route"), "name", None)
+        if route_name in {
+            "read_posting_card", "read_posting_cards", "update_posting_card_in_workspace",
         }:
             return JSONResponse(
                 status_code=422,
@@ -128,7 +130,15 @@ def create_app(
             "/matching/card/"
         ):
             # Personal request validation must not echo facts or evidence text.
-            return JSONResponse(status_code=422, content={"detail": "personal.invalid_request"})
+            headers = (
+                {"Cache-Control": "no-store"}
+                if route_name == "read_match"
+                and EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER in request.headers
+                else None
+            )
+            return JSONResponse(
+                status_code=422, content={"detail": "personal.invalid_request"}, headers=headers,
+            )
         if request.method == "POST" and request.url.path == "/settings/ai/providers":
             # Validation errors can echo the full request, including secrets.
             # Do not serialize input, field names, context, or the raw error here.

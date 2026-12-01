@@ -74,7 +74,19 @@ CARD_EDIT_WORKSPACE_FILE_HEADER = "Tracer-Card-Edit-Workspace-File"
 EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER = "Tracer-Expected-Card-Edit-Workspace-File"
 CARD_EDIT_WORKSPACE_CHANGED = "posting.card_edit_workspace_changed"
 CARD_EDIT_WORKSPACE_FILE_PATTERN = r"^[a-f0-9]{64}$"
+ExpectedCardEditWorkspaceFile = Annotated[str | None, Header(
+    alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER,
+    pattern=CARD_EDIT_WORKSPACE_FILE_PATTERN,
+)]
 CardActivityKind = Literal["card_saved", "card_updated"]
+
+
+def card_edit_workspace_changed() -> HTTPException:
+    return HTTPException(
+        status.HTTP_409_CONFLICT,
+        detail=CARD_EDIT_WORKSPACE_CHANGED,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def create_postings_router(
@@ -148,13 +160,6 @@ def create_postings_router(
 
     def card_edit_headers() -> dict[str, str]:
         return {"Cache-Control": "no-store", CARD_EDIT_WORKSPACE_FILE_HEADER: workspace_file.scope}
-
-    def card_edit_workspace_changed() -> HTTPException:
-        return HTTPException(
-            status.HTTP_409_CONFLICT,
-            detail=CARD_EDIT_WORKSPACE_CHANGED,
-            headers={"Cache-Control": "no-store"},
-        )
 
     def get_posting_card(
         card_key: UUID, *, headers: dict[str, str] | None = None
@@ -442,10 +447,7 @@ def create_postings_router(
     def read_posting_card(
         card_key: UUID,
         response: Response,
-        expected_workspace_file: Annotated[str | None, Header(
-            alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER,
-            pattern=CARD_EDIT_WORKSPACE_FILE_PATTERN,
-        )] = None,
+        expected_workspace_file: ExpectedCardEditWorkspaceFile = None,
     ) -> PostingCard:
         if expected_workspace_file is not None and expected_workspace_file != workspace_file.scope:
             raise card_edit_workspace_changed()
@@ -510,8 +512,26 @@ def create_postings_router(
         return card
 
     @router.get("/card")
-    def read_posting_cards() -> tuple[PostingCard, ...]:
-        return posting_card_store.get_all()
+    def read_posting_cards(
+        response: Response,
+        expected_workspace_file: ExpectedCardEditWorkspaceFile = None,
+    ) -> tuple[PostingCard, ...]:
+        if expected_workspace_file is None:
+            return posting_card_store.get_all()
+        if expected_workspace_file != workspace_file.scope:
+            raise card_edit_workspace_changed()
+        try:
+            cards = posting_card_store.get_all(workspace_file=workspace_file)
+        except UserSettingsWorkspaceChanged:
+            raise card_edit_workspace_changed() from None
+        except (sqlite3.Error, ValidationError):
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="posting.card_storage_unavailable",
+                headers={"Cache-Control": "no-store"},
+            ) from None
+        response.headers.update(card_edit_headers())
+        return cards
 
     @router.get("/watchlist")
     def read_posting_watchlist() -> tuple[WatchedPostingCard, ...]:

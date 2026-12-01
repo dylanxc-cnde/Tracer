@@ -8,7 +8,8 @@ SQLite database, the existing API factories and no credentials, provider or mode
 """
 
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
+from shutil import copyfile
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -32,6 +33,9 @@ NEW_TABLES = {"personal_revisions", "match_revisions"}
 FORBIDDEN_KEY_PARTS = ("score", "probability", "rank", "weight", "percent")
 ENROLLED = "Must be currently enrolled at a German university"
 NOT_ENROLLED = "Not currently enrolled (graduated in 2025)"
+CARD_WORKSPACE = "Tracer-Card-Edit-Workspace-File"
+EXPECTED_CARD_WORKSPACE = "Tracer-Expected-Card-Edit-Workspace-File"
+CARD_WORKSPACE_CHANGED = (409, {"detail": "posting.card_edit_workspace_changed"})
 
 
 @pytest.fixture(autouse=True)
@@ -148,6 +152,136 @@ def start_review(client, card):
     )
     assert response.status_code == 200, response.text
     return response.json()
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["live", "restarted"])
+def test_scoped_comparison_reads_filter_the_workspace_file(database_path, key_store, restart):
+    card = add_card(database_path, address="Berlin")
+    original = database_path.with_name("original.sqlite3")
+    replacement = database_path.with_name("replacement.sqlite3")
+    routes = ("/posting/card", match_url(card))
+    card_url = f"/posting/card/{card.card_key}"
+
+    with TestClient(create_app(database_path=database_path, api_key_store=key_store)) as running:
+        save_goal(running, objective="Original Berlin goal")
+        start_review(running, card)
+        expected_file = running.get(card_url).headers[CARD_WORKSPACE]
+        original_bodies = tuple(running.get(route).json() for route in routes)
+        original_bytes = database_path.read_bytes()
+        copyfile(database_path, replacement)
+        assert replacement.read_bytes() == original_bytes
+        with TestClient(create_app(database_path=replacement, api_key_store=key_store)) as copied:
+            changed = patch_current_card(
+                copied, card_url,
+                json=make_card_update_request(
+                    position_title="Replacement posting", primary_address="Potsdam",
+                    changed_fields=["position_title", "primary_address"],
+                ),
+            )
+            assert changed.status_code == 200, changed.text
+            save_goal(copied, objective="Replacement Potsdam goal", revision=1)
+            start_review(copied, card)
+            replacement_bodies = tuple(copied.get(route).json() for route in routes)
+        replacement_bytes = replacement.read_bytes()
+        database_path.replace(original)
+        replacement.replace(database_path)
+
+        headers = {EXPECTED_CARD_WORKSPACE: expected_file}
+        checked_client = (
+            TestClient(create_app(database_path=database_path, api_key_store=key_store))
+            if restart else nullcontext(running)
+        )
+        with checked_client as current:
+            for route, replacement_body in zip(routes, replacement_bodies, strict=True):
+                legacy = current.get(route)
+                assert (legacy.status_code, legacy.json()) == (200, replacement_body)
+                assert CARD_WORKSPACE not in legacy.headers
+                rejected = current.get(route, headers=headers)
+                assert (rejected.status_code, rejected.json()) == CARD_WORKSPACE_CHANGED
+                assert rejected.headers["Cache-Control"] == "no-store"
+                assert CARD_WORKSPACE not in rejected.headers
+
+        assert database_path.read_bytes() == replacement_bytes
+        assert original.read_bytes() == original_bytes
+        database_path.replace(replacement)
+        original.replace(database_path)
+
+    with TestClient(create_app(database_path=database_path, api_key_store=key_store)) as restored:
+        invalid_details = ("posting.card_edit_invalid_request", "personal.invalid_request")
+        for route, original_body, detail in zip(routes, original_bodies, invalid_details, strict=True):
+            accepted = restored.get(route, headers={**headers, "Origin": "http://localhost:5173"})
+            assert (accepted.status_code, accepted.json()) == (200, original_body)
+            assert accepted.headers[CARD_WORKSPACE] == expected_file
+            assert accepted.headers["Cache-Control"] == "no-store"
+            assert CARD_WORKSPACE in accepted.headers["Access-Control-Expose-Headers"]
+            invalid = restored.get(route, headers={EXPECTED_CARD_WORKSPACE: "invalid"})
+            assert (invalid.status_code, invalid.json()) == (422, {"detail": detail})
+            assert invalid.headers["Cache-Control"] == "no-store"
+            assert CARD_WORKSPACE not in invalid.headers
+        missing_path = f"/matching/card/{uuid4()}"
+        missing = restored.get(missing_path, headers=headers)
+        assert (missing.status_code, missing.json()) == (404, {"detail": "match.card_not_found"})
+        assert missing.headers[CARD_WORKSPACE] == expected_file
+        assert missing.headers["Cache-Control"] == "no-store"
+        legacy_missing = restored.get(missing_path)
+        assert (legacy_missing.status_code, legacy_missing.json()) == (404, missing.json())
+        assert CARD_WORKSPACE not in legacy_missing.headers
+    assert database_path.read_bytes() == original_bytes
+    assert replacement.read_bytes() == replacement_bytes
+
+
+@pytest.mark.parametrize("route_kind", ["list", "match"])
+def test_scoped_comparison_reads_check_the_file_after_loading(
+    database_path, key_store, monkeypatch, route_kind,
+):
+    card = add_card(database_path)
+    original = database_path.with_name("original.sqlite3")
+    replacement = database_path.with_name("replacement.sqlite3")
+    route = "/posting/card" if route_kind == "list" else match_url(card)
+    decode_card = PostingCard.model_validate_json
+
+    def decode_then_replace(payload):
+        decoded = decode_card(payload)
+        if not original.exists():
+            database_path.replace(original)
+            replacement.replace(database_path)
+        return decoded
+
+    with TestClient(create_app(database_path=database_path, api_key_store=key_store)) as client:
+        expected_file = client.get(f"/posting/card/{card.card_key}").headers[CARD_WORKSPACE]
+        copyfile(database_path, replacement)
+        before = database_path.read_bytes()
+        monkeypatch.setattr(PostingCard, "model_validate_json", staticmethod(decode_then_replace))
+
+        response = client.get(route, headers={EXPECTED_CARD_WORKSPACE: expected_file})
+
+    assert original.exists()
+    assert (response.status_code, response.json()) == CARD_WORKSPACE_CHANGED
+    assert response.headers["Cache-Control"] == "no-store"
+    assert CARD_WORKSPACE not in response.headers
+    assert database_path.read_bytes() == original.read_bytes() == before
+
+
+def test_scoped_comparison_storage_errors_do_not_prove_the_workspace(client, database_path):
+    card = add_card(database_path)
+    expected_file = client.get(f"/posting/card/{card.card_key}").headers[CARD_WORKSPACE]
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute(
+            "UPDATE posting_cards SET payload_json=? WHERE card_key=?",
+            ("A raw storage value must stay private.", str(card.card_key)),
+        )
+    before = database_path.read_bytes()
+
+    for route, detail in (
+        ("/posting/card", "posting.card_storage_unavailable"),
+        (match_url(card), "match.storage_unavailable"),
+    ):
+        response = client.get(route, headers={EXPECTED_CARD_WORKSPACE: expected_file})
+        assert (response.status_code, response.json()) == (503, {"detail": detail})
+        assert response.headers["Cache-Control"] == "no-store"
+        assert CARD_WORKSPACE not in response.headers
+
+    assert database_path.read_bytes() == before
 
 
 def find_target(view, label, importance=None, dimension=None):

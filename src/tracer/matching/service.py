@@ -10,8 +10,10 @@ from tracer.postings.models.posting_card import PostingCard
 from tracer.postings.models.posting_details import (
     PostingDetails, RequirementImportance, RequirementItemRule,
 )
+from tracer.postings.stores.workspace_transaction import posting_transaction
 from tracer.profiles.models import CandidateProfile, JobSearchGoal
 from tracer.profiles.store import InvalidReference, ProfileStore, RevisionConflict
+from tracer.settings.workspace_file import ProfileWorkspaceFile
 
 from .models import (
     RULE_REVISION, EvaluateMatchRequest, EvidenceCoverage, GroupResult, Judgment,
@@ -133,9 +135,10 @@ class MatchService:
                         reasons.append(label)
         return MatchView(current_inputs=inputs, match=record, stale=bool(reasons), stale_reasons=tuple(reasons))
 
-    def get(self, card_key: UUID) -> MatchView:
-        with closing(sqlite3.connect(self.database_path)) as connection, connection:
-            connection.execute("BEGIN")
+    def get(
+        self, card_key: UUID, *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> MatchView:
+        with posting_transaction(self.database_path, workspace_file) as connection:
             inputs, _, _, _ = self._inputs(connection, card_key)
             records = MatchStore.read_all(connection, card_key)
             return self._view(inputs, records[0] if records else None)

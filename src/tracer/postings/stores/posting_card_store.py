@@ -362,25 +362,17 @@ class PostingCardStore:
             _CHECK_POSTING_CARD_EXISTS, (str(card_key),)
         ).fetchone() is not None
 
-    def get_all(self) -> tuple[PostingCard, ...]:
+    def get_all(
+        self, *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> tuple[PostingCard, ...]:
         """Get all stored posting cards.
 
         Returns:
             Stored cards ordered from newest to oldest.
         """
-        connection = sqlite3.connect(self._database_path)
-
-        try:
-            rows = connection.execute(
-                _SELECT_ALL_POSTING_CARDS
-            ).fetchall()
-        finally:
-            connection.close()
-
-        return tuple(
-            PostingCard.model_validate_json(row[0])
-            for row in rows
-        )
+        with posting_transaction(self._database_path, workspace_file) as connection:
+            rows = connection.execute(_SELECT_ALL_POSTING_CARDS).fetchall()
+            return tuple(PostingCard.model_validate_json(row[0]) for row in rows)
 
     def delete(self, card_key: UUID) -> bool:
         """Delete one stored posting card.

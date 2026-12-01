@@ -18,7 +18,8 @@ import type { MarketWatchlistHandle } from './MarketWatchlist'
 import './MarketPage.css'
 
 type SavedJobs =
-  | { status: 'loading' | 'failed' }
+  | { status: 'loading' }
+  | { status: 'failed'; workspace?: boolean }
   | { status: 'ready'; cards: PostingCard[] }
 
 type DetailScope = 'related' | 'watchlist' | 'role-domains' | 'observation'
@@ -77,18 +78,18 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   }>(null)
 
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
 
     async function loadSavedJobs() {
       // Let Strict Mode discard its first setup before issuing a read.
       await Promise.resolve()
-      if (!active) return
+      if (controller.signal.aborted) return
 
       const confirmedDuringList = new Map<string, PostingCard>()
       pendingListDetails.current = confirmedDuringList
       try {
-        const cards = await listPostingCards()
-        if (!active) return
+        const cards = await listPostingCards(controller.signal, observationWorkspaceFile)
+        if (controller.signal.aborted) return
         // A pending list can predate a detail read accepted while it was loading.
         const reconciled = new Map(cards.map(card => [card.card_key, card]))
         for (const [key, card] of confirmedDuringList) {
@@ -97,16 +98,16 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         }
         for (const key of confirmedMissingCards.current) reconciled.delete(key)
         setSavedJobs({ status: 'ready', cards: [...reconciled.values()] })
-      } catch {
-        if (active) setSavedJobs({ status: 'failed' })
+      } catch (error) {
+        if (!controller.signal.aborted) setSavedJobs({ status: 'failed', workspace: error instanceof PostingCardEditWorkspaceError })
       } finally {
         if (pendingListDetails.current === confirmedDuringList) pendingListDetails.current = null
       }
     }
 
     void loadSavedJobs()
-    return () => { active = false }
-  }, [listAttempt])
+    return () => controller.abort()
+  }, [listAttempt, observationWorkspaceFile])
 
   useEffect(() => () => detailRequest.current?.controller.abort(), [])
 
@@ -161,14 +162,14 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   }, [])
 
   const handleMissingCard = useCallback((cardKey: string) => {
-    rememberMissingPostingCard(cardKey)
+    if (!observationWorkspaceFile) rememberMissingPostingCard(cardKey)
     reconcileSavedJob(cardKey)
     watchlist.current?.observeCardIdentity(cardKey, null)
     const next = new Set(confirmedMissingCards.current).add(cardKey)
     confirmedMissingCards.current = next
     setMissingCardKeys(next)
     setReferenceKey(current => current === cardKey ? '' : current)
-  }, [reconcileSavedJob])
+  }, [observationWorkspaceFile, reconcileSavedJob])
 
   function discardPendingDetail(disclosure?: HTMLDetailsElement) {
     const current = detailRequest.current
@@ -209,8 +210,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     }
 
     try {
-      const card = await getPostingCard(cardKey, request.controller.signal,
-        scope === 'observation' ? observationWorkspaceFile : undefined)
+      const card = await getPostingCard(cardKey, request.controller.signal, observationWorkspaceFile)
       if (isCurrent()) {
         reconcileSavedJob(cardKey, card)
         watchlist.current?.observeCardIdentity(cardKey, card)
@@ -228,7 +228,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
           focusTargets: missing && document.activeElement === opener ? focusTargets : undefined,
           message: missing
             ? 'This saved job is no longer available.'
-            : error instanceof PostingCardEditWorkspaceError && scope === 'observation' && observationWorkspaceFile
+            : error instanceof PostingCardEditWorkspaceError && observationWorkspaceFile
               ? 'Could not verify the original workspace. Reopen it and try this job again.'
               : 'Could not open the saved job. Try again.',
         })
@@ -348,7 +348,9 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         <p className="market-page__description">Compare role domains recorded in your saved Cards.</p>
         {savedJobs.status === 'loading' && <p role="status">Loading saved jobs…</p>}
         {savedJobs.status === 'failed' && <>
-          <p className="market-page__error" role="alert">Could not load saved jobs.</p>
+          <p className="market-page__error" role="alert">{savedJobs.workspace
+            ? 'Could not verify the original workspace. Reopen it and retry loading saved jobs.'
+            : 'Could not load saved jobs.'}</p>
           <button className="market-page__action" type="button" onClick={handleRetryList}>Retry loading saved jobs</button>
         </>}
         {cards.length > 0 && <label className="market-page__reference market-page__reference--related">
@@ -405,6 +407,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         {comparison && <MarketMatchComparison key={`${comparison.reference.card_key}:${comparison.related.card_key}`}
           ref={comparisonActions} reference={currentReference ?? comparison.reference} related={currentRelated ?? comparison.related}
           revealOnOpen={Boolean(observationComparison)}
+          workspaceFile={observationWorkspaceFile}
           relatedLabel={comparison.manuallySelected ? 'Selected job' : undefined}
           referenceDistinction={currentReference ? optionDistinctions.get(currentReference.card_key) : comparison.referenceDistinction}
           relatedDistinction={currentRelated ? optionDistinctions.get(currentRelated.card_key) : comparison.relatedDistinction}
