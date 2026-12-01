@@ -180,17 +180,21 @@ error. Unset `TRACER_COMMUTE_CONFIG` to start with commute disabled.
 
 ### Move a saved workspace
 
-From the repository root, export the database and restore into a new directory:
+From the repository root, export the database. You can check the archive after
+moving it and before choosing a directory for the restored workspace:
 
 ```bash
 uv run --locked python -m tracer.workspace export --database .local/tracer.sqlite3 --output .local/jobs.tracer-workspace
+uv run --locked python -m tracer.workspace verify --archive .local/jobs.tracer-workspace
 uv run --locked python -m tracer.workspace restore --archive .local/jobs.tracer-workspace --destination .local/restore-check
 uv run --locked python -m tracer.workspace serve --workspace .local/restore-check
 ```
 
 The archive contains a consistent SQLite snapshot of saved records, including
-committed changes still in the write-ahead log. Tracer verifies the checksum and
-database before installing the copy. Archive files and restore directories must
+committed changes still in the write-ahead log. The `verify` command checks the
+manifest, checksum and database integrity without installing a copy. It exits
+with status 2 if a check fails. `restore` runs the same checks before installing
+the copy. Archive files and restore directories must
 use new paths on a filesystem that supports hard links. You can move a completed
 archive to another filesystem. The archive supports databases up to 2 GiB. Treat it as private,
 since it contains your saved workspace data. Browser drafts and credentials are

@@ -442,7 +442,7 @@ def test_export_rejects_inconsistent_market_relink(
 
 
 def test_restore_rejects_market_alias_without_original_evidence(
-    tmp_path, relinked_workspace
+    tmp_path, relinked_workspace, monkeypatch
 ):
     source, _, _, _, link = relinked_workspace
     archive = tmp_path / "tampered.tracer-workspace"
@@ -464,6 +464,16 @@ def test_restore_rejects_market_alias_without_original_evidence(
                 }
             ),
         )
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    before = archive.read_bytes()
+    verified = command(tmp_path, "verify", "--archive", archive)
+    assert verified.returncode == 2, verified.stdout
+    assert "The database contains inconsistent Market Card links." in verified.stderr
+    assert archive.read_bytes() == before
+    assert not list(scratch.iterdir())
 
     destination = tmp_path / "not-restored"
     restored = command(
@@ -522,7 +532,9 @@ def test_export_interrupt_exits_while_the_database_is_still_locked(tmp_path, occ
         assert command(tmp_path, *export).returncode == 0
 
 
-def test_export_restore_reopens_saved_workspace_with_uncheckpointed_records(tmp_path):
+def test_export_restore_reopens_saved_workspace_with_uncheckpointed_records(
+    tmp_path, monkeypatch
+):
     source = tmp_path / "source.sqlite3"
     archive = tmp_path / "saved.tracer-workspace"
     destination = tmp_path / "restored"
@@ -598,11 +610,31 @@ def test_export_restore_reopens_saved_workspace_with_uncheckpointed_records(tmp_
                 == 200
             )
 
+    transferred = tmp_path / "transferred"
+    transferred.mkdir()
+    moved_archive = archive.rename(transferred / archive.name)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    workspace_before = source.read_bytes()
+    archive_before = moved_archive.read_bytes()
+    files_before = set(tmp_path.iterdir())
+
+    verified = command(tmp_path, "verify", "--archive", moved_archive)
+    assert verified.returncode == 0, verified.stderr
+    assert verified.stdout.strip() == f"Verified workspace archive: {moved_archive}"
+    assert not verified.stderr
+    assert set(tmp_path.iterdir()) == files_before
+    assert list(transferred.iterdir()) == [moved_archive]
+    assert not list(scratch.iterdir())
+    assert source.read_bytes() == workspace_before
+    assert moved_archive.read_bytes() == archive_before
+
     restore = command(
-        tmp_path, "restore", "--archive", archive, "--destination", destination
+        tmp_path, "restore", "--archive", moved_archive, "--destination", destination
     )
     assert restore.returncode == 0, restore.stderr
-    with ZipFile(archive) as exported:
+    with ZipFile(moved_archive) as exported:
         assert secret.encode() not in exported.read("tracer.sqlite3")
     for _ in range(2):
         with restored_service(tmp_path, destination) as url:
@@ -624,6 +656,54 @@ def test_export_restore_reopens_saved_workspace_with_uncheckpointed_records(tmp_
             assert disabled.value.code == 503
             disabled.value.close()
     assert not (tmp_path / ".local").exists()
+
+
+@pytest.mark.parametrize(
+    ("defect", "message"),
+    [
+        ("not_zip", "The archive is not a supported Tracer workspace archive."),
+        ("malformed_manifest", "The archive contains an unreadable workspace manifest."),
+        ("wrong_digest", "The archive format or database checksum does not match."),
+        ("not_sqlite", "The archived database is not a readable Tracer workspace."),
+    ],
+)
+def test_verify_rejects_invalid_archive_without_installing_it(
+    tmp_path, monkeypatch, defect, message
+):
+    archive = tmp_path / "invalid.tracer-workspace"
+    if defect == "not_zip":
+        archive.write_bytes(b"not a ZIP archive")
+    else:
+        if defect == "not_sqlite":
+            content = b"not a SQLite database"
+        else:
+            source = tmp_path / "source.sqlite3"
+            create_app(database_path=source)
+            content = source.read_bytes()
+        manifest = {
+            "format": "tracer-workspace",
+            "version": 1,
+            "database_sha256": hashlib.sha256(content).hexdigest(),
+        }
+        packed_manifest = b"{" if defect == "malformed_manifest" else json.dumps(manifest)
+        packed_content = content + b"changed" if defect == "wrong_digest" else content
+        with ZipFile(archive, "w") as zipped:
+            zipped.writestr("manifest.json", packed_manifest)
+            zipped.writestr("tracer.sqlite3", packed_content)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    before = archive.read_bytes()
+    files_before = set(tmp_path.iterdir())
+
+    verified = command(tmp_path, "verify", "--archive", archive)
+
+    assert verified.returncode == 2, verified.stdout
+    assert not verified.stdout
+    assert verified.stderr.splitlines()[-1].endswith(f"error: {message}")
+    assert archive.read_bytes() == before
+    assert set(tmp_path.iterdir()) == files_before
+    assert not list(scratch.iterdir())
 
 
 def test_export_and_restore_refuse_overwrite_and_reject_a_changed_archive(tmp_path):

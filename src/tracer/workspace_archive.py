@@ -7,7 +7,7 @@ from contextlib import closing, suppress
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 from tracer.home.models import ApplicationCreation
 from tracer.market.models import (
@@ -483,11 +483,8 @@ def export_workspace(source: Path, output: Path) -> None:
         os.link(archive_path, output)
 
 
-def restore_workspace(source: Path, destination: Path) -> None:
-    with TemporaryDirectory(
-        prefix=".tracer-restore-", dir=destination.parent
-    ) as scratch:
-        snapshot = Path(scratch) / DATABASE_FILENAME
+def _read_archive(source: Path, snapshot: Path) -> None:
+    try:
         with ZipFile(source) as archive:
             if sorted(archive.namelist()) != sorted(
                 (MANIFEST_FILENAME, DATABASE_FILENAME)
@@ -501,22 +498,53 @@ def restore_workspace(source: Path, destination: Path) -> None:
                 raise WorkspaceArchiveError(
                     "The archive exceeds the supported workspace size."
                 )
-            manifest = json.loads(archive.read(MANIFEST_FILENAME))
+            try:
+                manifest = json.loads(archive.read(MANIFEST_FILENAME))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise WorkspaceArchiveError(
+                    "The archive contains an unreadable workspace manifest."
+                ) from None
             with (
                 archive.open(DATABASE_FILENAME) as data,
                 snapshot.open("wb") as restored,
             ):
                 shutil.copyfileobj(data, restored)
-        if (
-            not isinstance(manifest, dict)
-            or type(manifest.get("version")) is not int
-            or manifest != _manifest(snapshot)
-        ):
-            raise WorkspaceArchiveError(
-                "The archive format or database checksum does not match."
-            )
+    except BadZipFile:
+        raise WorkspaceArchiveError(
+            "The archive is not a supported Tracer workspace archive."
+        ) from None
+    if (
+        not isinstance(manifest, dict)
+        or type(manifest.get("version")) is not int
+        or manifest != _manifest(snapshot)
+    ):
+        raise WorkspaceArchiveError(
+            "The archive format or database checksum does not match."
+        )
+    try:
         verify_workspace(snapshot)
+    except sqlite3.DatabaseError as error:
+        if getattr(error, "sqlite_errorcode", None) in {
+            sqlite3.SQLITE_NOTADB,
+            sqlite3.SQLITE_CORRUPT,
+        }:
+            raise WorkspaceArchiveError(
+                "The archived database is not a readable Tracer workspace."
+            ) from None
+        raise
 
+
+def verify_workspace_archive(source: Path) -> None:
+    with TemporaryDirectory(prefix=".tracer-verify-") as scratch:
+        _read_archive(source, Path(scratch) / DATABASE_FILENAME)
+
+
+def restore_workspace(source: Path, destination: Path) -> None:
+    with TemporaryDirectory(
+        prefix=".tracer-restore-", dir=destination.parent
+    ) as scratch:
+        snapshot = Path(scratch) / DATABASE_FILENAME
+        _read_archive(source, snapshot)
         snapshot.chmod(0o600)
         destination.mkdir(mode=0o700)
         try:

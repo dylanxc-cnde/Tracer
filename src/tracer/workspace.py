@@ -11,6 +11,7 @@ from tracer.workspace_archive import (
     WorkspaceArchiveError,
     export_workspace,
     restore_workspace,
+    verify_workspace_archive,
 )
 
 
@@ -124,6 +125,12 @@ def main(argv: list[str] | None = None) -> int:
         "--database", type=Path, required=True, help="Existing Tracer SQLite database."
     )
     export.add_argument("--output", type=Path, required=True, help="New archive path.")
+    verify = commands.add_parser(
+        "verify", help="Check an archive without restoring it."
+    )
+    verify.add_argument(
+        "--archive", type=Path, required=True, help="Workspace archive to verify."
+    )
     restore = commands.add_parser(
         "restore", help="Verify an archive and restore it into a new directory."
     )
@@ -172,6 +179,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "export":
             export_workspace(args.database, args.output)
             print(f"Workspace archive written to {args.output}")
+        elif args.command == "verify":
+            verify_workspace_archive(args.archive)
+            print(f"Verified workspace archive: {args.archive}")
         elif args.command == "restore":
             restore_workspace(args.archive, args.destination)
             print(f"Verified workspace restored to {args.destination}")
