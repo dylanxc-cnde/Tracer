@@ -17,6 +17,7 @@ import type {
   PostingCardUpdateExpectations,
 } from '../postings/types/postingCard'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
+import type { MarketCardOrigin } from '../market/observationCardOrigin'
 import './CardLibraryPage.css'
 
 type DetailRequest = { cardKey: string; controller?: AbortController }
@@ -26,9 +27,12 @@ type CardLibraryPageProps = {
   onPlanFollowUp: (card: PostingCard) => void
   onRecordApplication: (card: PostingCard) => void
   onViewActivity: (card: PostingCard) => void
+  onOpenMarketObservation: (origin: MarketCardOrigin) => void
 }
 
-export function CardLibraryPage({ matchReviewCardKey, onPlanFollowUp, onRecordApplication, onViewActivity }: CardLibraryPageProps) {
+export function CardLibraryPage({
+  matchReviewCardKey, onPlanFollowUp, onRecordApplication, onViewActivity, onOpenMarketObservation,
+}: CardLibraryPageProps) {
   const { syncPostingCardDeletion, syncPostingCardUpdate } =
     usePostingImportSession()
   const [cards, setCards] = useState<PostingCard[]>([])
@@ -391,6 +395,7 @@ export function CardLibraryPage({ matchReviewCardKey, onPlanFollowUp, onRecordAp
           onPlanFollowUp={hasOpenedSavedCard ? onPlanFollowUp : undefined}
           onRecordApplication={hasOpenedSavedCard ? onRecordApplication : undefined}
           onViewActivity={hasOpenedSavedCard ? onViewActivity : undefined}
+          onOpenMarketObservation={hasOpenedSavedCard ? onOpenMarketObservation : undefined}
         />
       )}
     </>

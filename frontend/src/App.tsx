@@ -64,6 +64,10 @@ function App() {
     setLocation({ page: 'market', marketBriefFileSha256: fileSha256 })
   }
 
+  function handleOpenMarketObservation(marketCardOrigin: MarketCardOrigin) {
+    setLocation({ page: 'market', marketCardOrigin })
+  }
+
   function handleDismissMarketSource() {
     setLocation(current => current.page === 'posting-import'
       ? { ...current, marketSource: undefined }
@@ -193,7 +197,7 @@ function App() {
           <HomePage homeIntent={location.homeIntent} refreshAnchor={homeActionAnchor} onViewApplicationActivity={handleOpenActivity}
             applicationHistoryReturn={location.applicationHistoryReturn} onOpenMarketBrief={handleOpenMarketBrief}
             onBackToMarketObservation={location.marketReturn ? () => navigate('market') : undefined}
-            onOpenMarketObservation={marketCardOrigin => setLocation({ page: 'market', marketCardOrigin })} />
+            onOpenMarketObservation={handleOpenMarketObservation} />
         </Suspense>}
         {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
           returnTo={location.marketReturn} briefFileSha256={location.marketBriefFileSha256} cardOrigin={location.marketCardOrigin}
@@ -208,6 +212,7 @@ function App() {
             onPlanFollowUp={handlePlanFollowUp}
             onRecordApplication={handleRecordApplication}
             onViewActivity={card => handleOpenActivity({ kind: 'job', card })}
+            onOpenMarketObservation={handleOpenMarketObservation}
           />
         )}
         {currentPage === 'activity' && <ActivityPage initialIntent={location.activityIntent} onPlanFollowUp={handlePlanFollowUp}

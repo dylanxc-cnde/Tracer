@@ -48,7 +48,7 @@ const batch = {
 }
 const verified = { file_sha256: batch.file_sha256, posting_id: postingId, card_key: cardKey }
 
-async function openSavedAction({ page, context, baseURL }, { readOrigin, observation = batch, readObservation, today = false }) {
+async function openSavedAction({ page, context, baseURL }, { readOrigin, observation = batch, readObservation, today = false, library = false }) {
   const requests = []
   const unexpected = []
   const diagnostics = []
@@ -93,9 +93,11 @@ async function openSavedAction({ page, context, baseURL }, { readOrigin, observa
   await answerAppSettings(context)
   await page.goto('/')
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
-  await nav.getByRole('button', { name: 'Home', exact: true }).press('Enter')
-  const events = page.getByRole('region', { name: today ? 'Today' : 'Upcoming', exact: true })
-  const linkedJob = events.getByRole('button', { name: `View linked job: ${followUp}`, exact: true })
+  await nav.getByRole('button', { name: library ? 'Card library' : 'Home', exact: true }).press('Enter')
+  const linkedJob = library
+    ? page.getByRole('button', { name: `View details: ${title} at ${employer}`, exact: true })
+    : page.getByRole('region', { name: today ? 'Today' : 'Upcoming', exact: true })
+      .getByRole('button', { name: `View linked job: ${followUp}`, exact: true })
   const dialog = page.getByRole('dialog')
   const openOrigin = dialog.getByRole('button', { name: 'Open Market observation', exact: true })
   const retryOrigin = dialog.getByRole('button', { name: 'Retry Market observation', exact: true })
@@ -148,6 +150,95 @@ async function expectExactMarketRow(page) {
   await expect(explorer.getByRole('combobox', { name: 'Role', exact: true })).toHaveValue('Werkstudent')
   expect(await page.evaluate(key => localStorage.getItem(key), storageKey)).toBe(filterSettings)
 }
+
+test('NS-08 Card library opens the exact current observation and returns from its map Card at 1440×1000', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const workplace = {
+    label: 'Arbeitsstätte Berlin (DEMO)', precision: 'worksite',
+    latitude: 52.5186, longitude: 13.4081, source_url: `${source}/workplaces/berlin`,
+  }
+  const mapped = { ...batch, jobs: [sibling, { ...target, workplace, work_mode: 'hybrid' }] }
+  let fail = true
+  const { dialog, openOrigin, retryOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+    library: true, observation: mapped,
+    readOrigin: route => fail ? route.fulfill({ status: 503, json: { detail: 'Synthetic origin read outage' } })
+      : route.fulfill({ json: verified }),
+  })
+  expect(reads(originPath)).toBe(0)
+  expect((await openOrigin.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+  await openOrigin.press('Enter')
+  await expect(dialog.getByRole('alert')).toHaveText('Could not verify the Market observation. Try again.')
+  await expect(retryOrigin).toBeFocused()
+  expect(reads(observations)).toBe(0)
+  fail = false
+  await retryOrigin.press('Enter')
+  await expect(dialog).toHaveCount(0)
+  await expectExactMarketRow(page)
+  const explorer = marketExplorer(page)
+  await observedRow(explorer, employer).getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+  const workplaceHeading = explorer.getByRole('heading', { name: 'Selected workplace', exact: true })
+  const selected = workplaceHeading.locator('..')
+  await expect(selected.getByRole('link', { name: workplace.label, exact: true })).toHaveAttribute('href', workplace.source_url)
+  const cardOpener = selected.getByRole('button', { name: 'Open saved Card', exact: true })
+  await cardOpener.press('Enter')
+  await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(cardOpener).toBeFocused()
+  expect(reads(`${cards}/${cardKey}`)).toBe(2)
+  expect(reads(originPath)).toBe(2)
+  expect(reads(observations)).toBe(1)
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
+
+test('NS-08 Card library keeps its Card for no origin and aborts read on close at 900×1000', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const pending = Promise.withResolvers()
+  const settled = Promise.withResolvers()
+  let reply = 'absent'
+  const { nav, linkedJob, dialog, openOrigin, retryOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+    library: true,
+    async readOrigin(route) {
+      if (reply === 'absent') return route.fulfill({ json: null })
+      if (reply === 'verified') return route.fulfill({ json: verified })
+      await pending.promise
+      try { return await route.fulfill({ json: verified }) }
+      finally { settled.resolve() }
+    },
+    observation: { ...batch, file_sha256: 'b'.repeat(64), observed_on: '2026-11-30' },
+  })
+  await openOrigin.press('Enter')
+  await expect(dialog.getByRole('status')).toHaveText('No current Market observation is linked to this Card.')
+  await expect(retryOrigin).toBeFocused()
+  expect(reads(observations)).toBe(0)
+  reply = 'pending'
+  const aborted = page.waitForEvent('requestfailed', { predicate: request => request.url() === api + originPath })
+  try {
+    await retryOrigin.press('Enter')
+    await expect.poll(() => reads(originPath)).toBe(2)
+    await page.keyboard.press('Escape')
+    await expect(linkedJob).toBeFocused()
+  } finally {
+    pending.resolve()
+  }
+  expect((await aborted).failure()?.errorText).toBe('net::ERR_ABORTED')
+  await settled.promise
+  await expect(nav.getByRole('button', { name: 'Card library', exact: true })).toHaveAttribute('aria-current', 'page')
+  expect(reads(observations)).toBe(0)
+  reply = 'verified'
+  await linkedJob.press('Enter')
+  await openOrigin.press('Enter')
+  const explorer = marketExplorer(page)
+  await expect(explorer.getByText('The Card no longer links to this Market observation.', { exact: true })).toBeVisible()
+  await expect(explorer.getByText('Explore observed jobs', { exact: true })).toBeFocused()
+  await expect(observedRow(explorer, employer)).toHaveCount(0)
+  await expect(observedRow(explorer, otherEmployer)).toBeVisible()
+  expect(await page.evaluate(key => localStorage.getItem(key), storageKey)).toBe(filterSettings)
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
 
 test('NS-06 retries the saved action origin and focuses the exact observed row at 1440×1000', async ({ page, context, baseURL }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 })
