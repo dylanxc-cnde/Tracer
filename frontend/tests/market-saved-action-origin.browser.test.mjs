@@ -803,9 +803,22 @@ for (const width of [1440, 900]) {
     await expect(form.getByText(/^Selected job:/)).toContainText(otherTitle)
     await expect(form.getByText(copiedTitle, { exact: true })).toHaveCount(0)
     expect(actionScopes).toEqual([workspaceScope, workspaceScope])
-    await form.getByRole('button', { name: tablet ? 'Cancel' : 'Cancel editing', exact: true }).press('Enter')
+    const cancel = form.getByRole('button', { name: tablet ? 'Cancel' : 'Cancel editing', exact: true })
+    const returnToMarket = page.getByRole('button', { name: 'Back to Market observation', exact: true })
+    if (tablet) {
+      await cancel.press('Enter')
+    } else {
+      // Move to the return button before the event editor's deferred focus restoration runs.
+      await returnToMarket.evaluate(async (button, cancelButton) => {
+        cancelButton.focus()
+        cancelButton.click()
+        button.focus()
+        await new Promise(resolve => requestAnimationFrame(resolve))
+      }, await cancel.elementHandle())
+      await expect(returnToMarket).toBeFocused()
+    }
     await expect(form).toHaveCount(0)
-    await page.getByRole('button', { name: 'Back to Market observation', exact: true }).press('Enter')
+    await returnToMarket.press('Enter')
     await expect(selectedWorkplace).toBeFocused()
     await expect(mapJob.getByRole('link', { name: workplace.label, exact: true })).toHaveAttribute('href', workplace.source_url)
     await page.getByRole('button', { name: 'Back to Activity', exact: true }).press('Enter')

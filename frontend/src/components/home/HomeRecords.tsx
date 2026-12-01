@@ -675,6 +675,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
       return
     }
     requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return
       const trigger = interview?.trigger
       if (trigger?.isConnected && !trigger.closest('[hidden]')) {
         trigger.focus({ preventScroll: true })
