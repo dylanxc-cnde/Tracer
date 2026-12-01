@@ -312,6 +312,136 @@ const compareRow = (main, title) => main.getByRole('list', { name: 'Related save
   .getByRole('listitem').filter({ hasText: title }).getByRole('button', { name: 'Compare saved matches', exact: true })
 const matchColumn = (page, panel, title) => panel.getByRole('article').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
 
+test('R053-11 does not carry an unverified missing Watchlist Card into the first verified Market list', async ({ page, context, baseURL }) => {
+  const releaseList = Promise.withResolvers()
+  const workspace = 'c'.repeat(64)
+  const receipt = 'Tracer-Card-Edit-Workspace-File'
+  const scopes = []
+  const verified = json => ({ json, headers: { [receipt]: workspace, 'Access-Control-Expose-Headers': receipt } })
+  const { main, reference, unexpected } = await openMarket({ page, context, baseURL }, {
+    [LIST]: async route => {
+      await releaseList.promise
+      return route.fulfill(verified([cards.reference, cards.near]))
+    },
+    '/posting/watchlist': route => route.fulfill({ json: [{
+      card_key: cards.near.card_key, watch_id: 'a0000000-0000-4000-8000-000000000071', watched_at: cards.near.created_at,
+      card_identity: { posting_alias: null, position_title: NEAR, company_name: null },
+    }] }),
+    [nearPath]: route => {
+      const expectedFile = route.request().headers()['tracer-expected-card-edit-workspace-file']
+      scopes.push(expectedFile)
+      return expectedFile === workspace ? route.fulfill(verified(cards.near))
+        : route.fulfill({ status: 404, json: { detail: 'Posting card not found' } })
+    },
+  })
+  try {
+    await main.getByText('Watchlist', { exact: true }).press('Enter')
+    const watchlist = main.getByRole('list', { name: 'Watched jobs', exact: true })
+    await watchlist.getByRole('button', { name: `View saved job: ${NEAR}`, exact: true }).press('Enter')
+    await expect(watchlist.getByRole('alert')).toHaveText('This saved job is no longer available.')
+    expect(scopes).toEqual([undefined])
+  } finally {
+    releaseList.resolve()
+  }
+  await expect(reference.locator(`option[value="${cards.near.card_key}"]`)).toHaveCount(1)
+  await reference.selectOption(cards.reference.card_key)
+  const related = main.getByRole('list', { name: 'Related saved jobs', exact: true })
+  await related.getByRole('button', { name: `View saved job: ${NEAR}`, exact: true }).press('Enter')
+  await expect(page.getByRole('dialog').getByRole('heading', { name: NEAR, exact: true })).toBeVisible()
+  expect(scopes).toEqual([undefined, workspace])
+  expect(unexpected).toEqual([])
+})
+
+for (const width of [1440, 900]) {
+  test(`R053-11 main Market keeps the first workspace through saved comparison at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const tablet = width === 900
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const originalFile = 'c'.repeat(64)
+    const copyFile = 'd'.repeat(64)
+    const receipt = 'Tracer-Card-Edit-Workspace-File'
+    const expected = 'tracer-expected-card-edit-workspace-file'
+    const originalNote = 'Original Berlin planning notes (DEMO)'
+    const copyNote = 'Notes from the wrong workspace (DEMO)'
+    const near = { ...cards.near, user_notes: originalNote, revision: 1 }
+    const copied = { ...near, posting_alias: `Replacement ${NEAR}`, user_notes: copyNote }
+    let activeFile = originalFile
+    const reads = []
+    const observe = (route, data, replacement = data) => {
+      const headers = route.request().headers()
+      reads.push({ path: new URL(route.request().url()).pathname, expected: headers[expected],
+        confirm: headers['tracer-confirm-card-edit-workspace'] })
+      if (headers[expected] && headers[expected] !== activeFile) {
+        return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+      }
+      return route.fulfill({ json: activeFile === originalFile ? data : replacement,
+        headers: { [receipt]: activeFile, 'Access-Control-Expose-Headers': receipt } })
+    }
+    const noReview = { stale: false, stale_reasons: [], current_inputs: null, match: null }
+    const { main, reference, unexpected } = await openMarket({ page, context, baseURL }, {
+      [LIST]: route => observe(route, [cards.reference, near], [cards.reference, copied]),
+      [nearPath]: route => observe(route, near, copied),
+      [matchPath(cards.reference)]: route => observe(route, savedMatch(cards.reference, { reason: 'Original fit (DEMO)' }),
+        savedMatch(cards.reference, { version: 9, reason: 'Replacement fit (DEMO)' })),
+      [matchPath(near)]: route => observe(route, noReview),
+      [`${matchPath(near)}/history`]: route => observe(route, []),
+      '/home/overview': route => observe(route, {
+        today: { tasks: [], completed_tasks: [], completed_count: 0, events: [] }, upcoming: { tasks: [], events: [] },
+        your_search: { active: 0, awaiting_reply: 0, interviews: 0 }, applications: [], recent_jobs: [], recent_activity: [],
+        ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+      }),
+      '/home/activity': route => observe(route, { events: [], recording_started_at: null }),
+    })
+    await reference.selectOption(cards.reference.card_key)
+    activeFile = copyFile
+    await compareRow(main, NEAR).press('Enter')
+    const comparison = comparisonIn(main)
+    const left = matchColumn(page, comparison, REFERENCE)
+    const right = matchColumn(page, comparison, NEAR)
+    await expect(left.getByRole('alert')).toContainText('original workspace')
+    await expect(right.getByRole('alert')).toContainText('original workspace')
+    await expect(comparison.getByText(/^Review 9,/)).toHaveCount(0)
+    activeFile = originalFile
+    await left.getByRole('button', { name: 'Retry saved match', exact: true }).press('Enter')
+    await right.getByRole('button', { name: 'Retry saved match', exact: true }).press('Enter')
+    await expect(left.getByText(/^Review 2,/)).toBeVisible()
+    await expect(right.getByText('No saved match review for this job.', { exact: true })).toBeVisible()
+
+    activeFile = copyFile
+    if (tablet) {
+      await right.getByRole('button', { name: 'Open match in Card library', exact: true }).press('Enter')
+      await expect(main.getByText('The local workspace changed. Reopen the original workspace and try again.')).toBeVisible()
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+      await expect(main.getByText(`Replacement ${NEAR}`, { exact: true })).toHaveCount(0)
+      activeFile = originalFile
+      await main.getByRole('button', { name: 'Retry opening match', exact: true }).press('Enter')
+      const opened = page.getByRole('dialog')
+      await expect(opened.getByRole('heading', { name: NEAR, exact: true })).toBeVisible()
+      await expect(opened.getByText(originalNote, { exact: true })).toBeVisible()
+      await opened.getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
+      await expect(opened.getByRole('button', { name: 'Save', exact: true })).toBeVisible()
+      await opened.getByRole('button', { name: 'Cancel editing', exact: true }).press('Enter')
+      await page.keyboard.press('Escape')
+      await expect(main.getByRole('region', { name: 'Saved jobs', exact: true }).getByRole('listitem')).toHaveCount(2)
+    } else {
+      const plan = right.getByRole('button', { name: 'Plan follow-up', exact: true })
+      const draft = page.getByRole('form', { name: 'Add event', exact: true })
+      await plan.press('Enter')
+      await expect(right.getByRole('alert')).toContainText('original workspace')
+      await expect(draft).toHaveCount(0)
+      activeFile = originalFile
+      await plan.press('Enter')
+      await expect(draft.getByText(/^Selected job:/)).toContainText(NEAR)
+      await expect(draft.getByText(`Replacement ${NEAR}`, { exact: true })).toHaveCount(0)
+      await draft.getByRole('button', { name: 'Cancel editing', exact: true }).press('Enter')
+      await expect(draft).toHaveCount(0)
+    }
+    expect(reads[0]).toEqual({ path: LIST, expected: undefined, confirm: 'true' })
+    expect(reads.slice(1).every(read => read.expected === originalFile)).toBe(true)
+    expect(unexpected).toEqual([])
+  })
+}
+
 for (const width of [1440, 900]) {
   test(`Market compares saved matches with isolated column recovery at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })

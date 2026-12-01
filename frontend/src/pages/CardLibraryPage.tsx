@@ -27,7 +27,7 @@ type DetailRequest = { cardKey: string; controller?: AbortController }
 type HandoffStatus = 'retry' | 'missing' | 'continue' | PostingCardEditWorkspaceError['issue']
 type RefreshChange = { workspaceFile: string | null; card: PostingCard | null }
 
-export type CardLibraryReturn = { cardKey: string; workspaceFile: string | null }
+export type CardLibraryReturn = { cardKey: string; workspaceFile: string | null; confirmedCards?: PostingCard[] }
 
 function marketReturnMessage(status: HandoffStatus | null) {
   switch (status) {
@@ -157,7 +157,7 @@ export function CardLibraryPage({
       if (pendingRefresh.current !== confirmedCards) return
       const previousFile = currentLibraryFile.current
       if (previousFile !== null && workspaceFile === null) throw new PostingCardEditWorkspaceError('workspace-unverified')
-      if (previousFile !== workspaceFile) {
+      if (previousFile !== workspaceFile && handoffWorkspaceFile !== workspaceFile) {
         pendingDetail.current?.controller?.abort()
         pendingDetail.current = null
         setOpeningCardKey(null)
@@ -199,7 +199,7 @@ export function CardLibraryPage({
   function replaceSavedCard(cardKey: string, updatedCard: PostingCard | null, includeIfUnlisted = false,
     workspaceFile = updatedCard ? postingCardEditWorkspace(updatedCard) : currentLibraryFile.current) {
     const activeFile = currentLibraryFile.current
-    pendingRefresh.current?.set(cardKey, { workspaceFile: activeFile === null ? null : workspaceFile, card: updatedCard })
+    pendingRefresh.current?.set(cardKey, { workspaceFile: activeFile === null && !handoffWorkspaceFile ? null : workspaceFile, card: updatedCard })
     if (activeFile !== null && activeFile !== workspaceFile) return
     setCards((currentCards) => {
       if (updatedCard === null) return currentCards.filter(card => card.card_key !== cardKey)
@@ -278,6 +278,12 @@ export function CardLibraryPage({
     try {
       const card = await getPostingCard(cardKey, request.controller.signal, expectedFile)
       if (!isCurrent()) return
+      if (currentLibraryFile.current === null && returnTo?.workspaceFile && returnTo.confirmedCards) {
+        // The exact Card verified the original workspace. Keep its last full list when the new list failed.
+        setCards(returnTo.confirmedCards.filter(card => postingCardEditWorkspace(card) === returnTo.workspaceFile))
+        setHasLoadedCards(true)
+        setError('Could not refresh saved jobs. Showing the last confirmed list.')
+      }
       if (!opener && document.activeElement !== handoffOpener) {
         replaceSavedCard(cardKey, card, true)
         setHandoffStatus('continue')
@@ -335,7 +341,16 @@ export function CardLibraryPage({
 
   function handleOpenMarketObservation(origin: MarketCardOrigin) {
     if (!openedCard || openedCard.card_key !== origin.cardKey || isShowingOriginal) return
-    onOpenMarketObservation(origin, { cardKey: openedCard.card_key, workspaceFile: postingCardEditWorkspace(openedCard) })
+    const workspaceFile = postingCardEditWorkspace(openedCard)
+    const confirmedCards = hasLoadedCards && workspaceFile &&
+      (workspaceFile === currentLibraryFile.current || workspaceFile === marketReturn?.workspaceFile) ? cards : undefined
+    onOpenMarketObservation(origin, { cardKey: openedCard.card_key, workspaceFile, confirmedCards })
+  }
+
+  function retryHandoff(cardKey: string, opener: HTMLButtonElement, returnTo?: CardLibraryReturn) {
+    if (pendingDetail.current) return
+    if (currentLibraryFile.current === null && handoffWorkspaceFile) void handleLoadCards()
+    void handleOpenCard(cardKey, null, opener, returnTo)
   }
 
   async function handleUpdateCard(
@@ -456,7 +471,7 @@ export function CardLibraryPage({
                 onClick={event => {
                   if (openingCardKey !== null) return
                   event.currentTarget.focus({ preventScroll: true })
-                  void handleOpenCard(marketReturn.cardKey, null, event.currentTarget, marketReturn)
+                  retryHandoff(marketReturn.cardKey, event.currentTarget, marketReturn)
                 }}>
                 {handoffStatus === 'continue' ? 'Open saved Card' : 'Retry opening saved Card'}
               </button>}
@@ -467,7 +482,7 @@ export function CardLibraryPage({
               {(handoffStatus === 'workspace-changed' || handoffStatus === 'workspace-unverified') &&
                 <p role="alert">{marketReturnMessage(handoffStatus)}</p>}
               <button ref={returnAction} type="button" aria-disabled={openingCardKey !== null} onClick={event => {
-                if (openingCardKey === null) void handleOpenCard(matchReviewCardKey, null, event.currentTarget)
+                if (openingCardKey === null) retryHandoff(matchReviewCardKey, event.currentTarget)
               }}>{handoffStatus === 'continue' ? 'Open match review' : 'Retry opening match'}</button>
             </>}
 

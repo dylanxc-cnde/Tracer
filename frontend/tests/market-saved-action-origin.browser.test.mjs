@@ -83,6 +83,7 @@ async function openSavedAction({ page, context, baseURL }, {
     if (!['warning', 'error'].includes(entry.type())) return
     if ([originPath, siblingOriginPath, observations].some(path => entry.location().url === api + path) && /status of 503/.test(entry.text())) return
     if (readCard && entry.location().url === `${api}${cards}/${cardKey}` && /status of (409|503)/.test(entry.text())) return
+    if (readCards && entry.location().url === `${api}${cards}` && /status of 503/.test(entry.text())) return
     if (readSiblingCard && entry.location().url === `${api}${cards}/${siblingKey}` && /status of 409/.test(entry.text())) return
     if (readMatch && [cardKey, siblingKey].some(key => entry.location().url === api + matchPath(key)) && /status of 503/.test(entry.text())) return
     if (writeHome && entry.location().url.startsWith(`${api}/home/`) && /status of (404|409)/.test(entry.text())) return
@@ -911,6 +912,41 @@ test('R051-12 returns from an exact Market observation to the latest editable li
   expect(unexpected).toEqual([])
   expect(diagnostics).toEqual([])
 })
+
+for (const width of [1440, 900]) {
+  test(`R053-12 keeps both original library rows when its return list read fails at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const latestNote = 'Original live edit now visible (DEMO)'
+    const scopes = []
+    let cardReads = 0
+    const { dialog, linkedJob, openOrigin, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+      entry: 'library',
+      readOrigin: route => route.fulfill(scopedCard(verified)),
+      readCard: route => route.fulfill(scopedCard({ ...card, revision: ++cardReads, user_notes: cardReads > 1 ? latestNote : null })),
+      readCards(route) {
+        scopes.push(route.request().headers()[expectedWorkspaceHeader])
+        return scopes.length === 3 ? route.fulfill({ status: 503, json: { detail: 'Return list unavailable (DEMO)' } })
+          : route.fulfill(scopedCard([siblingCard, card]))
+      },
+    })
+    const library = page.getByRole('region', { name: 'Saved jobs' })
+    await expect(library.getByRole('listitem')).toHaveCount(2)
+    await openOrigin.press('Enter')
+    await expectExactMarketRow(page)
+    await backToSavedCard(page).press('Enter')
+    await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toBeFocused()
+    await expect(dialog.getByText(latestNote, { exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(linkedJob).toBeFocused()
+    await expect(library.getByRole('listitem')).toHaveCount(2)
+    await expect(library.getByRole('alert')).toHaveText('Could not refresh saved jobs. Showing the last confirmed list.')
+    await expect(library.getByText(otherEmployer, { exact: true })).toBeVisible()
+    expect(scopes).toEqual([undefined, workspaceScope, workspaceScope])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
 
 test('R051-12 retries an exact library return, masks mismatched workspace and aborts a late retry at 900×1000', async ({ page, context, baseURL }, testInfo) => {
   await page.setViewportSize({ width: 900, height: 1000 })

@@ -4,7 +4,8 @@ import { MarketEvidenceExplorer } from '../market/MarketEvidenceExplorer'
 import { MarketNationalContext } from '../market/MarketNationalContext'
 import type { MarketObservationReturn, ObservedPostingReference } from '../market/observationNavigation'
 import type { MarketCardOrigin } from '../market/observationCardOrigin'
-import { getPostingCard, listPostingCards, MissingPostingCardError, PostingCardEditWorkspaceError } from '../postings/api/postings'
+import { getPostingCard, listPostingCardsInMarket, MissingPostingCardError, PostingCardEditWorkspaceError } from '../postings/api/postings'
+import { postingCardEditWorkspace } from '../postings/cardEditWorkspace'
 import { preferCurrentPostingCard, rememberMissingPostingCard } from '../postings/currentPostingCards'
 import type { PostingCard } from '../postings/types/postingCard'
 import { savedCardsWithRoleDomains, savedJobCompany, savedJobDistinctions, savedJobTitle } from './marketJobs'
@@ -17,10 +18,11 @@ import { MarketWatchlist } from './MarketWatchlist'
 import type { MarketWatchlistHandle } from './MarketWatchlist'
 import './MarketPage.css'
 
-type SavedJobs =
+type SavedJobs = (
   | { status: 'loading' }
   | { status: 'failed'; workspace?: boolean }
   | { status: 'ready'; cards: PostingCard[] }
+) & { workspaceFile?: string }
 
 type DetailScope = 'related' | 'watchlist' | 'role-domains' | 'observation'
 type FocusTargets = (HTMLElement | null)[]
@@ -59,7 +61,9 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   onOpenMarketObservation: (origin: MarketCardOrigin) => void
   returnAction?: { label: string; onReturn: () => void }
 }) {
-  const [savedJobs, setSavedJobs] = useState<SavedJobs>({ status: 'loading' })
+  const [savedJobs, setSavedJobs] = useState<SavedJobs>({ status: 'loading', workspaceFile: observationWorkspaceFile })
+  const savedJobsWorkspaceFile = savedJobs.workspaceFile
+  const confirmedSavedJobsFile = useRef(observationWorkspaceFile)
   const [listAttempt, setListAttempt] = useState(0)
   const [referenceKey, setReferenceKey] = useState('')
   const [detail, setDetail] = useState<Detail | null>(null)
@@ -88,18 +92,32 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
       const confirmedDuringList = new Map<string, PostingCard>()
       pendingListDetails.current = confirmedDuringList
       try {
-        const cards = await listPostingCards(controller.signal, observationWorkspaceFile)
+        const expectedFile = observationWorkspaceFile ?? confirmedSavedJobsFile.current
+        const { cards, workspaceFile } = await listPostingCardsInMarket(controller.signal, expectedFile)
         if (controller.signal.aborted) return
+        if (workspaceFile && !expectedFile) {
+          // Earlier unscoped details cannot establish identity for a now verified list.
+          detailRequest.current?.controller.abort()
+          detailRequest.current = null
+          if (confirmedMissingCards.current.size) {
+            confirmedMissingCards.current = new Set()
+            setMissingCardKeys(confirmedMissingCards.current)
+          }
+          setDetail(current => current?.status === 'opened' && postingCardEditWorkspace(current.card) === workspaceFile ? current : null)
+        }
+        confirmedSavedJobsFile.current = workspaceFile ?? undefined
         // A pending list can predate a detail read accepted while it was loading.
         const reconciled = new Map(cards.map(card => [card.card_key, card]))
         for (const [key, card] of confirmedDuringList) {
+          if (workspaceFile && postingCardEditWorkspace(card) !== workspaceFile) continue
           const listed = reconciled.get(key)
           reconciled.set(key, listed ? preferCurrentPostingCard(listed, card) : card)
         }
         for (const key of confirmedMissingCards.current) reconciled.delete(key)
-        setSavedJobs({ status: 'ready', cards: [...reconciled.values()] })
+        setSavedJobs({ status: 'ready', cards: [...reconciled.values()], workspaceFile: confirmedSavedJobsFile.current })
       } catch (error) {
-        if (!controller.signal.aborted) setSavedJobs({ status: 'failed', workspace: error instanceof PostingCardEditWorkspaceError })
+        if (!controller.signal.aborted) setSavedJobs({ status: 'failed', workspace: error instanceof PostingCardEditWorkspaceError,
+          workspaceFile: confirmedSavedJobsFile.current })
       } finally {
         if (pendingListDetails.current === confirmedDuringList) pendingListDetails.current = null
       }
@@ -122,7 +140,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   function handleRetryList() {
     if (savedJobs.status !== 'failed') return
     heading.current?.focus({ preventScroll: true })
-    setSavedJobs({ status: 'loading' })
+    setSavedJobs({ status: 'loading', workspaceFile: savedJobs.workspaceFile })
     setListAttempt((attempt) => attempt + 1)
   }
 
@@ -152,24 +170,25 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     else pendingListDetails.current?.delete(cardKey)
     setSavedJobs((current) => {
       if (current.status !== 'ready') return current
+      if (updated && current.workspaceFile && postingCardEditWorkspace(updated) !== current.workspaceFile) return current
       const index = current.cards.findIndex((card) => card.card_key === cardKey)
-      if (index === -1) return updated ? { status: 'ready', cards: [...current.cards, updated] } : current
+      if (index === -1) return updated ? { ...current, cards: [...current.cards, updated] } : current
       const cards = current.cards.slice()
       if (updated) cards[index] = (cards[index].revision ?? 0) > (updated.revision ?? 0) ? cards[index] : updated
       else cards.splice(index, 1)
-      return { status: 'ready', cards }
+      return { ...current, cards }
     })
   }, [])
 
   const handleMissingCard = useCallback((cardKey: string) => {
-    if (!observationWorkspaceFile) rememberMissingPostingCard(cardKey)
+    if (!savedJobsWorkspaceFile) rememberMissingPostingCard(cardKey)
     reconcileSavedJob(cardKey)
     watchlist.current?.observeCardIdentity(cardKey, null)
     const next = new Set(confirmedMissingCards.current).add(cardKey)
     confirmedMissingCards.current = next
     setMissingCardKeys(next)
     setReferenceKey(current => current === cardKey ? '' : current)
-  }, [observationWorkspaceFile, reconcileSavedJob])
+  }, [savedJobsWorkspaceFile, reconcileSavedJob])
 
   function discardPendingDetail(disclosure?: HTMLDetailsElement) {
     const current = detailRequest.current
@@ -210,7 +229,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     }
 
     try {
-      const card = await getPostingCard(cardKey, request.controller.signal, observationWorkspaceFile)
+      const card = await getPostingCard(cardKey, request.controller.signal, confirmedSavedJobsFile.current)
       if (isCurrent()) {
         reconcileSavedJob(cardKey, card)
         watchlist.current?.observeCardIdentity(cardKey, card)
@@ -228,7 +247,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
           focusTargets: missing && document.activeElement === opener ? focusTargets : undefined,
           message: missing
             ? 'This saved job is no longer available.'
-            : error instanceof PostingCardEditWorkspaceError && observationWorkspaceFile
+            : error instanceof PostingCardEditWorkspaceError && savedJobsWorkspaceFile
               ? 'Could not verify the original workspace. Reopen it and try this job again.'
               : 'Could not open the saved job. Try again.',
         })
@@ -407,7 +426,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         {comparison && <MarketMatchComparison key={`${comparison.reference.card_key}:${comparison.related.card_key}`}
           ref={comparisonActions} reference={currentReference ?? comparison.reference} related={currentRelated ?? comparison.related}
           revealOnOpen={Boolean(observationComparison)}
-          workspaceFile={observationWorkspaceFile}
+          workspaceFile={savedJobsWorkspaceFile}
           relatedLabel={comparison.manuallySelected ? 'Selected job' : undefined}
           referenceDistinction={currentReference ? optionDistinctions.get(currentReference.card_key) : comparison.referenceDistinction}
           relatedDistinction={currentRelated ? optionDistinctions.get(currentRelated.card_key) : comparison.relatedDistinction}

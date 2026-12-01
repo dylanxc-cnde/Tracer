@@ -298,7 +298,8 @@ async function sendCardCreation(path: string, request: CreatePostingCardRequest,
   throw new PostingCardCreationUncertainError()
 }
 
-async function readPostingCardList(signal?: AbortSignal, expectedWorkspaceFile?: string, confirmWorkspace = false) {
+async function readPostingCardList(signal?: AbortSignal, expectedWorkspaceFile?: string, confirmedList?: 'library' | 'market') {
+    const confirmWorkspace = confirmedList !== undefined
     const response = await fetch(`${API_BASE_URL}/posting/card`,
         {
             method: 'GET',
@@ -340,7 +341,7 @@ async function readPostingCardList(signal?: AbortSignal, expectedWorkspaceFile?:
     if (!Array.isArray(responseBody)) throw new Error('Could not read the saved jobs.')
     const value = responseBody.filter(card => !isCurrentPostingCardMissing(card?.card_key))
     // A legacy Library response cannot borrow a label or file receipt from another read.
-    if (confirmWorkspace) return { cards: value, workspaceFile }
+    if (confirmedList === 'library') return { cards: value, workspaceFile }
     const current = readCurrentPostingCards()
     const usable = new Set(value.filter(card => (card?.revision !== undefined || current.has(card?.card_key)) &&
       isPostingCardResponse(card, card.card_key)))
@@ -355,7 +356,11 @@ export async function listPostingCards(signal?: AbortSignal, expectedWorkspaceFi
 }
 
 export function listPostingCardsInLibrary(expectedWorkspaceFile?: string) {
-  return readPostingCardList(undefined, expectedWorkspaceFile, true)
+  return readPostingCardList(undefined, expectedWorkspaceFile, 'library')
+}
+
+export function listPostingCardsInMarket(signal: AbortSignal, expectedWorkspaceFile?: string) {
+  return readPostingCardList(signal, expectedWorkspaceFile, 'market')
 }
 
 export async function getPostingCard(
