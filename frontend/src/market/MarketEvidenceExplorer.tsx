@@ -97,10 +97,11 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(() => returnTo?.recheckBeforeFocus ? null : returnTo?.focus ?? null)
   const awaitingReturn = useRef(returnTo?.recheckBeforeFocus ? returnTo : null)
   const awaitingCardOrigin = useRef(cardOrigin)
+  const startedCardOrigin = useRef<MarketCardOrigin | undefined>(undefined)
   const fileInput = useRef<HTMLInputElement>(null)
   const refreshObservations = useRef<HTMLButtonElement>(null)
   const selectedFile = useRef<File | null>(null)
-  const activeRequest = useRef<AbortController | null>(null)
+  const activeRequest = useRef<{ controller: AbortController; importing: boolean } | null>(null)
   const relinksDuringRead = useRef<MarketRelinkCandidate[]>([])
   const firstRead = useRef(false)
   const summary = useRef<HTMLElement>(null)
@@ -114,19 +115,27 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const backToTracking = useRef<HTMLButtonElement>(null)
   const activeTrackedPosting = useRef(trackedPosting)
   const postingRows = useRef(new Map<string, HTMLLIElement>())
-  const readCardOriginBatch = useEffectEvent(() => {
+  const readCardOriginBatch = useEffectEvent((origin: MarketCardOrigin) => {
+    // Finish a user-submitted import before deciding which batch is current.
+    if (activeRequest.current?.importing) return
+    startedCardOrigin.current = origin
+    awaitingCardOrigin.current = origin
+    awaitingReturn.current = null
+    activeRequest.current?.controller.abort()
+    activeRequest.current = null
     firstRead.current = true
     void handleObservation()
   })
 
-  useLayoutEffect(() => () => activeRequest.current?.abort(), [])
+  useLayoutEffect(() => () => activeRequest.current?.controller.abort(), [])
   useEffect(() => {
-    if (!cardOrigin) return
+    if (!cardOrigin || startedCardOrigin.current === cardOrigin || action === 'import') return
     let mounted = true
-    queueMicrotask(() => { if (mounted) readCardOriginBatch() })
+    queueMicrotask(() => { if (mounted) readCardOriginBatch(cardOrigin) })
     return () => { mounted = false }
-  }, [cardOrigin])
+  }, [cardOrigin, action])
   useLayoutEffect(() => {
+    if (cardOrigin) setExpanded(true)
     if (briefFileSha256 !== undefined || returnTo?.recheckBeforeFocus || cardOrigin) summary.current?.focus()
   }, [briefFileSha256, returnTo?.recheckBeforeFocus, cardOrigin])
   useLayoutEffect(() => {
@@ -172,7 +181,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     if (activeRequest.current) return
     const retryingCardOrigin = manualRefresh && error !== null && !file && awaitingCardOrigin.current !== undefined
     const request = new AbortController()
-    activeRequest.current = request
+    const pending = { controller: request, importing: nextFile !== undefined }
+    activeRequest.current = pending
     relinksDuringRead.current = []
     setAction(nextFile ? 'import' : 'read')
     setError(null)
@@ -234,7 +244,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
         setError(reason instanceof Error ? reason.message : 'Could not read the observation batch. Try again.')
       }
     } finally {
-      if (activeRequest.current === request) {
+      if (activeRequest.current === pending) {
         activeRequest.current = null
         if (!request.signal.aborted) setAction(null)
       }

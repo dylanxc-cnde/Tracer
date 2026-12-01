@@ -48,7 +48,9 @@ const batch = {
 }
 const verified = { file_sha256: batch.file_sha256, posting_id: postingId, card_key: cardKey }
 
-async function openSavedAction({ page, context, baseURL }, { readOrigin, observation = batch, readObservation, today = false, library = false }) {
+async function openSavedAction({ page, context, baseURL }, {
+  readOrigin, observation = batch, readObservation, importObservation, today = false, entry = 'home', prepareExplorer,
+}) {
   const requests = []
   const unexpected = []
   const diagnostics = []
@@ -66,12 +68,18 @@ async function openSavedAction({ page, context, baseURL }, { readOrigin, observa
   await context.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
+    if (url.origin === api && url.pathname === observations && request.method() === 'PUT' && importObservation) {
+      return importObservation(route)
+    }
     if (url.origin === api && request.method() === 'GET') {
       requests.push(url.pathname)
       if (url.pathname === originPath) return readOrigin(route)
       if (url.pathname === observations) return readObservation ? readObservation(route) : route.fulfill({ json: observation })
       if (url.pathname === cards) return route.fulfill({ json: [siblingCard, card] })
       if (url.pathname === `${cards}/${cardKey}`) return route.fulfill({ json: card })
+      if (url.pathname === '/posting/watchlist') return route.fulfill({ json: [{
+        card_key: cardKey, watch_id: 'a0000000-0000-4000-8000-000000000076', watched_at: now,
+      }] })
       if (url.pathname === '/home/overview') return route.fulfill({ json: {
         today: { tasks: [], completed_tasks: [], completed_count: 0, events: todayEvents },
         upcoming: { tasks: [], events: upcomingEvents },
@@ -93,11 +101,18 @@ async function openSavedAction({ page, context, baseURL }, { readOrigin, observa
   await answerAppSettings(context)
   await page.goto('/')
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
-  await nav.getByRole('button', { name: library ? 'Card library' : 'Home', exact: true }).press('Enter')
-  const linkedJob = library
-    ? page.getByRole('button', { name: `View details: ${title} at ${employer}`, exact: true })
-    : page.getByRole('region', { name: today ? 'Today' : 'Upcoming', exact: true })
+  await nav.getByRole('button', { name: { home: 'Home', library: 'Card library', watchlist: 'Market' }[entry], exact: true }).press('Enter')
+  let linkedJob
+  if (entry === 'watchlist') {
+    await prepareExplorer?.(marketExplorer(page))
+    await page.getByText('Watchlist', { exact: true }).press('Enter')
+    linkedJob = page.getByRole('list', { name: 'Watched jobs', exact: true }).getByRole('button', { name: /^View saved job:/ })
+  } else if (entry === 'library') {
+    linkedJob = page.getByRole('button', { name: `View details: ${title} at ${employer}`, exact: true })
+  } else {
+    linkedJob = page.getByRole('region', { name: today ? 'Today' : 'Upcoming', exact: true })
       .getByRole('button', { name: `View linked job: ${followUp}`, exact: true })
+  }
   const dialog = page.getByRole('dialog')
   const openOrigin = dialog.getByRole('button', { name: 'Open Market observation', exact: true })
   const retryOrigin = dialog.getByRole('button', { name: 'Retry Market observation', exact: true })
@@ -160,7 +175,7 @@ test('NS-08 Card library opens the exact current observation and returns from it
   const mapped = { ...batch, jobs: [sibling, { ...target, workplace, work_mode: 'hybrid' }] }
   let fail = true
   const { dialog, openOrigin, retryOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
-    library: true, observation: mapped,
+    entry: 'library', observation: mapped,
     readOrigin: route => fail ? route.fulfill({ status: 503, json: { detail: 'Synthetic origin read outage' } })
       : route.fulfill({ json: verified }),
   })
@@ -199,7 +214,7 @@ test('NS-08 Card library keeps its Card for no origin and aborts read on close a
   const settled = Promise.withResolvers()
   let reply = 'absent'
   const { nav, linkedJob, dialog, openOrigin, retryOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
-    library: true,
+    entry: 'library',
     async readOrigin(route) {
       if (reply === 'absent') return route.fulfill({ json: null })
       if (reply === 'verified') return route.fulfill({ json: verified })
@@ -238,6 +253,89 @@ test('NS-08 Card library keeps its Card for no origin and aborts read on close a
   expect(await page.evaluate(key => localStorage.getItem(key), storageKey)).toBe(filterSettings)
   expect(unexpected).toEqual([])
   expect(diagnostics).toEqual([])
+})
+
+test('NS-09 Watchlist focuses its exact observation after superseding an earlier read at 1440×1000', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const earlier = Promise.withResolvers()
+  let observationReads = 0
+  const { dialog, openOrigin, linkedJob, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+    entry: 'watchlist',
+    prepareExplorer: explorer => explorer.getByText('Explore observed jobs', { exact: true }).press('Enter'),
+    readOrigin: route => route.fulfill({ json: verified }),
+    async readObservation(route) {
+      if (++observationReads === 1) {
+        await earlier.promise
+        return route.fulfill({ json: { ...batch, file_sha256: 'b'.repeat(64), jobs: [sibling] } }).catch(() => {})
+      }
+      return route.fulfill({ json: batch })
+    },
+  })
+  await expect.poll(() => reads(observations)).toBe(1)
+  expect(reads(originPath)).toBe(0)
+  const cancelled = page.waitForEvent('requestfailed', { predicate: request => request.url() === api + observations })
+  try {
+    await openOrigin.press('Enter')
+    await expect(dialog).toHaveCount(0)
+    await expectExactMarketRow(page)
+    await expect(linkedJob).toBeVisible()
+    expect(reads('/posting/watchlist')).toBe(1)
+    expect(reads(observations)).toBe(2)
+    expect((await cancelled).failure()?.errorText).toBe('net::ERR_ABORTED')
+  } finally {
+    earlier.resolve()
+  }
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
+
+test('NS-09 Watchlist waits for a pending import and rechecks the new batch at 900×1000', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const importGate = Promise.withResolvers()
+  const changed = { ...batch, file_sha256: 'b'.repeat(64), observed_on: '2026-11-30', jobs: [sibling] }
+  let writes = 0
+  let current = batch
+  try {
+    const { dialog, openOrigin, linkedJob, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+      entry: 'watchlist',
+      async prepareExplorer(explorer) {
+        await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+        await expect(observedRow(explorer, otherEmployer)).toBeVisible()
+        await explorer.getByLabel('Observation file', { exact: true }).setInputFiles({
+          name: 'scheduled-observation.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
+        })
+        await explorer.getByRole('button', { name: 'Import observations', exact: true }).press('Enter')
+        await expect.poll(() => writes).toBe(1)
+      },
+      readOrigin: route => route.fulfill({ json: verified }),
+      readObservation: route => route.fulfill({ json: current }),
+      async importObservation(route) {
+        writes++
+        await importGate.promise
+        current = changed
+        return route.fulfill({ json: changed })
+      },
+    })
+    await openOrigin.press('Enter')
+    await expect(dialog).toHaveCount(0)
+    expect(reads(observations)).toBe(1)
+    importGate.resolve()
+    const explorer = marketExplorer(page)
+    await expect(explorer.getByText('The Card no longer links to this Market observation.', { exact: true })).toBeVisible()
+    await expect(explorer.getByText('Explore observed jobs', { exact: true })).toBeFocused()
+    await expect(observedRow(explorer, employer)).toHaveCount(0)
+    await expect(observedRow(explorer, otherEmployer)).toBeVisible()
+    await expect(linkedJob).toBeVisible()
+    expect(reads(observations)).toBe(2)
+    expect(reads('/posting/watchlist')).toBe(1)
+    expect(writes).toBe(1)
+    expect(await page.evaluate(key => localStorage.getItem(key), storageKey)).toBe(filterSettings)
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  } finally {
+    importGate.resolve()
+  }
 })
 
 test('NS-06 retries the saved action origin and focuses the exact observed row at 1440×1000', async ({ page, context, baseURL }, testInfo) => {

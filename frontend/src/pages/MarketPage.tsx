@@ -60,6 +60,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   const [detail, setDetail] = useState<Detail | null>(null)
   const [comparison, setComparison] = useState<Comparison | null>(null)
   const [observationComparison, setObservationComparison] = useState<ObservationComparison | null>(null)
+  const [watchlistOrigin, setWatchlistOrigin] = useState<MarketCardOrigin>()
   const [missingCardKeys, setMissingCardKeys] = useState<ReadonlySet<string>>(() => returnTo?.missingCardKeys ?? new Set())
   const confirmedMissingCards = useRef(missingCardKeys)
   const pendingListDetails = useRef<Map<string, PostingCard> | null>(null)
@@ -314,7 +315,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   return (
     <div className="market-page">
       <h1 className="page-title">Market</h1>
-      <MarketEvidenceExplorer returnTo={returnTo} briefFileSha256={briefFileSha256} cardOrigin={cardOrigin} onReviewSource={(source, snapshot) => {
+      <MarketEvidenceExplorer returnTo={returnTo} briefFileSha256={briefFileSha256} cardOrigin={watchlistOrigin ?? cardOrigin} onReviewSource={(source, snapshot) => {
         comparisonActions.current?.cancelAction()
         discardPendingDetail()
         onReviewObservedSource(source, snapshot)
@@ -420,6 +421,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         onSourceCheckObserved={detail.scope === 'watchlist'
           ? (observation) => watchlist.current?.observeSourceCheck(detail.card.card_key, observation)
           : undefined}
+        onOpenMarketObservation={detail.scope === 'watchlist' ? setWatchlistOrigin : undefined}
         onClose={handleCloseJob}
         onUpdate={async () => { throw new Error('Edit this job in Card library.') }}
       />}
