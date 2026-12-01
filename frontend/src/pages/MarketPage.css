@@ -74,9 +74,18 @@
 }
 
 .market-page__job > .market-page__action,
-.market-page__library-return {
+.market-page__library-return > .market-page__action {
   min-width: 44px;
   min-height: 44px;
+}
+
+.market-page__library-return {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  padding-block: 4px;
+  margin-block-end: 8px;
+  background-color: var(--color-surface);
 }
 
 .market-page__action:hover:not(:disabled, [aria-disabled='true']) {

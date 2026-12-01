@@ -317,8 +317,9 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   return (
     <div className="market-page">
       <h1 className="page-title">Market</h1>
-      {onBackToSavedCard && <button className="market-page__action market-page__library-return" type="button"
-        onClick={onBackToSavedCard}>Back to saved Card</button>}
+      {onBackToSavedCard && <div className="market-page__library-return">
+        <button className="market-page__action" type="button" onClick={onBackToSavedCard}>Back to saved Card</button>
+      </div>}
       <MarketEvidenceExplorer returnTo={returnTo} briefFileSha256={briefFileSha256} cardOrigin={cardOrigin} onReviewSource={(source, snapshot) => {
         comparisonActions.current?.cancelAction()
         discardPendingDetail()
