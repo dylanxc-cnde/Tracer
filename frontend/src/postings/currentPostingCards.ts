@@ -1,4 +1,5 @@
 import { hasValidCompensationLineage } from './api/postingCardResponse'
+import { postingCardEditWorkspace } from './cardEditWorkspace'
 import { sameCompensationEntry } from './postingCardFieldComparisons'
 import type { PostingCard } from './types/postingCard'
 
@@ -41,7 +42,8 @@ function publishCurrentPostingCards(cards: ReadonlyMap<string, PostingCard>) {
 export function rememberCurrentPostingCard(card: PostingCard): PostingCard {
   if (missingCards.has(card.card_key)) return card
   const previous = knownCards.get(card.card_key)
-  if (previous && (previous.revision ?? 0) > (card.revision ?? 0)) return previous
+  if (previous && postingCardEditWorkspace(previous) === postingCardEditWorkspace(card) &&
+    (previous.revision ?? 0) > (card.revision ?? 0)) return previous
   publishCurrentPostingCards(new Map(knownCards).set(card.card_key, card))
   return card
 }

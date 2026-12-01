@@ -17,6 +17,9 @@ import type {
 } from '../types/postingImport'
 import type { PostingParseResult } from '../types/postingParse'
 import { isPostingCardResponse } from './postingCardResponse'
+import {
+  bindPostingCardEditWorkspace, EXPECTED_CARD_EDIT_WORKSPACE_HEADER, postingCardEditWorkspace, readPostingCardEditWorkspace,
+} from '../cardEditWorkspace'
 import { postingCardUpdateReceiptMatches, sameHttpUrl } from '../postingCardFieldComparisons'
 import {
   isCurrentPostingCardMissing, preferCurrentPostingCard, preservesKnownCompensationLineage, readCurrentPostingCards,
@@ -39,6 +42,20 @@ export class MissingPostingCardError extends Error {
 
 export class PostingCardRevisionConflictError extends Error {
   constructor() { super('The saved Card changed while you were editing.') }
+}
+
+export class PostingCardEditWorkspaceError extends Error {
+  readonly issue: 'workspace-changed' | 'workspace-unverified'
+
+  constructor(issue: PostingCardEditWorkspaceError['issue']) {
+    super('Could not verify the original Card workspace.')
+    this.issue = issue
+  }
+}
+
+function knownCardInEditWorkspace(cardKey: string, file: string | null): PostingCard | undefined {
+  const known = readCurrentPostingCards().get(cardKey)
+  return known && postingCardEditWorkspace(known) === file ? known : undefined
 }
 
 export class PostingCardUpdateUncertainError extends Error {
@@ -234,16 +251,20 @@ async function sendCardCreation(path: string, request: CreatePostingCardRequest,
   const matchesCreationId = response.headers.get('Tracer-Card-Creation-Id') === request.creation_id
   const body: unknown = await response.json().catch(() => null)
   if (response.status === 200 || (!receiptOnly && response.status === 201)) {
-    if (!matchesCreationId || typeof body !== 'object' || body === null || !('card_key' in body)
+    const workspaceFile = readPostingCardEditWorkspace(response)
+    if (workspaceFile === undefined ||
+      (workspaceFile !== null && request.expected_workspace_file !== undefined && workspaceFile !== request.expected_workspace_file) ||
+      !matchesCreationId || typeof body !== 'object' || body === null || !('card_key' in body)
       || typeof body.card_key !== 'string' || !isPostingCardResponse(body, body.card_key)
       || response.headers.get('Tracer-Card-Creation-Key') !== body.card_key
-      || !preservesKnownCompensationLineage(body, readCurrentPostingCards().get(body.card_key))
+      || !preservesKnownCompensationLineage(body, knownCardInEditWorkspace(body.card_key, workspaceFile))
       || body.import_key !== request.import_key || !Number.isFinite(Date.parse(body.created_at))) {
       throw new PostingCardCreationUncertainError()
     }
     if (isCurrentPostingCardMissing(body.card_key)) {
       throw new PostingCardCreationGoneError()
     }
+    bindPostingCardEditWorkspace(body, workspaceFile)
     return body.revision === undefined ? body : rememberCurrentPostingCard(body)
   }
 
@@ -306,9 +327,27 @@ export async function listPostingCards(): Promise<PostingCard[]> {
     return value.map(card => usable.has(card) ? preferCurrentPostingCard(card, updated.get(card.card_key)) : card)
 }
 
-export async function getPostingCard(cardKey: string, signal: AbortSignal): Promise<PostingCard> {
-  const response = await fetch(`${API_BASE_URL}/posting/card/${encodeURIComponent(cardKey)}`, { signal, cache: 'no-store' })
+export async function getPostingCard(
+  cardKey: string, signal: AbortSignal, expectedWorkspaceFile?: string | null,
+): Promise<PostingCard> {
+  const response = await fetch(`${API_BASE_URL}/posting/card/${encodeURIComponent(cardKey)}`, {
+    signal, cache: 'no-store', redirect: 'error',
+    ...(expectedWorkspaceFile && { headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: expectedWorkspaceFile } }),
+  })
   signal.throwIfAborted()
+  if (response.status >= 500) throw new Error('Could not load the saved Card.')
+  const workspaceFile = readPostingCardEditWorkspace(response)
+  if (response.status === 409) {
+    const error: unknown = await response.json().catch(() => null)
+    signal.throwIfAborted()
+    if (hasCardEditWorkspaceConflict(error)) throw new PostingCardEditWorkspaceError('workspace-changed')
+  }
+  if (workspaceFile === undefined || (workspaceFile === null && typeof expectedWorkspaceFile === 'string')) {
+    throw new PostingCardEditWorkspaceError('workspace-unverified')
+  }
+  if (expectedWorkspaceFile !== undefined && workspaceFile !== expectedWorkspaceFile) {
+    throw new PostingCardEditWorkspaceError('workspace-changed')
+  }
   if (!response.ok) {
     const missing = response.status === 404 && await confirmsMissingPostingCard(response)
     signal.throwIfAborted()
@@ -317,11 +356,12 @@ export async function getPostingCard(cardKey: string, signal: AbortSignal): Prom
   }
 
   const card: unknown = await response.json()
-  if (!isPostingCardResponse(card, cardKey) || !preservesKnownCompensationLineage(card, readCurrentPostingCards().get(cardKey))) {
+  if (!isPostingCardResponse(card, cardKey) || !preservesKnownCompensationLineage(card, knownCardInEditWorkspace(cardKey, workspaceFile))) {
     throw new Error('The saved Card response could not be read.')
   }
   signal.throwIfAborted()
   if (isCurrentPostingCardMissing(cardKey)) throw new MissingPostingCardError()
+  bindPostingCardEditWorkspace(card, workspaceFile)
   return rememberCurrentPostingCard(card)
 }
 
@@ -506,24 +546,33 @@ export async function updatePostingCard(
   request: UpdatePostingCardRequest,
   expected?: PostingCardUpdateExpectations,
 ): Promise<PostingCard> {
+  const workspaceFile = expected?.workspaceFile ?? null
+  const route = `/posting/card/${encodeURIComponent(cardKey)}${workspaceFile === null ? '' : '/workspace-edit'}`
   let response: Response
   try {
-    response = await fetch(`${API_BASE_URL}/posting/card/${encodeURIComponent(cardKey)}`, {
+    response = await fetch(API_BASE_URL + route, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile ?? 'legacy-unscoped',
+      },
       body: JSON.stringify(request),
+      redirect: 'error',
     })
   } catch {
     throw new PostingCardUpdateUncertainError()
   }
   if (response.status >= 500) throw new PostingCardUpdateUncertainError()
+  const responseWorkspaceFile = readPostingCardEditWorkspace(response)
   if (response.status === 404) {
+    if (responseWorkspaceFile !== workspaceFile) throw new PostingCardEditWorkspaceError('workspace-unverified')
     if (await confirmsMissingPostingCard(response)) throw new MissingPostingCardError()
     throw new PostingCardUpdateUncertainError()
   }
 
   if (response.status === 409) {
     const error: unknown = await response.json().catch(() => null)
+    if (hasCardEditWorkspaceConflict(error)) throw new PostingCardEditWorkspaceError('workspace-changed')
     if (typeof error === 'object' && error !== null && 'detail' in error &&
       (error.detail === 'posting.card_revision_conflict' || error.detail === 'posting.card_revision_required')) {
       throw new PostingCardRevisionConflictError()
@@ -544,12 +593,18 @@ export async function updatePostingCard(
   }
 
   const card: unknown = await response.json().catch(() => null)
-  if (!isPostingCardResponse(card, cardKey) || card.revision === undefined ||
+  if (responseWorkspaceFile !== workspaceFile || !isPostingCardResponse(card, cardKey) || card.revision === undefined ||
     card.revision < request.expected_revision || card.revision > request.expected_revision + 1 ||
-    !preservesKnownCompensationLineage(card, readCurrentPostingCards().get(cardKey)) ||
+    !preservesKnownCompensationLineage(card, knownCardInEditWorkspace(cardKey, workspaceFile)) ||
     !postingCardUpdateReceiptMatches(card, request, expected)) {
     throw new PostingCardUpdateUncertainError()
   }
   if (isCurrentPostingCardMissing(cardKey)) throw new MissingPostingCardError()
+  bindPostingCardEditWorkspace(card, workspaceFile)
   return rememberCurrentPostingCard(card)
+}
+
+function hasCardEditWorkspaceConflict(error: unknown) {
+  return typeof error === 'object' && error !== null && 'detail' in error &&
+    error.detail === 'posting.card_edit_workspace_changed'
 }

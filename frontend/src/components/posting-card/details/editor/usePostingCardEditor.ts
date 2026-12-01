@@ -762,6 +762,7 @@ export function usePostingCardEditor(
     isRecoveryLocked: save.isRecoveryLocked,
     isSaving: save.isSaving,
     readSavedCard: save.readSavedCard,
+    abortReadSavedCard: save.abortRead,
     useSavedVersion: save.useSavedVersion,
     reviewSavedVersion: save.reviewSavedVersion,
     applyConflictChoices: save.applyConflictChoices,

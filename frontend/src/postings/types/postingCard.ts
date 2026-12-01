@@ -118,6 +118,7 @@ export type UpdatePostingCardRequest = UpdatePostingCardFields & {
 export type PostingCardResponsibility = PostingDetails['role_content']['responsibilities'][number]
 
 export type PostingCardUpdateExpectations = {
+  workspaceFile?: string | null
   responsibilities?: readonly PostingCardResponsibility[]
   compensationOrigins?: readonly (FactOrigin | null)[]
   compensationKeys?: readonly (string | null)[]

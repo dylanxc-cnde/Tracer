@@ -165,11 +165,11 @@ class HomeStore:
             event_id=uuid4(), kind=kind, subject_key=subject_key,
             occurred_at=now, card_key=card_key,
         )
-        connection.execute(
+        return connection.execute(
             "INSERT OR IGNORE INTO home_activity_events "
             "(event_id, subject_key, occurred_at, payload_json) VALUES(?,?,?,?)",
             (str(event.event_id), subject_key, now.isoformat(), event.model_dump_json()),
-        )
+        ).rowcount > 0
 
     @staticmethod
     def _replay(connection, table, key, identity, request, model):
@@ -890,15 +890,24 @@ class HomeStore:
         with posting_transaction(
             self.database_path, workspace_file, write=True
         ) as connection:
-            self.create_tables(connection)
-            subject = str(card.card_key) if kind == "card_saved" else str(uuid4())
-            self._activity(
-                connection,
-                kind,
-                f"{kind}:{subject}",
-                datetime.now(timezone.utc),
-                card.card_key,
-            )
+            self.record_card_activity_on(connection, card, kind=kind)
+
+    @classmethod
+    def record_card_activity_on(
+        cls, connection: sqlite3.Connection, card: PostingCard, *, kind: ActivityKind
+    ) -> None:
+        """Record the activity on the caller's SQLite transaction."""
+        cls.create_tables(connection)
+        subject = str(card.card_key) if kind == "card_saved" else str(uuid4())
+        inserted = cls._activity(
+            connection,
+            kind,
+            f"{kind}:{subject}",
+            datetime.now(timezone.utc),
+            card.card_key,
+        )
+        if kind == "card_updated" and not inserted:
+            raise sqlite3.IntegrityError("Card update activity was not recorded")
 
     def activity(
         self,

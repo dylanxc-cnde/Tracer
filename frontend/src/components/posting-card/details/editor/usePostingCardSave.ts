@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  getPostingCard, PostingCardRevisionConflictError, PostingCardUpdateUncertainError,
+  getPostingCard, PostingCardEditWorkspaceError, PostingCardRevisionConflictError, PostingCardUpdateUncertainError,
 } from '../../../../postings/api/postings'
+import { postingCardEditWorkspace } from '../../../../postings/cardEditWorkspace'
 import type {
   PostingCard, PostingCardUpdate, PostingCardUpdateExpectations, UpdatePostingCardFields, UpdatePostingCardRequest,
 } from '../../../../postings/types/postingCard'
@@ -23,10 +24,11 @@ type SaveAttempt = {
   expected: PostingCardUpdateExpectations
 }
 type Reason = 'uncertain' | 'changed' | 'unversioned'
+type ReadIssue = 'request' | 'unversioned' | PostingCardEditWorkspaceError['issue'] | null
 type Rebase = ReturnType<typeof preparePostingCardRebase>
 
 export type PostingCardRecovery =
-  | { state: 'needs-read'; reason: Reason; attempt: SaveAttempt; readIssue: 'request' | 'unversioned' | null }
+  | { state: 'needs-read'; reason: Reason; attempt: SaveAttempt; readIssue: ReadIssue }
   | { state: 'saved-version'; card: PostingCard; attempt: SaveAttempt; rebase: Rebase; matchesSubmission: boolean }
   | { state: 'choose'; card: PostingCard; attempt: SaveAttempt; rebase: Rebase }
   | { state: 'draft-ready'; hasChanges: boolean }
@@ -63,8 +65,8 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     setRecovery(null)
   }
 
-  function askForRead(reason: Reason, attempt: SaveAttempt) {
-    setRecovery({ state: 'needs-read', reason, attempt, readIssue: null })
+  function askForRead(reason: Reason, attempt: SaveAttempt, readIssue: ReadIssue = null) {
+    setRecovery({ state: 'needs-read', reason, attempt, readIssue })
   }
 
   async function save(submitted: UpdatePostingCardFields, changedFields: ChangedFields, draft: PostingCardUserDraft) {
@@ -74,6 +76,7 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     const compensation = changedFields.includes('compensation_entries')
       ? projectCompensationEdit(card, draft.compensationEntries, submitted.compensation_entries) : undefined
     const expected = {
+      workspaceFile: postingCardEditWorkspace(card),
       responsibilities: edits?.map(({ value, origin }) => ({ value, origin })),
       compensationOrigins: compensation?.origins,
       compensationKeys: compensation?.keys,
@@ -102,6 +105,8 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
         askForRead('uncertain', attempt)
       } else if (error instanceof PostingCardRevisionConflictError) {
         askForRead('changed', attempt)
+      } else if (error instanceof PostingCardEditWorkspaceError) {
+        askForRead('changed', attempt, error.issue)
       } else {
         setSaveError(error instanceof Error ? error.message : 'Something went wrong while saving the card.')
       }
@@ -143,10 +148,9 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
     readController.current = controller
     inFlight.current = true
     setIsReading(true)
-    setRecovery({ ...recovery, readIssue: null })
     try {
       const { baseline, draft, changedFields, expected } = recovery.attempt
-      const saved = await getPostingCard(baseline.card_key, controller.signal)
+      const saved = await getPostingCard(baseline.card_key, controller.signal, expected.workspaceFile ?? null)
       if (controller.signal.aborted) return
       if (saved.revision === undefined) {
         setRecovery({ ...recovery, readIssue: 'unversioned' })
@@ -175,8 +179,10 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
       } else {
         setRecovery({ state: 'saved-version', card: saved, attempt: recovery.attempt, rebase, matchesSubmission })
       }
-    } catch {
-      if (!controller.signal.aborted) setRecovery({ ...recovery, readIssue: 'request' })
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setRecovery({ ...recovery, readIssue: error instanceof PostingCardEditWorkspaceError ? error.issue : 'request' })
+      }
     } finally {
       readController.current = null
       inFlight.current = false
@@ -214,5 +220,6 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
   return {
     saveError, setSaveError, recovery, isSaving, isReading, isRecoveryLocked,
     resetFeedback, save, readSavedCard, useSavedVersion, reviewSavedVersion, applyConflictChoices,
+    abortRead: () => readController.current?.abort(),
   }
 }

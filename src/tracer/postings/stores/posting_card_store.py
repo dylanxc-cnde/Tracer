@@ -129,6 +129,10 @@ class PostingCardImportNotFound(ValueError):
     """The import required for a new card no longer exists."""
 
 
+class PostingCardUpdateWriteFailed(RuntimeError):
+    """The Card or its Activity could not be written."""
+
+
 class PostingCardStore:
     """SQLite store for confirmed posting cards.
 
@@ -136,9 +140,16 @@ class PostingCardStore:
         database_path: The SQLite database file to use.
     """
 
-    def __init__(self, database_path: Path, *, workspace_file: ProfileWorkspaceFile | None = None):
+    def __init__(
+        self,
+        database_path: Path,
+        *,
+        workspace_file: ProfileWorkspaceFile | None = None,
+        record_update: Callable[[sqlite3.Connection, PostingCard], None] | None = None,
+    ):
         self._database_path = database_path
         self._workspace_file = workspace_file
+        self._record_update = record_update
         self._create_table()
 
     def _create_table(self) -> None:
@@ -263,20 +274,17 @@ class PostingCardStore:
         Returns:
             The stored card, or None if it does not exist.
         """
-        connection = sqlite3.connect(self._database_path)
-
-        try:
+        with posting_transaction(self._database_path, self._workspace_file) as connection:
             row = connection.execute(
                 _SELECT_POSTING_CARD_BY_CARD_KEY,
                 (str(card_key),),
             ).fetchone()
-        finally:
-            connection.close()
-
-        if row is None:
-            return None
-
-        return PostingCard.model_validate_json(row[0])
+            if row is None:
+                return None
+            card = PostingCard.model_validate_json(row[0])
+            if card.card_key != card_key:
+                raise sqlite3.DatabaseError("Card does not match its stored key")
+            return card
 
     def get_original_by_card_key(
         self,
@@ -423,8 +431,9 @@ class PostingCardStore:
         apply: Callable[[PostingCard, PostingCard], PostingCard],
     ) -> tuple[PostingCard, bool] | None:
         """Apply a checked update to one committed Card snapshot."""
-        with closing(sqlite3.connect(self._database_path)) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with posting_transaction(
+            self._database_path, self._workspace_file, write=True
+        ) as connection:
             row = connection.execute(_SELECT_CARD_VERSIONS, (str(card_key),)).fetchone()
             if row is None:
                 return None
@@ -442,7 +451,13 @@ class PostingCardStore:
             if updated == current:
                 return current, False
             updated = updated.model_copy(update={"revision": current.revision + 1})
-            self._replace_current(connection, updated)
+            try:
+                if not self._replace_current(connection, updated):
+                    raise PostingCardUpdateWriteFailed()
+                if self._record_update is not None:
+                    self._record_update(connection, updated)
+            except sqlite3.Error as error:
+                raise PostingCardUpdateWriteFailed() from error
             return updated, True
 
     @staticmethod

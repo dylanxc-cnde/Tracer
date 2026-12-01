@@ -18,12 +18,17 @@ type RecoveryProps = {
 }
 
 function readActionLabel(recovery: Extract<PostingCardRecovery, { state: 'needs-read' }>) {
+  if (recovery.readIssue === 'workspace-changed' || recovery.readIssue === 'workspace-unverified') {
+    return 'Check original workspace'
+  }
   return recovery.reason === 'uncertain' ? 'Read saved Card' : 'Read latest Card'
 }
 
 function recoveryTitle(recovery: PostingCardRecovery) {
   switch (recovery.state) {
     case 'needs-read':
+      if (recovery.readIssue === 'workspace-changed') return 'The local workspace changed.'
+      if (recovery.readIssue === 'workspace-unverified') return 'The original workspace could not be verified.'
       if (recovery.reason === 'uncertain') return 'Save outcome unknown.'
       if (recovery.reason === 'unversioned') return 'A current Card revision is needed.'
       return 'The Card changed while you were editing.'
@@ -41,6 +46,9 @@ function recoveryTitle(recovery: PostingCardRecovery) {
 function recoveryMessage(recovery: PostingCardRecovery) {
   switch (recovery.state) {
     case 'needs-read':
+      if (recovery.readIssue === 'workspace-changed' || recovery.readIssue === 'workspace-unverified') {
+        return 'Your draft is still here. Reopen its original workspace, then check it again before saving.'
+      }
       if (recovery.readIssue === 'request') return 'Could not read the saved Card. Your draft is still here. Try reading it again.'
       if (recovery.readIssue === 'unversioned') return 'The server did not provide a revision. Your draft is still here. Try again after the server updates.'
       return recovery.reason === 'uncertain'

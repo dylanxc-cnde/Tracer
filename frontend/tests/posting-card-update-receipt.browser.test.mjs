@@ -40,6 +40,7 @@ for (const { width, returnedRevision } of [{ width: 1440, returnedRevision: 3 },
           return
         }
         if (key === `PATCH ${CARD}`) {
+          expect(request.headers()[EDIT_WORKSPACE_EXPECTED_HEADER]).toBe('legacy-unscoped')
           requests.push(key)
           payloads.push(request.postDataJSON())
           await route.fulfill({ json: payloads.length === 1 ? contradictory : { ...card, revision: 4, user_notes: NOTE } })
@@ -799,5 +800,164 @@ for (const [width, receiptIssue] of [[1440, null], [900, 'swapped'], [900, 'miss
     expect(current.posting.compensation.entries.map(({ maximum_amount, origin }) => [maximum_amount, origin]))
       .toEqual([[24, 'source'], [30, 'user_defined']])
     expect(pageErrors).toEqual([])
+  })
+}
+
+const EDIT_WORKSPACE_FILE_A = 'a'.repeat(64)
+const EDIT_WORKSPACE_FILE_B = 'b'.repeat(64)
+const EDIT_WORKSPACE_HEADER = 'tracer-card-edit-workspace-file'
+const EDIT_WORKSPACE_EXPECTED_HEADER = 'tracer-expected-card-edit-workspace-file'
+const EDIT_CARD = CARD + '/workspace-edit'
+
+for (const { width, lostReceipt } of [{ width: 1440, lostReceipt: false }, { width: 900, lostReceipt: true }]) {
+  test(`Card editing keeps the original workspace at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (lostReceipt) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const { details } = postingFixture(IMPORT_KEY, TITLE, { kind: 'text', text: TITLE, source_url: null })
+    let original = {
+      card_key: CARD_KEY, import_key: IMPORT_KEY, schema_version: 1, revision: 3,
+      created_at: '2026-11-29T10:00:00Z', posting: details, posting_alias: null,
+      user_notes: null, tags: [],
+    }
+    const foreignAlias = 'Identical key in different workspace (DEMO)'
+    const foreign = { ...original, posting_alias: foreignAlias, user_notes: NOTE }
+    const requests = []
+    const unexpected = []
+    let workspace = EDIT_WORKSPACE_FILE_A
+    let omitScope = false
+    let legacyService = false
+    let conflictingReceipt = false
+    let originalWrites = 0
+    let foreignWrites = 0
+
+    await context.route('**/*', async route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      const key = `${request.method()} ${url.pathname}`
+      if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) {
+        await route.continue()
+        return
+      }
+      if (url.origin === API && key === `GET ${LIST}`) {
+        await route.fulfill({ json: [original] })
+        return
+      }
+      if (url.origin === API && key === `GET ${CARD}`) {
+        requests.push({ key, expected: request.headers()[EDIT_WORKSPACE_EXPECTED_HEADER] })
+        await route.fulfill({
+          headers: omitScope ? {} : {
+            'access-control-expose-headers': EDIT_WORKSPACE_HEADER,
+            [EDIT_WORKSPACE_HEADER]: workspace,
+          },
+          json: workspace === EDIT_WORKSPACE_FILE_A ? original : foreign,
+        })
+        return
+      }
+      if (url.origin === API && [`PATCH ${CARD}`, `PATCH ${EDIT_CARD}`].includes(key)) {
+        const expected = request.headers()[EDIT_WORKSPACE_EXPECTED_HEADER]
+        const body = request.postDataJSON()
+        requests.push({ key, expected, body })
+        if (legacyService && key === `PATCH ${EDIT_CARD}`) {
+          await route.fulfill({ status: 404, json: { detail: 'Posting card not found' } })
+          return
+        }
+        if (key === `PATCH ${EDIT_CARD}` && expected !== workspace) {
+          await route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+          return
+        }
+        if (workspace === EDIT_WORKSPACE_FILE_B) {
+          foreignWrites += 1
+          await route.fulfill({ json: { ...foreign, revision: original.revision + 1 } })
+          return
+        }
+        originalWrites += 1
+        original = { ...original, revision: 4, user_notes: body.user_notes }
+        if (lostReceipt && originalWrites === 1) {
+          await route.abort('failed')
+          return
+        }
+        await route.fulfill({
+          headers: {
+            'access-control-expose-headers': EDIT_WORKSPACE_HEADER,
+            [EDIT_WORKSPACE_HEADER]: conflictingReceipt ? EDIT_WORKSPACE_FILE_B : workspace,
+          },
+          json: original,
+        })
+        return
+      }
+      unexpected.push(key)
+      await route.abort('blockedbyclient')
+    })
+    await answerAppSettings(context)
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
+    await page.getByRole('button', { name: `View details: ${TITLE} at Unknown company`, exact: true }).press('Enter')
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
+    const note = dialog.getByRole('textbox', { name: 'Notes', exact: true })
+    const save = dialog.getByRole('button', { name: 'Save', exact: true })
+    const verify = dialog.getByRole('button', { name: 'Check original workspace', exact: true })
+    const read = dialog.getByRole('button', { name: 'Read saved Card', exact: true })
+    await note.fill(NOTE)
+
+    if (!lostReceipt) workspace = EDIT_WORKSPACE_FILE_B
+    await save.press('Enter')
+    if (lostReceipt) {
+      await expect(read).toBeFocused()
+      workspace = EDIT_WORKSPACE_FILE_B
+      await read.press('Enter')
+    }
+    await expect(verify).toBeFocused()
+    await expect(dialog.getByText('The local workspace changed.', { exact: true })).toBeVisible()
+    await expect(note).toHaveValue(NOTE)
+    await expect(save).toBeDisabled()
+    await expect(dialog.getByText(foreignAlias, { exact: true })).toHaveCount(0)
+    expect(requests[1]).toMatchObject({
+      key: `PATCH ${EDIT_CARD}`, expected: EDIT_WORKSPACE_FILE_A,
+      body: { expected_revision: 3, changed_fields: ['user_notes'], user_notes: NOTE },
+    })
+    expect(foreignWrites).toBe(0)
+    await page.screenshot({ path: testInfo.outputPath('workspace-changed.png') })
+
+    omitScope = true
+    await verify.press('Enter')
+    await expect(verify).toBeFocused()
+    await expect(verify).toBeEnabled()
+    await expect(dialog.getByText('The original workspace could not be verified.', { exact: true })).toBeVisible()
+    await expect(note).toHaveValue(NOTE)
+    await expect(dialog.getByText(foreignAlias, { exact: true })).toHaveCount(0)
+
+    workspace = EDIT_WORKSPACE_FILE_A
+    omitScope = false
+    await verify.press('Enter')
+    if (lostReceipt) {
+      const useSaved = dialog.getByRole('button', { name: 'Use saved version', exact: true })
+      await expect(useSaved).toBeFocused()
+      await useSaved.press('Enter')
+    } else {
+      await expect(save).toBeFocused()
+      await expect(note).toHaveValue(NOTE)
+      legacyService = true
+      await save.press('Enter')
+      await expect(verify).toBeFocused()
+      await expect(dialog.getByText('The original workspace could not be verified.', { exact: true })).toBeVisible()
+      await expect(note).toHaveValue(NOTE)
+      expect(originalWrites).toBe(0)
+
+      legacyService = false
+      await verify.press('Enter')
+      await expect(save).toBeFocused()
+      conflictingReceipt = true
+      await save.press('Enter')
+      await expect(read).toBeFocused()
+      await read.press('Enter')
+      await dialog.getByRole('button', { name: 'Use saved version', exact: true }).press('Enter')
+    }
+    await expect(dialog.getByText(NOTE, { exact: true })).toBeVisible()
+    expect(originalWrites).toBe(1)
+    expect(foreignWrites).toBe(0)
+    expect(requests.filter(step => step.key === `PATCH ${CARD}`)).toEqual([])
+    expect(requests.slice(1).every(step => step.expected === EDIT_WORKSPACE_FILE_A)).toBe(true)
+    expect(unexpected).toEqual([])
   })
 }

@@ -1,3 +1,4 @@
+from functools import partial
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -26,6 +27,7 @@ from .postings import (
     CARD_CREATION_KEY_HEADER,
     CARD_CREATION_WORKSPACE_FILE_HEADER,
     CARD_CREATION_WORKSPACE_HEADER,
+    CARD_EDIT_WORKSPACE_FILE_HEADER,
     create_postings_router,
 )
 from .profiles import create_profiles_router
@@ -114,6 +116,14 @@ def create_app(
                     content={"detail": CARD_CREATION_INVALID_DETAIL},
                     headers=headers,
                 )
+        if getattr(request.scope.get("route"), "name", None) in {
+            "read_posting_card", "update_posting_card_in_workspace",
+        }:
+            return JSONResponse(
+                status_code=422,
+                content={"detail": "posting.card_edit_invalid_request"},
+                headers={"Cache-Control": "no-store"},
+            )
         if request.url.path in {"/profile", "/goal"} or request.url.path.startswith(
             "/matching/card/"
         ):
@@ -152,6 +162,7 @@ def create_app(
             CARD_CREATION_KEY_HEADER,
             CARD_CREATION_WORKSPACE_HEADER,
             CARD_CREATION_WORKSPACE_FILE_HEADER,
+            CARD_EDIT_WORKSPACE_FILE_HEADER,
         ],
     )
 
@@ -166,6 +177,7 @@ def create_app(
             posting_parser=posting_parser,
             api_key_store=credentials,
             scoped_activity_hook=home_store.record_card_activity,
+            record_card_update=partial(home_store.record_card_activity_on, kind="card_updated"),
         )
     )
     app.include_router(

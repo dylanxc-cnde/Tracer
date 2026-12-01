@@ -26,6 +26,7 @@ def database(tmp_path):
 WORKSPACE_PATH = "/posting/card-creation-workspace"
 RECEIPT_PATH = "/posting/card/creation-receipt"
 WORKSPACE_FILE_HEADER = "Tracer-Card-Creation-Workspace-File"
+EDIT_WORKSPACE_FILE_HEADER = "Tracer-Card-Edit-Workspace-File"
 
 
 def create_request(client, *, bind_workspace=False, bind_file=False):
@@ -90,6 +91,8 @@ def test_card_attempt_replays_after_restart_without_changing_current_card(databa
         assert created.status_code == 201, created.text
         first = created.json()
         route = f"/posting/card/{first['card_key']}"
+        edit_workspace = created.headers[EDIT_WORKSPACE_FILE_HEADER]
+        assert edit_workspace == client.get(route).headers[EDIT_WORKSPACE_FILE_HEADER]
         changed = client.patch(
             route,
             json=make_card_update_request(
@@ -109,6 +112,7 @@ def test_card_attempt_replays_after_restart_without_changing_current_card(databa
             json={**request, "posting_alias": None, "user_notes": None, "tags": []},
         )
         assert replay.status_code == 200, replay.text
+        assert replay.headers[EDIT_WORKSPACE_FILE_HEADER] == edit_workspace
         assert replay.json() == changed.json()
         assert client.get(f"{route}/original").json() == first
         assert saved_activity(client) == [first["card_key"]]
@@ -400,6 +404,7 @@ def test_read_only_card_receipt_confirms_legacy_attempts_without_recreating(data
         assert proof.headers["Cache-Control"] == "no-store"
         assert proof.headers["Tracer-Card-Creation-Id"] == request["creation_id"]
         assert proof.headers["Tracer-Card-Creation-Key"] == card["card_key"]
+        assert proof.headers[EDIT_WORKSPACE_FILE_HEADER] == scope
         mismatch = restarted.post(
             RECEIPT_PATH, json={**verified, "user_notes": "Different draft"}
         )

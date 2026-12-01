@@ -1,9 +1,9 @@
 import sqlite3
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Annotated, Callable, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, Header, HTTPException, Response, status
 from openai import OpenAI
 from pydantic import ValidationError
 
@@ -43,6 +43,7 @@ from tracer.postings.stores.posting_card_store import (
     PostingCardCreationGone,
     PostingCardImportNotFound,
     PostingCardStore,
+    PostingCardUpdateWriteFailed,
 )
 from tracer.postings.stores.posting_import_request_store import (
     PostingImportRequestStore,
@@ -69,6 +70,10 @@ CARD_CREATION_WORKSPACE_HEADER = "Tracer-Card-Creation-Workspace"
 CARD_CREATION_WORKSPACE_FILE_HEADER = "Tracer-Card-Creation-Workspace-File"
 CARD_CREATION_INVALID_DETAIL = "posting.card_content_invalid"
 CARD_CREATION_WORKSPACE_CHANGED = "posting.card_creation_workspace_changed"
+CARD_EDIT_WORKSPACE_FILE_HEADER = "Tracer-Card-Edit-Workspace-File"
+EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER = "Tracer-Expected-Card-Edit-Workspace-File"
+CARD_EDIT_WORKSPACE_CHANGED = "posting.card_edit_workspace_changed"
+CARD_EDIT_WORKSPACE_FILE_PATTERN = r"^[a-f0-9]{64}$"
 CardActivityKind = Literal["card_saved", "card_updated"]
 
 
@@ -83,6 +88,7 @@ def create_postings_router(
         [CardActivityKind, PostingCard, ProfileWorkspaceFile], None
     ]
     | None = None,
+    record_card_update: Callable[[sqlite3.Connection, PostingCard], None] | None = None,
 ) -> APIRouter:
     """Create the routes for posting imports and cards.
 
@@ -93,6 +99,7 @@ def create_postings_router(
         api_key_store: Optional shared, lazily initialized credential storage.
         activity_hook: Optional best-effort recorder, called after committed Card writes.
         scoped_activity_hook: Recorder that uses the Card workspace for its transaction.
+        record_card_update: Recorder called inside the transaction for a changed Card.
 
     Returns:
         The configured postings router.
@@ -103,7 +110,9 @@ def create_postings_router(
     posting_import_request_store = PostingImportRequestStore(
         database_path, workspace_file=workspace_file
     )
-    posting_card_store = PostingCardStore(database_path, workspace_file=workspace_file)
+    posting_card_store = PostingCardStore(
+        database_path, workspace_file=workspace_file, record_update=record_card_update
+    )
     create_posting_card_service = CreatePostingCardService(posting_card_store)
     update_posting_card_service = UpdatePostingCardService(posting_card_store)
     source_checks = PostingSourceCheckService(database_path)
@@ -137,12 +146,34 @@ def create_postings_router(
 
         return request
 
-    def get_posting_card(card_key: UUID) -> PostingCard:
-        card = posting_card_store.get_by_card_key(card_key)
+    def card_edit_headers() -> dict[str, str]:
+        return {"Cache-Control": "no-store", CARD_EDIT_WORKSPACE_FILE_HEADER: workspace_file.scope}
+
+    def card_edit_workspace_changed() -> HTTPException:
+        return HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail=CARD_EDIT_WORKSPACE_CHANGED,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    def get_posting_card(
+        card_key: UUID, *, headers: dict[str, str] | None = None
+    ) -> PostingCard:
+        try:
+            card = posting_card_store.get_by_card_key(card_key)
+        except UserSettingsWorkspaceChanged:
+            raise card_edit_workspace_changed() from None
+        except (sqlite3.Error, ValidationError):
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="posting.card_storage_unavailable",
+                headers={"Cache-Control": "no-store"},
+            ) from None
         if card is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Posting card not found",
+                headers=headers,
             )
         return card
 
@@ -348,6 +379,7 @@ def create_postings_router(
         if request.creation_id is not None:
             response.headers.update(receipt_headers)
             response.headers[CARD_CREATION_KEY_HEADER] = str(card.card_key)
+        response.headers[CARD_EDIT_WORKSPACE_FILE_HEADER] = workspace_file.scope
         if created:
             record_activity("card_saved", card)
         else:
@@ -403,11 +435,24 @@ def create_postings_router(
             )
         response.headers.update(headers)
         response.headers[CARD_CREATION_KEY_HEADER] = str(card.card_key)
+        response.headers[CARD_EDIT_WORKSPACE_FILE_HEADER] = workspace_file.scope
         return card
 
     @router.get("/card/{card_key}")
-    def read_posting_card(card_key: UUID) -> PostingCard:
-        return get_posting_card(card_key)
+    def read_posting_card(
+        card_key: UUID,
+        response: Response,
+        expected_workspace_file: Annotated[str | None, Header(
+            alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER,
+            pattern=CARD_EDIT_WORKSPACE_FILE_PATTERN,
+        )] = None,
+    ) -> PostingCard:
+        if expected_workspace_file is not None and expected_workspace_file != workspace_file.scope:
+            raise card_edit_workspace_changed()
+        headers = card_edit_headers()
+        card = get_posting_card(card_key, headers=headers)
+        response.headers.update(headers)
+        return card
 
     @router.get("/card/{card_key}/source-receipt")
     def read_posting_card_source_receipt(
@@ -489,30 +534,72 @@ def create_postings_router(
                 detail="Watch membership has changed",
             )
 
-    @router.patch("/card/{card_key}")
-    def update_posting_card(
+    def save_posting_card(
         card_key: UUID,
         request: UpdatePostingCardRequest,
+        response: Response,
+        *,
+        scoped: bool = False,
     ) -> PostingCard:
+        headers = card_edit_headers()
         try:
             result = update_posting_card_service.update_user_content(
                 card_key=card_key,
                 request=request,
             )
+        except UserSettingsWorkspaceChanged:
+            raise card_edit_workspace_changed() from None
         except PostingCardRevisionConflict as error:
-            raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from None
+            raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error), headers=headers) from None
         except InvalidPostingCardContent as error:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from None
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error), headers=headers) from None
+        except (sqlite3.Error, ValidationError, PostingCardUpdateWriteFailed) as error:
+            if not scoped and not isinstance(error, PostingCardUpdateWriteFailed):
+                raise
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="posting.card_storage_unavailable",
+                headers={"Cache-Control": "no-store"},
+            ) from None
         if result is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Posting card not found",
+                headers=headers,
             )
 
         card, changed = result
-        if changed:
+        if changed and record_card_update is None:
             record_activity("card_updated", card)
+        response.headers.update(headers)
         return card
+
+    @router.patch("/card/{card_key}")
+    def update_posting_card(
+        card_key: UUID,
+        request: UpdatePostingCardRequest,
+        response: Response,
+        expected_workspace_file: Annotated[str | None, Header(
+            alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER,
+        )] = None,
+    ) -> PostingCard:
+        if expected_workspace_file is not None:
+            raise card_edit_workspace_changed()
+        return save_posting_card(card_key, request, response)
+
+    @router.patch("/card/{card_key}/workspace-edit")
+    def update_posting_card_in_workspace(
+        card_key: UUID,
+        request: UpdatePostingCardRequest,
+        response: Response,
+        expected_workspace_file: Annotated[str, Header(
+            alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER,
+            pattern=CARD_EDIT_WORKSPACE_FILE_PATTERN,
+        )],
+    ) -> PostingCard:
+        if expected_workspace_file != workspace_file.scope:
+            raise card_edit_workspace_changed()
+        return save_posting_card(card_key, request, response, scoped=True)
 
     @router.delete(
         "/card/{card_key}",

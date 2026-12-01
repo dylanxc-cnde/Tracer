@@ -826,7 +826,7 @@ def test_rejected_or_missing_card_updates_record_no_activity(client):
     assert activity_kinds(client) == Counter({"card_saved": 1})
 
 
-def test_activity_storage_failure_never_changes_the_card_response(client, database_path):
+def test_activity_storage_failure_preserves_created_card_and_rolls_back_edits(client, database_path):
     # Occupy the activity table name with an incompatible table so inserts fail.
     with closing(sqlite3.connect(database_path)) as connection, connection:
         connection.execute("CREATE TABLE home_activity_events (unrelated TEXT)")
@@ -836,14 +836,16 @@ def test_activity_storage_failure_never_changes_the_card_response(client, databa
     stored = client.get(f"/posting/card/{card['card_key']}")
     assert stored.status_code == 200
     assert stored.json() == card
+    before = database_path.read_bytes()
     edited = patch_current_card(
         client,
         f"/posting/card/{card['card_key']}",
-        json=make_card_update_request(user_notes="Saved despite activity failure"),
+        json=make_card_update_request(user_notes="Must be saved with Activity"),
     )
-    assert edited.status_code == 200
-    assert edited.json()["user_notes"] == "Saved despite activity failure"
-    assert client.get(f"/posting/card/{card['card_key']}").json() == edited.json()
+    assert (edited.status_code, edited.json()) == (503, {"detail": "posting.card_storage_unavailable"})
+    assert database_path.read_bytes() == before
+    assert client.get(f"/posting/card/{card['card_key']}").json() == card
+    assert client.get(f"/posting/card/{card['card_key']}/original").json() == card
 
 
 # ---------------------------------------------------------------- HB-PERSIST

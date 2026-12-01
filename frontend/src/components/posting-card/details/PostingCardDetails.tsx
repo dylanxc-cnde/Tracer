@@ -172,7 +172,10 @@ export function PostingCardDetails({
   }
 
   function handleClose() {
-    closeDialog(onClose, abortMarketOriginRead)
+    closeDialog(onClose, () => {
+      editor.abortReadSavedCard()
+      abortMarketOriginRead()
+    })
   }
 
   function abortMarketOriginRead() {
