@@ -1,10 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { IconArrowRight, IconFileText } from '@tabler/icons-react'
 import { formatDay, formatWindow, getMarketObservation, MarketObservationWorkspaceError } from '../../market/observations'
 import type { MarketObservation } from '../../market/observations'
 import { useInformationHeight } from '../motion/useInformationHeight'
 
 const formatCount = new Intl.NumberFormat('en-GB')
+
+type BriefRead = {
+  workspaceFile?: string
+  observation: MarketObservation | null | undefined
+  reading: boolean
+  error: string | null
+}
 
 function BriefEvidence({ observation }: { observation: MarketObservation }) {
   const counts = { current: 0, previous: 0 }
@@ -34,32 +41,37 @@ export function HomeMarketBrief({ workspaceFile, onOpenMarketBrief }: {
   workspaceFile?: string
   onOpenMarketBrief: (fileSha256: string | null, workspaceFile?: string) => void
 }) {
-  const [observation, setObservation] = useState<MarketObservation | null>()
-  const [reading, setReading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [read, setRead] = useState<BriefRead>()
+  const current = read?.workspaceFile === workspaceFile ? read : undefined
+  const observation = current?.observation
+  const reading = current?.reading ?? false
+  const error = current?.error ?? null
   const activeRead = useRef<AbortController | null>(null)
   const { frameRef, contentRef, animateHeight } = useInformationHeight()
 
-  useEffect(() => () => activeRead.current?.abort(), [])
+  useLayoutEffect(() => () => {
+    activeRead.current?.abort()
+    activeRead.current = null
+  }, [workspaceFile])
   useLayoutEffect(animateHeight, [animateHeight, observation, reading, error])
 
   async function readBrief() {
     if (activeRead.current) return
     const request = new AbortController()
     activeRead.current = request
-    setReading(true)
+    setRead({ workspaceFile, observation, reading: true, error })
     try {
       const saved = await getMarketObservation(request.signal, workspaceFile)
       if (!request.signal.aborted) {
-        setObservation(saved)
-        setError(null)
+        setRead({ workspaceFile, observation: saved, reading: false, error: null })
       }
     } catch (reason) {
-      if (!request.signal.aborted) setError(reason instanceof MarketObservationWorkspaceError
-        ? 'Could not verify the original workspace. Reopen it and retry the market brief.' : 'Could not read the market brief.')
+      if (!request.signal.aborted) setRead({ workspaceFile, observation, reading: false,
+        error: reason instanceof MarketObservationWorkspaceError
+          ? 'Could not verify the original workspace. Reopen it and retry the market brief.' : 'Could not read the market brief.',
+      })
     } finally {
-      activeRead.current = null
-      if (!request.signal.aborted) setReading(false)
+      if (activeRead.current === request) activeRead.current = null
     }
   }
 

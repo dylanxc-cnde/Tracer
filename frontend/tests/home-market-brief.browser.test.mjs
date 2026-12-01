@@ -50,7 +50,7 @@ const overview = {
   ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
 }
 
-async function openHome({ page, context, baseURL }, readObservation, workspaceFile, writeObservation, tracking) {
+async function openHome({ page, context, baseURL }, readObservation, workspaceFile, writeObservation, tracking, nativeHome) {
   const requests = []
   const unexpected = []
   const diagnostics = []
@@ -60,7 +60,8 @@ async function openHome({ page, context, baseURL }, readObservation, workspaceFi
   const occurred = '2026-11-28T09:00:00.000Z'
   const application = { application_id: applicationId, card_key: cardKey,
     status: 'applied', applied_on: '2026-11-27', created_at: occurred, updated_at: occurred }
-  const receipt = workspaceFile ? workspaceProof(workspaceFile) : undefined
+  const file = workspaceFile ?? nativeHome?.file
+  const receipt = file ? workspaceProof(file) : undefined
   if (workspaceFile) await page.clock.setFixedTime(new Date('2026-11-29T12:00:00.000Z'))
   page.on('pageerror', error => diagnostics.push(error.message))
   page.on('console', entry => {
@@ -81,6 +82,7 @@ async function openHome({ page, context, baseURL }, readObservation, workspaceFi
     if (url.origin === api && request.method() === 'GET') {
       requests.push(url.pathname)
       if (url.pathname === '/home/overview') {
+        if (nativeHome) return nativeHome.readOverview(route)
         if (workspaceFile) expect(request.headers()[expectedWorkspaceHeader]).toBe(workspaceFile)
         return route.fulfill({ headers: receipt, json: workspaceFile ? { ...overview, applications: [
           { record: application, card_missing: false, card_title: berlin },
@@ -92,7 +94,7 @@ async function openHome({ page, context, baseURL }, readObservation, workspaceFi
             card_key: cardKey, subject_key: `application_recorded:${applicationId}` }],
           recording_started_at: occurred, application_statuses: [{ ...application, event_id: eventId }],
         } })
-        if (workspaceFile) expect(request.headers()[expectedWorkspaceHeader]).toBe(workspaceFile)
+        if (file) expect(request.headers()[expectedWorkspaceHeader]).toBe(file)
         return route.fulfill({ headers: receipt, json: { events: [], recording_started_at: null } })
       }
       if (url.pathname === '/posting/card') return route.fulfill({ headers: receipt, json: [] })
@@ -148,6 +150,70 @@ async function expectFilteredMarket(page, displayedCohort) {
 }
 
 for (const width of [1440, 900]) {
+  test(`Native Home discards a late unverified Market brief after confirming its overview at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const file = '7'.repeat(64)
+    const otherFile = '8'.repeat(64)
+    const copy = { ...latest, source: { ...latest.source, name: 'Different workspace source (DEMO)' } }
+    const allowOverview = Promise.withResolvers()
+    const copiedReadStarted = Promise.withResolvers()
+    const allowCopy = Promise.withResolvers()
+    const copySettled = Promise.withResolvers()
+    const scopes = []
+    const { brief, unexpected, diagnostics } = await openHome({ page, context, baseURL }, async route => {
+      const requested = route.request().headers()[expectedWorkspaceHeader]
+      scopes.push(requested)
+      if (scopes.length === 1) {
+        copiedReadStarted.resolve()
+        await allowCopy.promise
+        try { await route.fulfill({ headers: workspaceProof(otherFile), json: copy }) }
+        catch { /* The browser can cancel the retired read. */ }
+        finally { copySettled.resolve() }
+        return
+      }
+      return route.fulfill({ headers: workspaceProof(file), json: observation })
+    }, undefined, undefined, undefined, {
+      file,
+      readOverview: async route => {
+        await allowOverview.promise
+        await route.fulfill({ headers: workspaceProof(file), json: overview })
+      },
+    })
+    const read = brief.getByRole('button', { name: 'Read market brief', exact: true })
+    try {
+      await read.press('Enter')
+      await copiedReadStarted.promise
+      await expect(brief.getByRole('status')).toContainText('Reading market brief')
+      allowOverview.resolve()
+      await expect(page.getByRole('textbox', { name: 'Task title', exact: true })).toBeVisible()
+    } finally {
+      allowOverview.resolve()
+      allowCopy.resolve()
+    }
+    await copySettled.promise
+    await page.evaluate(async () => {
+      for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame)
+    })
+    await expect(brief.getByRole('link', { name: copy.source.name, exact: true })).toHaveCount(0)
+    await expect(brief.locator('time')).toHaveCount(0)
+    await expect(read).toBeFocused()
+
+    await brief.getByRole('button', { name: 'Open observation in Market', exact: true }).press('Enter')
+    const explorer = await expectFilteredMarket(page, cohort)
+    const marketBrief = explorer.getByRole('region', { name: 'Market brief', exact: true })
+    await expect(marketBrief.getByRole('heading')).toBeFocused()
+    await expect(marketBrief.getByText(/The Market observation changed since Home/)).toHaveCount(0)
+    await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Home', exact: true }).press('Enter')
+    await expect(page.getByRole('textbox', { name: 'Task title', exact: true })).toBeVisible()
+    await read.press('Enter')
+    await expectWholeBatch(brief)
+    await expect(brief.getByRole('button', { name: 'Refresh market brief', exact: true })).toBeFocused()
+    expect(scopes).toEqual([undefined, file, file])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+
   test(`NS-08/12 Home Market brief keeps the original verified workspace at ${width}×1000`, async ({ page, context, baseURL }) => {
     await page.setViewportSize({ width, height: 1000 })
     const file = '7'.repeat(64)
