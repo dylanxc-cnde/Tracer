@@ -37,7 +37,9 @@ export function PostingCardOriginalMarketObservation({ cardKey }: { cardKey: str
     try {
       const history = await getMarketCardHistory(cardKey, controller.signal)
       if (!isCurrent()) return
-      if (document.activeElement === retryButton.current) summary.current?.focus({ preventScroll: true })
+      if (retryButton.current && document.activeElement === retryButton.current) {
+        summary.current?.focus({ preventScroll: true })
+      }
       setRead({ status: 'ready', history })
     } catch {
       if (isCurrent()) setRead({ status: 'failed' })
