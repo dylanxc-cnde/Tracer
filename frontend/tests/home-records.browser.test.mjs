@@ -4704,7 +4704,7 @@ for (const viewport of VIEWPORTS) {
     } })
     await page.goto('/')
     await mainNavigation(page).getByRole('button', { name: 'Card library', exact: true }).press('Enter')
-    await page.getByRole('button', { name: `View details: ${SMALL_TITLE} at ${LONG_COMPANY}`, exact: true }).first().press('Enter')
+    await page.getByRole('button', { name: `View details: ${SMALL_TITLE} at ${LONG_COMPANY} · ${oldAddress}`, exact: true }).press('Enter')
     const dialog = page.getByRole('dialog')
     await dialog.getByRole('button', { name: 'Edit card', exact: true }).press('Enter')
     await dialog.getByRole('textbox', { name: 'Primary address', exact: true }).fill(correctedAddress)
@@ -4728,7 +4728,7 @@ for (const viewport of VIEWPORTS) {
     await page.screenshot({ path: testInfo.outputPath('corrected-application-workplace.png'), animations: 'disabled' })
 
     await mainNavigation(page).getByRole('button', { name: 'Card library', exact: true }).press('Enter')
-    await page.getByRole('button', { name: `View details: ${SMALL_TITLE} at ${LONG_COMPANY}`, exact: true }).first().press('Enter')
+    await page.getByRole('button', { name: `View details: ${SMALL_TITLE} at ${LONG_COMPANY} · ${correctedAddress}`, exact: true }).press('Enter')
     await dialog.getByRole('button', { name: 'Record application', exact: true }).press('Enter')
     const date = form.getByLabel('Application date')
     await date.fill(dateOf(-2))
