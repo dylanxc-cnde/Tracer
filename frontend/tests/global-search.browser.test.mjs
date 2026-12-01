@@ -640,6 +640,65 @@ test('NS-15 Search reopens the exact saved interview preparation on demand', asy
   expect(unexpected).toEqual([])
 })
 
+test('NS-15 saved preparation moves following controls through intermediate heights', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const applicationId = 'a0000000-0000-4000-8000-000000000041'
+  const preparationPath = `/home/applications/${applicationId}/interviews/${EVENT_ID}/preparation`
+  const diagnostics = []
+  page.on('pageerror', error => diagnostics.push(error.message))
+  let release
+  const heldRead = new Promise(resolve => { release = resolve })
+  const { input, unexpected } = await openSearch({ page, context, baseURL }, {
+    results: [RESULTS[1]], linkedCard: CARD, eventDetail: {
+      interview: { application_id: applicationId, has_saved_reflection: true, has_saved_preparation: true },
+    },
+    readHome: async (route, path) => {
+      if (path !== preparationPath) return false
+      await heldRead
+      await route.fulfill({ json: { application_id: applicationId, event_id: EVENT_ID, text: 'Saved preparation', revision: 1 } })
+      return true
+    },
+  })
+  await input.fill('gespräch')
+  await expect(page.getByRole('option')).toHaveCount(1)
+  await input.press('Enter')
+  const record = page.getByRole('dialog', { name: 'Search record', exact: true })
+  await expect(record.getByRole('button', { name: 'View saved preparation', exact: true })).toBeVisible()
+  try {
+    const gap = await record.evaluate(async dialog => {
+      const buttons = [...dialog.querySelectorAll('button')]
+      const preparation = buttons.find(button => button.textContent === 'View saved preparation')
+      const reflection = buttons.find(button => button.textContent === 'View saved reflection')
+      const distance = () => reflection.getBoundingClientRect().top - preparation.getBoundingClientRect().bottom
+      const closed = distance()
+      preparation.click()
+      for (let frame = 0; frame < 20; frame++) {
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        const animation = preparation.nextElementSibling?.getAnimations().find(value => value.playState === 'running')
+        if (!animation) continue
+        const duration = Number(animation.effect.getTiming().duration)
+        animation.pause()
+        animation.currentTime = duration / 2
+        const middle = distance()
+        animation.currentTime = duration - 1
+        const open = distance()
+        animation.finish()
+        return { closed, middle, open }
+      }
+      return null
+    })
+    expect(gap).not.toBeNull()
+    expect(gap.middle).toBeGreaterThan(gap.closed + 5)
+    expect(gap.open).toBeGreaterThan(gap.middle + 5)
+  } finally {
+    release()
+  }
+  await expect(record.getByText('Saved preparation', { exact: true })).toBeVisible()
+  expect(diagnostics).toEqual([])
+  expect(unexpected).toEqual([])
+})
+
 for (const width of [1440, 900]) {
   test(`Search opens the exact original application from an interview and its saved reflection at ${width}×1000`, async ({ page, context, baseURL }) => {
     await page.setViewportSize({ width, height: 1000 })

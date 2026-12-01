@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent, ReactNode, RefObject } from 'react'
 import { getSavedInterviewPreparation, getSavedInterviewReflection } from '../../home/api/interviews'
 import type { InterviewNote, InterviewNoteKind } from '../../home/api/interviews'
@@ -15,6 +15,8 @@ import { useHomeRecordRead } from '../home/useHomeRecordRead'
 type RecordDialogProps = {
   children: (dismiss: (finish: () => void) => void) => ReactNode
   initialFocusRef?: RefObject<HTMLElement | null>
+  contentState: 'loading' | 'error' | 'ready'
+  homeRead: 'loading' | 'error' | null
   dialogLabel: string
   closeLabel: string
   closeActionRef: RefObject<HTMLButtonElement | null>
@@ -22,9 +24,11 @@ type RecordDialogProps = {
   onCloseStart: () => void
 }
 
-function RecordDialog({ children, initialFocusRef, dialogLabel, closeLabel, closeActionRef, onClose, onCloseStart }: RecordDialogProps) {
+function RecordDialog({ children, initialFocusRef, contentState, homeRead, dialogLabel, closeLabel, closeActionRef, onClose, onCloseStart }: RecordDialogProps) {
   const { dialog, close } = useModalSurface(initialFocusRef)
-  const { frameRef, contentRef } = useInformationHeight()
+  // Individual note panels animate in flow. The dialog follows those frames.
+  const { frameRef, contentRef, animateHeight } = useInformationHeight(false)
+  useLayoutEffect(animateHeight, [animateHeight, contentState, homeRead])
   function handleClose(finish = onClose) {
     close(finish, onCloseStart)
   }
@@ -43,27 +47,31 @@ function SavedInterviewNote({ kind, note, children }: {
   note: ReturnType<typeof useHomeRecordRead<InterviewNote>>
   children?: ReactNode
 }) {
+  const { frameRef, contentRef, animateHeight } = useInformationHeight(false)
+  useLayoutEffect(animateHeight, [animateHeight, note.state])
   return <div className="search-record__interview-note">
     <button ref={note.opener} type="button" aria-expanded={note.open}
       aria-controls={note.open ? note.panelId : undefined}
       onClick={() => note.open ? note.close() : void note.load()}>
       {note.open ? `Close saved ${kind}` : `View saved ${kind}`}
     </button>
-    {note.open && <section id={note.panelId} aria-labelledby={`${note.panelId}-title`} onKeyDown={event => {
-      if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
-      event.preventDefault()
-      event.stopPropagation()
-      note.close()
-    }}>
-      <h3 id={`${note.panelId}-title`} ref={note.heading} tabIndex={-1}>Saved interview {kind}</h3>
-      {note.state.kind === 'loading' && <p role="status">Reading saved {kind}…</p>}
-      {note.state.kind === 'error' && <>
-        <p role="alert">{note.state.message}</p>
-        <button type="button" onClick={() => void note.load()}>Retry {kind}</button>
-      </>}
-      {note.state.kind === 'ready' && <p className={`search-record__${kind}-text`}>{note.state.value.text}</p>}
-      {children}
-    </section>}
+    <div className="information-height" ref={frameRef}><div ref={contentRef}>
+      {note.open && <section className="information-reveal" id={note.panelId} aria-labelledby={`${note.panelId}-title`} onKeyDown={event => {
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+        event.preventDefault()
+        event.stopPropagation()
+        note.close()
+      }}>
+        <h3 id={`${note.panelId}-title`} ref={note.heading} tabIndex={-1}>Saved interview {kind}</h3>
+        {note.state.kind === 'loading' && <p role="status">Reading saved {kind}…</p>}
+        {note.state.kind === 'error' && <>
+          <p role="alert">{note.state.message}</p>
+          <button type="button" onClick={() => void note.load()}>Retry {kind}</button>
+        </>}
+        {note.state.kind === 'ready' && <p className={`search-record__${kind}-text`}>{note.state.value.text}</p>}
+        {children}
+      </section>}
+    </div></div>
   </div>
 }
 
@@ -85,7 +93,7 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
   const [attempt, setAttempt] = useState(0)
   const [isClosing, setIsClosing] = useState(false)
   const [returningTo, setReturningTo] = useState<'card' | 'application' | null>(null)
-  const [homeRead, setHomeRead] = useState<'loading' | 'error' | null>(null)
+  const [homeRead, setHomeRead] = useState<RecordDialogProps['homeRead']>(null)
   const homeRequest = useRef<AbortController | null>(null)
   const recordRequest = useRef<AbortController | null>(null)
   const linkedJobButton = useRef<HTMLButtonElement>(null)
@@ -208,6 +216,8 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
   const linkedJobReturnTarget = record?.card_missing ? recordHeading : linkedJobButton
   return <RecordDialog
     initialFocusRef={returningTo === 'card' ? linkedJobReturnTarget : returningTo === 'application' ? originalApplicationButton : undefined}
+    contentState={error ? 'error' : record ? 'ready' : 'loading'}
+    homeRead={homeRead}
     dialogLabel={expectedInterviewApplication ? 'Saved interview' : 'Search record'}
     closeLabel={closeLabel}
     closeActionRef={closeAction}
