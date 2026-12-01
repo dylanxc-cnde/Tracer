@@ -54,7 +54,7 @@ function App() {
     setLocation((current) => {
       if (current.page === page) return current
       if ((current.page === 'posting-import' || current.page === 'home') && page === 'market' && current.marketReturn) {
-        return { page, marketReturn: current.marketReturn }
+        return { page, marketReturn: current.marketReturn, activityCardReturn: current.activityCardReturn, activityIntent: current.activityIntent }
       }
       return { page }
     })
@@ -107,12 +107,21 @@ function App() {
       : current)
   }
 
+  function openHomeCardIntent(homeIntent: HomeCardIntent, marketReturn?: MarketObservationReturn) {
+    setLocation(current => ({
+      page: 'home', homeIntent, marketReturn,
+      ...(marketReturn && current.page === 'market' && current.activityCardReturn
+        ? { activityCardReturn: current.activityCardReturn, activityIntent: current.activityIntent }
+        : undefined),
+    }))
+  }
+
   function handlePlanFollowUp(card: PostingCard, marketReturn?: MarketObservationReturn) {
-    setLocation({ page: 'home', homeIntent: { kind: 'follow-up', card }, marketReturn })
+    openHomeCardIntent({ kind: 'follow-up', card }, marketReturn)
   }
 
   function handleRecordApplication(card: PostingCard, marketReturn?: MarketObservationReturn) {
-    setLocation({ page: 'home', homeIntent: { kind: 'application', card }, marketReturn })
+    openHomeCardIntent({ kind: 'application', card }, marketReturn)
   }
 
   function handleOpenActivity(intent: ActivityIntent) {

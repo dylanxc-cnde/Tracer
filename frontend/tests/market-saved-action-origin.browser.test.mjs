@@ -222,6 +222,7 @@ for (const width of [1440, 900]) {
     const freshNote = 'Die zuletzt gespeicherte Notiz zur Berliner Arbeitsstätte (DEMO)'
     const unrelatedNote = 'Gleichschlüssige Karte aus anderer Arbeitsumgebung (DEMO)'
     const editScopes = []
+    const releaseScopedRead = Promise.withResolvers()
     let failLookup = true
     const { nav, dialog, linkedJob, openOrigin, retryOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
       entry: 'activity',
@@ -248,12 +249,13 @@ for (const width of [1440, 900]) {
       },
       readOrigin: route => failLookup ? route.fulfill({ status: 503, json: { detail: 'Synthetic current observation outage' } })
         : route.fulfill({ json: verified }),
-      readCard(route) {
+      async readCard(route) {
         editScopes.push(route.request().headers()[expectedWorkspaceHeader])
         if (editScopes.length === 1) return route.fulfill(scopedCard({ ...card, revision: 0 }))
         if (checkWorkspace && editScopes.length === 2) {
           return route.fulfill(scopedCard({ ...card, revision: 0, user_notes: unrelatedNote }, 'd'.repeat(64)))
         }
+        if (checkWorkspace && editScopes.length === 3) await releaseScopedRead.promise
         return route.fulfill(scopedCard({ ...card, revision: 1, user_notes: freshNote }))
       },
     })
@@ -290,7 +292,21 @@ for (const width of [1440, 900]) {
       await expect(main.getByRole('alert')).toHaveText('The local workspace changed. Reopen the original workspace and try again.')
       await expect(dialog).toHaveCount(0)
       await expect(main.getByText(unrelatedNote, { exact: true })).toHaveCount(0)
-      await main.getByRole('button', { name: 'Retry saved job', exact: true }).press('Enter')
+      const siblingAction = activityRow(siblingActivity).getByRole('button', { name: 'Open job', exact: true })
+      try {
+        await main.getByRole('button', { name: 'Retry saved job', exact: true }).press('Enter')
+        await expect.poll(() => editScopes.length).toBe(3)
+        await expect(activityRow(exact).getByRole('button', { name: 'Opening job…', exact: true })).toBeFocused()
+        await page.keyboard.press('Shift+Tab')
+        await expect(siblingAction).toBeFocused()
+      } finally {
+        releaseScopedRead.resolve()
+      }
+      const continueOpening = main.getByRole('button', { name: 'Open original saved job', exact: true })
+      await expect(continueOpening).toBeVisible()
+      await expect(siblingAction).toBeFocused()
+      await expect(dialog).toHaveCount(0)
+      await continueOpening.press('Enter')
     }
     await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
     await expect(dialog.getByText(freshNote, { exact: true })).toBeVisible()
@@ -300,12 +316,94 @@ for (const width of [1440, 900]) {
     await expect(dialog).toHaveCount(0)
     await expect(linkedJob).toBeFocused()
     await expect(linkedJob).toBeInViewport({ ratio: 1 })
-    expect(editScopes).toEqual(checkWorkspace ? [undefined, workspaceScope, workspaceScope] : [undefined, workspaceScope])
+    expect(editScopes).toEqual(checkWorkspace ? [undefined, workspaceScope, workspaceScope, workspaceScope] : [undefined, workspaceScope])
     expect(activityReads.length).toBeGreaterThan(earlierReadCount)
     for (const query of activityReads.slice(earlierReadCount)) expect(query).toEqual(priorWeek)
     expect(reads(originPath)).toBe(2)
     expect(reads(observations)).toBe(1)
     expect(reads(`${cards}/${siblingKey}`)).toBe(0)
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
+  test(`NS-06/13 Activity retains both returns after a Market personal action at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const tablet = width === 900
+    if (tablet) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const exactTime = '2026-11-29T09:30:00.000Z'
+    const events = [exactTime, '2026-11-29T11:15:00.000Z'].map((occurred_at, index) => ({
+      event_id: `a0000000-0000-4000-8000-00000000009${index + 1}`, occurred_at,
+      kind: 'card_updated', subject_key: `synthetic-update:${index}`, card_key: cardKey,
+    }))
+    const workplace = {
+      label: 'Arbeitsstätte Berlin (DEMO)', precision: 'worksite', latitude: 52.5186, longitude: 13.4081,
+      source_url: `${source}/workplaces/berlin`,
+    }
+    const main = page.getByRole('main')
+    const range = main.getByRole('combobox', { name: 'Time range', exact: true })
+    const editScopes = []
+    const latestNote = 'Aktuelle Notiz nach dem Ausflug vom ursprünglichen Aktivitätseintrag (DEMO)'
+    const { nav, dialog, linkedJob, openOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+      entry: 'activity',
+      observation: { ...batch, jobs: [sibling, { ...target, workplace, work_mode: 'hybrid' }] },
+      async prepareActivity() {
+        await expect(range).toHaveValue('30')
+        await range.press('Home')
+        await expect(range).toHaveValue('7')
+        return main.getByRole('listitem').filter({ has: page.locator(`time[datetime="${exactTime}"]`) })
+          .getByRole('button', { name: 'Open job', exact: true })
+      },
+      readActivity(route, query) {
+        return route.fulfill({ json: query.include_linked_jobs ? {
+          events, recording_started_at: exactTime,
+          linked_jobs: [{ card_key: cardKey, card_title: title, card_missing: false }],
+        } : { events: [], recording_started_at: null } })
+      },
+      readOrigin: route => route.fulfill({ json: verified }),
+      readCard(route) {
+        const expected = route.request().headers()[expectedWorkspaceHeader]
+        editScopes.push(expected)
+        return route.fulfill(scopedCard(expected ? { ...card, revision: 1, user_notes: latestNote } : { ...card, revision: 0 }))
+      },
+    })
+    await openOrigin.press('Enter')
+    await expectExactMarketRow(page)
+    const explorer = marketExplorer(page)
+    const selectedWorkplace = explorer.getByRole('heading', { name: 'Selected workplace', exact: true })
+    await observedRow(explorer, employer).getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+    const mapJob = selectedWorkplace.locator('..').getByRole('article', { name: title, exact: true })
+    await expect(mapJob.getByRole('link', { name: workplace.label, exact: true })).toHaveAttribute('href', workplace.source_url)
+    await mapJob.getByRole('button', { name: 'Open saved Card', exact: true }).press('Enter')
+    await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+
+    await dialog.getByRole('button', { name: tablet ? 'Record application' : 'Plan follow-up', exact: true }).press('Enter')
+    const form = page.getByRole('form', { name: tablet ? 'Record application' : 'Add event', exact: true })
+    await expect(form.getByText(/^Selected job:/)).toContainText(title)
+    const field = form.getByLabel(tablet ? 'Application date' : 'Event title', { exact: true })
+    await expect(field).toBeFocused()
+    await field.fill(tablet ? '2026-11-28' : 'Nachfrage zur Bewerbung (DEMO)')
+    await form.getByRole('button', { name: tablet ? 'Cancel' : 'Cancel editing', exact: true }).press('Enter')
+    await expect(form).toHaveCount(0)
+    await page.getByRole('button', { name: 'Back to Market observation', exact: true }).press('Enter')
+    await expect(selectedWorkplace).toBeFocused()
+    await expect(mapJob.getByRole('link', { name: workplace.label, exact: true })).toHaveAttribute('href', workplace.source_url)
+    const back = page.getByRole('button', { name: 'Back to Activity', exact: true })
+    await expect(back).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: testInfo.outputPath('market-return-after-home-draft.png'), animations: 'disabled' })
+
+    await back.press('Enter')
+    await expect(nav.getByRole('button', { name: 'Activity', exact: true })).toHaveAttribute('aria-current', 'page')
+    await expect(range).toHaveValue('7')
+    await expect(dialog.getByText(latestNote, { exact: true })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(linkedJob).toBeFocused()
+    expect(editScopes).toEqual([undefined, undefined, workspaceScope])
+    expect(reads(originPath)).toBe(1)
+    expect(reads(observations)).toBe(2)
     expect(unexpected).toEqual([])
     expect(diagnostics).toEqual([])
   })
