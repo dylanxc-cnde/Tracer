@@ -1188,6 +1188,174 @@ test('R050-21 a pending legacy save can check a receipt without writing to anoth
   expect(unexpected).toEqual([])
 })
 
+for (const { width, fixture } of [{ width: 1440, fixture: A }, { width: 900, fixture: LINK }]) {
+  test(`R051-22/23 conceals a pending source and explicitly restarts an old import at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    let runtime = WORKSPACE
+    const checkedFile = 'b'.repeat(64)
+    let file = null
+    let receiptMode = 'unbound'
+    const lookedUp = []
+    const persisted = new Map()
+    const { input, analyze, confirm, imports, parses, cards, unexpected } = await openImport(
+      { page, context, baseURL }, {
+        getWorkspace: () => runtime,
+        getWorkspaceFile: () => file,
+        handleCard(route, request) {
+          // The old confirmation never reaches storage.
+          if (cards.length === 1) return route.abort('connectionreset')
+          const card = {
+            card_key: CARD_KEY, created_at: CREATED_AT, schema_version: 1, revision: 0,
+            import_key: request.import_key, posting: request.posting, posting_alias: null, user_notes: null, tags: [],
+          }
+          persisted.set(request.creation_id, card)
+          return route.fulfill({ status: 201, headers: creationReceiptHeaders(request.creation_id, CARD_KEY), json: card })
+        },
+        handleCreationReceipt(route, request) {
+          lookedUp.push(request)
+          if (receiptMode === 'offline') return route.fulfill({ status: 503 })
+          const expectedId = receiptMode === 'unbound' ? OTHER_CREATION_ID : request.creation_id
+          return route.fulfill({ status: 404, headers: creationReceiptHeaders(expectedId), json: {
+            detail: 'posting.card_creation_receipt_not_found',
+          } })
+        },
+      },
+    )
+    const oldSource = fixture.importSource.kind === 'text' ? fixture.importSource.text : fixture.importSource.url
+    const source = fixture.importSource.kind === 'text' ? input : page.getByRole('textbox', { name: 'Posting link' })
+    if (fixture.importSource.kind === 'url') await page.getByRole('radio', { name: 'Link', exact: true }).check()
+    await source.fill(oldSource)
+    await analyze.press('Enter')
+    const candidate = page.getByRole('article', { name: fixture.title, exact: true })
+    await candidate.getByRole('button', { name: 'Select', exact: true }).press('Enter')
+    await confirm.press('Enter')
+    const retry = page.getByRole('button', { name: 'Retry same request', exact: true })
+    const check = page.getByRole('button', { name: 'Check for saved receipt', exact: true })
+    const restart = page.getByRole('button', { name: 'Start a new import', exact: true })
+    const main = page.getByRole('main')
+    const alert = main.getByRole('alert')
+    const pending = () => page.evaluate(() => sessionStorage.getItem('tracer:pending-card-creation:v1'))
+    await expect(retry).toBeEnabled()
+    await expect(source).toHaveValue(oldSource)
+    await expect(candidate).toBeVisible()
+    const originalPending = await pending()
+    expect(JSON.parse(originalPending)).toEqual(cards[0])
+
+    runtime = OTHER_WORKSPACE
+    file = checkedFile
+    await retry.press('Enter')
+    await expect(check).toBeEnabled()
+    const expectConcealed = async () => {
+      await expect(input).toBeDisabled()
+      await expect(input).toHaveValue('')
+      await expect(main.getByRole('textbox', { name: 'Posting link' })).toHaveCount(0)
+      await expect(main).not.toContainText(oldSource)
+      await expect(candidate).toHaveCount(0)
+      await expect(main.getByRole('heading', { name: 'Previously confirmed posting' })).toHaveCount(0)
+      expect(await pending()).toBe(originalPending)
+      expect(cards).toHaveLength(1)
+      expect(persisted.size).toBe(0)
+    }
+    await expectConcealed()
+
+    for (const mode of ['unbound', 'offline']) {
+      receiptMode = mode
+      await check.press('Enter')
+      await expect(alert).toContainText('Could not verify a matching save receipt here.')
+      await expect(restart).toHaveCount(0)
+      await expectConcealed()
+    }
+
+    receiptMode = 'absent'
+    await check.press('Enter')
+    await expect(restart).toBeEnabled()
+    await expect(alert).toContainText('A save in another workspace may still exist.')
+    await expectConcealed()
+    await page.screenshot({ path: testInfo.outputPath('old-import-concealed.png'), animations: 'disabled' })
+
+    file = 'c'.repeat(64)
+    await restart.press('Enter')
+    await expect(alert).toContainText('The local workspace changed again.')
+    await expect(restart).toHaveCount(0)
+    expect(lookedUp).toEqual(Array(3).fill({ ...cards[0], expected_workspace_file: checkedFile }))
+    await expectConcealed()
+
+    file = checkedFile
+    await check.press('Enter')
+    await restart.press('Enter')
+    await expect(input).toBeEditable()
+    await expect(input).toBeFocused()
+    await expect(input).toHaveValue('')
+    await expect(candidate).toHaveCount(0)
+    expect(await pending()).toBeNull()
+    expect(lookedUp).toEqual(Array(5).fill({ ...cards[0], expected_workspace_file: checkedFile }))
+    expect(cards).toHaveLength(1)
+    expect(imports).toEqual([fixture.importSource])
+    expect(parses).toEqual([fixture.importKey])
+
+    await input.fill(B.importSource.text)
+    await analyze.press('Enter')
+    await page.getByRole('article', { name: B.title, exact: true })
+      .getByRole('button', { name: 'Select', exact: true }).press('Enter')
+    await confirm.press('Enter')
+    await expect(page.getByRole('button', { name: 'View details', exact: true })).toBeVisible()
+    expect(cards).toHaveLength(2)
+    expect(cards[1]).toMatchObject({
+      import_key: B.importKey, expected_workspace_id: OTHER_WORKSPACE, expected_workspace_file: checkedFile,
+    })
+    expect(cards[1].creation_id).not.toBe(cards[0].creation_id)
+    expect([...persisted.keys()]).toEqual([cards[1].creation_id])
+    expect(imports).toEqual([fixture.importSource, B.importSource])
+    expect(parses).toEqual([fixture.importKey, B.importKey])
+    expect(unexpected).toEqual([])
+  })
+}
+
+test('R051-22 a matching late receipt takes precedence over starting a new import', async ({ page, context, baseURL }) => {
+  let workspace = WORKSPACE
+  let file = null
+  const currentFile = 'b'.repeat(64)
+  const receipts = []
+  const { input, analyze, confirm, cards, imports, unexpected } = await openImport({ page, context, baseURL }, {
+    getWorkspace: () => workspace,
+    getWorkspaceFile: () => file,
+    uncertainFirstCard: 'transport',
+    handleCreationReceipt(route, request) {
+      receipts.push(request)
+      if (receipts.length === 1) {
+        return route.fulfill({ status: 404, headers: creationReceiptHeaders(request.creation_id), json: {
+          detail: 'posting.card_creation_receipt_not_found',
+        } })
+      }
+      return route.fulfill({ status: 200, headers: creationReceiptHeaders(request.creation_id, OLD_CARD_KEY), json: {
+        card_key: OLD_CARD_KEY, created_at: CREATED_AT, schema_version: 1, revision: 0,
+        import_key: request.import_key, posting: request.posting, posting_alias: OLD_SAVED_TITLE, user_notes: null, tags: [],
+      } })
+    },
+  })
+  await input.fill(A.importSource.text)
+  await analyze.press('Enter')
+  const candidate = page.getByRole('article', { name: A.title, exact: true })
+  await candidate.getByRole('button', { name: 'Select', exact: true }).press('Enter')
+  await confirm.press('Enter')
+  const retry = page.getByRole('button', { name: 'Retry same request', exact: true })
+  await expect(retry).toBeEnabled()
+
+  workspace = OTHER_WORKSPACE
+  file = currentFile
+  await retry.press('Enter')
+  await page.getByRole('button', { name: 'Check for saved receipt', exact: true }).press('Enter')
+  await page.getByRole('button', { name: 'Start a new import', exact: true }).press('Enter')
+  await expect(page.getByRole('heading', { name: OLD_SAVED_TITLE, exact: true })).toBeVisible()
+  await expect(candidate).toHaveCount(0)
+  await expect(input).toHaveValue('')
+  await expect(confirm).toHaveCount(0)
+  expect(cards).toHaveLength(1)
+  expect(imports).toEqual([A.importSource])
+  expect(receipts).toEqual(Array(2).fill({ ...cards[0], expected_workspace_file: currentFile }))
+  expect(unexpected).toEqual([])
+})
+
 for (const { width, gone } of [{ width: 1440, gone: false }, { width: 900, gone: true }]) {
   test(`R050-21/22/23 restores the exact confirmed Card from the same workspace file at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
@@ -1202,6 +1370,9 @@ for (const { width, gone } of [{ width: 1440, gone: false }, { width: 900, gone:
       currency: 'EUR', period: 'hour', pay_basis: 'gross', applicable_groups: [], payment_conditions: null,
     }
     details.compensation.entries = [salary]
+    const salaryExcerpt = 'Die synthetische Anzeige nennt 25 bis 18 EUR brutto pro Stunde.'
+    const salarySource = 'https://tracer-fixture.invalid/anzeigen/original-compensation'
+    details.compensation.source = { excerpts: [salaryExcerpt], source_urls: [salarySource] }
     const resultA = {
       status: 'complete', postings: [{ details, parse_ambiguities: [] }],
       refinement_reason: null, refinement_suggestions: [],
@@ -1242,6 +1413,8 @@ for (const { width, gone } of [{ width: 1440, gone: false }, { width: 900, gone:
     await expect(alert).toContainText('Return to the original workspace and check again')
     await expect(candidate).toHaveCount(0)
     await expect(page.getByText('Confirmed compensation', { exact: true })).toHaveCount(0)
+    await expect(page.getByText(salaryExcerpt, { exact: true })).toHaveCount(0)
+    await expect(page.getByRole('link', { name: salarySource })).toHaveCount(0)
     await check.press('Enter')
     await expect.poll(() => workspaceReads.length).toBe(2)
     await expect(check).toBeEnabled()
@@ -1256,6 +1429,9 @@ for (const { width, gone } of [{ width: 1440, gone: false }, { width: 900, gone:
     await expect(candidate.getByText('25–30.5 EUR per hour gross', { exact: true })).toBeVisible()
     await expect(candidate.getByText('User-entered', { exact: true })).toBeVisible()
     await expect(candidate.getByRole('textbox', { name: 'Maximum amount', exact: true })).toHaveCount(0)
+    await candidate.getByText('View recorded compensation source', { exact: true }).press('Enter')
+    await expect(candidate.getByText(salaryExcerpt, { exact: true })).toBeVisible()
+    await expect(candidate.getByRole('link', { name: salarySource, exact: true })).toHaveAttribute('href', salarySource)
     await candidate.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath('exact-confirmed-compensation.png'), animations: 'disabled' })
 

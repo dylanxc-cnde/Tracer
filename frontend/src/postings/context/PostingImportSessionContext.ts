@@ -19,10 +19,12 @@ export type PostingImportSession = {
   isCreatingCard: boolean
   isCardCreationUncertain: boolean
   isCheckingCardRecovery: boolean
+  isRecoveryDraftHidden: boolean
   recoveredPosting: CreatePostingCardRequest | null
   cardCreationRecoveryTitle: string | null
   cardCreationRecoveryAction: RecoveryAction | null
   cardCreationRecoveryMessage: string | null
+  canStartNewImportAfterRecovery: boolean
   createdCard: PostingCard | null
   isDeletingCreatedCard: boolean
   selectPostingSource: (kind: PostingImportSource['kind']) => void
@@ -33,7 +35,8 @@ export type PostingImportSession = {
   selectPostingCandidate: (postingIndex: number) => void
   correctCandidateCompensation: (postingIndex: number, entryIndex: number, range: CompensationRangeDraft) => void
   analyzePosting: () => Promise<void>
-  createCardFromSelectedPosting: () => Promise<void>
+  createCardFromSelectedPosting: () => Promise<boolean | undefined>
+  startNewImportAfterRecovery: () => Promise<boolean>
   deleteCreatedCard: (cardKey: string) => Promise<void>
   syncPostingCardDeletion: (cardKey: string) => void
   syncPostingCardUpdate: (card: PostingCard) => void

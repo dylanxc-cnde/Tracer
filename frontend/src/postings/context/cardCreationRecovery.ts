@@ -10,6 +10,7 @@ type CardCreationRecovery = {
   title: string
   posting: CreatePostingCardRequest | null
   message: string | null
+  restartFile: string | null
 }
 
 const unnamedRecoveryPosting = 'the previously confirmed posting'
@@ -36,13 +37,13 @@ export function pendingCardRecovery(
   if (scope === 'verified') {
     const title = request.posting.identity.position_title?.value.trim() || unnamedRecoveryPosting
     return {
-      action: 'retry', posting: showPosting ? request : null, message: null,
+      action: 'retry', posting: showPosting ? request : null, message: null, restartFile: null,
       title: request.observed_posting && request.expected_workspace_id ? `${title} (from Market)` : title,
     }
   }
   const action = scope === 'legacy-different' ? 'check-receipt' : 'check-workspace'
   return {
-    action, title: unnamedRecoveryPosting, posting: null,
+    action, title: unnamedRecoveryPosting, posting: null, restartFile: null,
     message: message ?? (scope === 'legacy-different'
       ? 'The local workspace changed. Check for a matching receipt here without saving another Card.'
       : scope === 'different'

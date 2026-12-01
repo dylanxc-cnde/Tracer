@@ -111,6 +111,12 @@ export function PostingCandidateReview({
               {entry.origin === 'user_defined' && <p>User-entered</p>}
             </li>)}
           </ul>
+          <PostingCardSourceEvidence
+            source={compensation.source}
+            areSourcesVisible
+            isModified={false}
+            summaryLabel="View recorded compensation source"
+          />
         </section>}
 
         {corrections.length > 0 && <section>
