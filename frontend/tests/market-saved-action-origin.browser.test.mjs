@@ -14,6 +14,8 @@ const followUp = 'Nachfrage zum Bewerbungsstand im Verkehrsprojekt (DEMO)'
 const cardKey = 'a0000000-0000-4000-8000-000000000071'
 const siblingKey = 'a0000000-0000-4000-8000-000000000072'
 const originPath = `${observations}/card-origin/${cardKey}`
+const siblingOriginPath = `${observations}/card-origin/${siblingKey}`
+const searchQuery = 'Verkehrsplanung'
 const storageKey = 'tracer.market.filters.v1'
 const filterSettings = JSON.stringify({ region: 'DE-HH', role: 'Werkstudent' })
 const posting = postingFixture('a0000000-0000-4000-8000-000000000073', title, { kind: 'url', url: `${source}/shared-posting` })
@@ -48,8 +50,16 @@ const batch = {
 }
 const verified = { file_sha256: batch.file_sha256, posting_id: postingId, card_key: cardKey }
 
+async function openSearchCard(page, company) {
+  const search = page.getByRole('combobox', { name: 'Search your workspace', exact: true })
+  await search.click()
+  await search.fill(searchQuery)
+  await page.getByRole('listbox', { name: 'Search results', exact: true }).getByRole('option').filter({ hasText: company }).click()
+  return search
+}
+
 async function openSavedAction({ page, context, baseURL }, {
-  readOrigin, observation = batch, readObservation, importObservation, today = false, entry = 'home', prepareExplorer,
+  readOrigin, readSiblingOrigin, observation = batch, readObservation, importObservation, today = false, entry = 'home', prepareExplorer,
 }) {
   const requests = []
   const unexpected = []
@@ -62,7 +72,7 @@ async function openSavedAction({ page, context, baseURL }, {
   page.on('pageerror', error => diagnostics.push(error.message))
   page.on('console', entry => {
     if (!['warning', 'error'].includes(entry.type())) return
-    if ([originPath, observations].some(path => entry.location().url === api + path) && /status of 503/.test(entry.text())) return
+    if ([originPath, siblingOriginPath, observations].some(path => entry.location().url === api + path) && /status of 503/.test(entry.text())) return
     diagnostics.push(entry.text())
   })
   await context.route('**/*', async route => {
@@ -74,9 +84,16 @@ async function openSavedAction({ page, context, baseURL }, {
     if (url.origin === api && request.method() === 'GET') {
       requests.push(url.pathname)
       if (url.pathname === originPath) return readOrigin(route)
+      if (url.pathname === siblingOriginPath && readSiblingOrigin) return readSiblingOrigin(route)
       if (url.pathname === observations) return readObservation ? readObservation(route) : route.fulfill({ json: observation })
       if (url.pathname === cards) return route.fulfill({ json: [siblingCard, card] })
       if (url.pathname === `${cards}/${cardKey}`) return route.fulfill({ json: card })
+      if (url.pathname === `${cards}/${siblingKey}`) return route.fulfill({ json: siblingCard })
+      if (url.pathname === '/search') return route.fulfill({ json: {
+        results: [[otherEmployer, siblingKey], [employer, cardKey]].map(([company, key]) => ({
+          type: 'job', source: 'Card library', title, snippet: company, target: { kind: 'card', id: key }, card_missing: false,
+        })), has_more: false,
+      } })
       if (url.pathname === '/posting/watchlist') return route.fulfill({ json: [{
         card_key: cardKey, watch_id: 'a0000000-0000-4000-8000-000000000076', watched_at: now,
       }] })
@@ -101,7 +118,7 @@ async function openSavedAction({ page, context, baseURL }, {
   await answerAppSettings(context)
   await page.goto('/')
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
-  await nav.getByRole('button', { name: { home: 'Home', library: 'Card library', watchlist: 'Market' }[entry], exact: true }).press('Enter')
+  await nav.getByRole('button', { name: { home: 'Home', search: 'Home', library: 'Card library', watchlist: 'Market' }[entry], exact: true }).press('Enter')
   let linkedJob
   if (entry === 'watchlist') {
     await prepareExplorer?.(marketExplorer(page))
@@ -109,14 +126,15 @@ async function openSavedAction({ page, context, baseURL }, {
     linkedJob = page.getByRole('list', { name: 'Watched jobs', exact: true }).getByRole('button', { name: /^View saved job:/ })
   } else if (entry === 'library') {
     linkedJob = page.getByRole('button', { name: `View details: ${title} at ${employer}`, exact: true })
-  } else {
+  } else if (entry === 'home') {
     linkedJob = page.getByRole('region', { name: today ? 'Today' : 'Upcoming', exact: true })
       .getByRole('button', { name: `View linked job: ${followUp}`, exact: true })
   }
   const dialog = page.getByRole('dialog')
   const openOrigin = dialog.getByRole('button', { name: 'Open Market observation', exact: true })
   const retryOrigin = dialog.getByRole('button', { name: 'Retry Market observation', exact: true })
-  await linkedJob.press('Enter')
+  if (entry === 'search') await openSearchCard(page, employer)
+  else await linkedJob.press('Enter')
   await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
   return { nav, dialog, linkedJob, openOrigin, retryOrigin, reads: path => requests.filter(request => request === path).length,
     unexpected, diagnostics }
@@ -336,6 +354,106 @@ test('NS-09 Watchlist waits for a pending import and rechecks the new batch at 9
   } finally {
     importGate.resolve()
   }
+})
+
+test('NS-06 Search retries the current Market origin and opens the same map Card at 1440×1000', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const workplace = {
+    label: 'Arbeitsstätte Berlin (DEMO)', precision: 'worksite',
+    latitude: 52.5186, longitude: 13.4081, source_url: `${source}/workplaces/berlin`,
+  }
+  const mapped = { ...batch, jobs: [sibling, { ...target, workplace, work_mode: 'hybrid' }] }
+  let fail = true
+  const { dialog, openOrigin, retryOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+    entry: 'search', observation: mapped,
+    readOrigin: route => fail ? route.fulfill({ status: 503, json: { detail: 'Synthetic origin read outage' } })
+      : route.fulfill({ json: verified }),
+  })
+  expect(reads(originPath)).toBe(0)
+  expect(reads(siblingOriginPath)).toBe(0)
+  expect((await openOrigin.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+  await openOrigin.press('Enter')
+  await expect(dialog.getByRole('alert')).toHaveText('Could not verify the Market observation. Try again.')
+  await expect(retryOrigin).toBeFocused()
+  expect(reads(observations)).toBe(0)
+  fail = false
+  await retryOrigin.press('Enter')
+  await expect(dialog).toHaveCount(0)
+  await expectExactMarketRow(page)
+  const search = page.getByRole('combobox', { name: 'Search your workspace', exact: true })
+  await expect(search).toHaveValue(searchQuery)
+  await expect(search).toHaveAttribute('aria-expanded', 'false')
+  const explorer = marketExplorer(page)
+  await observedRow(explorer, employer).getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+  const selected = explorer.getByRole('heading', { name: 'Selected workplace', exact: true }).locator('..')
+  await expect(selected.getByRole('link', { name: workplace.label, exact: true })).toHaveAttribute('href', workplace.source_url)
+  const cardOpener = selected.getByRole('button', { name: 'Open saved Card', exact: true })
+  await cardOpener.press('Enter')
+  await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(cardOpener).toBeFocused()
+  expect(reads(`${cards}/${cardKey}`)).toBe(2)
+  expect(reads(`${cards}/${siblingKey}`)).toBe(0)
+  expect(reads('/search')).toBe(1)
+  expect(reads(originPath)).toBe(2)
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
+})
+
+test('NS-06 Search cancels an origin on Escape and supersedes the earlier Watchlist origin at 900×1000', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const pending = Promise.withResolvers()
+  const finished = Promise.withResolvers()
+  const siblingOrigin = { file_sha256: batch.file_sha256, posting_id: sibling.source_posting_id, card_key: siblingKey }
+  let hold = true
+  const { dialog, openOrigin, linkedJob, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+    entry: 'watchlist', readOrigin: route => route.fulfill({ json: verified }),
+    async readSiblingOrigin(route) {
+      if (!hold) return route.fulfill({ json: siblingOrigin })
+      await pending.promise
+      try { await route.fulfill({ json: siblingOrigin }) }
+      finally { finished.resolve() }
+    },
+  })
+  await openOrigin.press('Enter')
+  await expectExactMarketRow(page)
+  const explorer = marketExplorer(page)
+  const search = await openSearchCard(page, otherEmployer)
+  await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+  expect(reads(siblingOriginPath)).toBe(0)
+  await expect(openOrigin).toBeVisible()
+  const cancelled = page.waitForEvent('requestfailed', { predicate: request => request.url() === api + siblingOriginPath })
+  try {
+    await openOrigin.press('Enter')
+    await expect(dialog.getByRole('status')).toHaveText('Checking the Market observation…')
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(search).toBeFocused()
+    await expect(search).toHaveValue(searchQuery)
+    await expect(search).toHaveAttribute('aria-expanded', 'false')
+  } finally {
+    pending.resolve()
+  }
+  expect((await cancelled).failure()?.errorText).toBe('net::ERR_ABORTED')
+  await finished.promise
+  expect(reads(observations)).toBe(1)
+
+  hold = false
+  await openSearchCard(page, otherEmployer)
+  await openOrigin.press('Enter')
+  await expect(dialog).toHaveCount(0)
+  const exactRow = observedRow(explorer, otherEmployer)
+  await expect(exactRow.locator('..')).toBeFocused()
+  await expect(exactRow.getByRole('link', { name: 'View observation source', exact: true })).toHaveAttribute('href', sibling.source_record_url)
+  await expect(linkedJob).toBeVisible()
+  expect(reads('/posting/watchlist')).toBe(1)
+  expect(reads(siblingOriginPath)).toBe(2)
+  expect(reads(observations)).toBe(2)
+  expect(await page.evaluate(key => localStorage.getItem(key), storageKey)).toBe(filterSettings)
+  expect(unexpected).toEqual([])
+  expect(diagnostics).toEqual([])
 })
 
 test('NS-06 retries the saved action origin and focuses the exact observed row at 1440×1000', async ({ page, context, baseURL }, testInfo) => {

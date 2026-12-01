@@ -45,7 +45,8 @@ function restoreJobFocus(targets: FocusTargets, preventScroll = true) {
 
 const emptyCards: PostingCard[] = []
 
-export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary, returnTo, briefFileSha256, cardOrigin, onReviewObservedSource }: {
+export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary, returnTo, briefFileSha256, cardOrigin,
+  onReviewObservedSource, onOpenMarketObservation }: {
   onPlanFollowUp: (card: PostingCard, returnTo?: MarketObservationReturn) => void
   onRecordApplication: (card: PostingCard, returnTo?: MarketObservationReturn) => void
   onOpenMatchInLibrary: (cardKey: string) => void
@@ -53,6 +54,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   briefFileSha256?: string | null
   cardOrigin?: MarketCardOrigin
   onReviewObservedSource: (source: ObservedPostingReference, returnTo: MarketObservationReturn) => void
+  onOpenMarketObservation: (origin: MarketCardOrigin) => void
 }) {
   const [savedJobs, setSavedJobs] = useState<SavedJobs>({ status: 'loading' })
   const [listAttempt, setListAttempt] = useState(0)
@@ -60,7 +62,6 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   const [detail, setDetail] = useState<Detail | null>(null)
   const [comparison, setComparison] = useState<Comparison | null>(null)
   const [observationComparison, setObservationComparison] = useState<ObservationComparison | null>(null)
-  const [watchlistOrigin, setWatchlistOrigin] = useState<MarketCardOrigin>()
   const [missingCardKeys, setMissingCardKeys] = useState<ReadonlySet<string>>(() => returnTo?.missingCardKeys ?? new Set())
   const confirmedMissingCards = useRef(missingCardKeys)
   const pendingListDetails = useRef<Map<string, PostingCard> | null>(null)
@@ -315,7 +316,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   return (
     <div className="market-page">
       <h1 className="page-title">Market</h1>
-      <MarketEvidenceExplorer returnTo={returnTo} briefFileSha256={briefFileSha256} cardOrigin={watchlistOrigin ?? cardOrigin} onReviewSource={(source, snapshot) => {
+      <MarketEvidenceExplorer returnTo={returnTo} briefFileSha256={briefFileSha256} cardOrigin={cardOrigin} onReviewSource={(source, snapshot) => {
         comparisonActions.current?.cancelAction()
         discardPendingDetail()
         onReviewObservedSource(source, snapshot)
@@ -421,7 +422,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         onSourceCheckObserved={detail.scope === 'watchlist'
           ? (observation) => watchlist.current?.observeSourceCheck(detail.card.card_key, observation)
           : undefined}
-        onOpenMarketObservation={detail.scope === 'watchlist' ? setWatchlistOrigin : undefined}
+        onOpenMarketObservation={detail.scope === 'watchlist' ? onOpenMarketObservation : undefined}
         onClose={handleCloseJob}
         onUpdate={async () => { throw new Error('Edit this job in Card library.') }}
       />}

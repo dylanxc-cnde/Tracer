@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { IconSearch, IconX } from '@tabler/icons-react'
+import type { MarketCardOrigin } from '../../market/observationCardOrigin'
 import { getSearchResults } from '../../search/api/search'
 import type { SearchResult, SearchResults } from '../../search/types/search'
 import { SearchResultViewer } from './SearchResultViewer'
@@ -10,9 +11,10 @@ function resultKey(result: SearchResult) {
   return `${result.type}:${result.target.id}`
 }
 
-export function GlobalSearch({ onGoHome, onOpenApplicationInHome }: {
+export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketObservation }: {
   onGoHome: () => void
   onOpenApplicationInHome: (applicationId: string, cardKey: string) => void
+  onOpenMarketObservation: (origin: MarketCardOrigin) => void
 }) {
   const [query, setQuery] = useState('')
   const [isOpen, setIsOpen] = useState(false)
@@ -81,14 +83,23 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome }: {
     setSelection(null)
   }
 
-  function handleOpenApplicationInHome(applicationId: string, cardKey: string) {
+  function closeViewerForNavigation() {
     restoringFocus.current = true
     returnFocus.current = false
     if (document.activeElement instanceof HTMLElement && root.current?.contains(document.activeElement)) {
       document.activeElement.blur()
     }
     setSelection(null)
+  }
+
+  function handleOpenApplicationInHome(applicationId: string, cardKey: string) {
+    closeViewerForNavigation()
     onOpenApplicationInHome(applicationId, cardKey)
+  }
+
+  function handleOpenMarketObservation(origin: MarketCardOrigin) {
+    closeViewerForNavigation()
+    onOpenMarketObservation(origin)
   }
 
   useEffect(() => {
@@ -208,6 +219,7 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome }: {
       </section>
     </div>
     {selection && <SearchResultViewer key={`${selection.target.kind}:${selection.target.id}`} target={selection.target} onClose={closeViewer}
-      onGoHome={() => { closeViewer(); onGoHome() }} onOpenApplicationInHome={handleOpenApplicationInHome} />}
+      onGoHome={() => { closeViewer(); onGoHome() }} onOpenApplicationInHome={handleOpenApplicationInHome}
+      onOpenMarketObservation={handleOpenMarketObservation} />}
   </>
 }

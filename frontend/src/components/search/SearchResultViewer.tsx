@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { MouseEvent, ReactNode, RefObject } from 'react'
 import { getSavedInterviewPreparation, getSavedInterviewReflection } from '../../home/api/interviews'
 import type { InterviewNote, InterviewNoteKind } from '../../home/api/interviews'
+import type { MarketCardOrigin } from '../../market/observationCardOrigin'
 import { getSearchRecord } from '../../search/api/search'
 import type { SearchRecord, SearchTarget } from '../../search/types/search'
 import { getPostingCard, MissingPostingCardError } from '../../postings/api/postings'
@@ -76,7 +77,7 @@ function SavedInterviewNote({ kind, note, children }: {
 }
 
 export function SearchResultViewer({ target, expectedCard, expectedInterviewApplication, closeLabel = 'Close record', onClose, onGoHome,
-  onOpenApplicationInHome, onMatchCardMissing }: {
+  onOpenApplicationInHome, onOpenMarketObservation, onMatchCardMissing }: {
   target: SearchTarget
   expectedCard?: string
   expectedInterviewApplication?: string
@@ -84,6 +85,7 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
   onClose: () => void
   onGoHome?: () => void
   onOpenApplicationInHome: (applicationId: string, cardKey: string) => void
+  onOpenMarketObservation?: (origin: MarketCardOrigin) => void
   onMatchCardMissing?: (cardKey: string) => void
 }) {
   const [card, setCard] = useState<PostingCard | null>(null)
@@ -209,10 +211,12 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
       closeLabel={originalApplication ? 'Back to interview' : undefined} onClose={() => {
         setReturningTo(originalApplication ? 'application' : 'card')
         setLinkedTarget(null)
-      }} onGoHome={onGoHome} onOpenApplicationInHome={onOpenApplicationInHome} onMatchCardMissing={handleLinkedCardMissing} />
+      }} onGoHome={onGoHome} onOpenApplicationInHome={onOpenApplicationInHome} onOpenMarketObservation={onOpenMarketObservation}
+      onMatchCardMissing={handleLinkedCardMissing} />
   }
   if (card && !isClosing) return <PostingCardDetails card={card} isReadOnly showSavedMatch onMatchCardMissing={onMatchCardMissing}
-    onClose={onClose} onUpdate={async () => { throw new Error('Edit this job in Card library.') }} />
+    onClose={onClose} onOpenMarketObservation={onOpenMarketObservation}
+    onUpdate={async () => { throw new Error('Edit this job in Card library.') }} />
   const linkedJobReturnTarget = record?.card_missing ? recordHeading : linkedJobButton
   return <RecordDialog
     initialFocusRef={returningTo === 'card' ? linkedJobReturnTarget : returningTo === 'application' ? originalApplicationButton : undefined}

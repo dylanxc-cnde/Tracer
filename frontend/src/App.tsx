@@ -65,7 +65,9 @@ function App() {
   }
 
   function handleOpenMarketObservation(marketCardOrigin: MarketCardOrigin) {
-    setLocation({ page: 'market', marketCardOrigin })
+    setLocation(current => current.page === 'market'
+      ? { ...current, marketCardOrigin }
+      : { page: 'market', marketCardOrigin })
   }
 
   function handleDismissMarketSource() {
@@ -109,7 +111,8 @@ function App() {
       <header className="app-shell__topbar">
         <p className="app-shell__brand">Tracer</p>
 
-        <GlobalSearch onGoHome={() => navigate('home')} onOpenApplicationInHome={handleOpenOriginalApplication} />
+        <GlobalSearch onGoHome={() => navigate('home')} onOpenApplicationInHome={handleOpenOriginalApplication}
+          onOpenMarketObservation={handleOpenMarketObservation} />
 
         <div className="app-shell__topbar-actions">
           <div ref={setHomeActionAnchor} className="app-shell__home-actions" />
@@ -201,7 +204,8 @@ function App() {
         </Suspense>}
         {currentPage === 'market' && <MarketPage onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
           returnTo={location.marketReturn} briefFileSha256={location.marketBriefFileSha256} cardOrigin={location.marketCardOrigin}
-          onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={handleReviewObservedSource} />}
+          onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={handleReviewObservedSource}
+          onOpenMarketObservation={handleOpenMarketObservation} />}
         {currentPage === 'posting-import' && <Suspense fallback={<p role="status">Loading import…</p>}>
           <PostingImportPage marketSource={location.marketSource}
             onDismissMarketSource={handleDismissMarketSource} onBackToMarket={location.marketReturn ? () => navigate('market') : undefined} />
