@@ -4588,10 +4588,22 @@ for (const viewport of VIEWPORTS) {
     await job.selectOption(dresden.card_key)
     await expectFields()
     await job.selectOption(ankara.card_key)
+
+    // Let the close frame run after the reader moves focus, before their Enter.
+    await page.clock.install({ time: homeNow })
+    await page.clock.pauseAt(new Date(homeNow.getTime() + 1_000))
     await form.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
-    await reopen()
+    const opener = search.getByRole('button', { name: 'Record application', exact: true })
+    await opener.focus()
+    await page.clock.runFor(32)
+    await expect(opener).toBeFocused()
+    await page.keyboard.press('Enter')
     await job.selectOption(ankara.card_key)
     await expectFields()
+
+    await form.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
+    await page.clock.runFor(32)
+    await expect(search.getByRole('heading', { name: 'Your search', exact: true })).toBeFocused()
     expect(state.writes).toHaveLength(1)
     expect(state.unexpected).toEqual([])
   })

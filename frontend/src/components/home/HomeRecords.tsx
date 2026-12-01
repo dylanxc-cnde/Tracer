@@ -460,6 +460,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   const active = useRef(false)
   const jobsGuard = useRef(false)
   const applicationHeading = useRef<HTMLHeadingElement>(null)
+  const wasApplicationEditorOpen = useRef(false)
   const applicationHistory = useRef<HTMLDetailsElement>(null)
   const applicationHistorySummary = useRef<HTMLElement>(null)
   const applicationHistoryList = useRef<HTMLUListElement>(null)
@@ -561,6 +562,14 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
     if (history) history.open = true
     if (document.activeElement === document.body) applicationHeading.current?.focus()
   }, [alreadyRecorded])
+  useLayoutEffect(() => {
+    const editorOpen = applicationEditor !== null
+    const editorClosed = wasApplicationEditorOpen.current && !editorOpen
+    wasApplicationEditorOpen.current = editorOpen
+    if (editorClosed && document.activeElement === document.body) {
+      applicationHeading.current?.focus({ preventScroll: true })
+    }
+  }, [applicationEditor])
   async function openApplication(key: string) {
     if (jobsGuard.current) return
     setApplicationEditor({ kind: 'choose', cardKey: key })
@@ -586,7 +595,6 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
       })
     }
     setApplicationEditor(null)
-    requestAnimationFrame(() => applicationHeading.current?.focus({ preventScroll: true }))
   }
   function showRecordedApplication(card: PostingCard, record: ApplicationRecord) {
     if (!matchesVersion(record)) handleApplicationVersionFilter('')
