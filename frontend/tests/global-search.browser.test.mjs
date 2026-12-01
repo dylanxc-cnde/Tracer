@@ -575,6 +575,71 @@ for (const width of [1440, 900]) {
   })
 }
 
+test('NS-15 Search reopens the exact saved interview preparation on demand', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const applicationId = 'a0000000-0000-4000-8000-000000000041'
+  const preparationPath = `/home/applications/${applicationId}/interviews/${EVENT_ID}/preparation`
+  const preparationText = '  Rückfragen zur Arbeitszeit (DEMO).\nMögliche Lösungen aus der zweiten Runde.  '
+  const refreshed = 'Neue Fragen zum Vertragsumfang (DEMO).'
+  const reads = []
+  let finishThirdRead
+  const thirdRead = new Promise(resolve => { finishThirdRead = resolve })
+  const { input, unexpected } = await openSearch({ page, context, baseURL }, {
+    results: [RESULTS[1]], linkedCard: CARD, eventDetail: {
+      card_missing: true, interview: { application_id: applicationId, has_saved_reflection: true, has_saved_preparation: true },
+    },
+    readHome: async (route, path) => {
+      if (path !== preparationPath) return false
+      reads.push(path)
+      const attempt = reads.length
+      if (attempt === 3) await thirdRead
+      await route.fulfill({ json: {
+        application_id: applicationId, event_id: attempt === 1 ? TASK_ID : EVENT_ID,
+        text: attempt === 1 ? 'Wrong event preparation' : attempt === 4 ? refreshed : preparationText,
+        revision: attempt === 4 ? 3 : 2,
+      } }).catch(error => { if (attempt !== 3) throw error })
+      return true
+    },
+  })
+  await input.fill('gespräch')
+  await expect(page.getByRole('option')).toHaveCount(1)
+  await input.press('Enter')
+  const record = page.getByRole('dialog', { name: 'Search record', exact: true })
+  const view = record.getByRole('button', { name: 'View saved preparation', exact: true })
+  await expect(view).toBeVisible()
+  expect(reads).toEqual([])
+  await view.press('Enter')
+  const preparation = record.getByRole('region', { name: 'Saved interview preparation', exact: true })
+  await expect(preparation.getByRole('alert')).toHaveText('Could not verify the saved preparation. Try again.')
+  await expect(preparation.getByText('Wrong event preparation')).toHaveCount(0)
+  await preparation.getByRole('button', { name: 'Retry preparation', exact: true }).press('Enter')
+  await expect(preparation.getByText(/Rückfragen zur Arbeitszeit/)).toBeVisible()
+  expect(await preparation.locator('p').textContent()).toBe(preparationText)
+  await expect(record.getByRole('button', { name: 'View saved reflection', exact: true })).toBeVisible()
+  await expect(record.getByRole('button', { name: 'Open original application', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(view).toBeFocused()
+  await view.press('Enter')
+  try {
+    await expect.poll(() => reads.length).toBe(3)
+    await expect(preparation.getByRole('status')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(view).toBeFocused()
+  } finally {
+    finishThirdRead()
+  }
+  await expect(preparation).toHaveCount(0)
+  await view.press('Enter')
+  await expect(preparation.getByText(refreshed)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(view).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(input).toBeFocused()
+  expect(reads).toEqual(Array(4).fill(preparationPath))
+  expect(unexpected).toEqual([])
+})
+
 for (const width of [1440, 900]) {
   test(`Search opens the exact original application from an interview and its saved reflection at ${width}×1000`, async ({ page, context, baseURL }) => {
     await page.setViewportSize({ width, height: 1000 })

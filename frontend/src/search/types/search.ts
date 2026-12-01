@@ -8,5 +8,5 @@ export type SearchResults = { results: SearchResult[]; has_more: boolean }
 export type SearchRecord = {
   type: 'task' | 'event' | 'application'; id: string; title: string; source: string
   fields: { label: string; value: string }[]; card_key: string | null; card_missing: boolean
-  interview?: { application_id: string; has_saved_reflection: boolean }
+  interview?: { application_id: string; has_saved_reflection: boolean; has_saved_preparation?: true }
 }

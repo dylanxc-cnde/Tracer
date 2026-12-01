@@ -8,6 +8,11 @@ from fastapi.testclient import TestClient
 
 from tests.api.factories import make_posting_details
 from tracer.api.app import create_app
+from tracer.workspace_archive import (
+    DATABASE_FILENAME,
+    export_workspace,
+    restore_workspace,
+)
 
 
 def save_application(client):
@@ -53,9 +58,9 @@ def save_event(client, *, kind="interview", application=None, card=None):
     return event_id
 
 
-def note_url(application, event_id):
+def note_url(application, event_id, kind="reflection"):
     application_id = application["application_id"]
-    return f"/home/applications/{application_id}/interviews/{event_id}/reflection"
+    return f"/home/applications/{application_id}/interviews/{event_id}/{kind}"
 
 
 def search_event(client, event_id):
@@ -72,7 +77,7 @@ def save_note(client, url, text, revision=0):
     )
 
 
-def assert_reflection_missing(response):
+def assert_note_missing(response):
     assert (response.status_code, response.json()) == (
         404,
         {"detail": "home.not_found"},
@@ -91,14 +96,16 @@ def test_reading_unrecorded_reflections_does_not_initialize_home_storage(tmp_pat
             404,
             {"detail": "search.not_found"},
         )
-        assert_reflection_missing(client.get(note_url(application, event)))
+        assert_note_missing(client.get(note_url(application, event)))
+        assert_note_missing(client.get(note_url(application, event, "preparation")))
         assert sha256(database.read_bytes()).digest() == before
 
         application = save_application(client)
         event = save_event(client, application=application)
         before = sha256(database.read_bytes()).digest()
         assert search_event(client, event)["interview"]["has_saved_reflection"] is False
-        assert_reflection_missing(client.get(note_url(application, event)))
+        assert_note_missing(client.get(note_url(application, event)))
+        assert_note_missing(client.get(note_url(application, event, "preparation")))
         assert sha256(database.read_bytes()).digest() == before
 
 
@@ -146,6 +153,7 @@ def test_search_interview_detail_and_scoped_reflection_resolve_the_original_appl
         assert linked["interview"] == {
             "application_id": first_app["application_id"],
             "has_saved_reflection": True,
+            "has_saved_preparation": True,
         }
         assert search_event(reopened, second)["interview"] == {
             "application_id": other_app["application_id"],
@@ -184,7 +192,7 @@ def test_search_interview_detail_and_scoped_reflection_resolve_the_original_appl
             (first_app, same_app_unwritten),
             (first_app, str(uuid4())),
         ):
-            assert_reflection_missing(reopened.get(note_url(application, event)))
+            assert_note_missing(reopened.get(note_url(application, event)))
 
         results = reopened.get("/search", params={"q": "Gleiches Gespräch"}).json()
         assert {
@@ -209,10 +217,112 @@ def test_search_interview_detail_and_scoped_reflection_resolve_the_original_appl
         assert sha256(database.read_bytes()).digest() == before
 
         save_note(reopened, first_note, "", revision=1)
-        assert_reflection_missing(reopened.get(first_note))
+        assert_note_missing(reopened.get(first_note))
         assert (
             search_event(reopened, first)["interview"]["has_saved_reflection"] is False
         )
+
+
+def test_exact_saved_preparation_survives_restore_and_shows_only_availability_in_search(
+    tmp_path,
+):
+    database = tmp_path / "tracer.sqlite3"
+    first_text = "  ErsteDatenfrage fu\u0308r Berlin.\n\n Nachfrage.  "
+    second_text = "ZweitePrioritätenfrage für die Fachabteilung."
+    with TestClient(create_app(database_path=database)) as client:
+        application = save_application(client)
+        another = save_application(client)
+        first = save_event(client, application=application)
+        second = save_event(client, application=application)
+        first_path = note_url(application, first, "preparation")
+        second_path = note_url(application, second, "preparation")
+        save_note(client, first_path, first_text)
+        save_note(client, second_path, "Alte zweite Frage")
+        save_note(client, second_path, second_text, revision=1)
+        stale = client.put(
+            second_path, json={"text": "Veraltete Änderung", "expected_revision": 0}
+        )
+        assert (stale.status_code, stale.json()) == (
+            409,
+            {"detail": "home.preparation_conflict"},
+        )
+        assert (
+            client.delete(f"/posting/card/{application['card_key']}").status_code == 204
+        )
+
+    archive = tmp_path / "saved-preparation.tracer-workspace"
+    restored = tmp_path / "restored"
+    export_workspace(database, archive)
+    restore_workspace(archive, restored)
+    restored_database = restored / DATABASE_FILENAME
+    with TestClient(create_app(database_path=restored_database)) as reopened:
+        before = sha256(restored_database.read_bytes()).digest()
+        for event, url, text, revision in (
+            (first, first_path, first_text, 1),
+            (second, second_path, second_text, 2),
+        ):
+            saved = reopened.get(url)
+            assert (saved.status_code, saved.json()) == (
+                200,
+                {
+                    "application_id": application["application_id"],
+                    "event_id": event,
+                    "text": text,
+                    "revision": revision,
+                },
+            )
+            assert saved.headers["Cache-Control"] == "no-store"
+            detail = search_event(reopened, event)
+            assert detail["title"] == "Gleiches Gespräch"
+            assert detail["card_missing"] is True
+            assert detail["interview"] == {
+                "application_id": application["application_id"],
+                "has_saved_reflection": False,
+                "has_saved_preparation": True,
+            }
+            assert text not in str(detail)
+        assert_note_missing(reopened.get(note_url(another, first, "preparation")))
+        for private_word in ("ErsteDatenfrage", "ZweitePrioritätenfrage"):
+            assert reopened.get("/search", params={"q": private_word}).json() == {
+                "results": [],
+                "has_more": False,
+            }
+        assert sha256(restored_database.read_bytes()).digest() == before
+        save_note(reopened, first_path, "", revision=1)
+        assert_note_missing(reopened.get(first_path))
+        assert "has_saved_preparation" not in search_event(reopened, first)["interview"]
+        assert reopened.get(second_path).json()["text"] == second_text
+
+
+@pytest.mark.parametrize(
+    "saved_text,revision",
+    [
+        (" \u0085\u2003\t\n ", 1),
+        (b"Malformed body", 1),
+        ("Prepared", "invalid"),
+        ("ü" * 8001, 1),
+    ],
+    ids=["blank", "blob", "revision", "oversize"],
+)
+def test_invalid_stored_preparation_never_returns_the_note(
+    tmp_path, saved_text, revision
+):
+    database = tmp_path / "tracer.sqlite3"
+    with TestClient(create_app(database_path=database)) as client:
+        application = save_application(client)
+        event = save_event(client, application=application)
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute(
+                "UPDATE home_application_interviews SET preparation_text=?, preparation_revision=? WHERE event_id=?",
+                (saved_text, revision, event),
+            )
+        before = sha256(database.read_bytes()).digest()
+        assert_note_missing(client.get(note_url(application, event, "preparation")))
+        details = search_event(client, event)
+        assert "text" not in details["interview"]
+        if not isinstance(saved_text, str) or not isinstance(revision, int):
+            assert "has_saved_preparation" not in details["interview"]
+        assert sha256(database.read_bytes()).digest() == before
 
 
 @pytest.mark.parametrize(
@@ -237,6 +347,8 @@ def test_unconfirmed_interview_relationship_or_reflection_never_exposes_private_
         event = save_event(client, application=original)
         url = note_url(original, event)
         save_note(client, url, "Private original reflection")
+        preparation = note_url(original, event, "preparation")
+        save_note(client, preparation, "Private original preparation")
         with closing(sqlite3.connect(database)) as connection, connection:
             if corruption == "missing link":
                 connection.execute(
@@ -289,6 +401,7 @@ def test_unconfirmed_interview_relationship_or_reflection_never_exposes_private_
                 assert target.json()["interview"] == {
                     "application_id": original["application_id"],
                     "has_saved_reflection": False,
+                    "has_saved_preparation": True,
                 }
             else:
                 assert "interview" not in target.json()
@@ -299,6 +412,9 @@ def test_unconfirmed_interview_relationship_or_reflection_never_exposes_private_
                 404,
                 {"detail": "search.not_found"},
             )
-        assert_reflection_missing(client.get(url))
-        assert_reflection_missing(client.get(note_url(another, event)))
+        assert_note_missing(client.get(url))
+        assert_note_missing(client.get(note_url(another, event)))
+        assert_note_missing(client.get(note_url(another, event, "preparation")))
+        if corruption != "blank reflection":
+            assert_note_missing(client.get(preparation))
         assert sha256(database.read_bytes()).digest() == before

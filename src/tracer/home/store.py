@@ -22,6 +22,7 @@ from .models import (
     ApplicationCreation,
     ApplicationEvent,
     ApplicationInterview,
+    ApplicationInterviewPreparation,
     ApplicationInterviewReflection,
     ApplicationInterviews,
     ApplicationMaterials,
@@ -455,16 +456,74 @@ class HomeStore:
             return None
         return note if note.text.strip() else None
 
+    @staticmethod
+    def _has_saved_interview_preparation(
+        connection: sqlite3.Connection,
+        application_id: UUID,
+        event_id: UUID,
+    ) -> bool:
+        (present,) = connection.execute(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM home_application_interviews
+                WHERE application_id=? AND event_id=?
+                AND typeof(preparation_text)='text' AND preparation_text<>''
+                AND typeof(preparation_revision)='integer' AND preparation_revision>0
+            )
+            """,
+            (str(application_id), str(event_id)),
+        ).fetchone()
+        return bool(present)
+
     @classmethod
     def interview_application_link(
         cls, connection: sqlite3.Connection, application_id: UUID, event_id: UUID
     ) -> InterviewApplicationLink | None:
-        if not cls._confirms_interview_application(connection, application_id, event_id):
+        if not cls._confirms_interview_application(
+            connection, application_id, event_id
+        ):
             return None
         return InterviewApplicationLink(
             application_id=application_id,
-            has_saved_reflection=cls._saved_interview_reflection(connection, event_id) is not None,
+            has_saved_reflection=cls._saved_interview_reflection(connection, event_id)
+            is not None,
+            has_saved_preparation=cls._has_saved_interview_preparation(
+                connection, application_id, event_id
+            )
+            or None,
         )
+
+    def read_interview_preparation(
+        self,
+        application_id: UUID,
+        event_id: UUID,
+    ) -> ApplicationInterviewPreparation:
+        if not self.database_path.exists():
+            raise HomeError("home.not_found")
+        uri = self.database_path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as connection:
+            connection.execute("BEGIN")
+            if self._confirms_interview_application(
+                connection, application_id, event_id
+            ):
+                row = connection.execute(
+                    "SELECT preparation_text, preparation_revision FROM home_application_interviews "
+                    "WHERE application_id=? AND event_id=?",
+                    (str(application_id), str(event_id)),
+                ).fetchone()
+                if row is not None:
+                    try:
+                        note = ApplicationInterviewPreparation(
+                            application_id=application_id,
+                            event_id=event_id,
+                            text=row[0],
+                            revision=row[1],
+                        )
+                    except ValidationError:
+                        raise HomeError("home.not_found") from None
+                    if note.text.strip():
+                        return note
+        raise HomeError("home.not_found")
 
     def read_interview_reflection(
         self, application_id: UUID, event_id: UUID

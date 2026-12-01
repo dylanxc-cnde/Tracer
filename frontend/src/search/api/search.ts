@@ -21,7 +21,8 @@ function isHomeRecord(value: unknown): boolean {
     && (value.card_key === null || isId(value.card_key)) && Array.isArray(value.fields)
     && value.fields.every(field => isRecord(field) && isText(field.label) && isText(field.value))
     && (value.interview === undefined || (value.type === 'event' && isId(value.card_key)
-      && isRecord(value.interview) && isId(value.interview.application_id) && typeof value.interview.has_saved_reflection === 'boolean'))
+      && isRecord(value.interview) && isId(value.interview.application_id) && typeof value.interview.has_saved_reflection === 'boolean'
+      && (value.interview.has_saved_preparation === undefined || value.interview.has_saved_preparation === true)))
 }
 async function read<T>(path: string, signal: AbortSignal, validate: (value: unknown) => boolean, cache?: RequestCache): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, { signal, cache })

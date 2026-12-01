@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { MouseEvent, ReactNode, RefObject } from 'react'
-import { getSavedInterviewReflection } from '../../home/api/interviews'
+import { getSavedInterviewPreparation, getSavedInterviewReflection } from '../../home/api/interviews'
+import type { InterviewNote, InterviewNoteKind } from '../../home/api/interviews'
 import { getSearchRecord } from '../../search/api/search'
 import type { SearchRecord, SearchTarget } from '../../search/types/search'
 import { getPostingCard, MissingPostingCardError } from '../../postings/api/postings'
@@ -37,6 +38,35 @@ function RecordDialog({ children, initialFocusRef, dialogLabel, closeLabel, clos
   </dialog>
 }
 
+function SavedInterviewNote({ kind, note, children }: {
+  kind: InterviewNoteKind
+  note: ReturnType<typeof useHomeRecordRead<InterviewNote>>
+  children?: ReactNode
+}) {
+  return <div className="search-record__interview-note">
+    <button ref={note.opener} type="button" aria-expanded={note.open}
+      aria-controls={note.open ? note.panelId : undefined}
+      onClick={() => note.open ? note.close() : void note.load()}>
+      {note.open ? `Close saved ${kind}` : `View saved ${kind}`}
+    </button>
+    {note.open && <section id={note.panelId} aria-labelledby={`${note.panelId}-title`} onKeyDown={event => {
+      if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+      event.preventDefault()
+      event.stopPropagation()
+      note.close()
+    }}>
+      <h3 id={`${note.panelId}-title`} ref={note.heading} tabIndex={-1}>Saved interview {kind}</h3>
+      {note.state.kind === 'loading' && <p role="status">Reading saved {kind}…</p>}
+      {note.state.kind === 'error' && <>
+        <p role="alert">{note.state.message}</p>
+        <button type="button" onClick={() => void note.load()}>Retry {kind}</button>
+      </>}
+      {note.state.kind === 'ready' && <p className={`search-record__${kind}-text`}>{note.state.value.text}</p>}
+      {children}
+    </section>}
+  </div>
+}
+
 export function SearchResultViewer({ target, expectedCard, expectedInterviewApplication, closeLabel = 'Close record', onClose, onGoHome,
   onOpenApplicationInHome, onMatchCardMissing }: {
   target: SearchTarget
@@ -64,6 +94,11 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
   const closeAction = useRef<HTMLButtonElement>(null)
   const { kind, id } = target
   const recordCardKey = record?.card_key
+  const preparationError = 'Could not read the saved preparation. Try again.'
+  const preparation = useHomeRecordRead(signal => {
+    if (!record?.interview) throw new Error(preparationError)
+    return getSavedInterviewPreparation(record.interview.application_id, record.id, signal)
+  }, preparationError)
   const reflectionError = 'Could not read the saved reflection. Try again.'
   const reflection = useHomeRecordRead(signal => {
     if (!record?.interview) throw new Error(reflectionError)
@@ -205,28 +240,10 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
         <h2 ref={recordHeading} tabIndex={-1}>{record.title}</h2>
         <dl className={returningTo ? undefined : 'information-reveal'}>{record.fields.map(field => <div key={field.label}><dt>{field.label}</dt><dd>{field.value}</dd></div>)}</dl>
         {record.card_missing && <p>Linked job deleted. This saved record is retained; it does not recreate the job.</p>}
-        {interview?.has_saved_reflection && <div className="search-record__reflection">
-          <button ref={reflection.opener} type="button" aria-expanded={reflection.open}
-            aria-controls={reflection.open ? reflection.panelId : undefined}
-            onClick={() => reflection.open ? reflection.close() : void reflection.load()}>
-            {reflection.open ? 'Close saved reflection' : 'View saved reflection'}
-          </button>
-          {reflection.open && <section id={reflection.panelId} aria-labelledby={`${reflection.panelId}-title`} onKeyDown={event => {
-            if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
-            event.preventDefault()
-            event.stopPropagation()
-            reflection.close()
-          }}>
-            <h3 id={`${reflection.panelId}-title`} ref={reflection.heading} tabIndex={-1}>Saved interview reflection</h3>
-            {reflection.state.kind === 'loading' && <p role="status">Reading saved reflection…</p>}
-            {reflection.state.kind === 'error' && <>
-              <p role="alert">{reflection.state.message}</p>
-              <button type="button" onClick={() => void reflection.load()}>Retry reflection</button>
-            </>}
-            {reflection.state.kind === 'ready' && <p className="search-record__reflection-text">{reflection.state.value.text}</p>}
-            {applicationButton}
-          </section>}
-        </div>}
+        {interview?.has_saved_preparation && <SavedInterviewNote kind="preparation" note={preparation} />}
+        {interview?.has_saved_reflection && <SavedInterviewNote kind="reflection" note={reflection}>
+          {applicationButton}
+        </SavedInterviewNote>}
         <div className="search-record__actions">
           {!reflection.open && applicationButton}
           {cardKey && !record.card_missing && <button ref={linkedJobButton} type="button"

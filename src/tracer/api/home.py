@@ -8,6 +8,7 @@ from pydantic import AwareDatetime, ValidationError
 
 from tracer.home.models import (
     AdjustEventRequest,
+    ApplicationInterviewPreparation,
     ApplicationInterviewReflection,
     ApplicationInterviews,
     ApplicationMaterials,
@@ -55,6 +56,15 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
         except (sqlite3.Error, ValidationError):
             # Never expose titles, stored payloads, database paths or raw errors.
             raise HTTPException(503, detail="home.storage_unavailable") from None
+
+    def perform_note_read(operation, response: Response):
+        try:
+            note = perform(operation)
+        except HTTPException as error:
+            error.headers = {**(error.headers or {}), "Cache-Control": "no-store"}
+            raise
+        response.headers["Cache-Control"] = "no-store"
+        return note
 
     def read_usage():
         # The legacy store is supplied by the app. Its public get() has no DDL,
@@ -171,6 +181,20 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
     def read_application_interviews(application_id: UUID) -> ApplicationInterviews:
         return perform(lambda: store.application_interviews(application_id))
 
+    @router.get(
+        "/applications/{application_id}/interviews/{event_id}/preparation",
+        response_model=ApplicationInterviewPreparation,
+    )
+    def read_interview_preparation(
+        application_id: UUID,
+        event_id: UUID,
+        response: Response,
+    ) -> ApplicationInterviewPreparation:
+        return perform_note_read(
+            lambda: store.read_interview_preparation(application_id, event_id),
+            response,
+        )
+
     @router.put(
         "/applications/{application_id}/interviews/{event_id}/preparation",
         response_model=InterviewPreparation,
@@ -180,7 +204,9 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
         event_id: UUID,
         request: SaveInterviewPreparationRequest,
     ) -> InterviewPreparation:
-        return perform(lambda: store.save_interview_preparation(application_id, event_id, request))
+        return perform(
+            lambda: store.save_interview_preparation(application_id, event_id, request)
+        )
 
     @router.get(
         "/applications/{application_id}/interviews/{event_id}/reflection",
@@ -189,13 +215,10 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
     def read_interview_reflection(
         application_id: UUID, event_id: UUID, response: Response
     ) -> ApplicationInterviewReflection:
-        try:
-            reflection = perform(lambda: store.read_interview_reflection(application_id, event_id))
-        except HTTPException as error:
-            error.headers = {**(error.headers or {}), "Cache-Control": "no-store"}
-            raise
-        response.headers["Cache-Control"] = "no-store"
-        return reflection
+        return perform_note_read(
+            lambda: store.read_interview_reflection(application_id, event_id),
+            response,
+        )
 
     @router.put(
         "/applications/{application_id}/interviews/{event_id}/reflection",
