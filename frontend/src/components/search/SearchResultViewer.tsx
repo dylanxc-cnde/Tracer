@@ -14,20 +14,21 @@ import { useHomeRecordRead } from '../home/useHomeRecordRead'
 type RecordDialogProps = {
   children: (dismiss: (finish: () => void) => void) => ReactNode
   initialFocusRef?: RefObject<HTMLElement | null>
+  dialogLabel: string
   closeLabel: string
   closeActionRef: RefObject<HTMLButtonElement | null>
   onClose: () => void
   onCloseStart: () => void
 }
 
-function RecordDialog({ children, initialFocusRef, closeLabel, closeActionRef, onClose, onCloseStart }: RecordDialogProps) {
+function RecordDialog({ children, initialFocusRef, dialogLabel, closeLabel, closeActionRef, onClose, onCloseStart }: RecordDialogProps) {
   const { dialog, close } = useModalSurface(initialFocusRef)
   const { frameRef, contentRef } = useInformationHeight()
   function handleClose(finish = onClose) {
     close(finish, onCloseStart)
   }
 
-  return <dialog ref={dialog} className="search-record app-modal" aria-label="Search record" onCancel={event => {
+  return <dialog ref={dialog} className="search-record app-modal" aria-label={dialogLabel} onCancel={event => {
     event.preventDefault()
     handleClose()
   }}>
@@ -36,13 +37,14 @@ function RecordDialog({ children, initialFocusRef, closeLabel, closeActionRef, o
   </dialog>
 }
 
-export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close record', onClose, onGoHome,
+export function SearchResultViewer({ target, expectedCard, expectedInterviewApplication, closeLabel = 'Close record', onClose, onGoHome,
   onOpenApplicationInHome, onMatchCardMissing }: {
   target: SearchTarget
   expectedCard?: string
+  expectedInterviewApplication?: string
   closeLabel?: string
   onClose: () => void
-  onGoHome: () => void
+  onGoHome?: () => void
   onOpenApplicationInHome: (applicationId: string, cardKey: string) => void
   onMatchCardMissing?: (cardKey: string) => void
 }) {
@@ -73,6 +75,9 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
     const controller = new AbortController()
     recordRequest.current = controller
     async function load() {
+      // Let Strict Mode discard the first setup before it issues a read.
+      await Promise.resolve()
+      if (controller.signal.aborted) return
       try {
         if (kind === 'card') {
           const result = await getPostingCard(id, controller.signal)
@@ -80,6 +85,9 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
         } else {
           const result = await getSearchRecord({ kind, id }, controller.signal, expectedCard)
           if (controller.signal.aborted) return
+          if (expectedInterviewApplication && result.interview?.application_id !== expectedInterviewApplication) {
+            throw new Error('Saved interview application changed')
+          }
           setRecord(result)
           if (result.type === 'application' && expectedCard && result.card_key === expectedCard && result.card_missing) {
             onMatchCardMissing?.(expectedCard)
@@ -94,7 +102,10 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
           return
         }
         const missing = caught instanceof Error && caught.message.startsWith('This record')
-        if (expectedCard) setError(missing
+        if (expectedInterviewApplication) setError(missing
+          ? 'This saved interview is no longer available. Try again or return to Activity.'
+          : 'Could not verify this saved interview. Try again or return to Activity.')
+        else if (expectedCard) setError(missing
           ? 'The original application is no longer available. Try again or return to the interview.'
           : 'The original application could not be verified. Try again or return to the interview.')
         else setError(missing
@@ -106,7 +117,7 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
       controller.abort()
       if (recordRequest.current === controller) recordRequest.current = null
     }
-  }, [kind, id, expectedCard, attempt, isClosing, card, record, onMatchCardMissing])
+  }, [kind, id, expectedCard, expectedInterviewApplication, attempt, isClosing, card, record, onMatchCardMissing])
 
   const handleLinkedCardMissing = useCallback((cardKey: string) => {
     if (recordCardKey !== cardKey) return
@@ -162,6 +173,7 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
   const linkedJobReturnTarget = record?.card_missing ? recordHeading : linkedJobButton
   return <RecordDialog
     initialFocusRef={returningTo === 'card' ? linkedJobReturnTarget : returningTo === 'application' ? originalApplicationButton : undefined}
+    dialogLabel={expectedInterviewApplication ? 'Saved interview' : 'Search record'}
     closeLabel={closeLabel}
     closeActionRef={closeAction}
     onClose={onClose}
@@ -223,7 +235,7 @@ export function SearchResultViewer({ target, expectedCard, closeLabel = 'Close r
             ? <button type="button" aria-disabled={homeRead === 'loading'} onClick={() => void handleOpenApplicationInHome(record, dismiss)}>
               Open application in Home
             </button>
-            : <button type="button" onClick={() => dismiss(onGoHome)}>Go to Home</button>}
+            : onGoHome && <button type="button" onClick={() => dismiss(onGoHome)}>Go to Home</button>}
         </div>
         {homeRead === 'loading' && <p role="status">Checking original application…</p>}
         {homeRead === 'error' && <p role="alert">The original application could not be verified for Home. Try opening it again.</p>}

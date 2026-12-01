@@ -7,12 +7,12 @@ const ACTIVITY_PATH = '/home/activity'
 const NOW = new Date('2026-12-31T23:20:00.000Z')
 const RANGE = {
   from: '2026-12-02T23:00:00.000Z', to: '2027-01-01T23:00:00.000Z',
-  include_linked_jobs: 'true', include_application_statuses: 'true', include_application_origins: 'true',
+  include_linked_jobs: 'true', include_application_statuses: 'true', include_application_origins: 'true', include_interview_origins: 'true',
 }
 const SPRING_NOW = new Date('2026-03-29T22:15:00.000Z')
 const SPRING_RANGE = {
   from: '2026-02-28T23:00:00.000Z', to: '2026-03-30T22:00:00.000Z',
-  include_linked_jobs: 'true', include_application_statuses: 'true', include_application_origins: 'true',
+  include_linked_jobs: 'true', include_application_statuses: 'true', include_application_origins: 'true', include_interview_origins: 'true',
 }
 const WINTER_WEEK = { ...RANGE, from: '2026-12-25T23:00:00.000Z' }
 const WINTER_QUARTER = { ...RANGE, from: '2026-10-03T22:00:00.000Z' }
@@ -46,8 +46,8 @@ const OPERATIONS = [
 ]
 
 async function openWorkspace({ page, context, baseURL }, {
-  failFirstActivity = false, events = OPERATIONS, now = NOW, readLinkedJobs, applicationStatuses, readActivity,
-  cards = [], readCards, readCard = route => route.fulfill({ json: CARD }), readOriginalCard, readOverview, writeEvent, readMatch, readAssessment,
+  failFirstActivity = false, events = OPERATIONS, now = NOW, readLinkedJobs, applicationStatuses, interviewOrigins, readActivity,
+  cards = [], readCards, readCard = route => route.fulfill({ json: CARD }), readOriginalCard, readOverview, writeEvent, readMatch, readAssessment, readSavedRecord,
 } = {}) {
   const activityReads = []
   const cardListReads = []
@@ -81,7 +81,7 @@ async function openWorkspace({ page, context, baseURL }, {
         const linkedJobs = await readLinkedJobs?.(activityReads.length)
         await route.fulfill({ json: {
           events, recording_started_at: events.length ? RANGE.from : null,
-          linked_jobs: linkedJobs, application_statuses: applicationStatuses,
+          linked_jobs: linkedJobs, application_statuses: applicationStatuses, interview_origins: interviewOrigins,
         } })
         return
       }
@@ -113,6 +113,10 @@ async function openWorkspace({ page, context, baseURL }, {
       }
       if (readAssessment && /^\/home\/applications\/[^/]+\/assessment$/.test(url.pathname)) {
         await readAssessment(route, url.pathname)
+        return
+      }
+      if (readSavedRecord && url.pathname.startsWith('/search/records/')) {
+        await readSavedRecord(route, url.pathname)
         return
       }
     }
@@ -418,6 +422,73 @@ test('Activity reveals the original application after it leaves the prior status
   await expect(viewActivity).toBeFocused()
   await expect(original).toContainText('· interviewing ·')
   await expect(status).toHaveValue('all')
+  expect(unexpected).toEqual([])
+})
+
+test('NS-06 Activity opens a verified interview and returns focus to the same activity', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const applicationId = 'a0000000-0000-4000-8000-000000000074'
+  const otherApplicationId = 'a0000000-0000-4000-8000-000000000075'
+  const interviewId = 'a0000000-0000-4000-8000-000000000076'
+  const otherInterviewId = 'a0000000-0000-4000-8000-000000000077'
+  const recorded = {
+    ...operation(46, 'event_recorded', '2026-12-31T23:15:00.000Z', MISSING_CARD_KEY),
+    subject_key: `event_recorded:${interviewId}`,
+  }
+  const unrelated = {
+    ...operation(47, 'event_recorded', '2026-12-31T23:14:00.000Z', CARD_KEY),
+    subject_key: `event_recorded:${otherInterviewId}`,
+  }
+  const adjusted = operation(48, 'event_adjusted', '2026-12-31T23:13:00.000Z', MISSING_CARD_KEY)
+  const interviewPath = `/search/records/event/${interviewId}`
+  const applicationPath = `/search/records/application/${applicationId}`
+  const reads = []
+  const { navigation, cardReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+    events: [recorded, unrelated, adjusted],
+    readLinkedJobs: () => [{ card_key: MISSING_CARD_KEY, card_title: null, card_missing: true }],
+    interviewOrigins: [
+      { activity_id: recorded.event_id, event_id: interviewId, application_id: applicationId },
+      { activity_id: unrelated.event_id, event_id: interviewId, application_id: otherApplicationId },
+      { activity_id: adjusted.event_id, event_id: interviewId, application_id: applicationId },
+    ],
+    readSavedRecord: (route, path) => {
+      reads.push(path)
+      if (path === interviewPath) return route.fulfill({ json: {
+        type: 'event', id: interviewId, card_key: MISSING_CARD_KEY, card_missing: true,
+        source: 'Home', title: reads.length === 1 ? 'Wrong saved interview' : 'Exact saved interview',
+        fields: [{ label: 'Status', value: 'scheduled' }],
+        interview: { application_id: reads.length === 1 ? otherApplicationId : applicationId, has_saved_reflection: false },
+      } })
+      expect(path).toBe(applicationPath)
+      return route.fulfill({ json: {
+        type: 'application', id: applicationId, card_key: MISSING_CARD_KEY, card_missing: true,
+        source: 'Home', title: 'Exact original application', fields: [{ label: 'Status', value: 'applied' }],
+      } })
+    },
+  })
+  await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+  const main = page.getByRole('main')
+  const open = main.getByRole('button', { name: 'Open saved interview', exact: true })
+  await expect(open).toHaveCount(1)
+  await expect(open.locator('..').getByText('Job deleted', { exact: true })).toBeVisible()
+  expect(reads).toEqual([])
+  await open.press('Enter')
+  const interview = page.getByRole('dialog', { name: 'Saved interview' })
+  await expect(interview.getByRole('alert')).toBeVisible()
+  await expect(interview.getByRole('heading', { name: 'Wrong saved interview' })).toHaveCount(0)
+  await interview.getByRole('button', { name: 'Retry opening record', exact: true }).press('Enter')
+  await expect(interview.getByRole('heading', { name: 'Exact saved interview' })).toBeVisible()
+  await interview.getByRole('button', { name: 'Open original application', exact: true }).press('Enter')
+  const original = page.getByRole('dialog', { name: 'Search record' })
+  await expect(original.getByRole('heading', { name: 'Exact original application' })).toBeVisible()
+  await original.getByRole('button', { name: 'Back to interview', exact: true }).press('Enter')
+  await expect(interview.getByRole('button', { name: 'Open original application', exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(interview).toHaveCount(0)
+  await expect(open).toBeFocused()
+  expect(reads).toEqual([interviewPath, interviewPath, applicationPath])
+  expect(cardReads).toEqual([])
   expect(unexpected).toEqual([])
 })
 

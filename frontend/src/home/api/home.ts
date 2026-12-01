@@ -136,7 +136,7 @@ export async function getHomeOverview(window: OverviewWindow) {
   return data
 }
 export function getHomeActivityInWindow(start: Date, end: Date, options: {
-  signal?: AbortSignal; includeLinkedJobs?: boolean; includeApplicationStatuses?: boolean
+  signal?: AbortSignal; includeLinkedJobs?: boolean; includeApplicationStatuses?: boolean; includeInterviewOrigins?: boolean
 } = {}) {
   const query = new URLSearchParams({ from: start.toISOString(), to: end.toISOString() })
   if (options.includeLinkedJobs) query.set('include_linked_jobs', 'true')
@@ -144,6 +144,7 @@ export function getHomeActivityInWindow(start: Date, end: Date, options: {
     query.set('include_application_statuses', 'true')
     query.set('include_application_origins', 'true')
   }
+  if (options.includeInterviewOrigins) query.set('include_interview_origins', 'true')
   return request<HomeActivityData>(
     `/activity?${query}`, 'GET', v => record(v) && list(v.events, activity) && nullableText(v.recording_started_at)
       && (v.linked_jobs === undefined || list(v.linked_jobs, job => record(job) && text(job.card_key)
@@ -157,7 +158,9 @@ export function getHomeActivityInWindow(start: Date, end: Date, options: {
           && (isApplicationDate(item.applied_on) || isApplicationAssessment(item.assessment))))
         && (item.applied_on === undefined || (isUuid(item.application_id) && isApplicationDate(item.applied_on)))
         && (item.transition_origin === undefined || (record(item.transition_origin)
-          && isUuid(item.transition_origin.application_id) && isUuid(item.transition_origin.transition_id))))), undefined, options.signal,
+          && isUuid(item.transition_origin.application_id) && isUuid(item.transition_origin.transition_id)))))
+      && (v.interview_origins === undefined || list(v.interview_origins, item => record(item)
+        && isUuid(item.activity_id) && isUuid(item.event_id) && isUuid(item.application_id))), undefined, options.signal,
   )
 }
 export const getHomeActivity = (year: number) => getHomeActivityInWindow(new Date(year, 0, 1), new Date(year + 1, 0, 1))

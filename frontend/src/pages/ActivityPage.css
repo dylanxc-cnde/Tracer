@@ -70,6 +70,7 @@
 .activity-page__day time { color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
 .activity-page__entry { flex: 1; min-width: min(200px, 100%); overflow-wrap: anywhere; }
 .activity-page__entry small { display: block; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.activity-page__interview-action { min-height: 44px; }
 .activity-page__assessment { flex-basis: 100%; min-width: 0; }
 .activity-page__assessment .home-application-assessment { margin: 0; }
 .activity-page__day li > p { flex-basis: 100%; margin: 0; }

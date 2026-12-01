@@ -399,17 +399,41 @@ class HomeStore:
         ).fetchone()
         if row is None:
             return False
-        card_key, application_payload, application_receipt, event_payload, event_receipt = row
+        (
+            card_key,
+            application_payload,
+            application_receipt,
+            event_payload,
+            event_receipt,
+        ) = row
         try:
             cls._verified_linked_interview(
                 application_id, card_key, str(event_id), event_payload, event_receipt
             )
-            current = ApplicationRecord.model_validate_json(application_payload)
-            creation = ApplicationCreation.model_validate_json(application_receipt)
         except (sqlite3.DatabaseError, ValidationError):
             return False
+        return cls._matches_interview_application(
+            application_id,
+            card_key,
+            application_payload,
+            application_receipt,
+        )
+
+    @staticmethod
+    def _matches_interview_application(
+        application_id: UUID,
+        card_key: str,
+        application_payload: str,
+        application_receipt: str,
+    ) -> bool:
+        try:
+            current = ApplicationRecord.model_validate_json(application_payload)
+            creation = ApplicationCreation.model_validate_json(application_receipt)
+        except ValidationError:
+            return False
         return all(
-            application.application_id == application_id and str(application.card_key) == card_key
+            application.application_id == application_id
+            and str(application.card_key) == card_key
             for application in (current, creation)
         )
 
@@ -825,6 +849,7 @@ class HomeStore:
         include_linked_jobs: bool = False,
         include_application_statuses: bool = False,
         include_application_origins: bool = False,
+        include_interview_origins: bool = False,
     ) -> dict:
         with closing(sqlite3.connect(self.database_path)) as connection:
             connection.execute("BEGIN")
@@ -838,14 +863,140 @@ class HomeStore:
                 "recording_started_at": events[0].occurred_at if events else None,
             }
             if include_linked_jobs:
-                activity["linked_jobs"] = self._activity_linked_jobs(connection, in_window)
+                activity["linked_jobs"] = self._activity_linked_jobs(
+                    connection, in_window
+                )
             if include_application_statuses:
                 activity["application_statuses"] = self._activity_application_statuses(
                     connection,
                     in_window,
                     include_application_origins=include_application_origins,
                 )
+            if include_interview_origins:
+                activity["interview_origins"] = self._activity_interview_origins(
+                    connection,
+                    in_window,
+                    Counter(event.event_id for event in events),
+                )
             return activity
+
+    @staticmethod
+    def _activity_recording_matches(
+        activity: ActivityEvent, subject_key: str, stored_time: object
+    ) -> bool:
+        if activity.subject_key != subject_key or not isinstance(stored_time, str):
+            return False
+        try:
+            occurred_at = datetime.fromisoformat(stored_time)
+        except ValueError:
+            return False
+        return (
+            occurred_at.utcoffset() is not None and occurred_at == activity.occurred_at
+        )
+
+    @classmethod
+    def _activity_interview_origins(
+        cls,
+        connection: sqlite3.Connection,
+        events: tuple[ActivityEvent, ...],
+        event_counts: Counter[UUID],
+    ) -> tuple[dict[str, UUID], ...]:
+        candidates = {
+            str(event.event_id): event
+            for event in events
+            if event.kind == "event_recorded"
+            and event.card_key is not None
+            and event_counts[event.event_id] == 1
+        }
+        if not candidates or not all(
+            cls._exists(connection, table)
+            for table in (
+                "home_application_interviews",
+                "home_events",
+                "home_applications",
+            )
+        ):
+            return ()
+        rows = connection.execute(
+            """
+            SELECT activity.event_id, activity.subject_key, activity.occurred_at,
+                   linked.application_id, e.event_id, e.payload_json, e.request_json
+            FROM json_each(?) AS requested
+            JOIN home_activity_events AS activity ON activity.event_id = requested.value
+            JOIN home_events AS e ON e.event_id = substr(activity.subject_key, length('event_recorded:') + 1)
+            JOIN home_application_interviews AS linked ON linked.event_id = e.event_id
+            """,
+            (json.dumps(tuple(candidates)),),
+        )
+        verified = {}
+        application_ids = {}
+        for (
+            activity_id,
+            subject,
+            stored_time,
+            application_key,
+            event_id,
+            payload,
+            receipt,
+        ) in rows:
+            activity = candidates[activity_id]
+            if (
+                subject != f"event_recorded:{event_id}"
+                or not cls._activity_recording_matches(activity, subject, stored_time)
+                or not isinstance(application_key, str)
+            ):
+                continue
+            try:
+                application_id = UUID(application_key)
+                event, _ = cls._verified_linked_interview(
+                    application_id,
+                    str(activity.card_key),
+                    event_id,
+                    payload,
+                    receipt,
+                )
+            except (ValueError, sqlite3.DatabaseError):
+                continue
+            if (
+                str(application_id) != application_key
+                or event.created_at != activity.occurred_at
+            ):
+                continue
+            verified[activity_id] = event.event_id, application_id
+            application_ids[application_key] = application_id
+        if not verified:
+            return ()
+
+        applications = connection.execute(
+            """
+            SELECT a.application_id, a.card_key, a.payload_json, a.request_json
+            FROM json_each(?) AS requested
+            JOIN home_applications AS a ON a.application_id = requested.value
+            """,
+            (json.dumps(tuple(application_ids)),),
+        )
+        verified_cards = {
+            application_key: card_key
+            for application_key, card_key, payload, receipt in applications
+            if cls._matches_interview_application(
+                application_ids[application_key], card_key, payload, receipt
+            )
+        }
+        origins = []
+        for activity_id, activity in candidates.items():
+            origin = verified.get(activity_id)
+            if origin is None:
+                continue
+            event_id, application_id = origin
+            if verified_cards.get(str(application_id)) == str(activity.card_key):
+                origins.append(
+                    {
+                        "activity_id": activity.event_id,
+                        "event_id": event_id,
+                        "application_id": application_id,
+                    }
+                )
+        return tuple(origins)
 
     @classmethod
     def _activity_application_statuses(
@@ -913,17 +1064,11 @@ class HomeStore:
         statuses = {}
         for key, subject_key, stored_time, application_id, card_key, payload in sources:
             activity = related[key]
-            if (
-                activity.subject_key != subject_key
-                or str(activity.card_key) != card_key
-                or not isinstance(stored_time, str)
+            if str(
+                activity.card_key
+            ) != card_key or not cls._activity_recording_matches(
+                activity, subject_key, stored_time
             ):
-                continue
-            try:
-                occurred_at = datetime.fromisoformat(stored_time)
-            except ValueError:
-                continue
-            if occurred_at.utcoffset() is None or occurred_at != activity.occurred_at:
                 continue
             entry = cls._verified_activity_status_entry(
                 activity,

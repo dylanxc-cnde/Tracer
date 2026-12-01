@@ -98,6 +98,7 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
         include_linked_jobs: bool = False,
         include_application_statuses: bool = False,
         include_application_origins: bool = False,
+        include_interview_origins: bool = False,
     ) -> dict:
         if start >= end:
             raise HTTPException(422, detail="home.invalid_request")
@@ -108,6 +109,7 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
                 include_linked_jobs=include_linked_jobs,
                 include_application_statuses=include_application_statuses,
                 include_application_origins=include_application_origins,
+                include_interview_origins=include_interview_origins,
             )
         )
 

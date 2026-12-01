@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { RecordedApplicationAssessment } from '../components/home/HomeApplicationAssessment'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
 import { visiblePostingText } from '../components/posting-card/details/PostingCardFormatters'
+import { SearchResultViewer } from '../components/search/SearchResultViewer'
 import { activityLabels } from '../home/activityLabels'
 import { applicationStatusLabels } from '../home/applicationStatuses'
 import { getHomeActivityInWindow, localDate } from '../home/api/home'
@@ -92,6 +93,7 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
   const [error, setError] = useState<string | null>(null)
   const [cardRead, setCardRead] = useState<{ row: ActivityRow; error: string | null } | null>(null)
   const [openedCard, setOpenedCard] = useState<{ card: PostingCard; canPlanFollowUp: boolean } | null>(null)
+  const [openedInterview, setOpenedInterview] = useState<{ eventId: string; applicationId: string; cardKey: string } | null>(null)
   const [missingMatchCards, setMissingMatchCards] = useState<ReadonlySet<string>>(() => new Set())
   const activityRequest = useRef<AbortController | null>(null)
   const cardRequest = useRef<AbortController | null>(null)
@@ -104,6 +106,7 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
     (!scopedJob || event.card_key === scopedJob.cardKey) && (!applicationsOnly || isApplicationEvent(event)))
   const linkedJobs = new Map(activity?.linked_jobs?.map(job => [job.card_key, job]))
   const applicationStatuses = new Map(activity?.application_statuses?.map(item => [item.event_id, item]))
+  const interviewOrigins = new Map(activity?.interview_origins?.map(item => [item.activity_id, item]))
 
   useLayoutEffect(() => {
     if (initialIntent && document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
@@ -119,7 +122,7 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
       if (request.signal.aborted) return
       try {
         const result = await getHomeActivityInWindow(requestedWindow.from, requestedWindow.to, {
-          signal: request.signal, includeLinkedJobs: true, includeApplicationStatuses: true,
+          signal: request.signal, includeLinkedJobs: true, includeApplicationStatuses: true, includeInterviewOrigins: true,
         })
         if (request.signal.aborted) return
         const focused = document.activeElement
@@ -244,10 +247,9 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
     }
   }
 
-  function handleCloseJob() {
+  function restoreOpenerFocus() {
     const button = opener.current
     opener.current = null
-    setOpenedCard(null)
     requestAnimationFrame(() => {
       if (document.activeElement !== document.body && document.activeElement !== button) return
       (button?.isConnected ? button : refreshButton.current)?.focus({ preventScroll: true })
@@ -302,6 +304,7 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
               const application = isApplicationEvent(event) ? applicationStatuses.get(event.event_id) : undefined
               const materials = isApplicationRecorded ? application : undefined
               const cardKey = event.card_key
+              const interview = event.kind === 'event_recorded' ? interviewOrigins.get(event.event_id) : undefined
               const originalApplicationId = materials?.application_id
               const recordedApplicationId = originalApplicationId && event.subject_key === `application_recorded:${originalApplicationId}`
                 ? originalApplicationId : undefined
@@ -335,6 +338,14 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
                   onClick={() => onOpenOriginalApplication(applicationId, cardKey)}>
                   Open recorded application
                 </button>}
+                {interview && cardKey && event.subject_key === `event_recorded:${interview.event_id}` &&
+                  <button type="button" className="activity-page__interview-action" aria-haspopup="dialog"
+                    aria-describedby={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
+                    onClick={e => {
+                      cancelCardRead()
+                      opener.current = e.currentTarget
+                      setOpenedInterview({ eventId: interview.event_id, applicationId: interview.application_id, cardKey })
+                    }}>Open saved interview</button>}
                 {applicationId && assessment && cardKey && <div className="activity-page__assessment">
                   <RecordedApplicationAssessment key={`${applicationId}:${assessment.match_id}:${assessment.revision}`}
                     applicationId={applicationId} cardKey={cardKey} appliedOn={materials?.applied_on} assessment={assessment}
@@ -347,11 +358,21 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
           </ul>
         </section>
       })}
-      {openedCard && <PostingCardDetails card={openedCard.card} isReadOnly showSavedMatch onClose={handleCloseJob}
+      {openedCard && <PostingCardDetails card={openedCard.card} isReadOnly showSavedMatch onClose={() => {
+        setOpenedCard(null)
+        restoreOpenerFocus()
+      }}
         onMatchCardMissing={handleMatchCardMissing}
         onOpenMatchInLibrary={onOpenMatchInLibrary}
         onPlanFollowUp={openedCard.canPlanFollowUp ? onPlanFollowUp : undefined}
         onUpdate={async () => { throw new Error('Edit this job in Card library.') }} />}
+      {openedInterview && <SearchResultViewer target={{ kind: 'event', id: openedInterview.eventId }}
+        expectedCard={openedInterview.cardKey} expectedInterviewApplication={openedInterview.applicationId}
+        closeLabel="Close interview" onClose={() => {
+          setOpenedInterview(null)
+          restoreOpenerFocus()
+        }}
+        onOpenApplicationInHome={onOpenOriginalApplication} />}
     </section>
   )
 }

@@ -1971,7 +1971,7 @@ for (const viewport of VIEWPORTS) {
     const state = makeState({ cards: [...recentCards, older, duplicate], applications, activities: [target, other, saved] })
     const period = {
       from: iso(-29, 0), to: iso(1, 0), include_linked_jobs: 'true',
-      include_application_statuses: 'true', include_application_origins: 'true',
+      include_application_statuses: 'true', include_application_origins: 'true', include_interview_origins: 'true',
     }
     const week = { ...period, from: iso(-6, 0) }
     const activityReads = []
@@ -2267,7 +2267,7 @@ test('Home application Activity waits for a verified title when older Home omitt
   await expect(activityRow).toContainText('Current job: Untitled job')
   const period = {
     from: iso(-29, 0), to: iso(1, 0), include_linked_jobs: 'true',
-    include_application_statuses: 'true', include_application_origins: 'true',
+    include_application_statuses: 'true', include_application_origins: 'true', include_interview_origins: 'true',
   }
   expect(activityReads).toEqual([period])
   expect(state.calls.filter(call => call.startsWith('GET /posting/'))).toEqual([])

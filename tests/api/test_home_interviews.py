@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -24,7 +25,7 @@ def open_workspace(database_path):
     )
 
 
-def save_application(client):
+def save_application(client, **fields):
     imported = client.post(
         "/posting/import", json={"kind": "text", "text": "Synthetic role"}
     )
@@ -46,6 +47,7 @@ def save_application(client):
             "application_id": str(uuid4()),
             "card_key": card.json()["card_key"],
             "applied_on": "2030-06-05",
+            **fields,
         },
     )
     assert application.status_code == 201, application.text
@@ -71,6 +73,237 @@ def schedule(client, body):
 
 def expected_creation(request, starts_at):
     return {**request, "starts_at": starts_at, "ends_at": None, "cancelled": False}
+
+
+ACTIVITY_WINDOW = {"from": "2000-01-01T00:00:00Z", "to": "2090-01-01T00:00:00Z"}
+
+
+def read_activity(client, **options):
+    response = client.get("/home/activity", params={**ACTIVITY_WINDOW, **options})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def recording_for(activity, event_id):
+    return next(
+        event
+        for event in activity["events"]
+        if event["subject_key"] == f"event_recorded:{event_id}"
+    )
+
+
+def test_activity_reads_exact_saved_interview_origins_without_note_or_material_bodies(
+    database_path, monkeypatch
+):
+    with open_workspace(database_path) as client:
+        empty = read_activity(client, include_interview_origins=True)
+        application = save_application(
+            client, cv_version="Synthetic CV", cv_text="Private synthetic materials"
+        )
+        first = schedule(client, interview(application))
+        second = schedule(client, interview(application, day=25))
+        assert first["title"] == second["title"]
+        generic = interview(application, day=27)
+        del generic["application_id"]
+        schedule(client, generic)
+        schedule(client, {**generic, "event_id": str(uuid4()), "kind": "deadline"})
+        path = f"/home/applications/{application['application_id']}/interviews/{first['event_id']}"
+        for note in ("preparation", "reflection"):
+            saved = client.put(
+                f"{path}/{note}",
+                json={"text": f"Private synthetic {note}", "expected_revision": 0},
+            )
+            assert saved.status_code == 200, saved.text
+        changed = client.patch(
+            f"/home/events/{first['event_id']}",
+            json={
+                "expected_revision": first["revision"],
+                "starts_at": "2030-06-20T08:00:00Z",
+                "cancelled": True,
+            },
+        )
+        assert changed.status_code == 200, changed.text
+        assert (
+            client.delete(f"/posting/card/{application['card_key']}").status_code == 204
+        )
+
+    with open_workspace(database_path) as client:
+        before = database_path.read_bytes()
+        legacy = read_activity(
+            client, include_application_statuses=True, include_application_origins=True
+        )
+        assert "interview_origins" not in legacy
+        assert read_activity(client, include_interview_origins=False) == read_activity(
+            client
+        )
+        assert any(event["kind"] == "event_adjusted" for event in legacy["events"])
+        connect = sqlite3.connect
+
+        def deny_private_bodies(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+
+            def authorize(operation, table, column, *_):
+                if operation == sqlite3.SQLITE_READ and (
+                    table
+                    in {"home_application_materials", "home_interview_reflections"}
+                    or (
+                        table == "home_application_interviews"
+                        and column in {"preparation_text", "preparation_revision"}
+                    )
+                ):
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            connection.set_authorizer(authorize)
+            return connection
+
+        with monkeypatch.context() as activity_only:
+            activity_only.setattr(sqlite3, "connect", deny_private_bodies)
+            result = read_activity(
+                client,
+                include_application_statuses=True,
+                include_application_origins=True,
+                include_interview_origins=True,
+            )
+        assert result == {
+            **legacy,
+            "interview_origins": [
+                {
+                    "activity_id": recording_for(legacy, event["event_id"])["event_id"],
+                    "event_id": event["event_id"],
+                    "application_id": application["application_id"],
+                }
+                for event in (first, second)
+            ],
+        }
+        assert empty == {
+            "events": [],
+            "recording_started_at": None,
+            "interview_origins": [],
+        }
+        assert database_path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "duplicate_activity_id",
+        "activity_subject",
+        "activity_time",
+        "activity_card",
+        "event_time",
+        "event_receipt",
+        "missing_association",
+        "application_receipt",
+        "application_record",
+    ],
+)
+def test_activity_interview_origins_fail_closed_without_removing_valid_neighbors(
+    database_path, damage
+):
+    with open_workspace(database_path) as client:
+        application = save_application(client)
+        neighbor_application = save_application(client)
+        event = schedule(client, interview(application))
+        neighbor = schedule(client, interview(neighbor_application))
+        baseline = read_activity(client)
+        recording = recording_for(baseline, event["event_id"])
+        neighbor_recording = recording_for(baseline, neighbor["event_id"])
+        with closing(sqlite3.connect(database_path)) as connection, connection:
+            if damage == "duplicate_activity_id":
+                other_subject = f"event_recorded:{uuid4()}"
+                outside = "2099-01-01T00:00:00Z"
+                connection.execute(
+                    "INSERT INTO home_activity_events VALUES (?,?,?,?)",
+                    (
+                        str(uuid4()),
+                        other_subject,
+                        outside,
+                        json.dumps(
+                            {
+                                **recording,
+                                "occurred_at": outside,
+                                "subject_key": other_subject,
+                            }
+                        ),
+                    ),
+                )
+            elif damage == "activity_subject":
+                connection.execute(
+                    "UPDATE home_activity_events SET subject_key=? WHERE event_id=?",
+                    (
+                        f"event_recorded:{uuid4()}",
+                        recording["event_id"],
+                    ),
+                )
+            elif damage == "activity_time":
+                connection.execute(
+                    "UPDATE home_activity_events SET occurred_at=? WHERE event_id=?",
+                    (
+                        "2030-01-01T00:00:00Z",
+                        recording["event_id"],
+                    ),
+                )
+            elif damage == "activity_card":
+                connection.execute(
+                    "UPDATE home_activity_events SET payload_json=json_set(payload_json, '$.card_key', ?) WHERE event_id=?",
+                    (
+                        neighbor_application["card_key"],
+                        recording["event_id"],
+                    ),
+                )
+            elif damage == "event_time":
+                connection.execute(
+                    "UPDATE home_events SET payload_json=json_set(payload_json, '$.created_at', ?) WHERE event_id=?",
+                    (
+                        "2030-01-01T00:00:00Z",
+                        event["event_id"],
+                    ),
+                )
+            elif damage == "event_receipt":
+                connection.execute(
+                    "UPDATE home_events SET request_json=json_set(request_json, '$.application_id', ?) WHERE event_id=?",
+                    (
+                        neighbor_application["application_id"],
+                        event["event_id"],
+                    ),
+                )
+            elif damage == "missing_association":
+                connection.execute(
+                    "DELETE FROM home_application_interviews WHERE event_id=?",
+                    (event["event_id"],),
+                )
+            elif damage == "application_receipt":
+                connection.execute(
+                    "UPDATE home_applications SET request_json=json_set(request_json, '$.card_key', ?) WHERE application_id=?",
+                    (
+                        neighbor_application["card_key"],
+                        application["application_id"],
+                    ),
+                )
+            elif damage == "application_record":
+                connection.execute(
+                    "UPDATE home_applications SET payload_json=json_set(payload_json, '$.application_id', ?) WHERE application_id=?",
+                    (
+                        neighbor_application["application_id"],
+                        application["application_id"],
+                    ),
+                )
+        legacy = read_activity(client)
+        assert (
+            recording_for(legacy, event["event_id"])["event_id"]
+            == recording["event_id"]
+        )
+        assert read_activity(client, include_interview_origins=True) == {
+            **legacy,
+            "interview_origins": [
+                {
+                    "activity_id": neighbor_recording["event_id"],
+                    "event_id": neighbor["event_id"],
+                    "application_id": neighbor_application["application_id"],
+                }
+            ],
+        }
 
 
 def test_interviews_are_linked_to_an_exact_application_and_replay_old_events(
@@ -142,7 +375,12 @@ def test_interviews_are_linked_to_an_exact_application_and_replay_old_events(
             {"card_key": None},
             {"kind": "other"},
         ):
-            assert client.patch(event_path, json={**change, "expected_revision": 0}).status_code == 422
+            assert (
+                client.patch(
+                    event_path, json={**change, "expected_revision": 0}
+                ).status_code
+                == 422
+            )
         with open_workspace(database_path) as another_client:
             adjusted = another_client.patch(
                 event_path,
