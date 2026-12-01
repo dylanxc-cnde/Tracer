@@ -46,7 +46,7 @@ function restoreJobFocus(targets: FocusTargets, preventScroll = true) {
 const emptyCards: PostingCard[] = []
 
 export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary, returnTo, briefFileSha256, cardOrigin,
-  onReviewObservedSource, onOpenMarketObservation, onBackToSavedCard }: {
+  onReviewObservedSource, onOpenMarketObservation, returnAction }: {
   onPlanFollowUp: (card: PostingCard, returnTo?: MarketObservationReturn) => void
   onRecordApplication: (card: PostingCard, returnTo?: MarketObservationReturn) => void
   onOpenMatchInLibrary: (cardKey: string) => void
@@ -55,7 +55,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   cardOrigin?: MarketCardOrigin
   onReviewObservedSource: (source: ObservedPostingReference, returnTo: MarketObservationReturn) => void
   onOpenMarketObservation: (origin: MarketCardOrigin) => void
-  onBackToSavedCard?: () => void
+  returnAction?: { label: string; onReturn: () => void }
 }) {
   const [savedJobs, setSavedJobs] = useState<SavedJobs>({ status: 'loading' })
   const [listAttempt, setListAttempt] = useState(0)
@@ -317,8 +317,8 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   return (
     <div className="market-page">
       <h1 className="page-title">Market</h1>
-      {onBackToSavedCard && <div className="market-page__library-return">
-        <button className="market-page__action" type="button" onClick={onBackToSavedCard}>Back to saved Card</button>
+      {returnAction && <div className="market-page__return">
+        <button className="market-page__action" type="button" onClick={returnAction.onReturn}>{returnAction.label}</button>
       </div>}
       <MarketEvidenceExplorer returnTo={returnTo} briefFileSha256={briefFileSha256} cardOrigin={cardOrigin} onReviewSource={(source, snapshot) => {
         comparisonActions.current?.cancelAction()

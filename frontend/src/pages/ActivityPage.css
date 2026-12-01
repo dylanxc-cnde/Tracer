@@ -53,6 +53,16 @@
 .activity-page__application-filter input { margin: 0; width: 1rem; height: 1rem; accent-color: var(--color-action-primary); }
 .activity-page__application-filter input:focus-visible { outline: 2px solid var(--color-action-primary); outline-offset: 3px; }
 
+.activity-page__market-return {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-block: 12px;
+}
+.activity-page__market-return p { margin: 0; }
+.activity-page__market-return button { min-width: 44px; min-height: 44px; }
+
 .activity-page__day { margin-top: 24px; }
 .activity-page__day h2 { margin: 0 0 8px; font-size: var(--font-size-page-section-title); }
 .activity-page__day > ul { list-style: none; margin: 0; padding: 0; }

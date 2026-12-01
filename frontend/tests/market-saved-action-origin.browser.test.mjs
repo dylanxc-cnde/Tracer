@@ -66,7 +66,7 @@ async function openSearchCard(page, company) {
 
 async function openSavedAction({ page, context, baseURL }, {
   readOrigin, readSiblingOrigin, observation = batch, readObservation, readCard, importObservation,
-  today = false, entry = 'home', prepareExplorer, watchedKey = cardKey,
+  today = false, entry = 'home', prepareExplorer, watchedKey = cardKey, readActivity, prepareActivity,
 }) {
   const requests = []
   const unexpected = []
@@ -112,7 +112,8 @@ async function openSavedAction({ page, context, baseURL }, {
         applications: [], recent_jobs: [], recent_activity: [],
         ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
       } })
-      if (url.pathname === '/home/activity') return route.fulfill({ json: { events: [], recording_started_at: null } })
+      if (url.pathname === '/home/activity') return readActivity ? readActivity(route, Object.fromEntries(url.searchParams))
+        : route.fulfill({ json: { events: [], recording_started_at: null } })
     }
     if (url.origin === baseURL && request.method() === 'GET' && !['fetch', 'xhr'].includes(request.resourceType())) return route.continue()
     unexpected.push(`${request.method()} ${request.url()}`)
@@ -126,7 +127,7 @@ async function openSavedAction({ page, context, baseURL }, {
   await answerAppSettings(context)
   await page.goto('/')
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
-  await nav.getByRole('button', { name: { home: 'Home', search: 'Home', library: 'Card library', watchlist: 'Market' }[entry], exact: true }).press('Enter')
+  await nav.getByRole('button', { name: { home: 'Home', search: 'Home', library: 'Card library', watchlist: 'Market', activity: 'Activity' }[entry], exact: true }).press('Enter')
   let linkedJob
   if (entry === 'watchlist') {
     await prepareExplorer?.(marketExplorer(page))
@@ -137,6 +138,8 @@ async function openSavedAction({ page, context, baseURL }, {
   } else if (entry === 'home') {
     linkedJob = page.getByRole('region', { name: today ? 'Today' : 'Upcoming', exact: true })
       .getByRole('button', { name: `View linked job: ${followUp}`, exact: true })
+  } else if (entry === 'activity') {
+    linkedJob = await prepareActivity(page)
   }
   const dialog = page.getByRole('dialog')
   const openOrigin = dialog.getByRole('button', { name: 'Open Market observation', exact: true })
@@ -191,6 +194,121 @@ async function expectExactMarketRow(page) {
   await expect(explorer.getByRole('combobox', { name: 'Region', exact: true })).toHaveValue('')
   await expect(explorer.getByRole('combobox', { name: 'Role', exact: true })).toHaveValue('Werkstudent')
   expect(await page.evaluate(key => localStorage.getItem(key), storageKey)).toBe(filterSettings)
+}
+
+for (const width of [1440, 900]) {
+  test(`NS-06/08 Activity returns from an exact Market observation to its original row and current read-only Card at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const checkWorkspace = width === 900
+    if (checkWorkspace) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const savedOperation = (id, occurredAt, kind = 'application_status_changed') => ({
+      event_id: `a0000000-0000-4000-8000-${String(id).padStart(12, '0')}`,
+      occurred_at: occurredAt, kind, subject_key: `synthetic-operation:${id}`, card_key: cardKey,
+    })
+    const exact = savedOperation(77, '2026-11-29T09:30:00.000Z')
+    const siblingActivity = savedOperation(78, '2026-11-29T11:15:00.000Z')
+    const older = savedOperation(79, '2026-11-18T11:15:00.000Z')
+    const nonApplication = savedOperation(80, '2026-11-29T08:30:00.000Z', 'card_updated')
+    const events = [siblingActivity, nonApplication, older, exact]
+    const activityReads = []
+    const main = page.getByRole('main')
+    const range = main.getByRole('combobox', { name: 'Time range', exact: true })
+    const applicationFilter = main.getByRole('checkbox', { name: 'Application activity only', exact: true })
+    const activityRow = event => main.getByRole('listitem').filter({ has: page.locator(`time[datetime="${event.occurred_at}"]`) })
+    const workplace = {
+      label: 'Arbeitsstätte Berlin (DEMO)', precision: 'worksite', latitude: 52.5186, longitude: 13.4081,
+      source_url: `${source}/workplaces/berlin`,
+    }
+    const freshNote = 'Die zuletzt gespeicherte Notiz zur Berliner Arbeitsstätte (DEMO)'
+    const unrelatedNote = 'Gleichschlüssige Karte aus anderer Arbeitsumgebung (DEMO)'
+    const editScopes = []
+    let failLookup = true
+    const { nav, dialog, linkedJob, openOrigin, retryOrigin, reads, unexpected, diagnostics } = await openSavedAction({ page, context, baseURL }, {
+      entry: 'activity',
+      observation: { ...batch, jobs: [sibling, { ...target, workplace, work_mode: 'hybrid' }] },
+      async prepareActivity() {
+        await expect(range).toHaveValue('30')
+        await expect(activityRow(older)).toBeVisible()
+        await range.press('Home')
+        await expect(range).toHaveValue('7')
+        await applicationFilter.press('Space')
+        await expect(applicationFilter).toBeChecked()
+        await expect(activityRow(older)).toHaveCount(0)
+        await expect(activityRow(nonApplication)).toHaveCount(0)
+        await expect(activityRow(siblingActivity)).toBeVisible()
+        return activityRow(exact).getByRole('button', { name: 'Open job', exact: true })
+      },
+      readActivity(route, query) {
+        activityReads.push(query)
+        return route.fulfill({ json: {
+          events: events.filter(event => event.occurred_at >= query.from && event.occurred_at < query.to),
+          recording_started_at: older.occurred_at,
+          linked_jobs: [{ card_key: cardKey, card_title: title, card_missing: false }],
+        } })
+      },
+      readOrigin: route => failLookup ? route.fulfill({ status: 503, json: { detail: 'Synthetic current observation outage' } })
+        : route.fulfill({ json: verified }),
+      readCard(route) {
+        editScopes.push(route.request().headers()[expectedWorkspaceHeader])
+        if (editScopes.length === 1) return route.fulfill(scopedCard({ ...card, revision: 0 }))
+        if (checkWorkspace && editScopes.length === 2) {
+          return route.fulfill(scopedCard({ ...card, revision: 0, user_notes: unrelatedNote }, 'd'.repeat(64)))
+        }
+        return route.fulfill(scopedCard({ ...card, revision: 1, user_notes: freshNote }))
+      },
+    })
+    expect(reads(originPath)).toBe(0)
+    expect(reads(observations)).toBe(0)
+    await expect(openOrigin).toBeVisible()
+    await openOrigin.press('Enter')
+    await expect(dialog.getByRole('alert')).toHaveText('Could not verify the Market observation. Try again.')
+    await expect(retryOrigin).toBeFocused()
+    expect(reads(originPath)).toBe(1)
+    expect(reads(observations)).toBe(0)
+    failLookup = false
+    await retryOrigin.press('Enter')
+    await expect(dialog).toHaveCount(0)
+    await expectExactMarketRow(page)
+    const explorer = marketExplorer(page)
+    await observedRow(explorer, employer).getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+    const selected = explorer.getByRole('heading', { name: 'Selected workplace', exact: true }).locator('..')
+    await expect(selected.getByRole('link', { name: workplace.label, exact: true })).toHaveAttribute('href', workplace.source_url)
+    const back = page.getByRole('button', { name: 'Back to Activity', exact: true })
+    await expect(back).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: testInfo.outputPath('activity-exact-market-workplace.png'), animations: 'disabled' })
+
+    const priorWeek = activityReads.at(-1)
+    const earlierReadCount = activityReads.length
+    await back.press('Enter')
+    await expect(nav.getByRole('button', { name: 'Activity', exact: true })).toHaveAttribute('aria-current', 'page')
+    await expect(range).toHaveValue('7')
+    await expect(applicationFilter).toBeChecked()
+    await expect(activityRow(siblingActivity)).toBeVisible()
+    await expect(activityRow(older)).toHaveCount(0)
+    await expect(activityRow(nonApplication)).toHaveCount(0)
+    if (checkWorkspace) {
+      await expect(main.getByRole('alert')).toHaveText('The local workspace changed. Reopen the original workspace and try again.')
+      await expect(dialog).toHaveCount(0)
+      await expect(main.getByText(unrelatedNote, { exact: true })).toHaveCount(0)
+      await main.getByRole('button', { name: 'Retry saved job', exact: true }).press('Enter')
+    }
+    await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
+    await expect(dialog.getByText(freshNote, { exact: true })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(linkedJob).toBeFocused()
+    await expect(linkedJob).toBeInViewport({ ratio: 1 })
+    expect(editScopes).toEqual(checkWorkspace ? [undefined, workspaceScope, workspaceScope] : [undefined, workspaceScope])
+    expect(activityReads.length).toBeGreaterThan(earlierReadCount)
+    for (const query of activityReads.slice(earlierReadCount)) expect(query).toEqual(priorWeek)
+    expect(reads(originPath)).toBe(2)
+    expect(reads(observations)).toBe(1)
+    expect(reads(`${cards}/${siblingKey}`)).toBe(0)
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
 }
 
 test('NS-08 Card library opens the exact current observation and returns from its map Card at 1440×1000', async ({ page, context, baseURL }) => {

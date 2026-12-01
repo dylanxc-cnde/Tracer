@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { RecordedApplicationAssessment } from '../components/home/HomeApplicationAssessment'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
 import { visiblePostingText } from '../components/posting-card/details/PostingCardFormatters'
@@ -7,7 +7,9 @@ import { activityLabels } from '../home/activityLabels'
 import { applicationStatusLabels } from '../home/applicationStatuses'
 import { getHomeActivityInWindow, localDate } from '../home/api/home'
 import type { ActivityEvent, ActivityIntent, ActivityLinkedJob, HomeActivityData } from '../home/types/home'
-import { getPostingCard, MissingPostingCardError } from '../postings/api/postings'
+import type { MarketCardOrigin } from '../market/observationCardOrigin'
+import { getPostingCard, MissingPostingCardError, PostingCardEditWorkspaceError } from '../postings/api/postings'
+import { postingCardEditWorkspace } from '../postings/cardEditWorkspace'
 import { rememberMissingPostingCard } from '../postings/currentPostingCards'
 import type { PostingCard } from '../postings/types/postingCard'
 import './ActivityPage.css'
@@ -17,6 +19,24 @@ const interviewScheduleFormat = new Intl.DateTimeFormat('en-GB', {
   dateStyle: 'medium', timeStyle: 'short',
 })
 type ActivityRange = typeof activityRanges[number]
+
+export type ActivityCardReturn = {
+  rowKey: string; cardKey: string; workspaceFile: string | null
+  days: ActivityRange; applicationsOnly: boolean; scopeCleared: boolean
+}
+
+type MarketReturnStatus = 'finding' | 'opening' | 'continue' | 'retry' | 'legacy' | 'gone' | PostingCardEditWorkspaceError['issue']
+
+function marketReturnNotice(status: MarketReturnStatus | null) {
+  switch (status) {
+    case 'retry': return 'Could not open the original saved job. Try again.'
+    case 'legacy': return 'Could not verify the original workspace. Open the job from Activity.'
+    case 'gone': return 'This saved job or its original activity row is no longer available.'
+    case 'workspace-changed': return 'The local workspace changed. Reopen the original workspace and try again.'
+    case 'workspace-unverified': return 'Could not verify the original workspace. Try again.'
+    default: return null
+  }
+}
 
 function activityWindow(days: ActivityRange) {
   const now = new Date()
@@ -68,34 +88,40 @@ function updateScope(scope: ActivityScope | undefined, jobs?: ActivityLinkedJob[
   }
 }
 
-export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFollowUp, onOpenMatchInLibrary, onOpenOriginalApplication }: {
-  initialIntent?: ActivityIntent; onReturnToApplications?: () => void; onPlanFollowUp: (card: PostingCard) => void
+export function ActivityPage({ initialIntent, marketReturn, onReturnToApplications, onPlanFollowUp, onOpenMatchInLibrary,
+  onOpenOriginalApplication, onOpenMarketObservation }: {
+  initialIntent?: ActivityIntent; marketReturn?: ActivityCardReturn
+  onReturnToApplications?: () => void; onPlanFollowUp: (card: PostingCard) => void
   onOpenMatchInLibrary: (cardKey: string) => void
   onOpenOriginalApplication: (applicationId: string, cardKey: string) => void
+  onOpenMarketObservation: (origin: MarketCardOrigin, returnTo: ActivityCardReturn) => void
 }) {
   const [handedOffJob, setHandedOffJob] = useState<ActivityScope | undefined>(() => {
     if (!initialIntent) return undefined
     if (initialIntent.kind === 'application') {
       const { cardKey, title, missing } = initialIntent
-      return { cardKey, title, missing, unnamedLabel: 'Saved job' }
+      return { cardKey, title: marketReturn ? null : title, missing: !marketReturn && missing, unnamedLabel: 'Saved job' }
     }
     const card = initialIntent.card
     return {
       cardKey: card.card_key,
-      title: visiblePostingText(card.posting_alias) ?? visiblePostingText(card.posting.identity.position_title?.value),
+      title: marketReturn ? null : visiblePostingText(card.posting_alias) ?? visiblePostingText(card.posting.identity.position_title?.value),
       missing: false,
       unnamedLabel: 'Untitled job',
     }
   })
-  const [scopeCleared, setScopeCleared] = useState(false)
+  const [scopeCleared, setScopeCleared] = useState(marketReturn?.scopeCleared ?? false)
   const scopedJob = scopeCleared ? undefined : handedOffJob
-  const [requestedWindow, setRequestedWindow] = useState(() => activityWindow(30))
+  const [requestedWindow, setRequestedWindow] = useState(() => activityWindow(marketReturn?.days ?? 30))
   const [snapshot, setSnapshot] = useState<ActivitySnapshot | null>(null)
-  const [applicationsOnly, setApplicationsOnly] = useState(initialIntent?.kind === 'application')
+  const [applicationsOnly, setApplicationsOnly] = useState(marketReturn?.applicationsOnly ?? initialIntent?.kind === 'application')
+  const [returnStatus, setReturnStatus] = useState<MarketReturnStatus | null>(marketReturn ? 'finding' : null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [cardRead, setCardRead] = useState<{ row: ActivityRow; error: string | null } | null>(null)
-  const [openedCard, setOpenedCard] = useState<{ card: PostingCard; canPlanFollowUp: boolean } | null>(null)
+  const [openedCard, setOpenedCard] = useState<{
+    card: PostingCard; rowKey: string; canPlanFollowUp: boolean; returnedFromMarket: boolean
+  } | null>(null)
   const [openedInterview, setOpenedInterview] = useState<{ eventId: string; applicationId: string; cardKey: string } | null>(null)
   const [missingMatchCards, setMissingMatchCards] = useState<ReadonlySet<string>>(() => new Set())
   const activityRequest = useRef<AbortController | null>(null)
@@ -103,6 +129,8 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
   const opener = useRef<HTMLButtonElement | null>(null)
   const refreshButton = useRef<HTMLButtonElement | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  const page = useRef<HTMLElement>(null)
+  const retryReturnButton = useRef<HTMLButtonElement>(null)
   const activity = snapshot?.window.from.getTime() === requestedWindow.from.getTime() &&
     snapshot.window.to.getTime() === requestedWindow.to.getTime() ? snapshot.data : null
   const rows = activity && activityRows(activity.events).filter(({ event }) =>
@@ -110,10 +138,25 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
   const linkedJobs = new Map(activity?.linked_jobs?.map(job => [job.card_key, job]))
   const applicationStatuses = new Map(activity?.application_statuses?.map(item => [item.event_id, item]))
   const interviewOrigins = new Map(activity?.interview_origins?.map(item => [item.activity_id, item]))
+  const maskedReturnCardKey = returnStatus ? marketReturn?.cardKey : undefined
+  const maskedScope = scopedJob?.cardKey === maskedReturnCardKey
+  const returnNotice = marketReturnNotice(returnStatus)
+  const canRetryReturn = returnStatus === 'retry' || returnStatus === 'workspace-changed' || returnStatus === 'workspace-unverified'
 
   useLayoutEffect(() => {
-    if (initialIntent && document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
-  }, [initialIntent])
+    if ((initialIntent || marketReturn) && document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
+  }, [initialIntent, marketReturn])
+
+  const resumeMarketReturn = useEffectEvent(() => handleReturnJob(false))
+  useEffect(() => {
+    if (returnStatus === 'finding' && activity && !error && !isLoading) resumeMarketReturn()
+  }, [returnStatus, activity, error, isLoading])
+
+  useLayoutEffect(() => {
+    if (canRetryReturn && (document.activeElement === opener.current || document.activeElement === heading.current)) {
+      retryReturnButton.current?.focus()
+    }
+  }, [canRetryReturn])
 
   useEffect(() => {
     const request = new AbortController()
@@ -160,10 +203,11 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
 
   useEffect(() => () => cardRequest.current?.abort(), [])
 
-  function cancelCardRead() {
+  function cancelCardRead(keepReturn = false) {
     cardRequest.current?.abort()
     cardRequest.current = null
     setCardRead(null)
+    if (!keepReturn) setReturnStatus(null)
   }
 
   function handleClearScope() {
@@ -173,20 +217,20 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
   }
 
   function handleApplicationFilter(only: boolean) {
-    if (only && cardRead && !isApplicationEvent(cardRead.row.event)) cancelCardRead()
+    if (returnStatus || (only && cardRead && !isApplicationEvent(cardRead.row.event))) cancelCardRead()
     setApplicationsOnly(only)
   }
 
-  function startActivityRead(days: ActivityRange) {
+  function startActivityRead(days: ActivityRange, keepReturn = false) {
     activityRequest.current?.abort()
-    cancelCardRead()
+    cancelCardRead(keepReturn)
     setError(null)
     setIsLoading(true)
     setRequestedWindow(activityWindow(days))
   }
 
   function handleRefresh() {
-    if (!isLoading) startActivityRead(requestedWindow.days)
+    if (!isLoading) startActivityRead(requestedWindow.days, returnStatus === 'finding')
   }
 
   function handleRangeChange(value: string) {
@@ -220,7 +264,29 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
     updateLinkedJob({ card_key: cardKey, card_missing: true, card_title: null })
   }
 
-  async function handleOpenJob(row: ActivityRow, button: HTMLButtonElement) {
+  function handleReturnJob(explicit: boolean) {
+    if (!marketReturn || isLoading) return
+    const row = rows?.find(item => item.key === marketReturn.rowKey && item.event.card_key === marketReturn.cardKey)
+    const button = row && Array.from(page.current?.querySelectorAll<HTMLButtonElement>('button[data-activity-row-key]') ?? [])
+      .find(item => item.dataset.activityRowKey === row.key && item.dataset.activityCardKey === marketReturn.cardKey)
+    if (!row || !button) {
+      if (explicit) heading.current?.focus()
+      setReturnStatus('gone')
+      return
+    }
+    const ownsFocus = explicit || document.activeElement === heading.current
+    if (!marketReturn.workspaceFile) {
+      if (ownsFocus) button.focus()
+      setReturnStatus('legacy')
+    } else if (ownsFocus) {
+      button.focus()
+      void handleOpenJob(row, button, marketReturn.workspaceFile)
+    } else {
+      setReturnStatus('continue')
+    }
+  }
+
+  async function handleOpenJob(row: ActivityRow, button: HTMLButtonElement, workspaceFile?: string) {
     const cardKey = row.event.card_key
     if (isLoading || !cardKey || (cardRead?.row.key === row.key && cardRead.error === null)) return
     cardRequest.current?.abort()
@@ -228,13 +294,26 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
     cardRequest.current = request
     opener.current = button
     setCardRead({ row, error: null })
+    setReturnStatus(workspaceFile === undefined ? null : 'opening')
     try {
-      const card = await getPostingCard(cardKey, request.signal)
+      const card = await getPostingCard(cardKey, request.signal, workspaceFile)
       if (request.signal.aborted) return
       setCardRead(null)
+      if (workspaceFile !== undefined && !button.isConnected) {
+        if (document.activeElement === document.body) refreshButton.current?.focus()
+        setReturnStatus('gone')
+        return
+      }
+      if (workspaceFile !== undefined && document.activeElement !== button) {
+        setReturnStatus('continue')
+        return
+      }
+      setReturnStatus(null)
       updateLinkedJob({ card_key: cardKey, card_missing: false,
         card_title: visiblePostingText(card.posting_alias) ?? visiblePostingText(card.posting.identity.position_title?.value) })
-      if (button.isConnected) setOpenedCard({ card, canPlanFollowUp: isApplicationEvent(row.event) })
+      if (button.isConnected) setOpenedCard({
+        card, rowKey: row.key, canPlanFollowUp: isApplicationEvent(row.event), returnedFromMarket: workspaceFile !== undefined,
+      })
     } catch (caught) {
       if (request.signal.aborted || !button.isConnected) return
       const missing = caught instanceof MissingPostingCardError
@@ -242,25 +321,38 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
         rememberMissingPostingCard(cardKey)
         updateLinkedJob({ card_key: cardKey, card_missing: true, card_title: null })
       }
-      setCardRead({ row, error: missing
-        ? 'This saved job is no longer available. Its activity remains here.'
-        : 'Could not open the saved job. Try again.' })
+      if (workspaceFile !== undefined) {
+        setCardRead(null)
+        setReturnStatus(missing ? 'gone' : caught instanceof PostingCardEditWorkspaceError ? caught.issue : 'retry')
+      } else {
+        setCardRead({ row, error: missing
+          ? 'This saved job is no longer available. Its activity remains here.'
+          : 'Could not open the saved job. Try again.' })
+      }
     } finally {
       if (cardRequest.current === request) cardRequest.current = null
     }
   }
 
-  function restoreOpenerFocus() {
+  function handleOpenMarketObservation(origin: MarketCardOrigin) {
+    if (!openedCard || openedCard.card.card_key !== origin.cardKey) return
+    onOpenMarketObservation(origin, {
+      rowKey: openedCard.rowKey, cardKey: origin.cardKey, workspaceFile: postingCardEditWorkspace(openedCard.card),
+      days: requestedWindow.days, applicationsOnly, scopeCleared,
+    })
+  }
+
+  function restoreOpenerFocus(scrollToRow = false) {
     const button = opener.current
     opener.current = null
     requestAnimationFrame(() => {
       if (document.activeElement !== document.body && document.activeElement !== button) return
-      (button?.isConnected ? button : refreshButton.current)?.focus({ preventScroll: true })
+      (button?.isConnected ? button : refreshButton.current)?.focus({ preventScroll: !scrollToRow })
     })
   }
 
   return (
-    <section className="activity-page" aria-labelledby="activity-page-title">
+    <section ref={page} className="activity-page" aria-labelledby="activity-page-title">
       <header className="activity-page__header">
         <div className="activity-page__title-actions">
           <h1 ref={heading} tabIndex={-1} id="activity-page-title" className="page-title"
@@ -280,8 +372,8 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
       </header>
       {scopedJob && <div className="activity-page__scope">
         <p id="activity-job-scope">
-          Activity for <strong>{scopedJob.title ?? (scopedJob.missing ? 'a deleted job' : scopedJob.unnamedLabel)}</strong>
-          {scopedJob.missing && scopedJob.title && ' · Job deleted'}
+          Activity for <strong>{maskedScope ? 'the selected job' : scopedJob.title ?? (scopedJob.missing ? 'a deleted job' : scopedJob.unnamedLabel)}</strong>
+          {!maskedScope && scopedJob.missing && scopedJob.title && ' · Job deleted'}
         </p>
         <button type="button" onClick={handleClearScope}>{applicationsOnly ? 'Clear job filter' : 'View all activity'}</button>
       </div>}
@@ -291,6 +383,11 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
       </label>
       {isLoading && <p role="status">Loading activity…</p>}
       {error && <p role="alert">{error}{rows && ' Showing the last loaded activity.'}</p>}
+      {(returnNotice || canRetryReturn || returnStatus === 'continue') && <div className="activity-page__market-return">
+        {returnNotice && <p role="alert">{returnNotice}</p>}
+        {(canRetryReturn || returnStatus === 'continue') && <button ref={retryReturnButton} type="button"
+          onClick={() => handleReturnJob(true)}>{canRetryReturn ? 'Retry saved job' : 'Open original saved job'}</button>}
+      </div>}
       {rows?.length === 0 && <p>
         No {applicationsOnly ? 'application activity' : 'activity'} recorded{scopedJob ? ' for this job' : ''} in the last {requestedWindow.days} days.
       </p>}
@@ -327,7 +424,8 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
               const job = event.card_key ? linkedJobs.get(event.card_key) : undefined
               const missing = (event.card_key && missingMatchCards.has(event.card_key)) ||
                 (job?.card_missing ?? (handedOffJob?.cardKey === event.card_key && handedOffJob.missing))
-              const jobLabel = missing ? 'Job deleted' : job ? `Current job: ${job.card_title ?? 'Untitled job'}` : null
+              const jobLabel = missing ? 'Job deleted'
+                : job && cardKey !== maskedReturnCardKey ? `Current job: ${job.card_title ?? 'Untitled job'}` : null
               const jobLabelId = jobLabel ? `activity-job-${row.index}` : undefined
               const entryId = `activity-entry-${row.index}`
               return <li key={row.key}>
@@ -374,11 +472,12 @@ export function ActivityPage({ initialIntent, onReturnToApplications, onPlanFoll
       })}
       {openedCard && <PostingCardDetails card={openedCard.card} isReadOnly showSavedMatch onClose={() => {
         setOpenedCard(null)
-        restoreOpenerFocus()
+        restoreOpenerFocus(openedCard.returnedFromMarket)
       }}
         onMatchCardMissing={handleMatchCardMissing}
         onOpenMatchInLibrary={onOpenMatchInLibrary}
         onPlanFollowUp={openedCard.canPlanFollowUp ? onPlanFollowUp : undefined}
+        onOpenMarketObservation={missingMatchCards.has(openedCard.card.card_key) ? undefined : handleOpenMarketObservation}
         onUpdate={async () => { throw new Error('Edit this job in Card library.') }} />}
       {openedInterview && <SearchResultViewer target={{ kind: 'event', id: openedInterview.eventId }}
         expectedCard={openedInterview.cardKey} expectedInterviewApplication={openedInterview.applicationId}
