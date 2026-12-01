@@ -619,3 +619,147 @@ def test_scoped_application_status_rolls_back_if_any_required_write_is_ignored(t
         assert response.headers["Cache-Control"] == "no-store" and RECEIPT not in response.headers
         assert_receipt(client.get(f"{path}/status-changes/{body['change_id']}", headers={EXPECTED: scope}), scope, 404)
         assert database.read_bytes() == before
+
+
+def test_event_adjustment_receipt_and_activity_stay_in_the_verified_workspace(tmp_path):
+    active = tmp_path / "tracer.sqlite3"
+    replacement = tmp_path / "replacement.sqlite3"
+    delayed = tmp_path / "delayed.sqlite3"
+    parked = tmp_path / "original.sqlite3"
+    with open_workspace(active) as original:
+        application = save_application(original)
+        event = schedule(original, interview(application))
+        event_id = event["event_id"]
+        route = f"/home/events/{event_id}"
+        scoped = f"{route}/workspace-adjust"
+        change_id = str(uuid4())
+        receipt_path = f"{route}/adjustments/{change_id}"
+        scope = original.get(route).headers[RECEIPT]
+        headers = {EXPECTED: scope}
+        request = {
+            "adjustment_id": change_id, "expected_revision": 0, "starts_at": "2030-06-22T15:30:00Z",
+        }
+        assert original.patch(scoped, json=request).status_code == 422
+        assert_changed(original.patch(route, json=request, headers=headers))
+        assert_changed(original.patch(route, json=request, headers={EXPECTED: "legacy-unscoped"}))
+        missing = original.get(receipt_path, headers=headers)
+        assert_receipt(missing, scope, 404)
+        assert missing.json() == {"detail": "home.adjustment_not_found"}
+
+        copyfile(active, replacement)
+        with open_workspace(replacement) as other:
+            contrary = other.patch(route, json={**request, "starts_at": "2030-06-15T08:00:00Z"})
+            assert contrary.status_code == 200 and RECEIPT not in contrary.headers
+            assert contrary.json()["starts_at"] == "2030-06-15T08:00:00Z"
+        before, alternate = active.read_bytes(), replacement.read_bytes()
+        with selected_copy(active, replacement, parked):
+            assert_changed(original.get(receipt_path, headers=headers))
+            assert_changed(original.patch(scoped, json=request, headers=headers))
+            with open_workspace(active) as restarted:
+                assert restarted.get(receipt_path).json() == contrary.json()
+                assert_changed(restarted.get(receipt_path, headers=headers))
+                assert_changed(restarted.patch(scoped, json=request, headers=headers))
+            assert active.read_bytes() == alternate
+            assert parked.read_bytes() == before
+
+        moved = original.patch(scoped, json=request, headers=headers)
+        assert_receipt(moved, scope)
+        assert moved.json() == {**event, "revision": 1, "starts_at": request["starts_at"]}
+        cancelled = original.patch(scoped, json={
+            "adjustment_id": str(uuid4()), "expected_revision": 1, "cancelled": True,
+        }, headers=headers)
+        assert_receipt(cancelled, scope)
+        assert cancelled.json() == {**moved.json(), "revision": 2, "cancelled": True}
+
+        stable = active.read_bytes()
+        for recovered in (
+            original.get(receipt_path, headers=headers),
+            original.patch(scoped, json=request, headers=headers),
+        ):
+            assert_receipt(recovered, scope)
+            assert recovered.json() == moved.json()
+        legacy_read = original.get(receipt_path)
+        assert legacy_read.status_code == 200 and RECEIPT not in legacy_read.headers
+        assert legacy_read.json() == moved.json()
+        stale = original.patch(scoped, json={**request, "adjustment_id": str(uuid4())}, headers=headers)
+        assert stale.status_code == 409 and stale.json() == {"detail": "home.event_revision_conflict"}
+        mismatch = original.patch(scoped, json={**request, "title": "Different request"}, headers=headers)
+        assert mismatch.status_code == 409 and mismatch.json() == {"detail": "home.id_conflict"}
+        assert original.get(route, headers=headers).json() == cancelled.json()
+        assert active.read_bytes() == stable
+
+        copyfile(active, delayed)
+        with selected_copy(active, delayed, parked):
+            assert_changed(original.get(receipt_path, headers=headers))
+            with open_workspace(active) as restarted:
+                assert_changed(restarted.get(receipt_path, headers=headers))
+            assert active.read_bytes() == parked.read_bytes() == stable
+
+        activity = original.get("/home/activity", params={
+            **ACTIVITY_WINDOW, "include_interview_origins": "true",
+        }, headers=headers)
+        assert_receipt(activity, scope)
+        subjects = [row["subject_key"] for row in activity.json()["events"] if row["kind"] == "event_adjusted"]
+        assert subjects == [f"event_adjusted:{event_id}:1", f"event_adjusted:{event_id}:2"]
+        assert [
+            (item["event_id"], item["adjusted_revision"], item["cancelled"])
+            for item in activity.json()["interview_origins"] if "adjusted_revision" in item
+        ] == [(event_id, 1, True), (event_id, 2, True)]
+    assert replacement.read_bytes() == alternate
+    assert delayed.read_bytes() == stable
+
+
+def test_scoped_event_adjustment_rolls_back_all_records_if_workspace_moves_at_commit(tmp_path, monkeypatch):
+    active = tmp_path / "tracer.sqlite3"
+    replacement = tmp_path / "replacement.sqlite3"
+    parked = tmp_path / "original.sqlite3"
+    with open_workspace(active) as client:
+        application = save_application(client)
+        event = schedule(client, interview(application))
+        event_id = event["event_id"]
+        route = f"/home/events/{event_id}"
+        scope = client.get(route).headers[RECEIPT]
+        headers = {EXPECTED: scope}
+        body = {"adjustment_id": str(uuid4()), "expected_revision": 0, "cancelled": True}
+        copyfile(active, replacement)
+        before, alternate = active.read_bytes(), replacement.read_bytes()
+        transaction = home_store.posting_transaction
+
+        @contextmanager
+        def move_after_adjustment(database, workspace_file, **options):
+            with transaction(database, workspace_file, **options) as connection:
+                yield connection
+                assert options["write"] and workspace_file is not None
+                assert connection.execute(
+                    "SELECT json_extract(payload_json, '$.revision') FROM home_events WHERE event_id=?", (event_id,),
+                ).fetchone() == (1,)
+                assert connection.execute(
+                    "SELECT count(*) FROM home_event_adjustments WHERE adjustment_id=?", (body["adjustment_id"],),
+                ).fetchone() == (1,)
+                assert connection.execute(
+                    "SELECT count(*) FROM home_activity_events WHERE subject_key=?", (f"event_adjusted:{event_id}:1",),
+                ).fetchone() == (1,)
+                active.replace(parked)
+                replacement.replace(active)
+
+        try:
+            with monkeypatch.context() as move:
+                move.setattr(home_store, "posting_transaction", move_after_adjustment)
+                assert_changed(client.patch(f"{route}/workspace-adjust", json=body, headers=headers))
+            assert active.read_bytes() == alternate
+            assert parked.read_bytes() == before
+        finally:
+            if parked.exists():
+                active.replace(replacement)
+                parked.replace(active)
+
+        recovered_path = f"{route}/adjustments/{body['adjustment_id']}"
+        assert_receipt(client.get(recovered_path, headers=headers), scope, 404)
+        current = client.get(route, headers=headers)
+        assert_receipt(current, scope)
+        assert current.json() == event
+        committed = client.patch(f"{route}/workspace-adjust", json=body, headers=headers)
+        assert_receipt(committed, scope)
+        assert committed.json() == {**event, "revision": 1, "cancelled": True}
+        assert client.get(recovered_path, headers=headers).json() == committed.json()
+    assert replacement.read_bytes() == alternate

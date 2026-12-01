@@ -491,7 +491,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   const currentCards = useSyncExternalStore(subscribeCurrentPostingCards, readCurrentPostingCards)
   const [eventEditor, setEventEditor] = useState<EventEditor | null>(() =>
     homeIntent?.kind === 'follow-up' ? { kind: 'create', initialJob: homeIntent.card } : null)
-  const [todayEventReturn, setTodayEventReturn] = useState<{ eventId: string; saved: boolean } | null>(null)
+  const [eventReturn, setEventReturn] = useState<{ eventId: string; saved: boolean; fromToday: boolean } | null>(null)
   const [interviewRefresh, setInterviewRefresh] = useState<Record<string, number>>({})
   const [changedInterviewApplication, setChangedInterviewApplication] = useState<string | null>(null)
   const initialEventJobKey = eventEditor?.kind === 'create' ? eventEditor.interview?.cardKey ?? eventEditor.initialJob?.card_key : undefined
@@ -670,8 +670,8 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
     if (saved && applicationId) setInterviewRefresh(current => ({ ...current, [applicationId]: (current[applicationId] ?? 0) + 1 }))
     if (laterChange && applicationId) setChangedInterviewApplication(applicationId)
     setEventEditor(null)
-    if (eventEditor?.kind === 'adjust' && eventEditor.fromToday) {
-      setTodayEventReturn({ eventId: eventEditor.event.event_id, saved })
+    if (eventEditor?.kind === 'adjust' && (eventEditor.fromToday || (workspaceFile && eventEditor.event.application_id))) {
+      setEventReturn({ eventId: eventEditor.event.event_id, saved, fromToday: eventEditor.fromToday === true })
       return
     }
     requestAnimationFrame(() => {
@@ -786,26 +786,26 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   useLayoutEffect(resizeTodayTasks, [data.today.tasks, data.today.completed_count, data.today.completed_tasks, resizeTodayTasks])
   useLayoutEffect(resizeUpcomingList, [data.upcoming.events, data.upcoming.tasks, resizeUpcomingList])
   useLayoutEffect(() => {
-    if (!todayEventReturn) return
+    if (!eventReturn) return
     const canRestore = !eventEditor && (document.activeElement === document.body || document.activeElement === eventHeading.current)
-    if (canRestore && todayEventReturn.saved && overviewStatus === 'loading') {
+    if (canRestore && eventReturn.saved && overviewStatus === 'loading') {
       eventHeading.current?.focus({ preventScroll: true })
       return
     }
-    setTodayEventReturn(null)
+    setEventReturn(null)
     if (!canRestore) return
 
-    // Today precedes Upcoming when the same event has an action in both.
-    if (!todayEventReturn.saved || overviewStatus === 'ready') {
-      const eventId = CSS.escape(todayEventReturn.eventId)
-      const action = schedule.current?.querySelector<HTMLButtonElement>(`[data-adjust-event="${eventId}"]`)
+    if (!eventReturn.saved || overviewStatus === 'ready') {
+      const selector = `[data-adjust-event="${CSS.escape(eventReturn.eventId)}"]`
+      const upcomingAction = eventReturn.fromToday ? null : upcomingContent.current?.querySelector<HTMLButtonElement>(selector)
+      const action = upcomingAction ?? schedule.current?.querySelector<HTMLButtonElement>(selector)
       if (action && !action.disabled) {
         action.focus()
         if (document.activeElement === action) return
       }
     }
     eventHeading.current?.focus({ preventScroll: true })
-  }, [todayEventReturn, eventEditor, overviewStatus])
+  }, [eventReturn, eventEditor, overviewStatus, upcomingContent])
   // Measure this branch independently so the schedule and recent jobs can resize alongside it.
   useLayoutEffect(() => {
     if (applicationHistory.current?.open) resizeHistory()

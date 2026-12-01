@@ -218,13 +218,36 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
         )
 
     @router.patch("/events/{event_id}", response_model=ScheduleEvent)
-    def adjust_event(event_id: UUID, request: AdjustEventRequest) -> ScheduleEvent:
+    def adjust_event(
+        event_id: UUID, request: AdjustEventRequest,
+        expected_workspace_file: Annotated[str | None, Header(alias=EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER)] = None,
+    ) -> ScheduleEvent:
+        if expected_workspace_file is not None:
+            raise card_edit_workspace_changed()
         return perform(lambda: store.adjust_event(event_id, request))
+
+    @router.patch("/events/{event_id}/workspace-adjust", response_model=ScheduleEvent)
+    def adjust_event_in_workspace(
+        event_id: UUID, request: AdjustEventRequest, response: Response,
+        expected_workspace_file: RequiredWorkspaceFile,
+    ) -> ScheduleEvent:
+        return perform_workspace(
+            lambda file: store.adjust_event(event_id, request, workspace_file=file),
+            response, expected_workspace_file,
+        )
 
     @router.get(
         "/events/{event_id}/adjustments/{adjustment_id}", response_model=ScheduleEvent
     )
-    def read_event_adjustment(event_id: UUID, adjustment_id: UUID) -> ScheduleEvent:
+    def read_event_adjustment(
+        event_id: UUID, adjustment_id: UUID, response: Response,
+        expected_workspace_file: ExpectedCardEditWorkspaceFile = None,
+    ) -> ScheduleEvent:
+        if expected_workspace_file is not None:
+            return perform_workspace(
+                lambda file: store.read_event_adjustment(event_id, adjustment_id, workspace_file=file),
+                response, expected_workspace_file,
+            )
         return perform(lambda: store.read_event_adjustment(event_id, adjustment_id))
 
     @router.post("/applications", status_code=201, response_model=ApplicationRecord)

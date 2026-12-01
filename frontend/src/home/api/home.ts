@@ -250,34 +250,46 @@ export async function getScopedScheduleEventReceipt(id: string, workspaceFile: s
   if (!response.ok || !exactEvent(value, id)) throw new HomeApiError('Could not verify this saved event. Please retry.')
   return value
 }
-export const getScheduleEvent = (id: string, signal?: AbortSignal) => request<ScheduleEvent>(
-  eventPath(id), 'GET', value => exactEvent(value, id), undefined, signal, 'no-store',
+export const getScheduleEvent = (id: string, signal?: AbortSignal, workspaceFile?: string) => request<ScheduleEvent>(
+  eventPath(id), 'GET', value => exactEvent(value, id), undefined, signal, 'no-store', workspaceFile,
 )
 
-export async function getEventAdjustmentReceipt(id: string, adjustmentId: string, signal?: AbortSignal): Promise<ScheduleEvent | null> {
+export async function getEventAdjustmentReceipt(id: string, adjustmentId: string, signal?: AbortSignal, workspaceFile?: string): Promise<ScheduleEvent | null> {
   const response = await fetch(`${API_BASE_URL}/home${eventPath(id)}/adjustments/${encodeURIComponent(adjustmentId)}`, {
-    signal, cache: 'no-store',
+    signal, cache: 'no-store', ...(workspaceFile && {
+      headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile }, redirect: 'error',
+    }),
   })
+  if (workspaceFile) await requirePostingCardEditWorkspace(response, workspaceFile, signal)
   const value: unknown = await response.json().catch(() => null)
   if (response.status === 404 && record(value) && value.detail === 'home.adjustment_not_found') return null
   if (!response.ok || !exactEvent(value, id)) throw new HomeApiError('Could not read this event adjustment. Please retry.')
   return value
 }
 
-export async function adjustEvent(id: string, body: AdjustEventRequest): Promise<ScheduleEvent> {
+export async function adjustEvent(id: string, body: AdjustEventRequest, workspaceFile?: string): Promise<ScheduleEvent> {
   const unconfirmed = 'Save outcome unknown. Read the saved event before trying again.'
   let response: Response
   try {
-    response = await fetch(`${API_BASE_URL}/home${eventPath(id)}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    response = await fetch(`${API_BASE_URL}/home${eventPath(id)}${workspaceFile ? '/workspace-adjust' : ''}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json',
+        ...(workspaceFile && { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile }),
+      }, body: JSON.stringify(body), ...(workspaceFile && { redirect: 'error' }),
     })
   } catch {
     throw new HomeApiError(unconfirmed, true)
   }
   if (response.status === 409) {
     const value: unknown = await response.json().catch(() => null)
+    if (workspaceFile && hasCardEditWorkspaceConflict(value)) {
+      throw new HomeApiError('The local workspace changed. Reopen the original workspace and try again.')
+    }
     if (record(value) && value.detail === 'home.event_revision_conflict') throw new HomeEventRevisionConflictError()
     if (record(value) && value.detail === 'home.event_revision_required') throw new HomeEventRevisionConflictError(true)
+  }
+  if (workspaceFile && (response.ok || response.status === 404)) {
+    try { await requirePostingCardEditWorkspace(response, workspaceFile) }
+    catch { throw new HomeApiError(unconfirmed, true) }
   }
   if (response.status === 422) throw new HomeApiError('Check the title, dates and selected job. Your draft is still here.')
   if (response.status === 404) throw new HomeApiError('This event or job is no longer available. Your draft is still here.')

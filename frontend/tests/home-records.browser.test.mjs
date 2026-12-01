@@ -3308,6 +3308,190 @@ for (const viewport of VIEWPORTS) {
   })
 }
 
+for (const viewport of VIEWPORTS) {
+  test(`NS-06/15 verified Home keeps an interview adjustment and its receipts in the original workspace at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }) => {
+    const todayEntry = viewport.width === 1440
+    const file = '5'.repeat(64)
+    const copyFile = '6'.repeat(64)
+    const header = 'Tracer-Card-Edit-Workspace-File'
+    const scope = request => request.headers()['tracer-expected-card-edit-workspace-file']
+    const proof = (workspaceFile = file) => ({ [header]: workspaceFile, 'Access-Control-Expose-Headers': header })
+    const patch = 'PATCH /home/events/:id/workspace-adjust'
+    const card = cardOf(6, SMALL_TITLE, LONG_COMPANY)
+    const applicationId = uuid(913)
+    const application = { application_id: applicationId, card_key: card.card_key, status: 'interviewing',
+      applied_on: dateOf(-2), created_at: iso(-2), updated_at: iso(-2) }
+    const original = event(81, LONG_EVENT, 'interview', todayEntry ? iso(0, 13) : iso(2, 11),
+      { card_key: card.card_key, application_id: applicationId })
+    const peer = event(82, LONG_EVENT, 'interview', iso(2, 14), { card_key: card.card_key, application_id: applicationId })
+    const copied = { ...original, title: 'Unrelated interview from the copied workspace (DEMO)' }
+    const registered = activity(80, 'application_recorded', iso(-2), `application_recorded:${applicationId}`, card.card_key)
+    const state = makeState({ cards: [card], applications: [application], events: [original, peer], activities: [registered] })
+    const patchScopes = []
+    const receiptReads = []
+    const eventReads = []
+    const activityScopes = []
+    const interviewReads = []
+    let replaceWrite = true
+    let replaceReceipt = false
+    let replaceEvent = false
+    const eventPath = `/home/events/${original.event_id}`
+    const searchPath = `/search/records/event/${original.event_id}`
+
+    await installHome({ context, baseURL, state, routes: {
+      'GET /home/overview': (route, request) => {
+        expect(scope(request)).toBe(file)
+        return route.fulfill({ headers: proof(), json: state.overview(new URL(request.url()).searchParams) })
+      },
+      'GET /home/activity': (route, request) => {
+        const inActivity = new URL(request.url()).searchParams.has('include_linked_jobs')
+        if (inActivity) activityScopes.push(scope(request))
+        else expect(scope(request)).toBe(file)
+        const adjustments = state.activities.slice(1).map((entry, index) => ({ ...entry,
+          subject_key: `event_adjusted:${original.event_id}:${index + 1}` }))
+        const current = state.events[0]
+        return route.fulfill({ headers: proof(), json: { ...state.activityData(), events: [registered, ...adjustments],
+          linked_jobs: [{ card_key: card.card_key, card_title: SMALL_TITLE, card_missing: false }],
+          application_statuses: [{ ...application, event_id: registered.event_id }],
+          interview_origins: adjustments.map((entry, index) => ({ activity_id: entry.event_id, event_id: current.event_id,
+            application_id: current.application_id, title: current.title, starts_at: current.starts_at,
+            cancelled: current.cancelled, adjusted_revision: index + 1 })),
+        } })
+      },
+      [patch]: (route, request) => {
+        patchScopes.push(scope(request))
+        expect(idOf(request)).toBe(original.event_id)
+        if (replaceWrite && scope(request) === file) {
+          return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+        }
+        const result = state.patchEvent(idOf(request), request.postDataJSON())
+        expect(result.status).toBe(200)
+        return state.adjustments === 1 ? route.abort('failed') : route.fulfill({ ...result, headers: proof() })
+      },
+      'PATCH /home/events/:id': (route, request) => {
+        Object.assign(copied, request.postDataJSON())
+        return route.fulfill({ headers: proof(copyFile), json: copied })
+      },
+      'GET /home/events/:id/adjustments/:adjustment_id': (route, request) => {
+        const id = new URL(request.url()).pathname.split('/').at(-1)
+        receiptReads.push({ path: new URL(request.url()).pathname, file: scope(request) })
+        const receipt = state.eventReceipts.get(`${idOf(request)}/${id}`)
+        expect(receipt).toBeDefined()
+        return route.fulfill({ headers: replaceReceipt && !todayEntry ? undefined : proof(replaceReceipt ? copyFile : file), json: receipt })
+      },
+      'GET /home/events/:id': (route, request) => {
+        eventReads.push({ path: new URL(request.url()).pathname, file: scope(request) })
+        return route.fulfill({ headers: proof(replaceEvent ? copyFile : file), json: replaceEvent ? copied : state.events[0] })
+      },
+      [`GET ${searchPath}`]: (route, request) => {
+        interviewReads.push({ path: new URL(request.url()).pathname, file: scope(request) })
+        const current = state.events[0]
+        return route.fulfill({ headers: proof(), json: { type: 'event', id: current.event_id, card_key: current.card_key,
+          card_missing: false, source: 'Home', title: current.title,
+          fields: [{ label: 'Status', value: current.cancelled ? 'cancelled' : 'scheduled' }],
+          interview: { application_id: current.application_id, has_saved_reflection: false },
+        } })
+      },
+    } })
+    await page.setViewportSize(viewport)
+    await page.goto('/')
+    await mainNavigation(page).getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+    const main = page.getByRole('main')
+    await main.getByRole('button', { name: 'Open recorded application', exact: true }).press('Enter')
+    const applicationRow = main.locator(`[data-home-record="application:${applicationId}"]`)
+    const viewActivity = applicationRow.getByRole('button', { name: 'View application activity', exact: true })
+    await expect(viewActivity).toBeFocused()
+    const upcoming = region(page, 'Upcoming')
+    const row = section => section.locator(`[data-home-record="event:${original.event_id}"]`)
+    const originalAction = row(todayEntry ? region(page, 'Today') : upcoming)
+      .getByRole('button', { name: todayEntry ? 'Adjust event' : 'Adjust', exact: true })
+    const returnedAction = row(upcoming).getByRole('button', { name: 'Adjust', exact: true })
+    await originalAction.press('Enter')
+    const form = upcoming.getByRole('form', { name: 'Adjust event', exact: true })
+    const start = form.getByLabel('Starts (local time)', { exact: true })
+    const nextTime = localInput(3, 13, 30)
+    const save = form.getByRole('button', { name: 'Save event', exact: true })
+    const readSaved = form.getByRole('button', { name: 'Read saved event', exact: true })
+    const alert = form.getByRole('alert')
+    await expect(form.getByText('Interview · Original application', { exact: true })).toBeVisible()
+    await start.fill(nextTime)
+    await save.press('Enter')
+    await expect(alert).toContainText('Reopen the original workspace')
+    await expect(start).toHaveValue(nextTime)
+    await expect(start).toBeEnabled()
+    expect(state.events[0]).toEqual(original)
+    expect(state.adjustments).toBe(0)
+    expect(state.writes).toHaveLength(1)
+
+    replaceWrite = false
+    await save.press('Enter')
+    await expect(alert).toContainText('Save outcome unknown')
+    await expect(start).toHaveValue(nextTime)
+    await expect(save).toHaveAttribute('aria-disabled', 'true')
+    const reschedule = { starts_at: iso(3, 13, 30), expected_revision: 0, adjustment_id: expect.stringMatching(UUID_PATTERN) }
+    expect(state.writes).toEqual(Array(2).fill({ key: patch, path: `${eventPath}/workspace-adjust`, body: reschedule }))
+    expect(state.adjustments).toBe(1)
+    const receiptRead = { path: `${eventPath}/adjustments/${state.writes[1].body.adjustment_id}`, file }
+
+    replaceReceipt = true
+    await readSaved.press('Enter')
+    await expect(alert).toContainText('Your draft is still here.')
+    await expect(start).toHaveValue(nextTime)
+    await expect(save).toHaveAttribute('aria-disabled', 'true')
+    expect(receiptReads).toEqual([receiptRead])
+    expect(eventReads).toEqual([])
+    replaceReceipt = false
+    replaceEvent = true
+    await readSaved.press('Enter')
+    await expect(alert).toContainText('Your draft is still here.')
+    await expect(start).toHaveValue(nextTime)
+    await expect(save).toHaveAttribute('aria-disabled', 'true')
+    await expect(main.getByText(copied.title, { exact: true })).toHaveCount(0)
+    expect(receiptReads).toEqual([receiptRead, receiptRead])
+    expect(eventReads).toEqual([{ path: eventPath, file }])
+    expect(state.writes).toHaveLength(2)
+
+    replaceEvent = false
+    await readSaved.press('Enter')
+    await expect(form).toHaveCount(0)
+    await expect(returnedAction).toBeFocused()
+    await expect(row(upcoming).locator(`time[datetime="${iso(3, 13, 30)}"]`)).toBeVisible()
+    expect(receiptReads).toEqual(Array(3).fill(receiptRead))
+    expect(eventReads).toEqual(Array(2).fill({ path: eventPath, file }))
+    expect(patchScopes).toEqual([file, file])
+    expect(state.writes).toHaveLength(2)
+    expect(state.adjustments).toBe(1)
+    expect(state.events[0]).toMatchObject({ event_id: original.event_id, revision: 1, starts_at: iso(3, 13, 30), application_id: applicationId })
+
+    if (!todayEntry) {
+      await returnedAction.press('Enter')
+      await form.getByLabel('Cancel this event').check()
+      await save.press('Enter')
+      await expect(form).toHaveCount(0)
+      await expect(row(upcoming)).toHaveCount(0)
+      expect(state.writes[2]).toEqual({ key: patch, path: `${eventPath}/workspace-adjust`, body: {
+        cancelled: true, expected_revision: 1, adjustment_id: expect.stringMatching(UUID_PATTERN),
+      } })
+      expect(patchScopes).toEqual([file, file, file])
+      expect(state.events[0]).toMatchObject({ revision: 2, cancelled: true, application_id: applicationId })
+    }
+    expect(state.events[1]).toEqual(peer)
+    expect(copied).toEqual({ ...original, title: 'Unrelated interview from the copied workspace (DEMO)' })
+
+    await viewActivity.press('Enter')
+    await main.getByRole('checkbox', { name: 'Application activity only', exact: true }).uncheck()
+    const adjusted = main.getByRole('listitem').filter({ hasText: 'Event adjusted' })
+    await expect(adjusted).toHaveCount(todayEntry ? 1 : 2)
+    await adjusted.getByRole('button', { name: /^Open saved interview:/ }).first().press('Enter')
+    const session = page.getByRole('dialog', { name: 'Saved interview' })
+    await expect(session.getByRole('heading', { name: LONG_EVENT, exact: true })).toBeVisible()
+    await expect(session.getByText(todayEntry ? 'scheduled' : 'cancelled', { exact: true })).toBeVisible()
+    expect(interviewReads).toEqual([{ path: searchPath, file }])
+    expect(activityScopes).toEqual([undefined, file])
+    expect(state.unexpected).toEqual([])
+  })
+}
+
 test('R051-03 keeps a rejected draft, finds an earlier-today row and falls back outside the Home schedule', async ({ page, context, baseURL }) => {
   const first = event(38, LONG_EVENT, 'interview', iso(0, 13))
   const second = event(39, LONG_EVENT, 'interview', iso(0, 15))

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { adjustEvent, getEventAdjustmentReceipt, getScheduleEvent, HomeApiError, HomeEventRevisionConflictError } from '../../home/api/home'
 import type { AdjustEventRequest, ScheduleEvent } from '../../home/types/home'
+import { PostingCardEditWorkspaceError } from '../../postings/cardEditWorkspace'
 import type { HomeRecordsRefresh } from './useRecordWrite'
 
 type Attempt = { base: ScheduleEvent; body: AdjustEventRequest }
@@ -22,6 +23,7 @@ function equalField(field: typeof fields[number], left: ScheduleEvent[typeof fie
 
 function matchesDraft(event: ScheduleEvent, { base, body }: Attempt) {
   return (event.application_id ?? null) === (base.application_id ?? null) &&
+    (!base.application_id || event.card_key === base.card_key) &&
     fields.every(key => !Object.hasOwn(body, key) || equalField(key, event[key], body[key]))
 }
 
@@ -35,7 +37,8 @@ function confirmsAdjustment(event: ScheduleEvent, attempt: Attempt) {
     (event.revision !== undefined && event.revision >= expected && event.revision <= expected + 1))
 }
 
-export function useEventAdjustment(event: ScheduleEvent | null, refresh: HomeRecordsRefresh, close: (saved?: boolean, laterChange?: boolean) => void) {
+export function useEventAdjustment(event: ScheduleEvent | null, refresh: HomeRecordsRefresh,
+  close: (saved?: boolean, laterChange?: boolean) => void, workspaceFile?: string) {
   const [base, setBase] = useState(event)
   const [pending, setPending] = useState(false)
   const [recovery, setRecovery] = useState<Recovery | null>(null)
@@ -70,7 +73,7 @@ export function useEventAdjustment(event: ScheduleEvent | null, refresh: HomeRec
     setPending(true)
     setFeedback(null)
     try {
-      const receipt = await adjustEvent(base.event_id, attempt.body)
+      const receipt = await adjustEvent(base.event_id, attempt.body, workspaceFile)
       if (operation.current !== request) return
       if (!confirmsAdjustment(receipt, attempt)) {
         throw new HomeApiError('The response did not confirm this change. Read the saved event before trying again.', true)
@@ -105,10 +108,12 @@ export function useEventAdjustment(event: ScheduleEvent | null, refresh: HomeRec
     setFeedback(null)
     try {
       const { base, body } = attempt
-      const receipt = !conflict && body.adjustment_id ? await getEventAdjustmentReceipt(base.event_id, body.adjustment_id, request.controller.signal) : null
-      const current = await getScheduleEvent(base.event_id, request.controller.signal)
+      const receipt = !conflict && body.adjustment_id
+        ? await getEventAdjustmentReceipt(base.event_id, body.adjustment_id, request.controller.signal, workspaceFile) : null
+      const current = await getScheduleEvent(base.event_id, request.controller.signal, workspaceFile)
       if (operation.current !== request) return
       if ((current.application_id ?? null) !== (base.application_id ?? null) ||
+        (base.application_id && current.card_key !== base.card_key) ||
         (base.revision !== undefined && (current.revision === undefined || current.revision < base.revision)) ||
         (receipt && (!confirmsAdjustment(receipt, attempt) || receipt.revision === undefined || current.revision === undefined ||
           current.revision < receipt.revision || (current.revision === receipt.revision && !sameEventFields(current, receipt))))) {
@@ -129,8 +134,12 @@ export function useEventAdjustment(event: ScheduleEvent | null, refresh: HomeRec
         setRecovery({ kind: 'rebase', attempt, current })
         setFeedback({ kind: 'status', text: 'Review the saved event before applying your retained changes.' })
       }
-    } catch {
-      if (operation.current === request) setFeedback({ kind: 'error', text: 'Could not verify the saved event. Your draft is still here.' })
+    } catch (error) {
+      if (operation.current !== request) return
+      const reason = error instanceof PostingCardEditWorkspaceError && error.issue === 'workspace-changed'
+        ? 'The local workspace changed. Reopen the original workspace and try again.'
+        : workspaceFile && error instanceof HomeApiError ? error.message : 'Could not verify the saved event.'
+      setFeedback({ kind: 'error', text: `${reason} Your draft is still here.` })
     } finally {
       if (operation.current === request) {
         operation.current = null

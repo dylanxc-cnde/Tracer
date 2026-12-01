@@ -43,7 +43,7 @@ export function EventForm({ editor, refresh, close, unavailableJobKey, workspace
   const focusAfterRebase = useRef(false)
   const id = useRef<{ key: string; id: string } | null>(null)
   const write = useRecordWrite<ScheduleEvent>(refresh)
-  const adjustment = useEventAdjustment(event, refresh, close)
+  const adjustment = useEventAdjustment(event, refresh, close, workspaceFile)
   const { base, recovery } = adjustment
   const draftStart = eventTimestamp(start)
   const draftEnd = end ? eventTimestamp(end) : null

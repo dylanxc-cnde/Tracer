@@ -281,6 +281,8 @@ class HomeStore:
         adjustment_id: UUID,
         request_json: str,
         event: ScheduleEvent,
+        *,
+        require_saved: bool,
     ) -> None:
         connection.execute("""
             CREATE TABLE IF NOT EXISTS home_event_adjustments (
@@ -291,7 +293,7 @@ class HomeStore:
                 PRIMARY KEY (event_id, adjustment_id)
             )
         """)
-        connection.execute(
+        recorded = connection.execute(
             "INSERT INTO home_event_adjustments VALUES (?,?,?,?)",
             (
                 str(event.event_id),
@@ -300,6 +302,8 @@ class HomeStore:
                 event.model_dump_json(),
             ),
         )
+        if require_saved and recorded.rowcount != 1:
+            raise sqlite3.IntegrityError("Event adjustment receipt was not recorded")
 
     def read_event(
         self, event_id: UUID, *, workspace_file: ProfileWorkspaceFile | None = None,
@@ -308,10 +312,9 @@ class HomeStore:
             return self._schedule_event(connection, event_id)
 
     def read_event_adjustment(
-        self, event_id: UUID, adjustment_id: UUID
+        self, event_id: UUID, adjustment_id: UUID, *, workspace_file: ProfileWorkspaceFile | None = None,
     ) -> ScheduleEvent:
-        with closing(sqlite3.connect(self.database_path)) as connection, connection:
-            connection.execute("BEGIN")
+        with posting_transaction(self.database_path, workspace_file) as connection:
             self._schedule_event(connection, event_id)
             saved = self._saved_adjustment(connection, event_id, adjustment_id)
             if saved is None:
@@ -319,10 +322,11 @@ class HomeStore:
             return saved[1]
 
     def adjust_event(
-        self, event_id: UUID, request: AdjustEventRequest
+        self, event_id: UUID, request: AdjustEventRequest, *, workspace_file: ProfileWorkspaceFile | None = None,
     ) -> ScheduleEvent:
-        with closing(sqlite3.connect(self.database_path)) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with posting_transaction(
+            self.database_path, workspace_file, write=True, foreign_keys=workspace_file is not None,
+        ) as connection:
             self.create_tables(connection)
             current = self._schedule_event(connection, event_id)
             adjustment_id = request.adjustment_id
@@ -354,10 +358,12 @@ class HomeStore:
                 self._require_card(connection, event.card_key)
             if event != current:
                 event = event.model_copy(update={"revision": current.revision + 1})
-                connection.execute(
+                updated = connection.execute(
                     "UPDATE home_events SET payload_json=? WHERE event_id=?",
                     (event.model_dump_json(), str(event_id)),
                 )
+                if workspace_file is not None and updated.rowcount != 1:
+                    raise sqlite3.IntegrityError("Event adjustment was not written")
                 subject = (
                     f"event_adjusted:{event.event_id}:{event.revision}"
                     if event.application_id is not None
@@ -369,7 +375,9 @@ class HomeStore:
                 if not inserted:
                     raise sqlite3.IntegrityError("Event adjustment activity was not recorded")
             if adjustment_id is not None:
-                self._record_adjustment(connection, adjustment_id, request_json, event)
+                self._record_adjustment(
+                    connection, adjustment_id, request_json, event, require_saved=workspace_file is not None,
+                )
             return event
 
     @staticmethod
