@@ -238,6 +238,15 @@ def create_postings_router(
 
         return request
 
+    @router.post("/import/workspace-submit", status_code=status.HTTP_201_CREATED)
+    def create_posting_import_in_workspace(
+        source: PostingImportSource, response: Response,
+        expected_workspace_file: RequiredCardEditWorkspaceFile,
+    ) -> PostingImportRequest:
+        source_workspace(expected_workspace_file)
+        response.headers["Cache-Control"] = "no-store"
+        return create_posting_import(source, response)
+
     @router.get("/import")
     def read_posting_imports() -> tuple[PostingImportRequest, ...]:
         return posting_import_request_store.get_all()

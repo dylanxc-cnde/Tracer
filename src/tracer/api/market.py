@@ -242,9 +242,15 @@ def create_market_router(*, database_path: Path) -> APIRouter:
         file_sha256: Annotated[SnapshotDigest, Query(min_length=64, max_length=64)],
         posting_id: Annotated[str, Query(min_length=1, max_length=_MAX_BODY_BYTES)],
         response: Response,
+        expected_workspace_file: _ExpectedWorkspaceFile = None,
     ) -> MarketCardDraft:
         try:
-            draft = service.read_card_draft(file_sha256, posting_id)
+            workspace = expected_workspace(expected_workspace_file)
+            draft = service.read_card_draft(file_sha256, posting_id, workspace_file=workspace)
+        except UserSettingsWorkspaceChanged:
+            raise HTTPException(
+                409, detail={"code": "market.card_draft_workspace_changed"}, headers=_NO_STORE,
+            ) from None
         except MarketCardDraftStale:
             raise HTTPException(
                 409, detail={"code": "market.card_draft_stale"}, headers=_NO_STORE
@@ -256,6 +262,8 @@ def create_market_router(*, database_path: Path) -> APIRouter:
         except sqlite3.Error:
             raise _storage_unavailable(headers=_NO_STORE) from None
         response.headers.update(_NO_STORE)
+        if workspace is not None:
+            response.headers[CARD_EDIT_WORKSPACE_FILE_HEADER] = workspace.scope
         return draft
 
     def resolve_relink(

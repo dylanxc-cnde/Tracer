@@ -30,7 +30,7 @@ import { postingCardEditWorkspace } from '../cardEditWorkspace'
 
 type PostingImportReview = {
   importKey: string | null
-  observedSource: { url: string; reference: NonNullable<CreatePostingCardRequest['observed_posting']> } | null
+  observedSource: { url: string; reference: NonNullable<CreatePostingCardRequest['observed_posting']>; workspaceFile?: string } | null
   result: PostingParseResult
   sourceRevision: number
 }
@@ -148,6 +148,7 @@ export function PostingImportSessionProvider({
 
       const currentReceipt = importReceipt.current
       const receipt = currentReceipt?.phase !== 'creating' && sourceKind === 'url' && sourceValue === source.sourceUrl
+        && (!source.workspaceFile || currentReceipt?.workspaceFile === source.workspaceFile)
         ? currentReceipt : null
       invalidateSourceReview()
       importReceipt.current = receipt
@@ -159,6 +160,7 @@ export function PostingImportSessionProvider({
         observedSource: {
           url: source.sourceUrl,
           reference: { file_sha256: source.fileSha256, posting_id: source.postingId },
+          workspaceFile: source.workspaceFile,
         },
         result,
         sourceRevision: sourceRevision.current,
@@ -229,19 +231,22 @@ export function PostingImportSessionProvider({
     }
   }
 
-  async function storeObservedImport(url: string, revision: number) {
+  async function storeObservedImport(url: string, revision: number, workspaceFile?: string) {
     const pendingReceipt: PostingImportReceipt = { phase: 'creating', deletedImportKeys: new Set() }
     importReceipt.current = pendingReceipt
     try {
-      const { import_key: importKey, workspaceId, workspaceFile } = await createPostingImport({ kind: 'url', url })
+      const { import_key: importKey, workspaceId, workspaceFile: receiptFile } = await createPostingImport({ kind: 'url', url }, workspaceFile)
       if (pendingReceipt.deletedImportKeys.has(importKey)) throw new MissingPostingImportError()
       if (sourceRevision.current === revision) {
-        importReceipt.current = { phase: 'unparsed', importKey, workspaceId, workspaceFile }
+        importReceipt.current = { phase: 'unparsed', importKey, workspaceId, workspaceFile: receiptFile }
         setReview(current => current?.sourceRevision === revision ? { ...current, importKey } : current)
       }
       return importKey
-    } catch {
+    } catch (error) {
       if (importReceipt.current === pendingReceipt) importReceipt.current = null
+      if (error instanceof PostingCardCreationWorkspaceChangedError) {
+        throw new Error('The local workspace changed. Return to the original workspace before saving this Card.')
+      }
       throw new Error('Could not confirm the observed source was stored. The Card has not been submitted.')
     }
   }
@@ -330,7 +335,7 @@ export function PostingImportSessionProvider({
       setIsCreatingCard(true)
       if (!request && review && postingToSave) {
         const importKey = review.importKey ?? (review.observedSource
-          ? await storeObservedImport(review.observedSource.url, review.sourceRevision) : null)
+          ? await storeObservedImport(review.observedSource.url, review.sourceRevision, review.observedSource.workspaceFile) : null)
         if (!importKey || review.sourceRevision !== sourceRevision.current) return
         const receipt = importReceipt.current
         const scope = receipt?.phase !== 'creating' && receipt?.importKey === importKey ? receipt : null

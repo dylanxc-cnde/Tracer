@@ -120,17 +120,23 @@ export async function readCardCreationWorkspace(signal?: AbortSignal): Promise<{
 }
 
 export async function createPostingImport(
-    source: PostingImportSource,
+    source: PostingImportSource, expectedWorkspaceFile?: string,
 ): Promise<PostingImportRequest & { workspaceId: string | null; workspaceFile: string | null }> {
-    const response = await fetch(`${API_BASE_URL}/posting/import`, {
+    const path = expectedWorkspaceFile ? '/posting/import/workspace-submit' : '/posting/import'
+    const response = await fetch(`${API_BASE_URL}${path}`, {
             method: 'POST',
+            ...(expectedWorkspaceFile && { redirect: 'error', cache: 'no-store' }),
             headers: {
                 'Content-Type': 'application/json',
+                ...(expectedWorkspaceFile && { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: expectedWorkspaceFile }),
             },
             body: JSON.stringify(source),
         }
     )
 
+    if (expectedWorkspaceFile && (response.status === 409 || response.status === 404)) {
+        throw new PostingCardCreationWorkspaceChangedError()
+    }
     if (!response.ok) {
         const errorBody = await response.text()
 
@@ -150,7 +156,8 @@ export async function createPostingImport(
     const runtime = response.headers.get('Tracer-Card-Creation-Workspace')
     const workspaceId = runtime && creationWorkspaceId.test(runtime) ? runtime : null
     const workspaceFile = response.headers.get('Tracer-Card-Creation-Workspace-File')
-    if (workspaceFile !== null && (!workspaceId || !creationWorkspaceFile.test(workspaceFile))) {
+    if ((expectedWorkspaceFile && workspaceFile !== expectedWorkspaceFile) ||
+        (workspaceFile !== null && (!workspaceId || !creationWorkspaceFile.test(workspaceFile)))) {
         throw new Error('Could not verify the workspace for this imported source. Try again.')
     }
     return { import_key: receipt.import_key, schema_version: receipt.schema_version, submitted_at: receipt.submitted_at, source: receipt.source,

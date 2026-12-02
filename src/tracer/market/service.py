@@ -79,10 +79,15 @@ class MarketObservationService:
                 return None
             return self._with_card_links(connection, self._refresh_periods(observation))
 
-    def read_card_draft(self, file_sha256: str, posting_id: str) -> MarketCardDraft:
-        observation, job = find_observed_posting(
-            self._store.read_current(), file_sha256, posting_id
-        )
+    def read_card_draft(
+        self, file_sha256: str, posting_id: str, *, workspace_file: ProfileWorkspaceFile | None = None,
+    ) -> MarketCardDraft:
+        if workspace_file is None:
+            snapshot = self._store.read_current()
+        else:
+            with self._store.transaction(workspace_file=workspace_file) as connection:
+                snapshot = self._store.get(connection)
+        observation, job = find_observed_posting(snapshot, file_sha256, posting_id)
         return create_market_card_draft(
             job, observation.source.url, observation.file_sha256
         )

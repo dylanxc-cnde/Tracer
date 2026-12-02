@@ -15,6 +15,7 @@ def test_posting_routes_share_a_prefix_and_documentation_tag(tmp_path):
 
     assert {path: set(operations) for path, operations in posting_paths.items()} == {
         "/posting/import": {"get", "post"},
+        "/posting/import/workspace-submit": {"post"},
         "/posting/import/{import_key}": {"get", "delete"},
         "/posting/import/{import_key}/parse-results": {"post"},
         "/posting/card": {"get", "post"},

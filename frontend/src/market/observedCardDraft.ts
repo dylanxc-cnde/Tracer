@@ -1,4 +1,5 @@
 import { isPostingDetailsResponse } from '../postings/api/postingCardResponse'
+import { EXPECTED_CARD_EDIT_WORKSPACE_HEADER, readPostingCardEditWorkspace } from '../postings/cardEditWorkspace'
 import type { ParsedValue, PostingDetails, PostingSource } from '../postings/types/postingDetails'
 import type { PostingParseResult } from '../postings/types/postingParse'
 import type { ObservedPostingReference } from './observationNavigation'
@@ -6,6 +7,7 @@ import type { ObservedPostingReference } from './observationNavigation'
 const endpoint = 'http://127.0.0.1:8000/market/observation/card-draft'
 const unavailable = 'Could not read the observed facts. Try again.'
 const unverified = 'Could not verify the observed facts for this posting. Try again.'
+const workspaceChanged = 'Could not verify the original Market workspace. Reopen it and try the observed posting again.'
 
 export function canonicalObservedLink(value: unknown) {
   if (typeof value !== 'string') return null
@@ -73,12 +75,20 @@ function isVerifiedDraft(value: unknown, reference: ObservedPostingReference, em
 
 export async function getObservedCardDraft(reference: ObservedPostingReference, signal: AbortSignal): Promise<PostingParseResult> {
   const params = new URLSearchParams({ file_sha256: reference.fileSha256, posting_id: reference.postingId })
-  const response = await fetch(`${endpoint}?${params}`, { cache: 'no-store', signal, redirect: 'error' })
+  const { workspaceFile } = reference
+  const response = await fetch(`${endpoint}?${params}`, { cache: 'no-store', signal, redirect: 'error',
+    ...(workspaceFile && { headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile } }),
+  })
     .catch(() => { throw new Error(unavailable) })
+  if (workspaceFile && response.status === 409) {
+    const error = await response.json().catch(() => null) as { detail?: { code?: unknown } } | null
+    if (error?.detail?.code === 'market.card_draft_workspace_changed') throw new Error(workspaceChanged)
+  }
   if (response.status === 409 || response.status === 404) {
     throw new Error('These observed facts are no longer available. Return to Market and select the posting again.')
   }
   if (response.status !== 200) throw new Error(unavailable)
+  if (workspaceFile && readPostingCardEditWorkspace(response) !== workspaceFile) throw new Error(workspaceChanged)
 
   const receipt: unknown = await response.json().catch(() => null)
   const expectedUrl = canonicalObservedLink(reference.sourceUrl)

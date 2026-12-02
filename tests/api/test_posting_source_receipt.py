@@ -1,3 +1,4 @@
+from shutil import copyfile
 from uuid import uuid4
 
 import pytest
@@ -15,6 +16,40 @@ from tracer.api.app import create_app
 PASTED_TEXT = "Synthetic posting text that stays in Import History."
 SUBMITTED_URL = "https://example.com/jobs/transport"
 PASTED_SOURCE_URL = "http://example.com/jobs/mobility"
+
+
+def test_scoped_source_import_stays_in_the_verified_workspace(tmp_path):
+    original = tmp_path / "original.sqlite3"
+    copied = tmp_path / "copy.sqlite3"
+    with TestClient(create_app(database_path=original)) as client:
+        seeded = client.post("/posting/import", json={"kind": "text", "text": PASTED_TEXT})
+        assert seeded.status_code == 201
+    copyfile(original, copied)
+
+    path = "/posting/import/workspace-submit"
+    source = {"kind": "url", "url": SUBMITTED_URL}
+    with (
+        TestClient(create_app(database_path=original)) as client,
+        TestClient(create_app(database_path=copied)) as other,
+    ):
+        scope = client.get("/posting/card-creation-workspace").json()["workspace_file"]
+        headers = {"Tracer-Expected-Card-Edit-Workspace-File": scope}
+        assert other.post(path, json=source).status_code == 422
+        refused = other.post(path, json=source, headers=headers)
+        assert refused.status_code == 409
+        assert refused.json() == {"detail": "posting.card_edit_workspace_changed"}
+        assert "Tracer-Card-Creation-Workspace-File" not in refused.headers
+        assert other.get("/posting/import").json() == [seeded.json()]
+        assert client.get("/posting/import").json() == [seeded.json()]
+
+        saved = client.post(path, json=source, headers=headers)
+        assert saved.status_code == 201
+        assert saved.headers["Tracer-Card-Creation-Workspace-File"] == scope
+        assert saved.headers["Cache-Control"] == "no-store"
+        assert saved.json()["source"] == source
+        assert client.get(f"/posting/import/{saved.json()['import_key']}").json() == saved.json()
+        assert len(client.get("/posting/import").json()) == 2
+        assert other.get("/posting/import").json() == [seeded.json()]
 
 
 def save_card(client, source):

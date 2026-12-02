@@ -44,7 +44,8 @@ type AppLocation = {
 }
 
 function marketWorkspace(location: AppLocation) {
-  return location.activityCardReturn?.workspaceFile ?? location.libraryCardReturn?.workspaceFile ?? location.marketWorkspaceFile
+  return location.activityCardReturn?.workspaceFile ?? location.libraryCardReturn?.workspaceFile
+    ?? location.marketWorkspaceFile ?? location.marketReturn?.workspaceFile
 }
 
 function homeWorkspace(location: AppLocation) {
@@ -132,7 +133,7 @@ function App() {
 
   function openHomeCardIntent(homeIntent: HomeCardIntent, marketReturn?: MarketObservationReturn) {
     setLocation(current => {
-      const marketFile = current.page === 'market' ? marketWorkspace(current) : undefined
+      const marketFile = current.page === 'market' ? marketWorkspace(current) ?? marketReturn?.workspaceFile : undefined
       const workspaceFile = marketFile ?? postingCardEditWorkspace(homeIntent.card)
       return {
         page: 'home', homeIntent: workspaceFile ? { ...homeIntent, workspaceFile } : homeIntent, marketReturn,

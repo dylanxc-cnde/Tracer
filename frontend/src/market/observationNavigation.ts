@@ -2,6 +2,7 @@ import type { MarketObservation, ObservedJob, ObservedPeriod } from './observati
 
 export type ObservedPostingReference = {
   fileSha256: string
+  workspaceFile?: string
   postingId: string
   sourceUrl: string
   evidenceUrl: string
@@ -32,6 +33,7 @@ export type TrackedPostingReturn = {
 
 export type MarketObservationReturn = ObservationView & {
   observation: MarketObservation
+  workspaceFile?: string
   focus: ObservationReturnFocus
   missingCardKeys: ReadonlySet<string>
   trackedPosting?: TrackedPostingReturn

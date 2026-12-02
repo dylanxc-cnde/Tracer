@@ -937,6 +937,68 @@ for (const width of [1440, 900]) {
   })
 }
 
+for (const width of [1440, 900]) {
+  test(`R054-11 native Market source return keeps the verified workspace at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const file = '1'.repeat(64)
+    const scope = 'tracer-expected-card-edit-workspace-file'
+    const headers = { 'Tracer-Card-Edit-Workspace-File': file, 'Access-Control-Expose-Headers': 'Tracer-Card-Edit-Workspace-File' }
+    const bytes = Buffer.from(JSON.stringify({ ...observationFile(), observed_on: '2026-11-30' }))
+    const received = { ...batch, observed_on: '2026-11-30', file_sha256: createHash('sha256').update(bytes).digest('hex') }
+    const rechecks = []
+    const writes = []
+    let unavailable = false
+    const retryStatus = route => route.fulfill({ status: 503, json: { detail: 'Synthetic temporary read failure' } })
+    const { explorer, unexpected } = await openMarket({ page, context, baseURL }, {
+      [`GET ${LIST}`]: (route, request) => {
+        if (unavailable) {
+          rechecks.push(['cards', request.headers()[scope]])
+          return retryStatus(route)
+        }
+        return route.fulfill({ headers, json: [saved] })
+      },
+      [READ]: (route, request) => {
+        if (unavailable) {
+          rechecks.push(['observations', request.headers()[scope]])
+          return retryStatus(route)
+        }
+        return route.fulfill({ headers, json: batch })
+      },
+      [WRITE]: route => {
+        writes.push({ legacy: true })
+        return route.fulfill({ json: received })
+      },
+      [`PUT ${OBSERVATION}/workspace-import?expected_file_sha256=${batch.file_sha256}`]: (route, request) => {
+        writes.push({ file: request.headers()[scope], bytes: request.postDataBuffer() })
+        return route.fulfill({ headers, json: received })
+      },
+    })
+    await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+    await postingIn(resultsIn(explorer), HAMBURG).getByRole('button', { name: 'Review source for a Card', exact: true }).press('Enter')
+    unavailable = true
+    await page.getByRole('button', { name: 'Back to Market', exact: true }).press('Enter')
+    await expect(explorer.getByRole('alert').filter({ hasText: 'The last loaded batch is still available.' })).toBeVisible()
+    await expect(postingIn(resultsIn(explorer), HAMBURG)).toBeVisible()
+    await expect.poll(() => rechecks.length).toBe(2)
+    const input = explorer.getByLabel('Observation file', { exact: true })
+    await input.setInputFiles({ name: 'retained-observation.json', mimeType: 'application/json', buffer: bytes })
+    const importButton = explorer.getByRole('button', { name: 'Import observations', exact: true })
+    await expect(importButton).toBeDisabled()
+    await importButton.press('Enter')
+    expect(writes).toEqual([])
+    expect(rechecks).toEqual(expect.arrayContaining([['cards', file], ['observations', file]]))
+
+    unavailable = false
+    await explorer.getByRole('button', { name: 'Refresh observations', exact: true }).press('Enter')
+    await expect(input).toHaveValue(/retained-observation\.json$/)
+    await expect(importButton).toBeEnabled()
+    await importButton.press('Enter')
+    await expect(explorer.getByText('Observation imported.', { exact: true })).toBeVisible()
+    expect(writes).toEqual([{ file, bytes }])
+    expect(unexpected).toEqual([])
+  })
+}
+
 test('R040 map restores Market filters and selected workplace after keeping the posting draft', async ({ page, context, baseURL }, testInfo) => {
   await page.setViewportSize({ width: 900, height: 1000 })
   const { nav, marketNav, explorer, unexpected, diagnostics } = await openMarket({ page, context, baseURL }, { [READ]: route => route.fulfill({ json: batch }) })

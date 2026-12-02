@@ -86,7 +86,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
 }) {
   const [observation, setObservation] = useState<MarketObservation | null>(returnTo?.observation ?? null)
   const [hasRead, setHasRead] = useState(Boolean(returnTo && !returnTo.recheckBeforeFocus))
-  const [observationWorkspaceFile, setObservationWorkspaceFile] = useState(returnTo ? workspaceFile : undefined)
+  const [observationWorkspaceFile, setObservationWorkspaceFile] = useState(returnTo?.workspaceFile ?? (returnTo ? workspaceFile : undefined))
+  const [hasVerifiedRead, setHasVerifiedRead] = useState(false)
   const [observationRecheck, setObservationRecheck] = useState(0)
   const [expanded, setExpanded] = useState(Boolean(returnTo || cardOrigin) || briefFileSha256 !== undefined)
   const [action, setAction] = useState<'read' | 'import' | null>(null)
@@ -215,6 +216,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
         }
         workspaceReceipt.current = receipt.workspaceFile
         setObservationWorkspaceFile(receipt.workspaceFile)
+        setHasVerifiedRead(true)
         loaded = receipt.observation
       }
       if (request.signal.aborted) return
@@ -326,6 +328,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
 
   function snapshotFor(focus: ObservationReturnFocus): MarketObservationReturn | undefined {
     if (observation) return { observation, conditions, period, industry, view, selectedId, focus, limit, missingCardKeys,
+      workspaceFile: observationWorkspaceFile,
       ...(trackedPosting ? { trackedPosting } : {}) }
   }
 
@@ -333,7 +336,8 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     const snapshot = snapshotFor(focus)
     if (!snapshot) return
     onReviewSource({
-      fileSha256: snapshot.observation.file_sha256, postingId: job.source_posting_id, sourceUrl: job.source_url,
+      fileSha256: snapshot.observation.file_sha256, workspaceFile: snapshot.workspaceFile,
+      postingId: job.source_posting_id, sourceUrl: job.source_url,
       evidenceUrl: job.source_record_url ?? snapshot.observation.source.url, title: job.title, employer: job.employer,
       publishedOn: job.published_on, workMode: job.work_mode, postedWorkplaceAddress: job.posted_workplace_address ?? null,
     }, snapshot)
@@ -383,9 +387,10 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const workspaceFileForObservation = observationWorkspaceFile ?? workspaceFile
   const observationReady = hasRead && (!workspaceFile || observationWorkspaceFile === workspaceFile)
   const showBatch = observationReady && !workspaceUnavailable
+  const canWriteObservation = showBatch && hasVerifiedRead
   const mappedJobs = visiblePlaces.filter(({ places }) => places.length > 0).length
   const initialReadPending = !hasRead && !error
-  const canImport = file !== null && action === null && showBatch && unverifiedImport === null
+  const canImport = file !== null && action === null && canWriteObservation && unverifiedImport === null
   const briefChanged = hasRead && !action && !error && briefFileSha256 != null
     && briefFileSha256 !== (observation?.file_sha256 ?? null)
   const trackingConditions = trackedPosting?.previous.conditions ?? conditions
@@ -443,7 +448,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
         </div>
       </>}
       {!(initialReadPending && returnTo?.recheckBeforeFocus) && <MarketTrackingPanel observation={observation}
-        workspaceFile={workspaceFileForObservation} observationReady={observationReady} suspended={workspaceUnavailable}
+        workspaceFile={workspaceFileForObservation} observationReady={canWriteObservation} suspended={workspaceUnavailable}
         conditions={{ region: trackingRegion, role: trackingConditions.role || null }}
         onOpenCard={onOpenCard} onDismissCard={onDismissTrackingCard} cardRead={cardRead} missingCardKeys={missingCardKeys}
         disclosure={trackingDisclosure} initiallyOpen={Boolean(returnTo?.trackedPosting)} onShowCurrent={handleShowTrackedPosting} />}

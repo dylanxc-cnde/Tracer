@@ -783,6 +783,48 @@ def test_market_card_draft_rejects_stale_snapshots_and_requires_exact_posting_id
     assert identity["position_title"]["value"] == observation["jobs"][1]["title"]
 
 
+@pytest.mark.parametrize("restart", [False, True], ids=["running-api", "restarted-api"])
+def test_market_card_draft_requires_original_file_even_with_an_identical_observation(
+    client, database_path, observation, restart,
+):
+    accepted = client.put(PATH, json=observation)
+    assert accepted.status_code == 200
+    params = {"file_sha256": accepted.json()["file_sha256"], "posting_id": "current"}
+    scope = client.get(PATH, headers={CONFIRM_WORKSPACE: "true"}).headers[WORKSPACE_RECEIPT]
+    headers = {EXPECTED_WORKSPACE: scope}
+    draft = client.get(CARD_DRAFT, params=params, headers=headers)
+    assert draft.status_code == 200 and draft.headers[WORKSPACE_RECEIPT] == scope
+    assert draft.headers["cache-control"] == "no-store"
+    assert_card_draft_error(
+        client.get(CARD_DRAFT, params=params, headers={EXPECTED_WORKSPACE: "PRIVATE invalid proof"}),
+        422, "market.card_draft_invalid_request",
+    )
+
+    copy = database_path.with_name("copy.sqlite3")
+    original = database_path.with_name("original.sqlite3")
+    copyfile(database_path, copy)
+    before = database_path.read_bytes()
+    database_path.replace(original)
+    copy.replace(database_path)
+    try:
+        active_client = TestClient(create_app(database_path=database_path)) if restart else nullcontext(client)
+        with active_client as active:
+            legacy = active.get(CARD_DRAFT, params=params)
+            assert legacy.status_code == 200 and legacy.json() == draft.json()
+            assert WORKSPACE_RECEIPT not in legacy.headers
+            denied = active.get(CARD_DRAFT, params=params, headers=headers)
+            assert_card_draft_error(denied, 409, "market.card_draft_workspace_changed")
+            assert WORKSPACE_RECEIPT not in denied.headers
+        assert original.read_bytes() == database_path.read_bytes() == before
+    finally:
+        database_path.replace(copy)
+        original.replace(database_path)
+
+    recovered = client.get(CARD_DRAFT, params=params, headers=headers)
+    assert recovered.status_code == 200 and recovered.json() == draft.json()
+    assert recovered.headers[WORKSPACE_RECEIPT] == scope
+
+
 @pytest.mark.parametrize(
     "params",
     [
