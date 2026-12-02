@@ -351,6 +351,66 @@ for (const committed of [true, false]) {
 }
 
 for (const width of [1440, 900]) {
+  test(`Card keeps a pending source check after a workspace refuses its retry at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const { summary, disclosure } = await openCard({ page, context, baseURL }, {
+      source: LINK_SOURCE, receipt: LINK_RECEIPT, workspaceFile: ORIGINAL_FILE,
+    })
+    let activeFile = ORIGINAL_FILE
+    let committedCheck = null
+    const writes = []
+    const expectedFiles = []
+    await context.route(`${API}${RECEIPT_PATH}`, route => route.fulfill({
+      headers: workspaceHeaders(ORIGINAL_FILE),
+      json: { ...LINK_RECEIPT, card_key: CARD_KEY, import_key: IMPORT_KEY },
+    }))
+    await context.route(`${API}${CHECKS_PATH}`, route => {
+      expectedFiles.push(route.request().headers()[EXPECTED_FILE_HEADER])
+      return route.fulfill({ headers: workspaceHeaders(activeFile), json: committedCheck ? [committedCheck] : [] })
+    })
+    await context.route(`${API}${CHECKS_PATH}/workspace-record`, async route => {
+      expectedFiles.push(route.request().headers()[EXPECTED_FILE_HEADER])
+      writes.push(route.request().postDataJSON())
+      if (activeFile === COPIED_FILE) {
+        await route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+      } else {
+        await route.abort('failed')
+      }
+    })
+
+    await summary.press('Enter')
+    await expect(disclosure.getByRole('link', { name: SOURCE_URL, exact: true })).toBeVisible()
+    const checkSummary = disclosure.getByText('Source checks', { exact: true })
+    await checkSummary.press('Enter')
+    const checks = checkSummary.locator('..')
+    const result = checks.getByRole('combobox')
+    await expect(checks.getByText('No source checks recorded.')).toBeVisible()
+    await result.selectOption('listed')
+    const record = checks.getByRole('button', { name: 'Record check', exact: true })
+    await record.press('Enter')
+    const readBack = checks.getByRole('button', { name: 'Read source checks', exact: true })
+    await readBack.press('Enter')
+    const retry = checks.getByRole('button', { name: 'Retry same check', exact: true })
+    await expect(retry).toBeFocused()
+    activeFile = COPIED_FILE
+    await retry.press('Enter')
+    await expect(checks.getByText('Could not verify the original Card workspace.')).toBeVisible()
+    expect(writes).toEqual([writes[0], writes[0]])
+
+    // The first write reaches SQLite after the empty read that offered the retry.
+    committedCheck = { ...writes[0], recorded_at: RECORDED_AT }
+    activeFile = ORIGINAL_FILE
+    await expect(result).toBeDisabled()
+    await readBack.press('Enter')
+    await expect(checks.getByText('Source check recorded.')).toBeVisible()
+    await expect(checks.getByRole('listitem')).toHaveCount(1)
+    await expect(checkSummary).toBeFocused()
+    await expect(result).toHaveValue('')
+    await expect(record).toBeDisabled()
+    expect(writes).toHaveLength(2)
+    expect(expectedFiles).toEqual(Array(5).fill(ORIGINAL_FILE))
+  })
+
   test(`Saved Card sources keep the verified original workspace at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     const { summary, disclosure } = await openCard({ page, context, baseURL }, {

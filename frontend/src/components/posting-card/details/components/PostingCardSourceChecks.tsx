@@ -104,7 +104,7 @@ export function PostingCardSourceChecks({
     const open = event.currentTarget.open
     setIsOpen(open)
     if (open && isSourceOpen) {
-      void readHistory()
+      void readHistory(recovery?.request)
     } else {
       readRequest.current?.abort()
       readRequest.current = null
@@ -117,10 +117,10 @@ export function PostingCardSourceChecks({
 
   async function recordCheck() {
     if (!canSubmit || readRequest.current || saving.current) return
-    const request = recovery?.request ?? { check_id: crypto.randomUUID(), result }
+    const pendingRequest = recovery?.request
+    const request = pendingRequest ?? { check_id: crypto.randomUUID(), result }
     saving.current = true
     setIsSaving(true)
-    setRecovery(null)
     setFeedback(null)
 
     try {
@@ -134,9 +134,11 @@ export function PostingCardSourceChecks({
       if (document.activeElement === recordButton.current) summary.current?.focus({ preventScroll: true })
     } catch (error) {
       if (!active.current) return
-      if (error instanceof PostingSourceCheckUncertainError) {
+      if (pendingRequest || error instanceof PostingSourceCheckUncertainError) {
         setRecovery({ request, retryAllowed: false })
-      } else if (error instanceof PostingCardEditWorkspaceError) {
+      }
+      if (error instanceof PostingSourceCheckUncertainError) return
+      if (error instanceof PostingCardEditWorkspaceError) {
         setReadError(true)
         setFeedback({ kind: 'workspace', message: error.message })
       } else {
