@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react'
 import { MarketCardRelink } from './MarketCardRelink'
-import type { MarketRelinkCandidate, MarketRelinkReference } from './marketCardRelink'
+import type { MarketRelinkCandidate, MarketRelinkReference } from './marketCardRelinkApi'
 import { formatDay, precisionLabels, regions, workModes } from './observations'
 import type { ObservedJob, WorkplaceChoice } from './observations'
 

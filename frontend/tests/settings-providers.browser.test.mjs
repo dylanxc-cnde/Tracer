@@ -29,6 +29,7 @@ import './market-commute.browser.test.mjs'
 import './market-national-context.browser.test.mjs'
 import './market-tracking.browser.test.mjs'
 import './home-linked-interviews.browser.test.mjs'
+import './module-resolution.browser.test.mjs'
 
 // These provider scenarios enter the app on Home. Home reads are answered with an empty,
 // valid projection while every other request still reaches the closed mock.

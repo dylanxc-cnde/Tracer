@@ -9,7 +9,7 @@ import type { MarketObservation, ObservedJob, ObservedPeriod } from './observati
 import type { MarketObservationReturn, ObservationPeriodSelection, ObservationReturnFocus, ObservationView,
   ObservedPostingReference, TrackedPostingReturn } from './observationNavigation'
 import type { TrackingConditions } from './marketTracking'
-import type { MarketRelinkCandidate } from './marketCardRelink'
+import type { MarketRelinkCandidate } from './marketCardRelinkApi'
 import type { MarketCardOrigin } from './observationCardOrigin'
 import type { MarketJobRead } from '../pages/marketJobs'
 import './MarketEvidenceExplorer.css'

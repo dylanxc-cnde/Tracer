@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { useInformationHeight } from '../components/motion/useInformationHeight'
-import { confirmMarketCardLink, MarketRelinkUnconfirmed, reviewMarketCardLink } from './marketCardRelink'
-import type { MarketRelinkCandidate, MarketRelinkReference } from './marketCardRelink'
+import { confirmMarketCardLink, MarketRelinkUnconfirmed, reviewMarketCardLink } from './marketCardRelinkApi'
+import type { MarketRelinkCandidate, MarketRelinkReference } from './marketCardRelinkApi'
 import { formatDay } from './observations'
 
 type Review =
