@@ -101,6 +101,8 @@ async function openExistingCard(page, nav, entry) {
     await page.getByRole('button', { name: `View details: ${title} at ${employer}`, exact: true }).press('Enter')
   } else if (entry === 'Watchlist') {
     await nav.getByRole('button', { name: 'Market', exact: true }).press('Enter')
+    const reference = page.getByRole('combobox', { name: 'Reference saved job', exact: true })
+    await expect(reference.getByRole('option', { name: `${title} · ${employer}`, exact: true })).toHaveCount(1)
     await page.getByText('Watchlist', { exact: true }).press('Enter')
     await page.getByRole('list', { name: 'Watched jobs', exact: true }).getByRole('button', { name: /^View saved job:/ }).press('Enter')
   } else {
@@ -126,7 +128,7 @@ for (const width of [1440, 900]) {
       await expect(retryOrigin).toBeFocused()
       expect(scopes.origin).toEqual([original])
       expect(scopes.batch).toEqual([])
-      expect(scopes.card).toEqual([entry === 'Library' ? original : undefined])
+      expect(scopes.card).toEqual([entry === 'Global Search' ? undefined : original])
       await retryOrigin.press('Enter')
       await expect(dialog).toHaveCount(0)
 

@@ -24,6 +24,7 @@ def test_posting_routes_share_a_prefix_and_documentation_tag(tmp_path):
         "/posting/card/{card_key}/original": {"get"},
         "/posting/card/{card_key}/source-receipt": {"get"},
         "/posting/card/{card_key}/source-checks": {"get", "post"},
+        "/posting/card/{card_key}/source-checks/workspace-record": {"post"},
         "/posting/card/{card_key}/workspace-edit": {"patch"},
         "/posting/card/{card_key}/workspace-delete": {"delete"},
         "/posting/watchlist": {"get"},

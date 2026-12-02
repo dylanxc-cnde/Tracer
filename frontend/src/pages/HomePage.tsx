@@ -199,7 +199,9 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
     const refreshRelatedActivity = () => {
       if (isCurrentOverview(generation)) return refreshActivity(now.getFullYear(), manual)
     }
-    const activityRead = confirmedWorkspace.current ? refreshRelatedActivity() : overviewRead.then(refreshRelatedActivity, refreshRelatedActivity)
+    const activityRead = confirmedWorkspace.current === undefined
+      ? overviewRead.then(refreshRelatedActivity, refreshRelatedActivity)
+      : refreshRelatedActivity()
     const result = Promise.all([overviewRead, activityRead]).then(([data]) => data)
     return { generation, result }
   }, [refreshActivity, isCurrentOverview, searchApplicationReturn, onConfirmOverviewWorkspace])
