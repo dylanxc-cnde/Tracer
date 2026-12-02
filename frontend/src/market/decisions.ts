@@ -62,6 +62,21 @@ const nullableText = (value: unknown) => value === null || text(value)
 const revision = (value: unknown) => Number.isSafeInteger(value) && Number(value) > 0
 const instant = (value: unknown) => text(value) && /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) && Number.isFinite(Date.parse(value))
 
+function matchRef(value: unknown): value is DecisionMatchRef {
+  return record(value) && isUuid(value.card_key) && isUuid(value.match_id) && revision(value.revision)
+}
+
+export function isCreateDecision(value: unknown): value is CreateDecision {
+  if (!record(value) || !isUuid(value.decision_id) || !matchRef(value.reference) || !matchRef(value.related) ||
+    value.reference.card_key === value.related.card_key ||
+    (value.chosen_side !== 'reference' && value.chosen_side !== 'related') ||
+    (value.action !== 'follow_up' && value.action !== 'later') || !text(value.reason) ||
+    !isApplicationDate(value.revisit_on)) return false
+  const observation = value.observation
+  return observation === undefined || (record(observation) && typeof observation.file_sha256 === 'string' &&
+    /^[a-f0-9]{64}$/.test(observation.file_sha256) && text(observation.posting_id))
+}
+
 function match(value: unknown): value is DecisionMatch {
   return record(value) && isUuid(value.card_key) && isUuid(value.match_id) && revision(value.revision) && revision(value.version) &&
     (value.title === null || typeof value.title === 'string') && (value.company === null || typeof value.company === 'string')

@@ -246,6 +246,7 @@ export function MarketMatchComparison({ ref, reference, related, revealOnOpen = 
     </div>
     {workspaceFile && <MarketDecisionForm key={workspaceFile} workspace={workspaceFile} observation={decisionObservation}
       compared={comparable ? { reference: leftBasis.match, related: rightBasis.match } : null}
+      pair={{ reference: referenceKey, related: relatedKey }}
       jobs={{
         reference: [savedJobTitle(reference), referenceDistinction, savedJobCompany(reference)].filter(Boolean).join(' · '),
         related: [savedJobTitle(related), relatedDistinction, savedJobCompany(related)].filter(Boolean).join(' · '),

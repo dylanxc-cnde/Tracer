@@ -331,13 +331,14 @@ for (const width of [1440, 900]) {
     const compared = savedMatch(cards.near, { reason: 'Original compared judgment' })
     let goal = prior.match.goal_snapshot
     let activeWorkspace = workspace
+    let revised = false
     let persisted
     let commitDelayed
     const attempts = []
     const rejectedAttempts = []
     const detailReads = []
-    const verified = (route, json, status = 200) => route.fulfill({
-      status, json, headers: { [receipt]: workspace, 'Access-Control-Expose-Headers': receipt },
+    const verified = (route, json, status = 200, scope = workspace) => route.fulfill({
+      status, json, headers: { [receipt]: scope, 'Access-Control-Expose-Headers': receipt },
     })
     const scoped = (route, json, status = 200) => {
       expect(route.request().headers()[expected]).toBe(workspace)
@@ -346,9 +347,14 @@ for (const width of [1440, 900]) {
     const stale = ({ match, current_inputs }) => ({
       match, current_inputs: { ...current_inputs, goal_revision: goal.revision }, stale: true, stale_reasons: ['goal'],
     })
+    const savedReview = (route, view) => {
+      expect(route.request().headers()[expected]).toBe(activeWorkspace)
+      const current = revised ? { ...view, match: { ...view.match, revision: 4 } } : view
+      return verified(route, goal.revision === 1 ? current : stale(current), 200, activeWorkspace)
+    }
     const listReads = []
     const { main, reference, unexpected } = await openMarket({ page, context, baseURL }, {
-      [LIST]: route => verified(route, [cards.reference, cards.near]),
+      [LIST]: route => verified(route, [cards.reference, cards.near], 200, activeWorkspace),
       [`${LIST}/${cards.reference.card_key}`]: route => scoped(route, cards.reference),
       '/market/observation': route => verified(route, {
         schema_version: 1, file_sha256: batchFile, imported_at: '2026-11-29T10:00:00Z', observed_on: '2026-11-29',
@@ -364,8 +370,8 @@ for (const width of [1440, 900]) {
             source_url: originalSource },
         }],
       }),
-      [matchPath(cards.reference)]: route => scoped(route, goal.revision === 1 ? prior : stale(prior)),
-      [matchPath(cards.near)]: route => scoped(route, goal.revision === 1 ? compared : stale(compared)),
+      [matchPath(cards.reference)]: route => savedReview(route, prior),
+      [matchPath(cards.near)]: route => savedReview(route, compared),
       [`${matchPath(cards.reference)}/history`]: route => scoped(route, [stale(prior)]),
       [`${matchPath(cards.near)}/history`]: route => scoped(route, [stale(compared)]),
       '/profile': route => route.fulfill({ json: prior.match.profile_snapshot }),
@@ -458,6 +464,48 @@ for (const width of [1440, 900]) {
     await submit.click()
     await expect(form.getByRole('alert')).toContainText('Save outcome unknown.')
     await expect(submit).toBeDisabled()
+    const nav = page.getByRole('navigation', { name: 'Main navigation' })
+    const enterMarket = () => nav.getByRole('button', { name: 'Market', exact: true }).press('Enter')
+    const checkRestored = async (reverse = false) => {
+      await expect(submit).toBeDisabled()
+      await expect(form.getByLabel('Reason', { exact: true })).toHaveValue(reason)
+      await expect(form.getByLabel('Revisit date', { exact: true })).toHaveValue(date)
+      await expect(form.getByRole('combobox', { name: 'Decision', exact: true })).toHaveValue(delayed ? 'later' : 'follow_up')
+      await expect(form.getByRole('radio', { name: delayed && !reverse ? /Reference job/ : /Compared job/ })).toBeChecked()
+      if (delayed) await expect(form.locator('time[datetime="2026-11-29"]')).toBeVisible()
+      await expect(form.getByRole('button', { name: 'Check saved decision', exact: true })).toBeVisible()
+    }
+    revised = true
+    if (delayed) {
+      await nav.getByRole('button', { name: 'Settings', exact: true }).press('Enter')
+      await enterMarket()
+      await reference.selectOption(cards.near.card_key)
+      await compareRow(main, REFERENCE).press('Enter')
+      await checkRestored(true)
+      activeWorkspace = 'd'.repeat(64)
+      await page.reload()
+      await enterMarket()
+      await reference.selectOption(cards.reference.card_key)
+      await compareRow(main, NEAR).press('Enter')
+      await expect(comparison.getByText(SAME_INPUTS)).toBeVisible()
+      await comparison.getByText('Save a comparison decision', { exact: true }).press('Enter')
+      await expect(form.getByLabel('Reason', { exact: true })).toHaveValue('')
+      await expect(form.getByLabel('Revisit date', { exact: true })).toHaveValue('')
+      await expect(form.getByRole('button', { name: 'Check saved decision', exact: true })).toHaveCount(0)
+      await expect(form.locator('time[datetime="2026-11-29"]')).toHaveCount(0)
+      activeWorkspace = workspace
+      await page.reload()
+      await enterMarket()
+      await reference.selectOption(cards.reference.card_key)
+      await compareRow(main, NEAR).press('Enter')
+    } else {
+      await comparison.getByRole('button', { name: 'Close comparison', exact: true }).press('Enter')
+      await expect(comparison).toHaveCount(0)
+      await compareRow(main, NEAR).press('Enter')
+    }
+    await checkRestored()
+    await expect(comparison.getByText(/Review 2, saved revision 4/)).toHaveCount(2)
+    await page.screenshot({ path: testInfo.outputPath('market-decision-reopened-confirmation.png'), animations: 'disabled' })
     await form.getByRole('button', { name: 'Check saved decision', exact: true }).press('Enter')
     if (delayed) {
       await expect(form.getByRole('alert')).toContainText('You can retry the same save.')
@@ -481,8 +529,11 @@ for (const width of [1440, 900]) {
       chosen_side: delayed ? 'reference' : 'related', action: delayed ? 'later' : 'follow_up', reason, revisit_on: date,
       ...(delayed && { observation: { file_sha256: batchFile, posting_id: postingId } }),
     })
+    await comparison.getByRole('button', { name: 'Make another decision', exact: true }).press('Enter')
+    await expect(submit).toBeEnabled()
+    await expect(form.getByLabel('Reason', { exact: true })).toHaveValue('')
+    await expect(form.getByLabel('Revisit date', { exact: true })).toHaveValue('')
 
-    const nav = page.getByRole('navigation', { name: 'Main navigation' })
     await nav.getByRole('button', { name: 'Settings', exact: true }).click()
     const settingsGoal = page.getByRole('region', { name: 'Job preferences', exact: true })
     await settingsGoal.getByRole('button', { name: 'Edit', exact: true }).click()
@@ -492,7 +543,7 @@ for (const width of [1440, 900]) {
     await expect(settingsGoal.getByRole('status')).toHaveText('Job preferences saved and confirmed.')
     await expect(settingsGoal).toContainText('A new Goal after the decision')
 
-    await nav.getByRole('button', { name: 'Market', exact: true }).press('Enter')
+    await enterMarket()
     await main.getByText('Saved decisions', { exact: true }).press('Enter')
     const history = main.locator('.market-decisions__history')
     await history.locator('.market-decisions__list summary').first().press('Enter')

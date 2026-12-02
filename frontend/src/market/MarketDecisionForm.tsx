@@ -6,9 +6,11 @@ import { createDecision, DecisionError, getDecision, matchesDecisionRequest } fr
 import type { CreateDecision, DecisionAction, DecisionObservationRef, DecisionSide, MarketDecision } from './decisions'
 import { SavedDecisionDetails } from './MarketSavedDecisions'
 import { formatDay } from './observations'
+import { clearPendingDecision, readPendingDecision, storePendingDecision } from './pendingDecision'
+import type { DecisionPair, PendingDecision } from './pendingDecision'
 
 type ComparedMatches = Record<DecisionSide, MatchRecord>
-type Attempt = { request: CreateDecision; state: 'check' | 'retry' }
+type Attempt = PendingDecision & { state: 'check' | 'retry' }
 type Display = Record<DecisionSide, string>
 type Observation = DecisionObservationRef & { observedOn: string; publisher: string }
 
@@ -16,19 +18,22 @@ function evaluationRef({ card_key, match_id, revision }: MatchRecord) {
   return { card_key, match_id, revision }
 }
 
-export function MarketDecisionForm({ compared, jobs, observation, workspace, onReloadComparison }: {
+export function MarketDecisionForm({ compared, pair, jobs, observation, workspace, onReloadComparison }: {
   compared: ComparedMatches | null
+  pair: DecisionPair
   jobs: Display
   observation?: Observation
   workspace: string
   onReloadComparison: () => void
 }) {
-  const [chosen, setChosen] = useState<DecisionSide | ''>('')
-  const [action, setAction] = useState<DecisionAction | ''>('')
-  const [reason, setReason] = useState('')
-  const [revisit, setRevisit] = useState('')
+  const [restored] = useState(() => readPendingDecision(workspace, pair))
+  const restoredCard = restored?.request[restored.request.chosen_side].card_key
+  const [chosen, setChosen] = useState<DecisionSide | ''>(restoredCard ? restoredCard === pair.reference ? 'reference' : 'related' : '')
+  const [action, setAction] = useState<DecisionAction | ''>(restored?.request.action ?? '')
+  const [reason, setReason] = useState(restored?.request.reason ?? '')
+  const [revisit, setRevisit] = useState(restored?.request.revisit_on ?? '')
   const [saved, setSaved] = useState<MarketDecision | null>(null)
-  const [attempt, setAttempt] = useState<Attempt | null>(null)
+  const [attempt, setAttempt] = useState<Attempt | null>(restored ? { ...restored, state: 'check' } : null)
   const [feedback, setFeedback] = useState<string | null>(null)
   const [needsReviews, setNeedsReviews] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -38,7 +43,8 @@ export function MarketDecisionForm({ compared, jobs, observation, workspace, onR
 
   useEffect(() => () => active.current?.abort(), [])
 
-  async function confirm(request: CreateDecision, check: boolean) {
+  async function confirm(pending: PendingDecision, check: boolean) {
+    const { request } = pending
     if (active.current) return
     const controller = new AbortController()
     active.current = controller
@@ -52,10 +58,11 @@ export function MarketDecisionForm({ compared, jobs, observation, workspace, onR
         throw new DecisionError('The saved decision differs from this confirmation. Review Saved decisions before another write.', true)
       }
       if (receipt) {
+        clearPendingDecision(workspace, pair, request.decision_id)
         setSaved(receipt)
         setAttempt(null)
       } else {
-        setAttempt({ request, state: 'retry' })
+        setAttempt({ ...pending, state: 'retry' })
         setFeedback('This workspace has no saved decision for this confirmation. You can retry the same save.')
       }
     } catch (failure) {
@@ -64,7 +71,8 @@ export function MarketDecisionForm({ compared, jobs, observation, workspace, onR
       setNeedsReviews(known?.code === 'market.decision_inputs_changed')
       // Rejection by a different workspace cannot settle a pending write to the original one.
       const checkOriginal = check || known?.uncertain || (attempt && known?.code === 'market.decision_workspace_changed')
-      setAttempt(checkOriginal ? { request, state: 'check' } : null)
+      if (!checkOriginal) clearPendingDecision(workspace, pair, request.decision_id)
+      setAttempt(checkOriginal ? { ...pending, state: 'check' } : null)
       setFeedback(failure instanceof Error ? failure.message : 'Could not confirm the decision. Try again.')
     } finally {
       if (active.current === controller) active.current = null
@@ -81,7 +89,18 @@ export function MarketDecisionForm({ compared, jobs, observation, workspace, onR
       reasonInput.current?.focus()
       return
     }
-    void confirm({
+    const existing = readPendingDecision(workspace, pair)
+    if (existing) {
+      const cardKey = existing.request[existing.request.chosen_side].card_key
+      setChosen(cardKey === pair.reference ? 'reference' : 'related')
+      setAction(existing.request.action)
+      setReason(existing.request.reason)
+      setRevisit(existing.request.revisit_on)
+      setAttempt({ ...existing, state: 'check' })
+      return
+    }
+    const selectedObservation = chosen === 'reference' ? observation : undefined
+    const request: CreateDecision = {
       decision_id: crypto.randomUUID(),
       reference: evaluationRef(compared.reference),
       related: evaluationRef(compared.related),
@@ -89,13 +108,23 @@ export function MarketDecisionForm({ compared, jobs, observation, workspace, onR
       action,
       reason: trimmedReason,
       revisit_on: revisit,
-      ...(chosen === 'reference' && observation && {
-        observation: { file_sha256: observation.file_sha256, posting_id: observation.posting_id },
+      ...(selectedObservation && {
+        observation: { file_sha256: selectedObservation.file_sha256, posting_id: selectedObservation.posting_id },
       }),
-    }, false)
+    }
+    const pending = { request, ...(selectedObservation && {
+      observed: { observedOn: selectedObservation.observedOn, publisher: selectedObservation.publisher },
+    }) }
+    if (!storePendingDecision(workspace, pair, pending)) {
+      setFeedback('This tab could not keep the decision for recovery. Try saving again.')
+      return
+    }
+    void confirm(pending, false)
   }
 
-  return <details className="market-decisions__form">
+  const displayedObservation = attempt ? attempt.observed : chosen === 'reference' ? observation : undefined
+
+  return <details className="market-decisions__form" open={restored ? true : undefined}>
     <summary>Save a comparison decision</summary>
     {saved ? <>
       <p role="status">Decision and one Home task saved.</p>
@@ -122,8 +151,8 @@ export function MarketDecisionForm({ compared, jobs, observation, workspace, onR
           onChange={() => setChosen('reference')} />Reference job · {jobs.reference}</label>
         <label><input type="radio" name="decision-job" required checked={chosen === 'related'}
           onChange={() => setChosen('related')} />Compared job · {jobs.related}</label>
-        {chosen === 'reference' && observation && <p>{observation.publisher} · Observed <time dateTime={observation.observedOn}>
-          {formatDay(observation.observedOn)}
+        {displayedObservation && <p>{displayedObservation.publisher} · Observed <time dateTime={displayedObservation.observedOn}>
+          {formatDay(displayedObservation.observedOn)}
         </time></p>}
         <div className="market-decisions__field">
           <label htmlFor={`${fieldId}-action`}>Decision</label>
@@ -147,8 +176,9 @@ export function MarketDecisionForm({ compared, jobs, observation, workspace, onR
       </fieldset>
       {busy && <p role="status">{attempt ? 'Checking your confirmation…' : 'Saving decision…'}</p>}
       {feedback && <p role="alert" className="market-page__error">{feedback}</p>}
+      {attempt?.state === 'check' && !feedback && !busy && <p role="status">Check this earlier confirmation before saving.</p>}
       {attempt && <button type="button" className="market-page__action" disabled={busy}
-        onClick={() => void confirm(attempt.request, attempt.state === 'check')}>
+        onClick={() => void confirm(attempt, attempt.state === 'check')}>
         {attempt.state === 'check' ? 'Check saved decision' : 'Retry same save'}
       </button>}
     </form>}
