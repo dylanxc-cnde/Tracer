@@ -18,7 +18,7 @@ import type {
 import type { PostingParseResult } from '../types/postingParse'
 import { isPostingCardResponse } from './postingCardResponse'
 import {
-  bindPostingCardEditWorkspace, EXPECTED_CARD_EDIT_WORKSPACE_HEADER, hasCardEditWorkspaceConflict,
+  bindPostingCardEditWorkspace, CONFIRM_CARD_EDIT_WORKSPACE_HEADER, EXPECTED_CARD_EDIT_WORKSPACE_HEADER, hasCardEditWorkspaceConflict,
   postingCardEditWorkspace, PostingCardEditWorkspaceError, readPostingCardEditWorkspace, requirePostingCardEditWorkspace,
 } from '../cardEditWorkspace'
 import { postingCardUpdateReceiptMatches, sameHttpUrl } from '../postingCardFieldComparisons'
@@ -28,7 +28,6 @@ import {
 } from '../currentPostingCards'
 
 const API_BASE_URL = 'http://127.0.0.1:8000'
-const CONFIRM_CARD_EDIT_WORKSPACE_HEADER = 'Tracer-Confirm-Card-Edit-Workspace'
 const EXPECTED_CARD_REVISION_HEADER = 'Tracer-Expected-Card-Revision'
 
 export class MissingPostingImportError extends Error {

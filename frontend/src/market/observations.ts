@@ -1,4 +1,4 @@
-import { EXPECTED_CARD_EDIT_WORKSPACE_HEADER, readPostingCardEditWorkspace } from '../postings/cardEditWorkspace'
+import { CONFIRM_CARD_EDIT_WORKSPACE_HEADER, EXPECTED_CARD_EDIT_WORKSPACE_HEADER, readPostingCardEditWorkspace } from '../postings/cardEditWorkspace'
 
 export const regions = {
   'DE-BW': 'Baden-Württemberg', 'DE-BY': 'Bayern', 'DE-BE': 'Berlin', 'DE-BB': 'Brandenburg',
@@ -159,18 +159,26 @@ export class MarketObservationImportNeedsRead extends Error {
   }
 }
 
-export async function getMarketObservation(signal: AbortSignal, workspaceFile?: string) {
+async function readMarketObservation(signal: AbortSignal, workspaceFile?: string, confirmWorkspace = false) {
+  const headers: HeadersInit | undefined = workspaceFile ? { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile }
+    : confirmWorkspace ? { [CONFIRM_CARD_EDIT_WORKSPACE_HEADER]: 'true' } : undefined
   const response = await fetch(api, {
     signal, cache: 'no-store',
-    ...(workspaceFile && {
-      redirect: 'error',
-      headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile },
-    }),
+    ...(headers && { redirect: 'error', headers }),
   })
-  if (workspaceFile && (response.status === 409 || (response.ok && readPostingCardEditWorkspace(response) !== workspaceFile))) {
+  const receipt = headers && response.ok ? readPostingCardEditWorkspace(response) : null
+  if (receipt === undefined || (headers && response.status === 409) || (response.ok && workspaceFile && receipt !== workspaceFile)) {
     throw new MarketObservationWorkspaceError()
   }
-  return readResponse(response, true)
+  return { observation: await readResponse(response, true), workspaceFile: receipt ?? undefined }
+}
+
+export async function getMarketObservation(signal: AbortSignal, workspaceFile?: string) {
+  return (await readMarketObservation(signal, workspaceFile)).observation
+}
+
+export function getMarketObservationReceipt(signal: AbortSignal, workspaceFile?: string) {
+  return readMarketObservation(signal, workspaceFile, true)
 }
 
 export async function importMarketObservation(file: File, signal: AbortSignal, scope?: {

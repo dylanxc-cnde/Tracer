@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { createHash } from 'node:crypto'
 import { answerAppSettings } from './fixtures/app-settings.mjs'
 import { postingFixture } from './fixtures/posting.mjs'
 
@@ -51,6 +52,8 @@ async function mockMarket({ page, context, baseURL }, options) {
     const request = route.request()
     const url = new URL(request.url())
     if (url.origin === api) {
+      const handler = options.routes?.[`${request.method()} ${url.pathname}`]
+      if (handler) return handler(route, request, url)
       if (request.method() === 'GET') {
         reads.push(url.pathname)
         if (url.pathname === '/posting/card') return route.fulfill({ json: [card] })
@@ -98,6 +101,99 @@ async function submitFile(explorer) {
   })
   await explorer.getByRole('button', { name: 'Import observations', exact: true }).press('Enter')
   await expect(explorer.getByText('Observation imported.', { exact: true })).toBeVisible()
+}
+
+for (const width of [1440, 900]) {
+  test(`R054-11 native Market retains the workspace and reviews a newer batch at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const workspace = '1'.repeat(64)
+    const headers = { 'Tracer-Card-Edit-Workspace-File': workspace, 'Access-Control-Expose-Headers': 'Tracer-Card-Edit-Workspace-File' }
+    const expectedFile = 'tracer-expected-card-edit-workspace-file'
+    const bytes = Buffer.from('{"synthetic":true}')
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    const replacement = batch({ ...latest, file_sha256: digest }, [aJob('candidate', 'Retained observation')])
+    const importDigests = []
+    const trackingWrites = []
+    let copyActive = false
+    let activeBatch = initial
+    let tracking = { settings: settings(1, 'active'), latest: baseline, comparison: null }
+    const conflict = (route, code) => route.fulfill({ status: 409, json: { detail: { code } } })
+    const reply = (route, json) => route.fulfill({ json, headers })
+    const { unexpected } = await mockMarket({ page, context, baseURL }, { routes: {
+      [`GET ${observationsPath}`]: (route, request) => {
+        const requested = request.headers()[expectedFile]
+        if (requested) expect(requested).toBe(workspace)
+        else expect(request.headers()['tracer-confirm-card-edit-workspace']).toBe('true')
+        return copyActive ? conflict(route, 'market.observation_workspace_changed') : reply(route, activeBatch)
+      },
+      [`GET ${trackingPath}`]: (route, request) => {
+        expect(request.headers()[expectedFile]).toBe(workspace)
+        return copyActive ? conflict(route, 'market.tracking_workspace_changed') : reply(route, tracking)
+      },
+      [`PUT ${trackingPath}/workspace-save`]: (route, request) => {
+        expect(request.headers()[expectedFile]).toBe(workspace)
+        const body = request.postDataJSON()
+        trackingWrites.push(body)
+        if (copyActive) return conflict(route, 'market.tracking_workspace_changed')
+        tracking = { ...tracking, settings: settings(2, body.state, body.conditions) }
+        return reply(route, tracking)
+      },
+      [`PUT ${observationsPath}/workspace-import`]: (route, request, url) => {
+        expect(request.headers()[expectedFile]).toBe(workspace)
+        expect(request.postDataBuffer()).toEqual(bytes)
+        const expectedDigest = url.searchParams.get('expected_file_sha256')
+        importDigests.push(expectedDigest)
+        if (copyActive) return conflict(route, 'market.observation_workspace_changed')
+        if (activeBatch.file_sha256 !== expectedDigest) return conflict(route, 'market.observation_changed')
+        activeBatch = replacement
+        return reply(route, activeBatch)
+      },
+    } })
+    await page.goto('/')
+    const { explorer, panel } = await openTracking(page)
+    const pause = panel.getByRole('button', { name: 'Pause tracking', exact: true })
+    await expect(pause).toBeEnabled()
+    copyActive = true
+    await pause.press('Enter')
+    await expect(panel.getByText(/Retained change.*paused/)).toBeVisible()
+    const readTracking = panel.getByRole('button', { name: 'Read saved tracking', exact: true })
+    await readTracking.press('Enter')
+    await expect(panel.getByRole('alert').filter({ hasText: 'Could not verify the original workspace' }).first()).toBeVisible()
+    expect(trackingWrites).toHaveLength(1)
+    copyActive = false
+    await readTracking.press('Enter')
+    await expect(panel.getByText(/Review it before applying your retained change/)).toBeVisible()
+    await panel.getByRole('button', { name: 'Apply retained tracking change', exact: true }).press('Enter')
+    await expect(panel.getByText('Tracking paused.', { exact: true })).toBeVisible()
+    await expect(panel.getByText('Observation tracking', { exact: true })).toBeFocused()
+    expect(trackingWrites).toEqual(Array.from({ length: 2 }, () => ({ expected_revision: 1, state: 'paused', conditions })))
+
+    const file = explorer.getByLabel('Observation file', { exact: true })
+    const submit = explorer.getByRole('button', { name: 'Import observations', exact: true })
+    const refresh = explorer.getByRole('button', { name: 'Refresh observations', exact: true })
+    await file.setInputFiles({ name: 'retained.json', mimeType: 'application/json', buffer: bytes })
+    copyActive = true
+    await submit.press('Enter')
+    await expect(explorer.getByRole('alert').filter({ hasText: 'Could not verify the original workspace' })).toBeVisible()
+    await expect(submit).toBeDisabled()
+    await expect.poll(() => file.evaluate(input => input.files[0]?.name)).toBe('retained.json')
+    copyActive = false
+    await refresh.press('Enter')
+    await expect(submit).toBeEnabled()
+    activeBatch = update
+    await submit.press('Enter')
+    await expect(explorer.getByRole('alert').filter({ hasText: 'The saved observation changed' })).toBeVisible()
+    await expect(submit).toBeDisabled()
+    await refresh.press('Enter')
+    await expect(explorer.getByRole('article', { name: title, exact: true })).toBeVisible()
+    await expect.poll(() => file.evaluate(input => input.files[0]?.name)).toBe('retained.json')
+    expect(importDigests).toEqual([baseline.file_sha256, baseline.file_sha256])
+    await submit.press('Enter')
+    await expect(explorer.getByText('Observation imported.', { exact: true })).toBeVisible()
+    await expect.poll(() => file.evaluate(input => input.files.length)).toBe(0)
+    expect(importDigests).toEqual([baseline.file_sha256, baseline.file_sha256, latest.file_sha256])
+    expect(unexpected).toEqual([])
+  })
 }
 
 for (const width of [1440, 900]) {

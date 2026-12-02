@@ -63,7 +63,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
 }) {
   const [savedJobs, setSavedJobs] = useState<SavedJobs>({ status: 'loading', workspaceFile: observationWorkspaceFile })
   const savedJobsWorkspaceFile = savedJobs.workspaceFile
-  const confirmedSavedJobsFile = useRef(observationWorkspaceFile)
+  const verifiedMarketWorkspace = useRef(observationWorkspaceFile)
   const [listAttempt, setListAttempt] = useState(0)
   const [referenceKey, setReferenceKey] = useState('')
   const [detail, setDetail] = useState<Detail | null>(null)
@@ -92,9 +92,12 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
       const confirmedDuringList = new Map<string, PostingCard>()
       pendingListDetails.current = confirmedDuringList
       try {
-        const expectedFile = observationWorkspaceFile ?? confirmedSavedJobsFile.current
+        const expectedFile = observationWorkspaceFile ?? verifiedMarketWorkspace.current
         const { cards, workspaceFile } = await listPostingCardsInMarket(controller.signal, expectedFile)
         if (controller.signal.aborted) return
+        if (verifiedMarketWorkspace.current && workspaceFile !== verifiedMarketWorkspace.current) {
+          throw new PostingCardEditWorkspaceError(workspaceFile ? 'workspace-changed' : 'workspace-unverified')
+        }
         if (workspaceFile && !expectedFile) {
           // Earlier unscoped details cannot establish identity for a now verified list.
           detailRequest.current?.controller.abort()
@@ -105,7 +108,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
           }
           setDetail(current => current?.status === 'opened' && postingCardEditWorkspace(current.card) === workspaceFile ? current : null)
         }
-        confirmedSavedJobsFile.current = workspaceFile ?? undefined
+        verifiedMarketWorkspace.current = workspaceFile ?? undefined
         // A pending list can predate a detail read accepted while it was loading.
         const reconciled = new Map(cards.map(card => [card.card_key, card]))
         for (const [key, card] of confirmedDuringList) {
@@ -114,10 +117,10 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
           reconciled.set(key, listed ? preferCurrentPostingCard(listed, card) : card)
         }
         for (const key of confirmedMissingCards.current) reconciled.delete(key)
-        setSavedJobs({ status: 'ready', cards: [...reconciled.values()], workspaceFile: confirmedSavedJobsFile.current })
+        setSavedJobs({ status: 'ready', cards: [...reconciled.values()], workspaceFile: verifiedMarketWorkspace.current })
       } catch (error) {
         if (!controller.signal.aborted) setSavedJobs({ status: 'failed', workspace: error instanceof PostingCardEditWorkspaceError,
-          workspaceFile: confirmedSavedJobsFile.current })
+          workspaceFile: verifiedMarketWorkspace.current })
       } finally {
         if (pendingListDetails.current === confirmedDuringList) pendingListDetails.current = null
       }
@@ -229,7 +232,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     }
 
     try {
-      const card = await getPostingCard(cardKey, request.controller.signal, confirmedSavedJobsFile.current)
+      const card = await getPostingCard(cardKey, request.controller.signal, verifiedMarketWorkspace.current)
       if (isCurrent()) {
         reconcileSavedJob(cardKey, card)
         watchlist.current?.observeCardIdentity(cardKey, card)
@@ -343,7 +346,8 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
       {returnAction && <div className="market-page__return">
         <button className="market-page__action" type="button" onClick={returnAction.onReturn}>{returnAction.label}</button>
       </div>}
-      <MarketEvidenceExplorer returnTo={returnTo} briefFileSha256={briefFileSha256} cardOrigin={cardOrigin} workspaceFile={observationWorkspaceFile}
+      <MarketEvidenceExplorer returnTo={returnTo} briefFileSha256={briefFileSha256} cardOrigin={cardOrigin}
+        workspaceFile={observationWorkspaceFile ?? savedJobsWorkspaceFile} workspaceReceipt={verifiedMarketWorkspace}
         onReviewSource={(source, snapshot) => {
         comparisonActions.current?.cancelAction()
         discardPendingDetail()

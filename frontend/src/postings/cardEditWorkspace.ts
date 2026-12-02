@@ -1,6 +1,7 @@
 import type { PostingCard } from './types/postingCard'
 
 export const EXPECTED_CARD_EDIT_WORKSPACE_HEADER = 'Tracer-Expected-Card-Edit-Workspace-File'
+export const CONFIRM_CARD_EDIT_WORKSPACE_HEADER = 'Tracer-Confirm-Card-Edit-Workspace'
 const CARD_EDIT_WORKSPACE_HEADER = 'Tracer-Card-Edit-Workspace-File'
 const scopeByCard = new WeakMap<PostingCard, string>()
 

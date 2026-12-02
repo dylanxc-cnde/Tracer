@@ -63,7 +63,7 @@ function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing, onSho
 }
 
 export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDismissCard, cardRead, missingCardKeys,
-  disclosure, initiallyOpen, onShowCurrent, workspaceFile, suspended }: {
+  disclosure, initiallyOpen, onShowCurrent, workspaceFile, observationReady, suspended }: {
   observation: MarketObservation | null
   conditions: TrackingConditions
   onOpenCard: (key: string, trigger: HTMLButtonElement) => void
@@ -73,6 +73,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
   disclosure: RefObject<HTMLDetailsElement | null>
   initiallyOpen: boolean
   workspaceFile?: string
+  observationReady: boolean
   suspended: boolean
   onShowCurrent: (fileSha256: string, postingId: string, trigger: HTMLButtonElement) => void
 }) {
@@ -103,7 +104,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
   }, [recovery])
 
   async function read(forRecovery = false, trigger?: HTMLButtonElement) {
-    if (suspended) return
+    if (suspended || !observationReady) return
     if (writeRequest.current) { reloadAfterWrite.current = true; return }
     readRequest.current?.abort()
     const request = new AbortController()
@@ -140,10 +141,10 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
   }
 
   const onLatestObservation = useEffectEvent(() => { void read() })
-  useEffect(() => { if (open && !suspended) onLatestObservation() }, [open, observation, suspended])
+  useEffect(() => { if (open && !suspended && observationReady) onLatestObservation() }, [open, observation, observationReady, suspended, workspaceFile])
 
   async function save(draft: Draft, trigger: HTMLButtonElement, fromRecovery = false) {
-    if (suspended || readRequest.current || writeRequest.current || !tracking || readFailed) return
+    if (suspended || !observationReady || readRequest.current || writeRequest.current || !tracking || readFailed) return
     if (settings ? !sameTrackingScope(settings, draft.scope) : !candidate || candidate.file_sha256 !== draft.baseline) return
     const body: SaveMarketTracking = { ...desiredChoice(draft, settings ?? null), expected_revision: settings?.revision ?? 0,
       ...(!settings && draft.baseline ? { baseline_file_sha256: draft.baseline } : {}) }
@@ -180,7 +181,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
   }
 
   const busy = loading || saving
-  const canChange = !busy && !readFailed && tracking !== null
+  const canChange = observationReady && !busy && !readFailed && tracking !== null
   const comparison = tracking?.comparison
   const currentPostingIds = observation && comparison?.current.file_sha256 === observation.file_sha256
     ? new Set(observation.jobs.map(job => job.source_posting_id)) : null
@@ -206,7 +207,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
       if (panel?.open) onDismissCard(panel)
     }}>Observation tracking</summary>
     <div className="market-tracking__body">
-      {!tracking && !readFailed && <p role="status">Reading saved tracking…</p>}
+      {!tracking && !readFailed && observationReady && <p role="status">Reading saved tracking…</p>}
       {tracking && loading && <p role="status">Reading saved tracking…</p>}
       {saving && <p role="status">Saving tracking…</p>}
       {readError && <p role="alert" className="market-evidence__error">{readError}{settings && ' The last verified tracking is still shown.'}</p>}
@@ -258,7 +259,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
           }}>Discard retained change</button>
         </div>
       </div>}
-      {!recovery && <div className="market-evidence__actions"><button type="button" aria-disabled={busy}
+      {!recovery && <div className="market-evidence__actions"><button type="button" aria-disabled={busy || !observationReady}
         onClick={() => { if (!busy) void read() }}>{readFailed ? 'Retry loading tracking' : 'Refresh tracking'}</button></div>}
       {settings && !comparison && <p>Import a later comparable batch from this source to see changes.</p>}
       {comparison && <>

@@ -23,6 +23,7 @@ PATH = "/market/observation"
 CARD_DRAFT = f"{PATH}/card-draft"
 WORKSPACE_IMPORT = f"{PATH}/workspace-import"
 EXPECTED_WORKSPACE = "Tracer-Expected-Card-Edit-Workspace-File"
+CONFIRM_WORKSPACE = "Tracer-Confirm-Card-Edit-Workspace"
 WORKSPACE_RECEIPT = "Tracer-Card-Edit-Workspace-File"
 JSON_HEADERS = {"content-type": "application/json"}
 MAX_FILE_BYTES = 1024 * 1024
@@ -1225,6 +1226,9 @@ def test_scoped_market_import_rejects_replacement_and_only_replays_current_bytes
         scoped_empty = scoped_client.get(PATH, headers=headers)
         assert scoped_empty.status_code == 200 and scoped_empty.json() is None
         assert scoped_empty.headers[WORKSPACE_RECEIPT] == scope
+        native_empty = scoped_client.get(PATH, headers={CONFIRM_WORKSPACE: "true"})
+        assert native_empty.status_code == 200 and native_empty.json() is None
+        assert native_empty.headers[WORKSPACE_RECEIPT] == scope
 
         missing = scoped_client.put(WORKSPACE_IMPORT, content=raw, headers=headers)
         assert_card_draft_error(missing, 422, "market.observation_invalid_request")
@@ -1248,6 +1252,13 @@ def test_scoped_market_import_rejects_replacement_and_only_replays_current_bytes
         try:
             current_client = TestClient(create_app(database_path=database_path)) if restart else nullcontext(scoped_client)
             with current_client as current:
+                native_read = current.get(PATH, headers={CONFIRM_WORKSPACE: "true"})
+                if restart:
+                    assert native_read.status_code == 200 and native_read.json() == alternate_import.json()
+                    assert native_read.headers[WORKSPACE_RECEIPT] != scope
+                else:
+                    assert_card_draft_error(native_read, 409, "market.observation_workspace_changed")
+                    assert WORKSPACE_RECEIPT not in native_read.headers
                 denied = current.put(WORKSPACE_IMPORT, params={"expected_file_sha256": "empty"}, content=b"not-json", headers=headers)
                 assert_card_draft_error(denied, 409, "market.observation_workspace_changed")
                 assert WORKSPACE_RECEIPT not in denied.headers

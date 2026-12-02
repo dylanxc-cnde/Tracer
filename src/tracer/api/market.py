@@ -36,6 +36,7 @@ from tracer.settings.workspace_file import ProfileWorkspaceFile
 from .postings import (
     CARD_EDIT_WORKSPACE_FILE_HEADER,
     CARD_EDIT_WORKSPACE_FILE_PATTERN,
+    CONFIRM_CARD_EDIT_WORKSPACE_HEADER,
     EXPECTED_CARD_EDIT_WORKSPACE_FILE_HEADER,
     card_edit_workspace_changed,
 )
@@ -174,9 +175,10 @@ def create_market_router(*, database_path: Path) -> APIRouter:
 
     def read_market_observation(
         response: Response, expected_workspace_file: _ExpectedWorkspaceFile = None,
+        confirm_workspace: Annotated[bool, Header(alias=CONFIRM_CARD_EDIT_WORKSPACE_HEADER)] = False,
     ) -> ImportedMarketObservation | None:
         try:
-            workspace = expected_workspace(expected_workspace_file)
+            workspace = expected_workspace(expected_workspace_file) or (workspace_file if confirm_workspace else None)
             observation = service.read(workspace_file=workspace)
         except UserSettingsWorkspaceChanged:
             raise _observation_workspace_changed() from None
