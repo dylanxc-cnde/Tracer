@@ -1,19 +1,23 @@
 import { EXPECTED_CARD_EDIT_WORKSPACE_HEADER, readPostingCardEditWorkspace } from '../../postings/cardEditWorkspace'
 import { isObservationCohort, isObservationSource, regions } from '../../market/observations'
-import type { TrackingConditions, TrackingSettings } from '../../market/marketTracking'
+import { isMarketDecision } from '../../market/decisions'
+import type { MarketDecision } from '../../market/decisions'
+import { isReviewItem, trackingReviewKey } from '../../market/marketTracking'
+import type { TrackingConditions, TrackingReviewItem, TrackingSettings } from '../../market/marketTracking'
 import { assessmentTimeZone, isApplicationAssessment, isApplicationDate, isUuid } from './applicationAssessment'
 import type { ApplicationAssessment, ScheduleEvent } from '../types/home'
 
 type TrackingSnapshot = { file_sha256: string; observed_on: string; imported_at: string }
+export type WeeklyReviewApplication = {
+  application_id: string; card_key: string; applied_on: string
+  cv_version: string | null; cover_letter_version: string | null
+  has_cv_text: boolean; has_cover_letter_text: boolean
+  assessment: ApplicationAssessment | null
+}
 export type WeeklyReviewFeedback = {
   event: ScheduleEvent & { kind: 'interview'; application_id: string; card_key: string; revision: number }
   reflection: { text: string; revision: number }
-  application: {
-    application_id: string; card_key: string; applied_on: string
-    cv_version: string | null; cover_letter_version: string | null
-    has_cv_text: boolean; has_cover_letter_text: boolean
-    assessment: ApplicationAssessment | null
-  }
+  application: WeeklyReviewApplication
 }
 export type WeeklyReviewReceipt = {
   operation_id: string
@@ -34,6 +38,12 @@ export type WeeklyReviewRead = {
   interviews: WeeklyReviewFeedback[]
   reviews: WeeklyReviewReceipt[]
   tracking: { settings: TrackingSettings; latest: TrackingSnapshot } | null
+  market?: WeeklyReviewMarket
+}
+export type WeeklyReviewMarket = {
+  handled: { handled_at: string; item: TrackingReviewItem; applications: WeeklyReviewApplication[]; decision_ids: string[] }[]
+  decisions: { decision: MarketDecision; applications: WeeklyReviewApplication[] }[]
+  undated_handled_count: number
 }
 export type SaveWeeklyReview = {
   operation_id: string
@@ -54,6 +64,10 @@ const berlinDayFormat = new Intl.DateTimeFormat('en', {
 })
 export const reviewTimeFormat = new Intl.DateTimeFormat('en-GB', {
   timeZone: assessmentTimeZone, dateStyle: 'medium', timeStyle: 'short',
+})
+export const reviewInterviewTimeFormat = new Intl.DateTimeFormat('en-GB', {
+  timeZone: assessmentTimeZone, year: 'numeric', month: 'short', day: 'numeric',
+  hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset',
 })
 
 export function berlinReviewDay(date: Date) {
@@ -93,21 +107,47 @@ function tracking(v: unknown) {
     (v.settings.state === 'active' || v.settings.state === 'paused') && conditions(v.settings.conditions) &&
     isObservationSource(v.settings.source) && isObservationCohort(v.settings.cohort) && snapshot(v.latest)
 }
+function application(v: unknown): v is WeeklyReviewApplication {
+  return record(v) && isUuid(v.application_id) && isUuid(v.card_key) && isApplicationDate(v.applied_on) &&
+    nullableText(v.cv_version) && nullableText(v.cover_letter_version) &&
+    typeof v.has_cv_text === 'boolean' && typeof v.has_cover_letter_text === 'boolean' &&
+    (v.assessment === null || isApplicationAssessment(v.assessment))
+}
+function inReviewWeek(value: unknown, week: string) {
+  if (!instant(value)) return false
+  const day = berlinReviewDay(new Date(value))
+  return day >= week && day < addReviewDays(week, 7)
+}
 function feedback(v: unknown, week: string): v is WeeklyReviewFeedback {
-  if (!record(v) || !record(v.application) || !record(v.event) || !record(v.reflection)) return false
-  const { application, event, reflection } = v
-  if (!instant(event.starts_at)) return false
-  const day = berlinReviewDay(new Date(event.starts_at))
-  return day >= week && day < addReviewDays(week, 7) &&
+  if (!record(v) || !application(v.application) || !record(v.event) || !record(v.reflection)) return false
+  const { application: saved, event, reflection } = v
+  return inReviewWeek(event.starts_at, week) &&
     isUuid(event.event_id) && event.kind === 'interview' && text(event.title) && event.title.trim() !== '' &&
     instant(event.created_at) && (event.ends_at === null || instant(event.ends_at)) &&
     typeof event.cancelled === 'boolean' && count(event.revision) &&
-    isUuid(application.application_id) && event.application_id === application.application_id &&
-    isUuid(application.card_key) && event.card_key === application.card_key &&
-    isApplicationDate(application.applied_on) && nullableText(application.cv_version) && nullableText(application.cover_letter_version) &&
-    typeof application.has_cv_text === 'boolean' && typeof application.has_cover_letter_text === 'boolean' &&
-    (application.assessment === null || isApplicationAssessment(application.assessment)) &&
+    event.application_id === saved.application_id && event.card_key === saved.card_key &&
     text(reflection.text) && reflection.text.trim() !== '' && revision(reflection.revision)
+}
+
+function applications(v: unknown): v is WeeklyReviewApplication[] {
+  return Array.isArray(v) && v.every(application) && new Set(v.map(item => item.application_id)).size === v.length
+}
+function marketActivity(v: unknown, week: string): v is WeeklyReviewMarket {
+  if (!record(v) || !count(v.undated_handled_count) || !Array.isArray(v.handled) || !Array.isArray(v.decisions)) return false
+  if (!v.handled.every(row => record(row) && inReviewWeek(row.handled_at, week) &&
+    isReviewItem(row.item) && row.item.status === 'handled' && applications(row.applications) &&
+    Array.isArray(row.decision_ids) && row.decision_ids.every(isUuid) &&
+    new Set(row.decision_ids).size === row.decision_ids.length)) return false
+  if (!v.decisions.every(row => {
+    if (!record(row) || !isMarketDecision(row.decision) || !inReviewWeek(row.decision.captured_at, week) ||
+      !applications(row.applications)) return false
+    const chosen = row.decision[row.decision.chosen_side]
+    return row.applications.every(item => item.card_key === chosen.card_key)
+  })) return false
+  const decisionIds = new Set(v.decisions.map(row => row.decision.decision_id))
+  return decisionIds.size === v.decisions.length &&
+    new Set(v.handled.map(row => trackingReviewKey(row.item))).size === v.handled.length &&
+    v.handled.every(row => row.decision_ids.every((id: string) => decisionIds.has(id)))
 }
 
 function receipt(v: unknown, week: string): v is WeeklyReviewReceipt {
@@ -123,7 +163,7 @@ function reviewRead(v: unknown, week: string): v is WeeklyReviewRead {
     new Set(v.interviews.map(item => item.event.event_id)).size === v.interviews.length &&
     Array.isArray(v.reviews) && v.reviews.every((item, index) => receipt(item, week) && item.revision === Number(v.week_revision) - index) &&
     v.reviews.length === v.week_revision && new Set(v.reviews.map(item => item.operation_id)).size === v.reviews.length &&
-    (v.tracking === null || tracking(v.tracking))
+    (v.tracking === null || tracking(v.tracking)) && (v.market === undefined || marketActivity(v.market, week))
 }
 
 export function confirmsWeeklyReview(received: WeeklyReviewReceipt, request: SaveWeeklyReview) {

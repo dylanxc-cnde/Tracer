@@ -139,7 +139,7 @@ test('saved change review keeps verified rows through stale, unavailable, and fo
       const items = tracked.settings.conditions.region === 'DE-HH'
         ? [{ ...saved, change: { ...saved.change, job: { ...saved.change.job, title: hamburgTitle, region: 'DE-HH' } } }]
         : [saved, other]
-      return route.fulfill({ json: { items, settings: tracked.settings }, headers: workspaceReceipt(original) })
+      return route.fulfill({ json: { items, settings: tracked.settings, tracking: tracked }, headers: workspaceReceipt(original) })
     },
     [`PUT ${reviewPath}`]: (route, request) => {
       expect(request.headers()[expected]).toBe(original)
@@ -210,7 +210,7 @@ test('saved change review keeps verified rows through stale, unavailable, and fo
   await expect(handled).toBeFocused()
   expect(attempts).toEqual([0, 1, 1].map(expected_revision => ({
     file_sha256: latest.file_sha256, posting_id: changes[1].job.source_posting_id, status: 'handled', expected_revision,
-    expected_tracking_revision: 1,
+    expected_tracking_revision: 1, expected_latest_file_sha256: latest.file_sha256,
   })))
   readMode = 'unavailable'
   await explorer.getByRole('combobox', { name: 'Region', exact: true }).selectOption('DE-BE')
@@ -248,6 +248,76 @@ test('saved change review keeps verified rows through stale, unavailable, and fo
   expect(diagnostics.filter(message => !/status of (409|503)/.test(message))).toEqual([])
 })
 
+for (const width of [1440, 900]) {
+  test(`R056 refreshes the tracking batch and review together at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const workspace = '1'.repeat(64)
+    const headers = { 'Tracer-Card-Edit-Workspace-File': workspace, 'Access-Control-Expose-Headers': 'Tracer-Card-Edit-Workspace-File' }
+    const reviewPath = `${trackingPath}/review`
+    const former = { snapshot: latest, change: changes[1], status: 'pending', revision: 0 }
+    const next = { file_sha256: 'c'.repeat(64), observed_on: '2026-12-02', imported_at: '2026-12-02T13:00:00Z' }
+    const nextChange = { ...changes[0], job: aJob('new-batch', 'New Berlin batch job', { published_on: '2026-11-30' }) }
+    const newItem = { snapshot: next, change: nextChange, status: 'pending', revision: 0 }
+    let items = [former]
+    let tracking = { settings: settings(1, 'active'), latest, comparison: { ...comparison, changes: [former.change] } }
+    const writes = []
+    const { unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, { routes: {
+      [`GET ${observationsPath}`]: route => route.fulfill({ headers, json: update }),
+      [`GET ${trackingPath}`]: route => route.fulfill({ headers, json: tracking }),
+      [`GET ${reviewPath}`]: route => route.fulfill({ headers, json: { settings: tracking.settings, tracking, items } }),
+      [`PUT ${reviewPath}`]: (route, request) => {
+        const body = request.postDataJSON()
+        writes.push(body)
+        if (body.expected_latest_file_sha256 !== tracking.latest.file_sha256) {
+          return route.fulfill({ status: 409, json: { detail: { code: 'market.tracking_review_batch_conflict' } } })
+        }
+        const index = items.findIndex(item => item.snapshot.file_sha256 === body.file_sha256 &&
+          item.change.job.source_posting_id === body.posting_id)
+        expect(index).toBeGreaterThanOrEqual(0)
+        items[index] = { ...items[index], status: body.status, revision: items[index].revision + 1 }
+        return route.fulfill({ headers, json: items[index] })
+      },
+    } })
+    await page.goto('/')
+    const { panel, explorer } = await openTracking(page)
+    const review = panel.locator('.market-tracking__review')
+    await review.locator(':scope > summary').press('Enter')
+    const markHandled = name => review.getByRole('article', { name, exact: true }).getByRole('button', { name: 'Mark handled', exact: true })
+    await expect(markHandled(former.change.job.title)).toBeEnabled()
+    await expect(panel.getByText(/Latest tracked observation 28 Nov 2026/)).toBeVisible()
+
+    tracking = { ...tracking, latest: next, comparison: { previous: latest, current: next, changes: [nextChange] } }
+    items = [newItem, former]
+    await review.getByRole('button', { name: 'Refresh review', exact: true }).press('Enter')
+    await expect(panel.getByText(/Latest tracked observation 2 Dec 2026/)).toBeVisible()
+    await expect(panel.getByText(/The browsing batch observed 28 Nov 2026 is separate/)).toBeVisible()
+    await expect(panel.getByRole('list', { name: 'Tracked job changes', exact: true }).getByRole('article', { name: nextChange.job.title, exact: true })).toBeVisible()
+    await expect(markHandled(nextChange.job.title)).toBeEnabled()
+    await expect(markHandled(former.change.job.title)).toBeEnabled()
+    await markHandled(nextChange.job.title).press('Enter')
+    const nextRow = review.getByRole('article', { name: nextChange.job.title, exact: true })
+    await expect(nextRow).toContainText('Review status · Handled')
+
+    const third = { file_sha256: 'd'.repeat(64), observed_on: '2026-12-09', imported_at: '2026-12-09T13:00:00Z' }
+    tracking = { ...tracking, latest: third, comparison: { previous: next, current: third, changes: [] } }
+    await nextRow.getByRole('button', { name: 'Mark pending', exact: true }).press('Enter')
+    await expect(review.getByRole('alert')).toContainText('A newer tracked observation is available.')
+    await expect(markHandled(former.change.job.title)).toBeDisabled()
+    await expect(panel.getByText(/Latest tracked observation 2 Dec 2026/)).toBeVisible()
+    await expect(nextRow).toContainText('Review status · Handled')
+    await review.getByRole('button', { name: 'Retry loading review', exact: true }).press('Enter')
+    await expect(panel.getByText(/Latest tracked observation 9 Dec 2026/)).toBeVisible()
+    await expect(markHandled(former.change.job.title)).toBeEnabled()
+    expect(writes.map(body => [body.expected_latest_file_sha256, body.file_sha256])).toEqual([
+      [next.file_sha256, next.file_sha256],
+      [next.file_sha256, next.file_sha256],
+    ])
+    await expect(explorer.getByText('Observation tracking', { exact: true })).toBeVisible()
+    expect(unexpected).toEqual([])
+    expect(diagnostics.filter(message => !message.includes('status of 409'))).toEqual([])
+  })
+}
+
 async function sampleReviewDisclosure(page, summary, open) {
   await page.evaluate(() => new Promise(resolve => {
     const disclosure = document.querySelector('.market-tracking__review')
@@ -258,7 +328,9 @@ async function sampleReviewDisclosure(page, summary, open) {
       function sample(frameTime) {
         const review = disclosure.getBoundingClientRect()
         const next = following.getBoundingClientRect()
-        samples.push({ frameTime, open: disclosure.open, height: review.height,
+        const rowOpacity = Array.from(disclosure.querySelectorAll('.market-tracking__review-body > ul > li')).slice(0, 3)
+          .map(row => Number(getComputedStyle(row).opacity))
+        samples.push({ frameTime, open: disclosure.open, height: review.height, rowOpacity,
           span: next.top - review.top, viewportY: next.top, scrollTop: main.scrollTop })
         if (samples.length === 1) resolve()
         if (samples.length === 24) finish(samples)
@@ -299,19 +371,27 @@ for (const width of [1440, 900]) {
     const tracked = { settings: settings(7, 'active'), latest, comparison: { ...comparison, changes: changeRows } }
     const items = changeRows.map(change => ({ snapshot: latest, change, status: 'pending', revision: 0 }))
     const writes = []
+    const secondWrite = Promise.withResolvers()
+    const releaseSecond = Promise.withResolvers()
     const { unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, { routes: {
       [`GET ${observationsPath}`]: route => route.fulfill({ headers, json: live }),
       [`GET ${trackingPath}`]: route => route.fulfill({ headers, json: tracked }),
       [`GET ${trackingPath}/review`]: (route, request) => {
         expect(request.headers()[expected]).toBe(workspace)
-        return route.fulfill({ headers, json: { settings: tracked.settings, items } })
+        return route.fulfill({ headers, json: { settings: tracked.settings, tracking: tracked, items } })
       },
-      [`PUT ${trackingPath}/review`]: (route, request) => {
+      [`PUT ${trackingPath}/review`]: async (route, request) => {
         expect(request.headers()[expected]).toBe(workspace)
         const body = request.postDataJSON()
         writes.push(body)
-        items[0] = { ...items[0], status: body.status, revision: 1 }
-        return route.fulfill({ headers, json: items[0] })
+        if (writes.length === 2) {
+          secondWrite.resolve()
+          await releaseSecond.promise
+        }
+        const index = items.findIndex(item => item.change.job.source_posting_id === body.posting_id)
+        expect(index).toBeGreaterThanOrEqual(0)
+        items[index] = { ...items[index], status: body.status, revision: 1 }
+        return route.fulfill({ headers, json: items[index] })
       },
     } })
     await page.goto('/')
@@ -329,6 +409,7 @@ for (const width of [1440, 900]) {
       expect(frames.slice(first).some(frame => Math.abs(frame.span - before) > delta * 0.14 && Math.abs(frame.span - after) > delta * 0.14)).toBe(true)
     }
     checkMotion(openFrames)
+    expect(openFrames.frames.some(({ rowOpacity: [first, second] }) => first > second + 0.05)).toBe(true)
     const queue = review.getByRole('list', { name: 'Changes to review', exact: true })
     const firstRow = queue.getByRole('article', { name: /Alexanderplatz 1, Berlin/ })
     const neighbor = queue.getByRole('article', { name: /Bismarckstraße 2, Berlin/ })
@@ -383,12 +464,41 @@ for (const width of [1440, 900]) {
     await page.keyboard.press('Tab')
     await expect(firstRow.getByRole('button', { name: /Review later.*Alexanderplatz 1, Berlin/ })).toBeFocused()
     expect(writes).toEqual([{ file_sha256: latest.file_sha256, posting_id: 'berlin-east', status: 'handled',
-      expected_revision: 0, expected_tracking_revision: 7 }])
+      expected_revision: 0, expected_tracking_revision: 7, expected_latest_file_sha256: latest.file_sha256 }])
+
+    const neighborHandle = neighbor.getByRole('button', { name: /Mark handled.*Bismarckstraße 2, Berlin/ })
+    const neighborLater = neighbor.getByRole('button', { name: /Review later.*Bismarckstraße 2, Berlin/ })
+    try {
+      await neighborHandle.press('Enter')
+      await secondWrite.promise
+      await page.keyboard.press('Tab')
+      await expect(neighborLater).toBeFocused()
+    } finally {
+      releaseSecond.resolve()
+    }
+    await expect(neighbor.getByText('Review status · Handled', { exact: true })).toBeVisible()
+    await expect(neighborLater).toBeFocused()
+    await expect(neighborLater).toBeInViewport({ ratio: 1 })
+
+    const firstNext = queue.getByRole('article', { name: 'Other observed job 14', exact: true })
+    await expect(firstNext).toHaveCount(0)
+    await review.getByRole('button', { name: 'Show more review items', exact: true }).press('Enter')
+    await expect(firstNext.locator('..')).toBeFocused()
+    const topVisibleAfterPaging = await firstNext.evaluate(article => {
+      const main = article.closest('main').getBoundingClientRect()
+      const hit = article.getBoundingClientRect()
+      return hit.top >= Math.max(0, main.top) - 1 && hit.bottom <= Math.min(innerHeight, main.bottom) + 1
+    })
+    expect(topVisibleAfterPaging).toBe(true)
+    await page.keyboard.press('Tab')
+    await expect(firstNext.getByRole('link', { name: 'Open original posting', exact: true })).toBeFocused()
+
     const closeFrames = await sampleReviewDisclosure(page, summary, false)
     checkMotion(closeFrames)
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await summary.press('Enter')
     await expect(queue).toBeVisible()
+    expect(await queue.locator(':scope > li').first().evaluate(row => getComputedStyle(row).animationName)).toBe('none')
     const reduced = await sampleReviewDisclosure(page, summary, false)
     expect(Math.abs(reduced.frames[reduced.first].span - reduced.after)).toBeLessThan(2)
     const evidencePath = testInfo.outputPath('review-motion-and-focus.json')

@@ -301,6 +301,136 @@ test('weekly review retains the draft across stale feedback and retries one scop
   expect(unexpected).toEqual([])
 })
 
+async function openWeeklyDraft(browser, width, interviews = []) {
+  const { page } = browser
+  const workspaceFile = 'a'.repeat(64)
+  const weekStart = '2026-10-19'
+  const conditions = { region: 'DE-BE', role: null }
+  const source = { name: 'Synthetic operator', url: 'https://example.test/feed', reuse_basis: 'user-provided',
+    license_url: null, attribution: null, posting_id_namespace: 'synthetic-test' }
+  const cohort = { label: 'Synthetic observers', method_version: 'synthetic-1', country_code: 'DE' }
+  const latest = { file_sha256: 'c'.repeat(64), observed_on: '2026-10-24', imported_at: '2026-10-24T10:00:00Z' }
+  let settings = { revision: 1, state: 'active', conditions, source, cohort }
+  const attempts = []
+  const reviews = []
+  await page.setViewportSize({ width, height: 1000 })
+  const workspace = await openWorkspace(browser, { workspaceFile, extraRoutes: {
+    'GET /home/activity': route => route.fulfill({ headers: workspaceReceipt(workspaceFile), json: { events: [], recording_started_at: null } }),
+    'GET /home/weekly-review': (route, request) => {
+      expect(request.headers()[EXPECTED_FILE]).toBe(workspaceFile)
+      const week = new URL(request.url()).searchParams.get('week_start')
+      return route.fulfill({ headers: workspaceReceipt(workspaceFile), json: {
+        week_start: week, week_revision: reviews.length, interviews: week === weekStart ? interviews : [],
+        reviews, tracking: { settings, latest },
+      } })
+    },
+    'POST /home/weekly-review': (route, request) => {
+      expect(request.headers()[EXPECTED_FILE]).toBe(workspaceFile)
+      expect(new URL(request.url()).searchParams.get('week_start')).toBe(weekStart)
+      const body = request.postDataJSON()
+      expect(body.expected_tracking_revision).toBe(settings.revision)
+      expect(body.expected_tracking_file_sha256).toBe(latest.file_sha256)
+      attempts.push(body)
+      const previous = settings.conditions
+      const changed = body.conditions.region !== previous.region || body.conditions.role !== previous.role
+      settings = { ...settings, conditions: body.conditions, revision: settings.revision + Number(changed) }
+      const review = {
+        operation_id: body.operation_id, week_start: weekStart, revision: reviews.length + 1, saved_at: NOW, note: body.note,
+        feedback: interviews.find(item => item.event.event_id === body.event_id) ?? null,
+        previous_conditions: previous, conditions: settings.conditions, tracking_revision: settings.revision,
+        tracking_snapshot: latest, applies_from: '2026-11-29',
+      }
+      reviews.unshift(review)
+      return route.fulfill({ headers: workspaceReceipt(workspaceFile), json: review })
+    },
+  } })
+  const open = page.getByRole('button', { name: 'Review the week', exact: true })
+  const dialog = page.getByRole('dialog', { name: 'Weekly review', exact: true })
+  await open.press('Enter')
+  await dialog.getByLabel('Week starting Monday', { exact: true }).fill(weekStart)
+  const openWeek = dialog.getByRole('button', { name: 'Open review week', exact: true })
+  await expect(openWeek).toBeEnabled()
+  await openWeek.press('Enter')
+  await expect(dialog.locator(`time[datetime="${weekStart}"]`)).toBeVisible()
+  return {
+    ...workspace, open, dialog, attempts,
+    changeTracking: next => { settings = { ...settings, conditions: next, revision: settings.revision + 1 } },
+    note: dialog.getByRole('textbox', { name: 'Review note', exact: true }),
+    region: dialog.getByLabel('Next-week region', { exact: true }),
+    role: dialog.getByLabel('Next-week role', { exact: true }),
+    save: dialog.getByRole('button', { name: 'Save review and apply conditions', exact: true }),
+    close: dialog.getByRole('button', { name: 'Close weekly review', exact: true }),
+  }
+}
+
+for (const width of [1440, 900]) {
+  test(`R056-22 reopening a weekly draft keeps newer untouched tracking conditions at ${width}×1000`, async ({ page, context, baseURL }) => {
+    const { open, dialog, note, region, role, save, close, nav, attempts, changeTracking, unexpected, diagnostics } =
+      await openWeeklyDraft({ page, context, baseURL }, width)
+    await expect(region).toHaveValue('DE-BE')
+    const editedNote = 'Keep the reflection from this past week.'
+    await note.fill(editedNote)
+    await close.press('Enter')
+    await expect(dialog).toHaveCount(0)
+
+    changeTracking({ region: 'DE-HH', role: 'Rail traffic' })
+    await nav.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+    await open.press('Enter')
+    await expect(note).toHaveValue(editedNote)
+    await expect(region).toHaveValue('DE-HH')
+    await expect(role).toHaveValue('Rail traffic')
+    await save.press('Enter')
+    const saved = dialog.getByRole('region', { name: 'Saved weekly reviews' })
+    await expect(saved.getByText(editedNote, { exact: true })).toBeVisible()
+    expect(attempts).toHaveLength(1)
+    expect(attempts[0]).toMatchObject({ expected_tracking_revision: 2, note: editedNote,
+      conditions: { region: 'DE-HH', role: 'Rail traffic' } })
+
+    await dialog.getByRole('button', { name: 'Write another review', exact: true }).press('Enter')
+    await note.fill('Keep this explicit location change.')
+    await region.selectOption('DE-BB')
+    await close.press('Enter')
+    await expect(dialog).toHaveCount(0)
+    changeTracking({ region: 'DE-NI', role: 'Signal maintenance' })
+    await open.press('Enter')
+    await expect(region).toHaveValue('DE-BB')
+    await expect(role).toHaveValue('Signal maintenance')
+    await save.press('Enter')
+    await expect(saved.getByText('Keep this explicit location change.', { exact: true })).toBeVisible()
+    expect(attempts[1]).toMatchObject({ expected_tracking_revision: 3, conditions: { region: 'DE-BB', role: 'Signal maintenance' } })
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+
+  test(`R056-23 weekly interview feedback distinguishes both Berlin fall-back sessions at ${width}×1000`, async ({ page, context, baseURL }) => {
+    const applicationProof = { application_id: APPLICATION_ID, card_key: CARD_KEY, applied_on: '2026-10-15',
+      cv_version: null, cover_letter_version: null, has_cv_text: false, has_cover_letter_text: false, assessment: null }
+    const interviews = ['2026-10-25T00:30:00Z', '2026-10-25T01:30:00Z'].map((startsAt, index) => ({
+      event: interview(FIRST, `a0000000-0000-4000-8000-00000000006${index}`, startsAt).event,
+      reflection: { text: `Feedback for the ${index ? 'second' : 'first'} session.`, revision: 1 },
+      application: applicationProof,
+    }))
+    const { dialog, note, save, attempts, unexpected, diagnostics } = await openWeeklyDraft({ page, context, baseURL }, width, interviews)
+    const options = dialog.getByRole('combobox', { name: 'Interview feedback (optional)' })
+    const labels = await options.getByRole('option').allTextContents()
+    expect(labels[1]).toMatch(/02:30.*GMT\+2/)
+    expect(labels[2]).toMatch(/02:30.*GMT\+1/)
+    const cards = dialog.getByRole('region', { name: 'Interview feedback for this week' }).getByRole('article')
+    await expect(cards.nth(0).locator('time').first()).toHaveText(/02:30.*GMT\+2/)
+    await expect(cards.nth(1).getByRole('button', { name: 'Open saved interview', exact: true }))
+      .toHaveAccessibleDescription(/02:30.*GMT\+1/)
+    await options.selectOption(`${interviews[1].event.event_id}:0:1`)
+    await note.fill('Keep the later of the two interview sessions.')
+    await save.press('Enter')
+    const saved = dialog.getByRole('region', { name: 'Saved weekly reviews' })
+    await expect(saved.locator('time[datetime="2026-10-25T01:30:00Z"]')).toHaveText(/02:30.*GMT\+1/)
+    expect(attempts).toHaveLength(1)
+    expect(attempts[0].event_id).toBe(interviews[1].event.event_id)
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
 for (const width of [1440, 900]) {
   test(`NS-15 keeps interview sessions and notes in the verified original application at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })

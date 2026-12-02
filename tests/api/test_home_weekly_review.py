@@ -17,7 +17,8 @@ from tracer.settings.api_key_store import ApiKeyStore
 from tracer.workspace_archive import WorkspaceArchiveError, export_workspace, restore_workspace, verify_workspace_archive
 
 from tests.api.test_home_application_assessments import evaluate, save_card
-from tests.api.test_market_tracking import CONDITIONS, FIRST, SECOND, TRACKING, accept, configure, posting, snapshot, start_tracking
+from tests.api.test_market_decisions import DECISIONS, prepare
+from tests.api.test_market_tracking import CONDITIONS, FIRST, REVIEW, SECOND, TRACKING, accept, configure, posting, snapshot, start_tracking
 
 
 PATH = "/home/weekly-review"
@@ -114,6 +115,7 @@ def test_weekly_review_uses_berlin_civil_week_and_read_has_no_writes(tmp_path):
         assert_error(client.get(PATH, params={"week_start": WEEK.isoformat()}), "home.invalid_request", 422)
         assert read_week(client, headers) == {
             "week_start": WEEK.isoformat(), "week_revision": 0, "interviews": [], "reviews": [], "tracking": None,
+            "market": {"handled": [], "decisions": [], "undated_handled_count": 0},
         }
         original = application(client, applied_on=date(2024, 10, 25))
         excluded, _ = interview(client, original, "2024-10-27T22:59:59Z", "Before Berlin Monday")
@@ -233,6 +235,140 @@ def test_weekly_review_captures_reflection_and_exact_application_then_restores(t
         assert removed.rowcount == 1
     with pytest.raises(WorkspaceArchiveError, match="weekly review"):
         export_workspace(database, tmp_path / "missing-lineage.tracer-workspace")
+
+
+def test_weekly_review_follows_handled_job_to_decision_task_and_exact_application(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    today = datetime.now(BERLIN).date()
+    week = today - timedelta(days=today.weekday())
+    with open_workspace(database) as client:
+        headers = proof(client)
+        start_tracking(client, snapshot(FIRST))
+        selected_job = posting("selected", region="DE-BE", published_on="2024-02-05",
+                               source_record_url="https://example.test/record/selected")
+        accepted = accept(client, snapshot(SECOND, selected_job, posting(
+            "other", title=selected_job["title"], region="DE-BE", published_on="2024-02-05",
+        )))
+        observed = {"file_sha256": accepted["file_sha256"], "posting_id": "selected"}
+        draft = check(client.get("/market/observation/card-draft", params=observed))
+        imported = check(client.post("/posting/import", json={"kind": "url", "url": draft["source_url"]}), 201)
+        card = check(client.post("/posting/card", json={
+            "creation_id": str(uuid4()), "import_key": imported["import_key"],
+            "observed_posting": observed, "posting": draft["draft"]["postings"][0]["details"],
+        }), 201)
+        comparison = prepare(client, card)
+        decision = check(client.post(DECISIONS, headers=headers, json={
+            **comparison, "observation": observed, "chosen_side": "reference",
+            "reason": "Follow transit research evidence.", "revisit_on": (week + timedelta(days=8)).isoformat(),
+        }), 201)
+        original = check(client.post("/home/applications", json={
+            "application_id": str(uuid4()), "card_key": card["card_key"], "applied_on": today.isoformat(),
+            "cv_version": "Exact CV", "cv_text": "Unshared synthetic text",
+            "assessment": {field: comparison["reference"][field] for field in ("match_id", "revision")},
+        }), 201)
+        check(client.post("/home/applications", json={
+            "application_id": str(uuid4()), "card_key": comparison["related"]["card_key"],
+            "applied_on": today.isoformat(),
+        }), 201)
+        first, _ = interview(client, original, f"{week.isoformat()}T09:00:00+01:00", "First session feedback")
+        second, _ = interview(client, original, f"{week.isoformat()}T10:00:00+01:00", "Second session feedback")
+        tracking = check(client.get(TRACKING))
+        handling = {
+            **observed, "expected_revision": 0, "status": "handled",
+            "expected_tracking_revision": tracking["settings"]["revision"],
+        }
+        handled = check(client.put(REVIEW, headers=headers, json=handling))
+        # An unchanged action has no new review receipt. A future change of status does not
+        # erase the fact that this observation was handled during the selected week.
+        assert check(client.put(REVIEW, headers=headers, json={**handling, "expected_revision": 1})) == handled
+        check(client.put(REVIEW, headers=headers, json={**handling, "expected_revision": 1, "status": "later"}))
+        task = check(client.post(f"/home/tasks/{decision['decision_id']}/complete"))
+        selected_week = read_week(client, headers, week)
+        data = selected_week["market"]
+        selected, = data["handled"]
+        assert selected["item"] == handled
+        assert datetime.fromisoformat(selected["handled_at"]).astimezone(BERLIN).date() == today
+        assert selected["decision_ids"] == [decision["decision_id"]]
+        assert selected["applications"] == [{
+            "application_id": original["application_id"], "card_key": card["card_key"],
+            "applied_on": original["applied_on"], "cv_version": "Exact CV",
+            "cover_letter_version": None, "assessment": original["assessment"],
+            "has_cv_text": True, "has_cover_letter_text": False,
+        }]
+        assert data["decisions"] == [{"decision": {**decision, "task": task}, "applications": selected["applications"]}]
+        assert data["undated_handled_count"] == 0
+        assert read_week(client, headers, week - timedelta(days=7))["market"] == {
+            "handled": [], "decisions": [], "undated_handled_count": 0,
+        }
+        assert [value["event"] for value in selected_week["interviews"]] == [first, second]
+        assert "Unshared synthetic text" not in json.dumps(selected_week)
+        review = check(save_review(client, headers, make_request(
+            selected_week["tracking"], event_id=second["event_id"], expected_event_revision=0,
+            expected_reflection_revision=1,
+        ), week))
+        assert review["feedback"]["reflection"]["text"] == "Second session feedback"
+        assert review["conditions"] == UPDATED_CONDITIONS
+
+    archive = tmp_path / "weekly-history.tracer-workspace"
+    restored = tmp_path / "restored"
+    export_workspace(database, archive)
+    verify_workspace_archive(archive)
+    restore_workspace(archive, restored)
+    with open_workspace(restored / database.name) as client:
+        assert client.get(PATH, headers=headers, params={"week_start": week.isoformat()}).status_code == 409
+        view = read_week(client, proof(client), week)
+        assert view["market"] == data
+        assert view["reviews"] == [review]
+
+
+def test_weekly_review_never_infers_handling_date_for_legacy_rows(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    with open_workspace(database) as client:
+        headers = proof(client)
+        start_tracking(client, snapshot(FIRST))
+        accept(client, snapshot(SECOND, posting("legacy", region="DE-BE", published_on="2024-02-05")))
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute("UPDATE market_observation_tracking_review SET status='handled', revision=1")
+        assert read_week(client, headers)["market"] == {
+            "handled": [], "decisions": [], "undated_handled_count": 1,
+        }
+
+
+def test_weekly_market_handling_respects_both_dst_boundaries_and_validates_archives(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    week = date(2024, 10, 21)
+    timestamps = {
+        "preceding": "2024-10-20T21:59:59+00:00",
+        "first": "2024-10-20T22:00:00+00:00",
+        "last": "2024-10-27T22:59:59+00:00",
+        "following": "2024-10-27T23:00:00+00:00",
+    }
+    with open_workspace(database) as client:
+        headers = proof(client)
+        _, tracking = start_tracking(client, snapshot(FIRST))
+        accepted = accept(client, snapshot(SECOND, *(
+            posting(key, region="DE-BE", published_on="2024-02-05") for key in timestamps
+        )))
+        for key in timestamps:
+            check(client.put(REVIEW, headers=headers, json={
+                "file_sha256": accepted["file_sha256"], "posting_id": key, "status": "handled",
+                "expected_revision": 0, "expected_tracking_revision": tracking["settings"]["revision"],
+            }))
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.executemany(
+                "UPDATE market_observation_handling SET handled_at=? WHERE posting_id=?",
+                ((timestamp, key) for key, timestamp in timestamps.items()),
+            )
+        before = database.read_bytes()
+        selected = read_week(client, headers, week)["market"]["handled"]
+        assert [value["item"]["change"]["job"]["source_posting_id"] for value in selected] == ["last", "first"]
+        assert database.read_bytes() == before
+
+    export_workspace(database, tmp_path / "civil-week.tracer-workspace")
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("UPDATE market_observation_handling SET handled_at='2024-10-27T23:00:00' WHERE posting_id='following'")
+    with pytest.raises(WorkspaceArchiveError, match="Market change reviews"):
+        export_workspace(database, tmp_path / "misdated-civil-week.tracer-workspace")
 
 
 def test_weekly_review_preserves_legacy_adjustment_without_a_receipt(tmp_path):

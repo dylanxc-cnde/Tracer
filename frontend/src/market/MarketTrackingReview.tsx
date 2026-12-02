@@ -4,7 +4,7 @@ import { useInformationHeight } from '../components/motion/useInformationHeight'
 import {
   getMarketTrackingReview, MarketTrackingError, reviewSettingsChanged, sameReviewTrackingSettings, saveMarketTrackingReview, trackedChangeDistinctions, trackingReviewKey,
 } from './marketTracking'
-import type { TrackingReviewItem, TrackingReviewStatus, TrackingSettings } from './marketTracking'
+import type { MarketTracking, TrackingReviewItem, TrackingReviewStatus } from './marketTracking'
 import { formatDay } from './observations'
 import type { MarketObservation } from './observations'
 import type { MarketJobRead } from '../pages/marketJobs'
@@ -16,14 +16,16 @@ const reviewChoices = {
 } as const
 const numberFormat = new Intl.NumberFormat('en-GB')
 const pageSize = 15
-type ReviewRead = { items: TrackingReviewItem[]; observation: MarketObservation | null; settings: TrackingSettings | null }
+type ReviewRead = { items: TrackingReviewItem[]; observation: MarketObservation | null; tracking: MarketTracking }
+type ReviewFocus = { control: HTMLElement } | { key: string; trigger: HTMLButtonElement }
 
-export function MarketTrackingReview({ workspaceFile, active, observation, settings, onOpenCard, onDismissCard,
+export function MarketTrackingReview({ workspaceFile, active, observation, tracking, onAdoptTracking, onOpenCard, onDismissCard,
   cardRead, missingCardKeys, onShowCurrent }: {
   workspaceFile: string
   active: boolean
   observation: MarketObservation | null
-  settings: TrackingSettings | null
+  tracking: MarketTracking | null
+  onAdoptTracking: (previousFile: string | null, refreshed: MarketTracking) => void
   onOpenCard: (key: string, trigger: HTMLButtonElement) => void
   onDismissCard: (disclosure: HTMLDetailsElement) => void
   cardRead: MarketJobRead | null
@@ -44,25 +46,37 @@ export function MarketTrackingReview({ workspaceFile, active, observation, setti
   const reloadAfterWrite = useRef(false)
   const disclosure = useRef<HTMLDetailsElement>(null)
   const summary = useRef<HTMLElement>(null)
-  const returnFocus = useRef<HTMLButtonElement | null>(null)
-  const items = verified && sameReviewTrackingSettings(verified.settings, settings) ? verified.items : undefined
+  const list = useRef<HTMLUListElement>(null)
+  const returnFocus = useRef<ReviewFocus | null>(null)
+  const settings = tracking?.settings ?? null
+  const latestFile = tracking?.latest?.file_sha256 ?? null
+  const items = verified && sameReviewTrackingSettings(verified.tracking.settings, settings) &&
+    (verified.tracking.latest?.file_sha256 ?? null) === latestFile ? verified.items : undefined
   const { frameRef, contentRef, animateHeight } = useInformationHeight(false)
 
   useEffect(() => () => { readRequest.current?.abort(); writeRequest.current?.abort() }, [])
   useLayoutEffect(animateHeight, [items, loading, saving, error, feedback, limit, animateHeight])
   useLayoutEffect(() => {
-    const control = returnFocus.current
+    const focus = returnFocus.current
     returnFocus.current = null
-    if (!control || !active || !open) return
-    if (document.activeElement === document.body) {
-      (control.isConnected ? control : summary.current)?.focus({ preventScroll: true })
+    if (!focus || !active || !open) return
+    const focused = document.activeElement
+    let target: HTMLElement | null | undefined
+    if ('key' in focus) {
+      if (focused !== focus.trigger && focused !== document.body) return
+      target = Array.from(list.current?.children ?? []).find((row): row is HTMLElement =>
+        row instanceof HTMLElement && row.dataset.reviewKey === focus.key)
+    } else {
+      if (focused !== focus.control && focused !== document.body) return
+      target = focus.control.isConnected ? focus.control : summary.current
     }
-    if (document.activeElement !== control) return
-    const row = control.closest('li')
-    const viewportHeight = control.closest('main')?.clientHeight ?? window.innerHeight
-    const visibleTarget = row && row.getBoundingClientRect().height < viewportHeight - 24 ? row : control
+    if (!target) return
+    target.focus({ preventScroll: true })
+    const row = target.closest('[data-review-key]')
+    const viewportHeight = target.closest('main')?.clientHeight ?? window.innerHeight
+    const visibleTarget = row && row.getBoundingClientRect().height < viewportHeight - 24 ? row : target
     visibleTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [items, active, open])
+  }, [items, keptItem, limit, active, open])
 
   async function read() {
     if (!active || !open) return
@@ -76,7 +90,8 @@ export function MarketTrackingReview({ workspaceFile, active, observation, setti
     try {
       const received = await getMarketTrackingReview(workspaceFile, request.signal)
       if (readRequest.current === request && !request.signal.aborted) {
-        if (!sameReviewTrackingSettings(received.settings, settings)) throw new MarketTrackingError(reviewSettingsChanged)
+        if (!sameReviewTrackingSettings(received.tracking.settings, settings)) throw new MarketTrackingError(reviewSettingsChanged)
+        if ((received.tracking.latest?.file_sha256 ?? null) !== latestFile) onAdoptTracking(latestFile, received.tracking)
         setVerified({ ...received, observation })
       }
     } catch (caught) {
@@ -103,23 +118,27 @@ export function MarketTrackingReview({ workspaceFile, active, observation, setti
     request.abort()
     readRequest.current = null
     setLoading(false)
-  }, [open, active, observation, settings, reload])
+  }, [open, active, observation, settings?.revision, reload])
 
-  const canChoose = active && open && !error && !loading && !saving && settings !== null &&
+  const canChoose = active && open && !error && !loading && !saving && settings !== null && latestFile !== null &&
     items !== undefined && verified?.observation === observation
-  async function save(item: TrackingReviewItem, status: TrackingReviewStatus, trigger: HTMLButtonElement) {
-    if (!canChoose || !settings || item.status === status || readRequest.current || writeRequest.current) return
+  async function save(item: TrackingReviewItem, status: TrackingReviewStatus) {
+    if (!canChoose || !settings || !latestFile || item.status === status || readRequest.current || writeRequest.current) return
     const request = new AbortController()
     writeRequest.current = request
     setSaving(true)
     setFeedback('')
     try {
-      const saved = await saveMarketTrackingReview(item, status, settings.revision, workspaceFile, request.signal)
+      const saved = await saveMarketTrackingReview(item, status, { revision: settings.revision, latestFile }, workspaceFile, request.signal)
       if (request.signal.aborted) return
       const key = trackingReviewKey(item)
-      if (document.activeElement === trigger) {
-        returnFocus.current = trigger
-        setKeptItem(key)
+      const focused = document.activeElement
+      if (focused instanceof HTMLElement && list.current?.contains(focused)) {
+        const focusedRow = focused.closest<HTMLElement>('[data-review-key]')
+        if (focusedRow?.dataset.reviewKey) {
+          returnFocus.current = { control: focused }
+          setKeptItem(focusedRow.dataset.reviewKey)
+        }
       }
       setVerified(current => current && { ...current, items: current.items.map(entry =>
         trackingReviewKey(entry) === key ? { ...entry, status: saved.status, revision: saved.revision } : entry) })
@@ -146,6 +165,13 @@ export function MarketTrackingReview({ workspaceFile, active, observation, setti
   })))
   const pending = items?.filter(item => item.status === 'pending').length ?? 0
   const later = items?.filter(item => item.status === 'later').length ?? 0
+
+  function showMore(trigger: HTMLButtonElement) {
+    const firstNew = sorted?.slice(limit).find(item => trackingReviewKey(item) !== keptItem)
+    if (firstNew && document.activeElement === trigger) returnFocus.current = { key: trackingReviewKey(firstNew), trigger }
+    setLimit(value => value + pageSize)
+  }
+
   return <details ref={disclosure} className="market-tracking__review information-details" open={open} onToggle={event => {
     if (event.target !== event.currentTarget) return
     if (!event.currentTarget.open) onDismissCard(event.currentTarget)
@@ -166,14 +192,15 @@ export function MarketTrackingReview({ workspaceFile, active, observation, setti
       {feedback && <p role="status">{feedback}</p>}
       {error && <p role="alert" className="market-evidence__error">{error}{items && ' Showing the last saved review.'}</p>}
       {items?.length === 0 && <p>No tracked changes to review.</p>}
-      {visibleItems && visibleItems.length > 0 && <ul aria-label="Changes to review">
-        {visibleItems.map(item => {
+      {visibleItems && visibleItems.length > 0 && <ul ref={list} aria-label="Changes to review" className={open ? 'information-reveal' : undefined}>
+        {visibleItems.map((item, index) => {
           const { change, snapshot } = item
           const postingId = change.job.source_posting_id
           const cardKey = change.job.card_key
           const key = trackingReviewKey(item)
           const distinction = distinctions?.get(key)
           return <ChangeRow key={key} change={change} observedOn={snapshot.observed_on} distinction={distinction}
+            reviewRow={{ key, arrival: index % pageSize }}
             onOpenCard={onOpenCard} opening={!canChoose || (cardRead?.status === 'loading' && cardRead.cardKey === cardKey)}
             cardMissing={cardKey !== null && missingCardKeys.has(cardKey)}
             showCurrentDisabled={!canChoose}
@@ -186,14 +213,14 @@ export function MarketTrackingReview({ workspaceFile, active, observation, setti
                 {Object.entries(reviewChoices).map(([status, choice]) =>
                   <button key={status} type="button" aria-disabled={!canChoose || status === item.status}
                     aria-label={distinction && `${choice.action}, ${distinction.label}`}
-                    onClick={event => void save(item, status as TrackingReviewStatus, event.currentTarget)}>{choice.action}</button>)}
+                    onClick={() => void save(item, status as TrackingReviewStatus)}>{choice.action}</button>)}
               </div>
             </div>
           </ChangeRow>
         })}
       </ul>}
       {items && visibleItems && items.length > visibleItems.length && <div className="market-evidence__actions">
-        <button type="button" onClick={() => setLimit(value => value + pageSize)}>Show more review items</button>
+        <button type="button" onClick={event => showMore(event.currentTarget)}>Show more review items</button>
       </div>}
     </div></div>
   </details>

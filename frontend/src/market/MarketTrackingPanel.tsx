@@ -5,7 +5,7 @@ import { MarketTrackingReview } from './MarketTrackingReview'
 import { formatDay, regions } from './observations'
 import type { MarketObservation } from './observations'
 import { getMarketTracking, MarketTrackingError, MarketTrackingWorkspaceError,
-  sameTrackingConditions, sameTrackingScope, saveMarketTracking, trackedChangeDistinctions } from './marketTracking'
+  sameReviewTrackingSettings, sameTrackingConditions, sameTrackingScope, saveMarketTracking, trackedChangeDistinctions } from './marketTracking'
 import type {
   MarketTracking, SaveMarketTracking, TrackingChoice, TrackingConditions, TrackingScope,
 } from './marketTracking'
@@ -165,6 +165,11 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
     ? sameTrackingScope(settings, draft.scope)
     : !!candidate && sameTrackingScope(candidate, draft.scope))
 
+  function adoptReviewTracking(previousFile: string | null, refreshed: MarketTracking) {
+    setTracking(current => current && (current.latest?.file_sha256 ?? null) === previousFile &&
+      sameReviewTrackingSettings(current.settings, refreshed.settings) ? refreshed : current)
+  }
+
   return <details ref={disclosure} className="market-tracking" hidden={suspended} open={open} onToggle={event => {
     if (event.currentTarget !== event.target) return
     const expanded = event.currentTarget.open
@@ -237,7 +242,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
         onClick={() => { if (!busy) void read() }}>{readFailed ? 'Retry loading tracking' : 'Refresh tracking'}</button></div>}
       {workspaceFile && <MarketTrackingReview key={workspaceFile} workspaceFile={workspaceFile}
         active={open && observationReady && !suspended && !busy && !readFailed && tracking !== null}
-        observation={observation} settings={settings ?? null} onOpenCard={onOpenCard}
+        observation={observation} tracking={tracking} onAdoptTracking={adoptReviewTracking} onOpenCard={onOpenCard}
         onDismissCard={onDismissCard} cardRead={cardRead} missingCardKeys={missingCardKeys} onShowCurrent={onShowCurrent} />}
       {settings && !comparison && <p>Import a later comparable batch from this source to see changes.</p>}
       {comparison && <>

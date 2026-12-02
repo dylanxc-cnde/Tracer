@@ -6,6 +6,7 @@ from uuid import UUID
 from tracer.settings.workspace_file import ProfileWorkspaceFile
 
 from .card_draft import create_market_card_draft
+from .handling import record_handled_review
 from .models import (
     ImportedMarketObservation,
     ImportedMarketObservationJob,
@@ -237,11 +238,13 @@ class MarketObservationService:
     def read_tracking_review(self, *, workspace_file: ProfileWorkspaceFile) -> MarketTrackingReview:
         with self._store.transaction(workspace_file=workspace_file) as connection:
             tracked = self._store.get_tracking(connection)
-            if tracked is None:
-                return MarketTrackingReview(items=(), settings=None)
-            settings = tracked.settings.model_copy(update={"source": tracked.latest.source})
+            tracking = self._tracking_view(tracked)
+            settings = tracking.settings
+            if tracked is None or settings is None:
+                return MarketTrackingReview(items=(), settings=None, tracking=tracking)
             return MarketTrackingReview(
                 settings=settings,
+                tracking=tracking,
                 items=tuple(
                     item for item in self._store.read_tracking_review(connection, tracked.comparison)
                     if matches_tracking_conditions(item.change.job, settings.conditions)
@@ -255,6 +258,11 @@ class MarketObservationService:
             tracked = self._store.get_tracking(connection)
             if tracked is None or tracked.settings.revision != request.expected_tracking_revision:
                 raise MarketTrackingError("market.tracking_review_settings_conflict")
+            if (
+                request.expected_latest_file_sha256 is not None
+                and request.expected_latest_file_sha256 != tracked.latest.file_sha256
+            ):
+                raise MarketTrackingError("market.tracking_review_batch_conflict")
             key = (request.file_sha256, request.posting_id)
             stored = self._store.read_tracking_review_item(connection, *key)
             item = stored or self._store.read_tracking_review_item(connection, *key, tracked.comparison)
@@ -271,6 +279,8 @@ class MarketObservationService:
             saved = self._store.read_tracking_review_item(connection, *key)
             if saved != updated:
                 raise DataError("Market tracking review was not saved")
+            if saved.status == "handled":
+                record_handled_review(connection, saved)
             return saved
 
     def save_tracking(

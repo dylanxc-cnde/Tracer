@@ -79,6 +79,18 @@
   border-radius: var(--radius-control);
 }
 .weekly-review__saved > :not(summary) { margin-block: 8px; }
+.weekly-review__market-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.weekly-review__market-list button { justify-self: start; }
+.weekly-review__decision-title:focus {
+  outline: 2px solid var(--color-action-primary);
+  outline-offset: 2px;
+}
 .weekly-review summary {
   min-height: 44px;
   padding-block: 10px;

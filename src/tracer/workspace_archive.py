@@ -5,17 +5,22 @@ import shutil
 import sqlite3
 import zlib
 from contextlib import closing, suppress
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
-from tracer.home.models import ApplicationCreation
-from tracer.home.weekly_review import verify_weekly_review_archive
-from tracer.market.decisions import verify_market_decision_archive
+from tracer.home.models import ApplicationAssessmentReference, ApplicationCreation
+from tracer.home.weekly_review import WeeklyReview, verify_weekly_review_archive
+from tracer.market.decisions import MarketDecision, verify_market_decision_archive
+from tracer.market.handling import verify_market_handling_archive
 from tracer.market.models import (
     ImportedMarketObservation,
+    MarketObservationChange,
     MarketObservedPostingReference,
+    MarketSnapshotRef,
+    MarketTrackedPosting,
 )
 from tracer.market.relink import (
     accepted_observation,
@@ -23,7 +28,8 @@ from tracer.market.relink import (
     matches_original_card,
     same_accepted_observation,
 )
-from tracer.market.store import verify_tracking_review_archive
+from tracer.market.store import MarketObservationStore, verify_tracking_review_archive
+from tracer.matching.store import MatchStore
 from tracer.postings.models.posting_card import PostingCard
 from tracer.postings.services.create_posting_card import confirmation_request_hash
 from tracer.settings.models import AppSettings
@@ -40,10 +46,14 @@ MAX_MATERIAL_BYTES = MAX_MATERIAL_CODE_POINTS * 4
 INVALID_APPLICATION_MATERIALS = (
     "The database contains incompatible application materials."
 )
+INVALID_APPLICATION_ASSESSMENTS = (
+    "The database contains inconsistent application assessments."
+)
 INVALID_MARKET_CARD_LINKS = "The database contains inconsistent Market Card links."
 INVALID_MARKET_TRACKING_REVIEW = "The database contains inconsistent Market change reviews."
 INVALID_MARKET_DECISIONS = "The database contains inconsistent Market comparison decisions."
 INVALID_WEEKLY_REVIEWS = "The database contains inconsistent weekly reviews."
+INVALID_OBSERVATION_DATES = "The database contains conflicting Market observation dates."
 _MARKET_RELINK_EVIDENCE = "market_observation_relink_evidence"
 _MARKET_CARD_ALIASES = "market_observation_card_aliases"
 _MARKET_CARD_LINKS = "market_observation_card_links"
@@ -72,7 +82,37 @@ def _matches_material_body(flag: object, present: bool, body: object) -> bool:
     )
 
 
-def _verify_application_material_receipts(
+def _verify_application_assessment(
+    database: sqlite3.Connection, application_id: str, card_key: str,
+    receipt: dict, request: str,
+) -> None:
+    stored_reference = receipt.get("assessment")
+    try:
+        requested = json.loads(request)
+    except (TypeError, ValueError):
+        requested = None
+    requested_reference = requested.get("assessment") if isinstance(requested, dict) else None
+    if stored_reference is None and requested_reference is None:
+        return
+    try:
+        reference = ApplicationAssessmentReference.model_validate(stored_reference)
+        creation = ApplicationCreation.model_validate(requested)
+        if (
+            (receipt.get("application_id"), receipt.get("card_key"))
+            == (application_id, card_key)
+            == (str(creation.application_id), str(creation.card_key))
+            and creation.assessment == reference
+            and MatchStore.read_revision(
+                database, creation.card_key, reference.match_id, reference.revision
+            ) is not None
+        ):
+            return
+    except (sqlite3.Error, TypeError, ValueError):
+        raise WorkspaceArchiveError(INVALID_APPLICATION_ASSESSMENTS) from None
+    raise WorkspaceArchiveError(INVALID_APPLICATION_ASSESSMENTS)
+
+
+def _verify_application_receipts(
     database: sqlite3.Connection, *, has_materials: bool
 ) -> None:
     if has_materials:
@@ -114,6 +154,7 @@ def _verify_application_material_receipts(
             raise WorkspaceArchiveError(INVALID_APPLICATION_MATERIALS) from None
         if not isinstance(receipt, dict):
             raise WorkspaceArchiveError(INVALID_APPLICATION_MATERIALS)
+        _verify_application_assessment(database, application_id, card_key, receipt, request)
 
         has_cv_text = receipt.get("has_cv_text")
         has_cover_letter_text = receipt.get("has_cover_letter_text")
@@ -352,6 +393,65 @@ def _verify_market_card_relinks(database: sqlite3.Connection, tables: set[str]) 
         raise WorkspaceArchiveError(INVALID_MARKET_CARD_LINKS) from None
 
 
+def _verify_market_observation_dates(database: sqlite3.Connection, tables: set[str]) -> None:
+    # A digest identifies the observation content. Its receipt may have been
+    # imported again, so only the recorded observation date is immutable.
+    dates: dict[str, date] = {}
+
+    def remember(digest: str, observed_on: date) -> None:
+        if dates.setdefault(digest, observed_on) != observed_on:
+            raise WorkspaceArchiveError(INVALID_OBSERVATION_DATES)
+
+    def snapshot(reference: MarketSnapshotRef | ImportedMarketObservation) -> None:
+        remember(reference.file_sha256, reference.observed_on)
+
+    def change_references(change: MarketObservationChange) -> None:
+        if change.prior_observation is not None:
+            snapshot(change.prior_observation)
+        for evidence in change.previous_evidence.values():
+            snapshot(evidence.observation)
+
+    active = MarketObservationStore.get(database)
+    if active is not None:
+        snapshot(active)
+    tracking = MarketObservationStore.get_tracking(database)
+    if tracking is not None:
+        snapshot(tracking.latest)
+        if tracking.comparison is not None:
+            snapshot(tracking.comparison.previous)
+            snapshot(tracking.comparison.current)
+            for change in tracking.comparison.changes:
+                change_references(change)
+
+    if _MARKET_RELINK_EVIDENCE in tables:
+        for digest, payload, raw in database.execute(
+            "SELECT file_sha256, payload_json, raw_json FROM market_observation_relink_evidence"
+        ):
+            remember(digest, decode_relink_evidence(digest, payload, raw).observed_on)
+    if "market_observation_tracking_review" in tables:
+        for reference, change_payload in database.execute(
+            "SELECT snapshot_json, change_json FROM market_observation_tracking_review"
+        ):
+            snapshot(MarketSnapshotRef.model_validate_json(reference))
+            change_references(MarketObservationChange.model_validate_json(change_payload))
+    if "market_observation_tracked_postings" in tables:
+        for (payload,) in database.execute(
+            "SELECT evidence_json FROM market_observation_tracked_postings"
+        ):
+            posting = MarketTrackedPosting.model_validate_json(payload)
+            snapshot(posting.snapshot)
+            for evidence in posting.earlier_evidence.values():
+                snapshot(evidence.observation)
+    if "market_saved_decisions" in tables:
+        for (payload,) in database.execute("SELECT payload_json FROM market_saved_decisions"):
+            source = MarketDecision.model_validate_json(payload).source
+            if source.file_sha256 is not None and source.observed_on is not None:
+                remember(source.file_sha256, source.observed_on)
+    if "home_weekly_reviews" in tables:
+        for (payload,) in database.execute("SELECT payload_json FROM home_weekly_reviews"):
+            snapshot(WeeklyReview.model_validate_json(payload).tracking_snapshot)
+
+
 def verify_workspace(path: Path) -> None:
     with closing(_read_database(path)) as database:
         database.execute("PRAGMA trusted_schema = OFF")
@@ -430,13 +530,14 @@ def verify_workspace(path: Path) -> None:
             ):
                 raise WorkspaceArchiveError(INVALID_APPLICATION_MATERIALS)
         if has_applications:
-            _verify_application_material_receipts(database, has_materials=has_materials)
+            _verify_application_receipts(database, has_materials=has_materials)
         if _MARKET_CARD_LINKS in table_names:
             _verify_market_card_links(database)
         if {_MARKET_RELINK_EVIDENCE, _MARKET_CARD_ALIASES} & table_names:
             _verify_market_card_relinks(database, table_names)
         try:
             verify_tracking_review_archive(database, table_names)
+            verify_market_handling_archive(database, table_names)
         except sqlite3.DataError:
             raise WorkspaceArchiveError(INVALID_MARKET_TRACKING_REVIEW) from None
         try:
@@ -447,6 +548,12 @@ def verify_workspace(path: Path) -> None:
             verify_weekly_review_archive(database, table_names)
         except sqlite3.DataError:
             raise WorkspaceArchiveError(INVALID_WEEKLY_REVIEWS) from None
+        try:
+            _verify_market_observation_dates(database, table_names)
+        except WorkspaceArchiveError:
+            raise
+        except (sqlite3.Error, TypeError, ValueError):
+            raise WorkspaceArchiveError("The database contains unreadable Market observation history.") from None
 
         settings = database.execute(
             "SELECT payload_json FROM app_settings WHERE settings_key='app'"

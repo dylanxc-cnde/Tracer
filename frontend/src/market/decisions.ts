@@ -93,7 +93,7 @@ function source(value: unknown): boolean {
     text(value.posting_id)
 }
 
-function decision(value: unknown): value is MarketDecision {
+export function isMarketDecision(value: unknown): value is MarketDecision {
   if (!record(value) || !isUuid(value.decision_id) || !match(value.reference) || !match(value.related) ||
     value.reference.card_key === value.related.card_key ||
     (value.chosen_side !== 'reference' && value.chosen_side !== 'related') ||
@@ -150,7 +150,7 @@ async function request(workspace: string, signal: AbortSignal, path = '', body?:
 
 export async function listDecisions(workspace: string, signal: AbortSignal): Promise<MarketDecision[]> {
   const payload = await request(workspace, signal)
-  if (!record(payload) || !Array.isArray(payload.items) || !payload.items.every(decision) ||
+  if (!record(payload) || !Array.isArray(payload.items) || !payload.items.every(isMarketDecision) ||
     new Set(payload.items.map(item => item.decision_id)).size !== payload.items.length) {
     throw new DecisionError('Could not verify saved decisions. Try again.')
   }
@@ -160,13 +160,13 @@ export async function listDecisions(workspace: string, signal: AbortSignal): Pro
 export async function getDecision(id: string, workspace: string, signal: AbortSignal): Promise<MarketDecision | null> {
   const payload = await request(workspace, signal, `/${encodeURIComponent(id)}`)
   if (payload === null) return null
-  if (!decision(payload) || payload.decision_id !== id) throw new DecisionError('Could not verify this saved decision. Try again.')
+  if (!isMarketDecision(payload) || payload.decision_id !== id) throw new DecisionError('Could not verify this saved decision. Try again.')
   return payload
 }
 
 export async function createDecision(body: CreateDecision, workspace: string, signal: AbortSignal): Promise<MarketDecision> {
   const payload = await request(workspace, signal, '', body)
-  if (!decision(payload) || !matchesDecisionRequest(payload, body)) {
+  if (!isMarketDecision(payload) || !matchesDecisionRequest(payload, body)) {
     throw new DecisionError('Could not verify the save. Check for the saved decision before retrying.', true)
   }
   return payload

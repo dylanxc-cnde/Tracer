@@ -18,6 +18,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests.api.factories import make_posting_details
+from tests.api.test_home_application_assessments import application_request, evaluate, save_card
+from tests.api.test_home_weekly_review import make_request, open_workspace, proof, save_review
+from tests.api.test_market_tracking import FIRST, SECOND, accept, posting, snapshot, start_tracking
+from tests.test_workspace_material_integrity import write_archive_with_current_checksum
 from tracer.api.app import create_app
 from tracer.settings.api_key_store import ApiKeyStore
 
@@ -656,6 +660,103 @@ def test_export_restore_reopens_saved_workspace_with_uncheckpointed_records(
             assert disabled.value.code == 503
             disabled.value.close()
     assert not (tmp_path / ".local").exists()
+
+
+def assert_rejected_portable_receipt(tmp_path, source, description):
+    exported = tmp_path / "refused.tracer-workspace"
+    database_bytes = source.read_bytes()
+    result = command(tmp_path, "export", "--database", source, "--output", exported)
+    assert result.returncode == 2, result.stdout
+    assert description in result.stderr
+    assert not exported.exists()
+
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+    received = incoming / "transferred.tracer-workspace"
+    write_archive_with_current_checksum(source, received)
+    before = received.read_bytes()
+    result = command(tmp_path, "verify", "--archive", received)
+    assert result.returncode == 2, result.stdout
+    assert description in result.stderr
+    destination = tmp_path / "refused"
+    result = command(tmp_path, "restore", "--archive", received, "--destination", destination)
+    assert result.returncode == 2, result.stdout
+    assert description in result.stderr
+    assert received.read_bytes() == before
+    assert source.read_bytes() == database_bytes
+    assert not destination.exists()
+
+
+@pytest.mark.parametrize("bound", [True, False], ids=["bound-assessment", "legacy-unbound"])
+def test_portable_application_requires_an_existing_exact_assessment_only_when_bound(tmp_path, bound):
+    source = tmp_path / "source.sqlite3"
+    with open_workspace(source) as client:
+        card_key = save_card(client)
+        request = application_request(card_key)
+        if bound:
+            evaluation = evaluate(client, f"/matching/card/{card_key}")
+            request["assessment"] = {"match_id": evaluation["match_id"], "revision": evaluation["revision"]}
+        created = client.post("/home/applications", json=request)
+        assert created.status_code == 201, created.text
+
+    archive = tmp_path / "valid.tracer-workspace"
+    exported = command(tmp_path, "export", "--database", source, "--output", archive)
+    assert exported.returncode == 0, exported.stderr
+    transferred = tmp_path / "received"
+    transferred.mkdir()
+    moved = archive.rename(transferred / archive.name)
+    verified = command(tmp_path, "verify", "--archive", moved)
+    assert verified.returncode == 0, verified.stderr
+    restored = tmp_path / "restored"
+    result = command(tmp_path, "restore", "--archive", moved, "--destination", restored)
+    assert result.returncode == 0, result.stderr
+    if not bound:
+        assert "assessment" not in created.json()
+        return
+
+    path = f"/home/applications/{request['application_id']}/assessment"
+    with open_workspace(restored / "tracer.sqlite3") as reopened:
+        assert reopened.get(path).json() == evaluation
+    with closing(sqlite3.connect(source)) as connection, connection:
+        removed = connection.execute("DELETE FROM match_revisions").rowcount
+        assert removed == 1
+        assert connection.execute("PRAGMA integrity_check(1)").fetchone() == ("ok",)
+    assert_rejected_portable_receipt(tmp_path, source, "application assessments")
+
+
+@pytest.mark.parametrize("conflict", ["weekly-snapshot", "prior-change"])
+def test_portable_history_refuses_two_observation_dates_for_the_same_file(tmp_path, conflict):
+    source = tmp_path / "source.sqlite3"
+    with open_workspace(source) as client:
+        _, tracking = start_tracking(client, snapshot(
+            FIRST, posting("changed", region="DE-BE", work_mode="onsite")
+        ))
+        headers = proof(client)
+        review = save_review(client, headers, make_request(
+            tracking, conditions=tracking["settings"]["conditions"]
+        ))
+        assert review.status_code == 200, review.text
+        accept(client, snapshot(
+            SECOND, posting("changed", region="DE-BE", work_mode="hybrid")
+        ))
+
+    original = tmp_path / "valid.tracer-workspace"
+    exported = command(tmp_path, "export", "--database", source, "--output", original)
+    assert exported.returncode == 0, exported.stderr
+    with closing(sqlite3.connect(source)) as connection, connection:
+        if conflict == "weekly-snapshot":
+            connection.execute(
+                "UPDATE home_weekly_reviews SET payload_json = "
+                "json_set(payload_json, '$.tracking_snapshot.observed_on', '2024-01-30')"
+            )
+        else:
+            connection.execute(
+                "UPDATE market_observation_tracking_review SET change_json = "
+                "json_set(change_json, '$.prior_observation.observed_on', '2024-01-30')"
+            )
+        assert connection.execute("PRAGMA integrity_check(1)").fetchone() == ("ok",)
+
+    assert_rejected_portable_receipt(tmp_path, source, "conflicting Market observation dates")
 
 
 @pytest.mark.parametrize(

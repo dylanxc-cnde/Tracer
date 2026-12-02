@@ -1,6 +1,7 @@
+import json
 import sqlite3
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Self
 from uuid import UUID
@@ -8,7 +9,12 @@ from zoneinfo import ZoneInfo
 
 from pydantic import Field, ValidationError, field_validator, model_validator
 
-from tracer.market.models import MarketSnapshotRef, MarketTrackingConditions, MarketTrackingSettings, SaveMarketTracking, SnapshotDigest
+from tracer.market.decisions import MarketDecision, MarketDecisionStore
+from tracer.market.handling import read_handled_reviews
+from tracer.market.models import (
+    MarketSnapshotRef, MarketTrackingConditions, MarketTrackingReviewItem, MarketTrackingSettings,
+    SaveMarketTracking, SnapshotDigest,
+)
 from tracer.market.service import MarketObservationService, MarketTrackingError
 from tracer.market.store import MarketObservationStore, StoredMarketTracking
 from tracer.postings.stores.workspace_transaction import posting_transaction
@@ -122,12 +128,31 @@ class WeeklyReviewTracking(HomeModel):
     latest: MarketSnapshotRef
 
 
+class WeeklyHandledJob(HomeModel):
+    handled_at: datetime
+    item: MarketTrackingReviewItem
+    applications: tuple[WeeklyReviewApplication, ...]
+    decision_ids: tuple[UUID, ...]
+
+
+class WeeklyReviewDecision(HomeModel):
+    decision: MarketDecision
+    applications: tuple[WeeklyReviewApplication, ...]
+
+
+class WeeklyReviewMarket(HomeModel):
+    handled: tuple[WeeklyHandledJob, ...]
+    decisions: tuple[WeeklyReviewDecision, ...]
+    undated_handled_count: int = Field(strict=True, ge=0)
+
+
 class WeeklyReviewWeek(HomeModel):
     week_start: date
     week_revision: int = Field(strict=True, ge=0)
     interviews: tuple[WeeklyReviewFeedback, ...]
     reviews: tuple[WeeklyReview, ...]
     tracking: WeeklyReviewTracking | None
+    market: WeeklyReviewMarket
 
 
 def accepts_week(week_start: date, today: date) -> bool:
@@ -136,6 +161,26 @@ def accepts_week(week_start: date, today: date) -> bool:
 
 def _in_week(event: ScheduleEvent, week_start: date) -> bool:
     return 0 <= (event.starts_at.astimezone(_BERLIN).date() - week_start).days < 7
+
+
+def _review_application(
+    application_key: str, card_key: str, original: str, current: str,
+) -> WeeklyReviewApplication:
+    application = ApplicationCreation.model_validate_json(original)
+    recorded = ApplicationRecord.model_validate_json(current)
+    if (
+        (str(application.application_id), str(application.card_key)) != (application_key, card_key)
+        or application.model_dump(exclude={"status"}) != recorded.model_dump(
+            exclude={"status", "created_at", "updated_at", "has_cv_text", "has_cover_letter_text"},
+        )
+    ):
+        raise sqlite3.DataError("Cannot confirm the weekly review application")
+    return WeeklyReviewApplication(
+        application_id=application.application_id, card_key=application.card_key, applied_on=application.applied_on,
+        cv_version=application.cv_version, cover_letter_version=application.cover_letter_version,
+        assessment=application.assessment, has_cv_text=recorded.has_cv_text is True,
+        has_cover_letter_text=recorded.has_cover_letter_text is True,
+    )
 
 
 def _linked_interviews(
@@ -149,32 +194,11 @@ def _linked_interviews(
         f"{_LINKED_INTERVIEWS} WHERE i.event_id=?", (str(event_id),),
     )
     for event_key, application_key, card_key, original, current, event_request, event_payload, text, revision in rows:
-        try:
-            application_id = UUID(application_key)
-        except (AttributeError, TypeError, ValueError):
-            raise sqlite3.DataError("Invalid linked application identity") from None
+        application = _review_application(application_key, card_key, original, current)
         event, event_creation = HomeStore._verified_linked_interview(
-            application_id, card_key, event_key, event_payload, event_request,
+            application.application_id, card_key, event_key, event_payload, event_request,
         )
-        if str(application_id) != application_key or not HomeStore._matches_interview_application(application_id, card_key, current, original):
-            raise sqlite3.DataError("Cannot confirm the weekly review application")
-        application = ApplicationCreation.model_validate_json(original)
-        recorded = ApplicationRecord.model_validate_json(current)
-        yield (
-            event,
-            event_creation,
-            InterviewNote(text=text, revision=revision),
-            WeeklyReviewApplication(
-                application_id=application_id,
-                card_key=application.card_key,
-                applied_on=application.applied_on,
-                cv_version=application.cv_version,
-                cover_letter_version=application.cover_letter_version,
-                assessment=application.assessment,
-                has_cv_text=recorded.has_cv_text is True,
-                has_cover_letter_text=recorded.has_cover_letter_text is True,
-            ),
-        )
+        yield event, event_creation, InterviewNote(text=text, revision=revision), application
 
 
 def _feedback(
@@ -183,6 +207,85 @@ def _feedback(
     for event, _, reflection, application in _linked_interviews(connection, event_id=event_id):
         if _in_week(event, week_start) and has_visible_application_material_text(reflection.text):
             yield WeeklyReviewFeedback(event=event, reflection=reflection, application=application)
+
+
+def _applications_by_card(
+    connection: sqlite3.Connection, keys: set[UUID],
+) -> dict[UUID, list[WeeklyReviewApplication]]:
+    found: dict[UUID, list[WeeklyReviewApplication]] = {}
+    if keys and HomeStore._exists(connection, "home_applications"):
+        rows = connection.execute("""
+            SELECT application_id, card_key, request_json, payload_json
+            FROM home_applications
+            WHERE card_key IN (SELECT value FROM json_each(?))
+            ORDER BY application_id
+            """, (json.dumps(sorted(map(str, keys))),))
+        for row in rows:
+            application = _review_application(*row)
+            found.setdefault(application.card_key, []).append(application)
+    return found
+
+
+def _decision_with_current_task(connection: sqlite3.Connection, decision: MarketDecision) -> MarketDecision:
+    task = HomeStore.read_task_in_transaction(connection, decision.decision_id)
+    if task is None or task.model_copy(update={"completed_at": None}) != decision.task:
+        raise sqlite3.DataError("Weekly review cannot confirm the Market decision's task")
+    return decision.model_copy(update={"task": task})
+
+
+def _market_week(connection: sqlite3.Connection, week: date) -> WeeklyReviewMarket:
+    start = datetime.combine(week, time.min, _BERLIN)
+    end = datetime.combine(week + timedelta(days=7), time.min, _BERLIN)
+    handled, undated = read_handled_reviews(connection, start, end)
+    decisions = MarketDecisionStore.captured_between(connection, start, end)
+    observed_decisions: dict[tuple[str, str], list[MarketDecision]] = {}
+    card_decisions: dict[UUID, list[MarketDecision]] = {}
+    cards: set[UUID] = set()
+    for decision in decisions:
+        chosen = getattr(decision, decision.chosen_side).card_key
+        cards.add(chosen)
+        source = decision.source
+        if source.file_sha256 is not None and source.posting_id is not None:
+            observed_decisions.setdefault((source.file_sha256, source.posting_id), []).append(decision)
+        else:
+            card_decisions.setdefault(chosen, []).append(decision)
+
+    linked_cards_by_digest: dict[str, dict[str, UUID]] = {}
+    handled_with_links = []
+    for handled_at, item in handled:
+        digest, posting_id = item.snapshot.file_sha256, item.change.job.source_posting_id
+        recorded = observed_decisions.get((digest, posting_id), ())
+        if recorded:
+            # The saved decision anchors a historical Card even if the Card link was later removed.
+            keys = tuple(dict.fromkeys(getattr(decision, decision.chosen_side).card_key for decision in recorded))
+        else:
+            if digest not in linked_cards_by_digest:
+                linked_cards_by_digest[digest] = MarketObservationStore.linked_cards(connection, digest)
+            card_key = linked_cards_by_digest[digest].get(posting_id)
+            keys = (card_key,) if card_key is not None else ()
+            recorded = card_decisions.get(card_key, ()) if card_key is not None else ()
+        cards.update(keys)
+        handled_with_links.append((handled_at, item, keys, recorded))
+
+    applications = _applications_by_card(connection, cards)
+    return WeeklyReviewMarket(
+        handled=tuple(
+            WeeklyHandledJob(
+                handled_at=handled_at, item=item,
+                applications=tuple(application for key in keys for application in applications.get(key, ())),
+                decision_ids=tuple(decision.decision_id for decision in recorded),
+            )
+            for handled_at, item, keys, recorded in handled_with_links
+        ),
+        decisions=tuple(
+            WeeklyReviewDecision(
+                decision=_decision_with_current_task(connection, decision),
+                applications=tuple(applications.get(getattr(decision, decision.chosen_side).card_key, ())),
+            )
+            for decision in decisions
+        ),
+        undated_handled_count=undated,
+    )
 
 
 def _has_exact_adjustment_receipt(connection: sqlite3.Connection, event: ScheduleEvent) -> bool:
@@ -305,7 +408,7 @@ class WeeklyReviewStore:
             ))
             return WeeklyReviewWeek(
                 week_start=week_start, week_revision=reviews[0].revision if reviews else 0,
-                interviews=interviews, reviews=reviews, tracking=tracking,
+                interviews=interviews, reviews=reviews, tracking=tracking, market=_market_week(connection, week_start),
             )
 
     def save(self, week_start: date, request: SaveWeeklyReview) -> WeeklyReview:

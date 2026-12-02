@@ -48,7 +48,7 @@ export type TrackingReviewItem = {
   status: TrackingReviewStatus
   revision: number
 }
-type TrackingReview = { settings: TrackingSettings | null; items: TrackingReviewItem[] }
+type TrackingReview = { tracking: MarketTracking; items: TrackingReviewItem[] }
 
 const trackingUrl = 'http://127.0.0.1:8000/market/observation/tracking'
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -201,7 +201,7 @@ export function trackingReviewKey({ snapshot, change }: TrackingReviewItem) {
   return `${snapshot.file_sha256}:${change.job.source_posting_id}`
 }
 
-function isReviewItem(value: unknown): value is TrackingReviewItem {
+export function isReviewItem(value: unknown): value is TrackingReviewItem {
   return record(value) && isSnapshot(value.snapshot) && isChange(value.change, value.snapshot.observed_on) &&
     (value.status === 'pending' || value.status === 'handled' || value.status === 'later') &&
     Number.isSafeInteger(value.revision) && Number(value.revision) >= 0
@@ -210,6 +210,7 @@ function isReviewItem(value: unknown): value is TrackingReviewItem {
 const reviewReadFailure = 'Could not read the saved review. Try again.'
 const reviewWriteFailure = 'Could not confirm the saved status. Read the saved review before choosing again.'
 export const reviewSettingsChanged = 'Saved tracking conditions changed. Use Refresh tracking to review the current conditions.'
+const reviewBatchChanged = 'A newer tracked observation is available. Read the saved review before choosing again.'
 
 async function readReviewResponse(response: Response, workspaceFile: string, failure: string) {
   const value: unknown = await response.json().catch(() => null)
@@ -220,6 +221,7 @@ async function readReviewResponse(response: Response, workspaceFile: string, fai
     throw new MarketTrackingError('Could not verify the original workspace. Reopen it and read the saved review.')
   }
   if (code === 'market.tracking_review_settings_conflict') throw new MarketTrackingError(reviewSettingsChanged)
+  if (code === 'market.tracking_review_batch_conflict') throw new MarketTrackingError(reviewBatchChanged)
   if (code === 'market.tracking_review_revision_conflict' || code === 'market.tracking_review_item_missing') {
     throw new MarketTrackingError('The saved review changed. Read the latest status before choosing again.')
   }
@@ -232,20 +234,21 @@ export async function getMarketTrackingReview(workspaceFile: string, signal: Abo
   })
   const value = await readReviewResponse(response, workspaceFile, reviewReadFailure)
   if (!record(value) || !Array.isArray(value.items) || !value.items.every(isReviewItem) ||
-    (value.settings !== null && !isSettings(value.settings)) ||
-    (value.settings === null && value.items.length > 0) ||
+    !isTracking(value.tracking) ||
+    (value.tracking.settings === null && value.items.length > 0) ||
     new Set(value.items.map(trackingReviewKey)).size !== value.items.length) {
     throw new MarketTrackingError(reviewReadFailure)
   }
-  return { items: value.items, settings: value.settings }
+  return { items: value.items, tracking: value.tracking }
 }
 
 export async function saveMarketTrackingReview(item: TrackingReviewItem, status: TrackingReviewStatus,
-  trackingRevision: number, workspaceFile: string, signal: AbortSignal) {
+  tracking: { revision: number; latestFile: string }, workspaceFile: string, signal: AbortSignal) {
   const response = await fetch(`${trackingUrl}/review`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json', [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile },
     body: JSON.stringify({ file_sha256: item.snapshot.file_sha256, posting_id: item.change.job.source_posting_id,
-      status, expected_revision: item.revision, expected_tracking_revision: trackingRevision }), signal, cache: 'no-store', redirect: 'error',
+      status, expected_revision: item.revision, expected_tracking_revision: tracking.revision,
+      expected_latest_file_sha256: tracking.latestFile }), signal, cache: 'no-store', redirect: 'error',
   })
   const saved = await readReviewResponse(response, workspaceFile, reviewWriteFailure)
   if (!isReviewItem(saved) || trackingReviewKey(saved) !== trackingReviewKey(item) ||

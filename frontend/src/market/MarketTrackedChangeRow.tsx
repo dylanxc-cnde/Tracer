@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { MarketJobSourceLinks } from './MarketObservedJob'
 import { MarketTrackedFieldEvidence } from './MarketTrackedFieldEvidence'
 import { formatDay } from './observations'
@@ -8,17 +8,19 @@ import type { ObservationChange, RowDistinction } from './marketTracking'
 const kindLabels = { new: 'New', changed: 'Changed', reposted: 'Reposted' } as const
 
 export function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing, onShowCurrent, showCurrentDisabled,
-  distinction, children }: {
+  distinction, reviewRow, children }: {
   change: ObservationChange; observedOn: string; onOpenCard: (key: string, trigger: HTMLButtonElement) => void
   opening: boolean; cardMissing: boolean
   onShowCurrent?: (trigger: HTMLButtonElement) => void
   showCurrentDisabled?: boolean
   distinction?: RowDistinction
+  reviewRow?: { key: string; arrival: number }
   children?: ReactNode
 }) {
   const { job } = change
   const cardKey = job.card_key
-  return <li>
+  return <li data-review-key={reviewRow?.key} tabIndex={reviewRow ? -1 : undefined}
+    style={reviewRow && { '--information-order': reviewRow.arrival } as CSSProperties}>
     <article className="market-tracking__change" aria-label={distinction?.label ?? job.title}>
       <div className="market-tracking__job-title"><span>{kindLabels[change.kind]}</span><h4>{job.title}</h4></div>
       {job.employer && <p>{job.employer}</p>}

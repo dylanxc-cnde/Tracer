@@ -427,23 +427,25 @@ class MarketTrackingReviewItem(_MarketModel):
         return self
 
 
-class MarketTrackingReview(_MarketModel):
-    items: tuple[MarketTrackingReviewItem, ...]
-    settings: MarketTrackingSettings | None
-
-
 class SaveMarketTrackingReview(_MarketModel):
     file_sha256: SnapshotDigest
     posting_id: Text
     status: TrackingReviewStatus
     expected_revision: Annotated[int, Field(ge=0)]
     expected_tracking_revision: Annotated[int, Field(ge=1)]
+    expected_latest_file_sha256: SnapshotDigest | None = None
 
 
 class MarketTracking(_MarketModel):
     settings: MarketTrackingSettings | None = None
     latest: MarketSnapshotRef | None = None
     comparison: MarketObservationComparison | None = None
+
+
+class MarketTrackingReview(_MarketModel):
+    items: tuple[MarketTrackingReviewItem, ...]
+    settings: MarketTrackingSettings | None
+    tracking: MarketTracking
 
 
 class MarketTrackedPosting(_MarketModel):

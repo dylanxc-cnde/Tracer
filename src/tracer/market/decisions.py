@@ -251,6 +251,16 @@ class MarketDecisionStore:
             rows = connection.execute(_SELECT + " ORDER BY captured_at DESC, decision_id")
             return MarketDecisions(items=tuple(_read_receipt(row)[1] for row in rows))
 
+    @staticmethod
+    def captured_between(connection: sqlite3.Connection, start: datetime, end: datetime) -> tuple[MarketDecision, ...]:
+        if not _has_decisions(connection):
+            return ()
+        rows = connection.execute(
+            _SELECT + " WHERE captured_at>=? AND captured_at<? ORDER BY captured_at DESC, decision_id",
+            (start.astimezone(UTC).isoformat(), end.astimezone(UTC).isoformat()),
+        )
+        return tuple(_read_receipt(row)[1] for row in rows)
+
     def save(self, request: SaveMarketDecision) -> MarketDecision:
         with posting_transaction(self._database_path, self._workspace_file, write=True, foreign_keys=True) as connection:
             saved = self._get(connection, request.decision_id)
