@@ -38,7 +38,7 @@ function confirmsAdjustment(event: ScheduleEvent, attempt: Attempt) {
 }
 
 export function useEventAdjustment(event: ScheduleEvent | null, refresh: HomeRecordsRefresh,
-  close: (saved?: boolean, laterChange?: boolean) => void, workspaceFile?: string) {
+  close: (saved?: boolean) => void, workspaceFile?: string) {
   const [base, setBase] = useState(event)
   const [pending, setPending] = useState(false)
   const [recovery, setRecovery] = useState<Recovery | null>(null)

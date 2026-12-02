@@ -14,7 +14,7 @@ import {
 } from '../../home/api/home'
 import type {
   ApplicationActivityIntent, ApplicationAssessment, ApplicationHistoryDateRange, ApplicationHistoryStatusFilter, ApplicationRecord, ApplicationStatus,
-  CreateApplicationRequest, CreateTaskRequest, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview, Task,
+  CreateApplicationRequest, CreateTaskRequest, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview, ScheduleEvent, Task,
 } from '../../home/types/home'
 import type { PostingCard } from '../../postings/types/postingCard'
 import type { MarketCardOrigin } from '../../market/observationCardOrigin'
@@ -510,6 +510,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   const [eventReturn, setEventReturn] = useState<{ eventId: string; saved: boolean; fromToday: boolean } | null>(null)
   const [interviewRefresh, setInterviewRefresh] = useState<Record<string, number>>({})
   const [changedInterviewApplication, setChangedInterviewApplication] = useState<string | null>(null)
+  const [changedStandaloneInterview, setChangedStandaloneInterview] = useState<ScheduleEvent | null>(null)
   const initialEventJobKey = eventEditor?.kind === 'create' ? eventEditor.interview?.cardKey ?? eventEditor.initialJob?.card_key : undefined
   const unavailableEventJobKey = data.applications.find(({ record, card_missing }) =>
     card_missing && record.card_key === initialEventJobKey)?.record.card_key
@@ -682,11 +683,12 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
     setAlreadyRecorded(card)
     setApplicationEditor(null)
   }
-  function closeEvent(saved = false, laterChange = false) {
+  function closeEvent(saved = false, laterChange?: ScheduleEvent) {
     const interview = eventEditor?.kind === 'create' ? eventEditor.interview : undefined
     const applicationId = interview?.applicationId ?? (eventEditor?.kind === 'adjust' ? eventEditor.event.application_id : undefined)
     if (saved && applicationId) setInterviewRefresh(current => ({ ...current, [applicationId]: (current[applicationId] ?? 0) + 1 }))
     if (laterChange && applicationId) setChangedInterviewApplication(applicationId)
+    if (eventEditor?.kind === 'create' && !interview) setChangedStandaloneInterview(laterChange ?? null)
     setEventEditor(null)
     if (eventEditor?.kind === 'adjust' && (eventEditor.fromToday || (workspaceFile && eventEditor.event.application_id))) {
       setEventReturn({ eventId: eventEditor.event.event_id, saved, fromToday: eventEditor.fromToday === true })
@@ -860,6 +862,12 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
         <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-upcoming-title" ref={eventHeading} tabIndex={-1}>Upcoming</h2><span className="home-page__count">Next 14 days</span><button className="home-page__record-action" type="button" disabled={eventEditor !== null} onClick={() => setEventEditor({ kind: 'create', initialJob: null })}><IconPlus aria-hidden="true" />Add event</button></div>
         {eventEditor && <EventForm key={eventEditor.kind === 'create' ? 'new' : eventEditor.event.event_id}
           editor={eventEditor} refresh={refresh} close={closeEvent} unavailableJobKey={unavailableEventJobKey} workspaceFile={workspaceFile} />}
+        {!eventEditor && changedStandaloneInterview && <div className="home-page__write-feedback" role="status">
+          <p>Interview saved. The event was changed later.</p>
+          <p>{changedStandaloneInterview.title} · <time dateTime={changedStandaloneInterview.starts_at}>{dateTime(changedStandaloneInterview.starts_at)}</time>
+            {changedStandaloneInterview.ends_at && <> to <time dateTime={changedStandaloneInterview.ends_at}>{dateTime(changedStandaloneInterview.ends_at)}</time></>}
+            {' · '}{changedStandaloneInterview.cancelled ? 'Cancelled' : 'Scheduled'}</p>
+        </div>}
         <div className="information-height" ref={upcomingList}>
           <div ref={upcomingContent}>
             {upcoming.length === 0 ? <p className="home-page__empty">No recorded deadlines or events in the next 14 days.</p> : <ul className="home-page__upcoming-list" aria-label="Upcoming records">{upcoming.map(item => <li className="home-page__upcoming-row home-page__record-upcoming" key={item.key} data-home-record={`${item.event ? 'event' : 'task'}:${item.key}`}>

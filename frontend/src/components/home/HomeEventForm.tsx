@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { createEvent, getScopedScheduleEventReceipt, HomeApiError, localDateTime } from '../../home/api/home'
+import { createEvent, getScopedEventCreationReceipt, getScopedScheduleEventReceipt, HomeApiError, localDateTime } from '../../home/api/home'
 import { getApplicationInterviews } from '../../home/api/interviews'
 import type { AdjustEventRequest, CreateEventRequest, ScheduleEvent } from '../../home/types/home'
 import type { PostingCard } from '../../postings/types/postingCard'
@@ -24,7 +24,7 @@ function eventTimestamp(value: string) {
 }
 
 export function EventForm({ editor, refresh, close, unavailableJobKey, workspaceFile }: {
-  editor: EventEditor; refresh: HomeRecordsRefresh; close: (saved?: boolean, laterChange?: boolean) => void; unavailableJobKey?: string
+  editor: EventEditor; refresh: HomeRecordsRefresh; close: (saved?: boolean, laterChange?: ScheduleEvent) => void; unavailableJobKey?: string
   workspaceFile?: string
 }) {
   const event = editor.kind === 'adjust' ? editor.event : null
@@ -108,9 +108,10 @@ export function EventForm({ editor, refresh, close, unavailableJobKey, workspace
     }
     const creation = { ...fields, ...(interview ? { application_id: interview.applicationId } : {}) }
     const body: CreateEventRequest = { ...creation, event_id: creationId(id, creation) }
+    const scopedInterview = workspaceFile !== undefined && kind === 'interview'
     function matches(saved: CreateEventRequest) {
       return saved.event_id === body.event_id && saved.card_key === cardKey &&
-        (!applicationId || saved.application_id === applicationId) && saved.title === body.title && saved.kind === body.kind &&
+        (saved.application_id ?? undefined) === applicationId && saved.title === body.title && saved.kind === body.kind &&
         Date.parse(saved.starts_at) === Date.parse(body.starts_at) && (saved.ends_at === null) === (body.ends_at === null) &&
         (saved.ends_at === null || (!!saved.ends_at && !!body.ends_at && Date.parse(saved.ends_at) === Date.parse(body.ends_at))) &&
         saved.cancelled === cancelled
@@ -120,17 +121,24 @@ export function EventForm({ editor, refresh, close, unavailableJobKey, workspace
       if ((workspaceFile || applicationId) && !matches(receipt)) {
         throw new HomeApiError(applicationId
           ? 'The receipt did not confirm this interview. Read the saved sessions before retrying.'
-          : 'The receipt did not confirm this follow-up. Refresh to check saved records before retrying.', true)
+          : 'The receipt did not confirm this event. Refresh to check saved records before retrying.', true)
       }
       return receipt
-    }, saved: receipt => close(true, applicationId !== undefined && receipt !== undefined &&
-      ((receipt.revision ?? 0) > 0 || !matches(receipt))),
+    }, saved: receipt => close(true, (applicationId || scopedInterview) && receipt &&
+      ((receipt.revision ?? 0) > 0 || !matches(receipt)) ? receipt : undefined),
       matches: data => [...data.today.events, ...data.upcoming.events].some(view => matches(view.event)),
       readReceipt: applicationId ? async () => {
         const sessions = await getApplicationInterviews(applicationId, undefined, workspaceFile)
         const match = sessions.interviews.find(item => matches(item.creation))
         return match?.event ?? null
       } : workspaceFile ? async () => {
+        if (scopedInterview) {
+          const receipt = await getScopedEventCreationReceipt(body.event_id, workspaceFile)
+          if (receipt !== undefined) {
+            if (receipt && !matches(receipt.creation)) throw new HomeApiError('Could not verify this interview registration. Please retry.')
+            return receipt?.event ?? null
+          }
+        }
         const saved = await getScopedScheduleEventReceipt(body.event_id, workspaceFile)
         return saved && matches(saved) ? saved : null
       } : undefined,
@@ -176,7 +184,7 @@ export function EventForm({ editor, refresh, close, unavailableJobKey, workspace
         {recovery && <button type="button" className="home-page__record-action" aria-disabled={adjustment.pending}
           onClick={() => {
             if (adjustment.pending) return
-            if (recovery.kind === 'saved') close(true, true)
+            if (recovery.kind === 'saved') close(true, recovery.current)
             else if (recovery.kind === 'rebase') handleUseSavedEvent()
             else void adjustment.check()
           }}>{recovery.kind === 'saved' ? 'Close editor' : recovery.kind === 'rebase' ? 'Use saved event as base' : 'Read saved event'}</button>}

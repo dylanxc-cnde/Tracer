@@ -479,6 +479,80 @@ for (const width of [1440, 900]) {
   })
 }
 
+for (const [width, legacy] of [[1440, false], [900, false], [900, true]]) {
+  const scenario = legacy ? 'on the older service' : 'after a later cancellation'
+  test(`R054-01 Upcoming recovers a standalone interview ${scenario} at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const originalFile = 'a'.repeat(64)
+    const copyFile = 'b'.repeat(64)
+    const latestTime = '2026-12-01T09:00:00.000Z'
+    const receiptReads = []
+    const creationWrites = []
+    const sessions = []
+    let currentFile = originalFile
+    let receipt
+    const extraRoutes = {
+      'GET /home/activity': route => route.fulfill({ headers: workspaceReceipt(originalFile), json: {
+        events: [], recording_started_at: null,
+      } }),
+      [`POST ${EVENTS}/workspace-create`]: (route, request) => {
+        const creation = { card_key: null, ...request.postDataJSON() }
+        creationWrites.push([request.headers()[EXPECTED_FILE], creation])
+        receipt = { creation, event: { ...creation, created_at: NOW, revision: 0 } }
+        sessions.push(receipt)
+        const eventPath = `${EVENTS}/${creation.event_id}`
+        const read = complete => (readRoute, readRequest) => {
+          const expected = readRequest.headers()[EXPECTED_FILE]
+          receiptReads.push([expected, currentFile, complete])
+          return expected === currentFile
+            ? readRoute.fulfill({ headers: workspaceReceipt(currentFile), json: complete ? receipt : receipt.event })
+            : readRoute.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+        }
+        extraRoutes[`GET ${eventPath}`] = read(false)
+        extraRoutes[`GET ${eventPath}/creation`] = legacy
+          ? readRoute => readRoute.fulfill({ status: 404, json: { detail: 'Not Found' } }) : read(true)
+        return route.fulfill({ status: 502, json: { detail: 'synthetic lost creation receipt' } })
+      },
+    }
+    const { calls, unexpected } = await openWorkspace({ page, context, baseURL }, {
+      workspaceFile: originalFile, sharedSessions: sessions, extraRoutes,
+    })
+    const upcoming = page.getByRole('region', { name: 'Upcoming', exact: true })
+    await upcoming.getByRole('button', { name: 'Add event', exact: true }).press('Enter')
+    const form = upcoming.getByRole('form', { name: 'Add event', exact: true })
+    await form.getByLabel('Event title', { exact: true }).fill(FIRST)
+    await form.getByLabel('Starts (local time)', { exact: true }).fill('2026-11-30T14:20')
+    await form.getByRole('button', { name: 'Add event', exact: true }).press('Enter')
+    const refresh = form.getByRole('button', { name: 'Refresh to check', exact: true })
+    await expect(refresh).toBeEnabled()
+    if (!legacy) receipt.event = { ...receipt.event, title: FIRST_RESCHEDULED, starts_at: latestTime, revision: 2, cancelled: true }
+    currentFile = copyFile
+    await refresh.press('Enter')
+    await expect(form.getByRole('alert')).toContainText('Refresh failed.')
+    await expect(form.getByLabel('Event title', { exact: true })).toHaveValue(FIRST)
+    await expect(form.getByRole('button', { name: 'Retry same request', exact: true })).toBeDisabled()
+    currentFile = originalFile
+    await refresh.press('Enter')
+    await expect(form).toHaveCount(0)
+    if (legacy) {
+      await expect(upcoming.getByText(FIRST, { exact: true })).toBeVisible()
+    } else {
+      const latest = upcoming.getByRole('status').filter({ hasText: 'Interview saved. The event was changed later.' })
+      await expect(latest).toContainText(FIRST_RESCHEDULED)
+      await expect(latest).toContainText('Cancelled')
+      await expect(latest.locator('time').first()).toHaveAttribute('datetime', latestTime)
+    }
+    await expect(upcoming.getByRole('heading', { name: 'Upcoming', exact: true })).toBeFocused()
+    expect(creationWrites).toEqual([[originalFile, {
+      event_id: expect.stringMatching(UUID), card_key: null, title: FIRST, starts_at: '2026-11-30T13:20:00.000Z',
+      ends_at: null, cancelled: false, kind: 'interview',
+    }]])
+    expect(receiptReads).toEqual([[originalFile, copyFile, !legacy], [originalFile, originalFile, !legacy]])
+    expect(calls.filter(call => call.startsWith('POST '))).toEqual([`POST ${EVENTS}/workspace-create`])
+    expect(unexpected).toEqual([])
+  })
+}
+
 test('Home keeps a preparation draft through a stale save and explicit readback at 900×1000', async ({ page, context, baseURL }, testInfo) => {
   await page.setViewportSize({ width: 900, height: 1000 })
   await page.emulateMedia({ reducedMotion: 'reduce' })

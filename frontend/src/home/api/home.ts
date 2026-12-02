@@ -11,7 +11,7 @@ import { isApplicationAssessment, isApplicationDate, isUuid } from './applicatio
 import type {
   AdjustEventRequest, ApplicationMaterials, ApplicationRecord, ApplicationStatus, ApplicationStatusChange,
   ApplicationStatusChangeReceipt, CreateApplicationRequest,
-  CreateEventRequest, CreateTaskRequest, HomeActivityData, HomeOverview, OverviewWindow, ScheduleEvent, Task,
+  CreateEventRequest, CreateTaskRequest, EventCreationReceipt, HomeActivityData, HomeOverview, OverviewWindow, ScheduleEvent, Task,
 } from '../types/home'
 
 const API_BASE_URL = 'http://127.0.0.1:8000'
@@ -62,16 +62,23 @@ function task(v: unknown): boolean {
   return record(v) && text(v.task_id) && text(v.title) && nullableText(v.due_on)
     && text(v.created_at) && nullableText(v.completed_at)
 }
-function event(v: unknown): boolean {
+function eventCreation(v: unknown): v is CreateEventRequest {
   return record(v) && text(v.event_id) && text(v.title) && ['interview', 'deadline', 'other'].includes(String(v.kind))
     && text(v.starts_at) && nullableText(v.ends_at) && nullableText(v.card_key)
-    && typeof v.cancelled === 'boolean' && text(v.created_at)
+    && typeof v.cancelled === 'boolean'
     && (v.application_id === undefined || nullableText(v.application_id))
+}
+function event(v: unknown): v is ScheduleEvent {
+  return record(v) && text(v.created_at)
     && (v.revision === undefined || (Number.isSafeInteger(v.revision) && Number(v.revision) >= 0))
+    && eventCreation(v)
+}
+function exactEventCreation(v: unknown, id: string): v is CreateEventRequest {
+  return eventCreation(v) && v.event_id === id && Number.isFinite(Date.parse(v.starts_at)) &&
+    (v.ends_at === null || (v.ends_at !== undefined && Number.isFinite(Date.parse(v.ends_at))))
 }
 function exactEvent(v: unknown, id: string): v is ScheduleEvent {
-  return event(v) && record(v) && v.event_id === id && Number.isFinite(Date.parse(String(v.starts_at))) &&
-    (v.ends_at === null || Number.isFinite(Date.parse(String(v.ends_at))))
+  return event(v) && exactEventCreation(v, id)
 }
 function application(v: unknown): boolean {
   return record(v) && text(v.application_id) && text(v.card_key) && text(v.applied_on)
@@ -251,6 +258,24 @@ export async function getScopedScheduleEventReceipt(id: string, workspaceFile: s
   if (response.status === 404 && record(value) && value.detail === 'home.not_found') return null
   if (!response.ok || !exactEvent(value, id)) throw new HomeApiError('Could not verify this saved event. Please retry.')
   return value
+}
+export async function getScopedEventCreationReceipt(id: string, workspaceFile: string): Promise<EventCreationReceipt | null | undefined> {
+  const response = await fetch(`${API_BASE_URL}/home${eventPath(id)}/creation`, {
+    cache: 'no-store', redirect: 'error', headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile },
+  })
+  if (response.status === 404 && readPostingCardEditWorkspace(response) === null) {
+    // An older service may lack this route. The fallback still requires a scoped event read.
+    const missing: unknown = await response.json().catch(() => null)
+    if (record(missing) && missing.detail === 'Not Found') return undefined
+  }
+  await requirePostingCardEditWorkspace(response, workspaceFile)
+  const value: unknown = await response.json().catch(() => null)
+  if (response.status === 404 && record(value) && value.detail === 'home.not_found') return null
+  if (!response.ok || !record(value) || !exactEventCreation(value.creation, id) || !exactEvent(value.event, id) ||
+    (value.creation.application_id ?? null) !== (value.event.application_id ?? null)) {
+    throw new HomeApiError('Could not verify this event registration. Please retry.')
+  }
+  return { creation: value.creation, event: value.event }
 }
 export const getScheduleEvent = (id: string, signal?: AbortSignal, workspaceFile?: string) => request<ScheduleEvent>(
   eventPath(id), 'GET', value => exactEvent(value, id), undefined, signal, 'no-store', workspaceFile,

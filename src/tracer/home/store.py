@@ -34,6 +34,7 @@ from .models import (
     CreateApplicationRequest,
     CreateEventRequest,
     CreateTaskRequest,
+    EventCreationReceipt,
     InterviewApplicationLink,
     InterviewNote,
     InterviewPreparation,
@@ -310,6 +311,23 @@ class HomeStore:
     ) -> ScheduleEvent:
         with posting_transaction(self.database_path, workspace_file) as connection:
             return self._schedule_event(connection, event_id)
+
+    def read_event_creation(
+        self, event_id: UUID, *, workspace_file: ProfileWorkspaceFile,
+    ) -> EventCreationReceipt:
+        with posting_transaction(self.database_path, workspace_file) as connection:
+            if not self._exists(connection, "home_events"):
+                raise HomeError("home.not_found")
+            row = connection.execute(
+                "SELECT request_json, payload_json FROM home_events WHERE event_id=?", (str(event_id),),
+            ).fetchone()
+            if row is None:
+                raise HomeError("home.not_found")
+            creation = CreateEventRequest.model_validate_json(row[0])
+            event = ScheduleEvent.model_validate_json(row[1])
+            if creation.event_id != event_id or event.event_id != event_id or creation.application_id != event.application_id:
+                raise sqlite3.DatabaseError("Invalid saved event identity")
+            return EventCreationReceipt(creation=creation, event=event)
 
     def read_event_adjustment(
         self, event_id: UUID, adjustment_id: UUID, *, workspace_file: ProfileWorkspaceFile | None = None,

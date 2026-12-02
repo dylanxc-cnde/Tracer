@@ -32,6 +32,7 @@ export type CreateEventRequest = {
 export type ScheduleEvent = CreateEventRequest & {
   ends_at: string | null; card_key: string | null; cancelled: boolean; created_at: string; revision?: number
 }
+export type EventCreationReceipt = { creation: CreateEventRequest; event: ScheduleEvent }
 export type AdjustEventRequest = Partial<Omit<CreateEventRequest, 'event_id' | 'application_id'>> & {
   expected_revision?: number; adjustment_id?: string
 }

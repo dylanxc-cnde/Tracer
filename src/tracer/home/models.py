@@ -86,6 +86,11 @@ class ScheduleEvent(CreateEventRequest):
     revision: int = Field(default=0, strict=True, ge=0)
 
 
+class EventCreationReceipt(HomeModel):
+    creation: CreateEventRequest
+    event: ScheduleEvent
+
+
 InterviewNoteText = Annotated[
     str, StringConstraints(strict=True, max_length=8000, strip_whitespace=False)
 ]

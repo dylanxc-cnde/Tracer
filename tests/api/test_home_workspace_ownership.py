@@ -623,6 +623,61 @@ def test_scoped_application_status_rolls_back_if_any_required_write_is_ignored(t
         assert database.read_bytes() == before
 
 
+def test_standalone_event_creation_retains_the_request_and_latest_verified_event(tmp_path):
+    active = tmp_path / "tracer.sqlite3"
+    replacement = tmp_path / "replacement.sqlite3"
+    parked = tmp_path / "original.sqlite3"
+    event_id = str(uuid4())
+    path = f"/home/events/{event_id}"
+    registration = f"{path}/creation"
+    creation = {
+        "event_id": event_id, "kind": "interview", "title": "Synthetic independent interview",
+        "starts_at": "2030-06-11T09:00:00Z", "ends_at": None, "card_key": None, "cancelled": False,
+    }
+    with open_workspace(active) as original:
+        scope = original.get("/home/overview", params=OVERVIEW_WINDOW).headers[RECEIPT]
+        headers = {EXPECTED: scope}
+        assert original.get(registration).status_code == 422
+        missing = original.get(registration, headers=headers)
+        assert_receipt(missing, scope, 404)
+        assert missing.json() == {"detail": "home.not_found"}
+        saved = original.post("/home/events/workspace-create", json=creation, headers=headers)
+        assert_receipt(saved, scope, 201)
+        copyfile(active, replacement)
+        with open_workspace(replacement) as other:
+            copy_scope = other.get(path).headers[RECEIPT]
+            assert copy_scope != scope
+            rewritten = other.patch(path, json={"expected_revision": 0, "title": "Synthetic replacement only"})
+            assert rewritten.status_code == 200
+            assert_changed(other.get(registration, headers=headers))
+
+        starts_at = "2030-06-12T11:30:00Z"
+        adjustments = (
+            {"adjustment_id": str(uuid4()), "expected_revision": 0, "starts_at": starts_at},
+            {"adjustment_id": str(uuid4()), "expected_revision": 1, "cancelled": True},
+        )
+        with open_workspace(active) as second_window:
+            for change in adjustments:
+                assert_receipt(second_window.patch(f"{path}/workspace-adjust", json=change, headers=headers), scope)
+        expected = {**saved.json(), "starts_at": starts_at, "cancelled": True, "revision": 2}
+        before, alternate = active.read_bytes(), replacement.read_bytes()
+        with selected_copy(active, replacement, parked):
+            assert_changed(original.get(registration, headers=headers))
+            assert active.read_bytes() == alternate
+            assert parked.read_bytes() == before
+
+        recovered = original.get(registration, headers=headers)
+        assert_receipt(recovered, scope)
+        assert recovered.json() == {"creation": creation, "event": expected}
+        assert original.get(path, headers=headers).json() == expected
+        assert active.read_bytes() == before
+        assert replacement.read_bytes() == alternate
+        assert rows(active, "home_events") == [expected]
+        activity = rows(active, "home_activity_events")
+        assert [entry["kind"] for entry in activity] == ["event_recorded", "event_adjusted", "event_adjusted"]
+        assert activity[0]["subject_key"] == f"event_recorded:{event_id}"
+
+
 def test_event_adjustment_receipt_and_activity_stay_in_the_verified_workspace(tmp_path):
     active = tmp_path / "tracer.sqlite3"
     replacement = tmp_path / "replacement.sqlite3"

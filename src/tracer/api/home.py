@@ -21,6 +21,7 @@ from tracer.home.models import (
     CreateApplicationRequest,
     CreateEventRequest,
     CreateTaskRequest,
+    EventCreationReceipt,
     InterviewNote,
     InterviewPreparation,
     SaveInterviewNoteRequest,
@@ -213,6 +214,15 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
     ) -> ScheduleEvent:
         return perform_workspace(
             lambda file: store.read_event(event_id, workspace_file=file),
+            response, expected_workspace_file,
+        )
+
+    @router.get("/events/{event_id}/creation", response_model=EventCreationReceipt)
+    def read_event_creation(
+        event_id: UUID, response: Response, expected_workspace_file: RequiredWorkspaceFile,
+    ) -> EventCreationReceipt:
+        return perform_workspace(
+            lambda file: store.read_event_creation(event_id, workspace_file=file),
             response, expected_workspace_file,
         )
 
