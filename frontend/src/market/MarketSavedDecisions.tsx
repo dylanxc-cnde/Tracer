@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
+import { formatCompensationEntry, formatEnumValue, visiblePostingText } from '../components/posting-card/details/PostingCardFormatters'
 import { PostingCardMatchEvidence } from '../components/posting-card/details/components/PostingCardMatchEvidence'
+import { PostingCardSourceEvidence } from '../components/posting-card/details/components/PostingCardSourceEvidence'
 import { SearchResultViewer } from '../components/search/SearchResultViewer'
+import { PostingCardEditWorkspaceError } from '../postings/cardEditWorkspace'
+import type { PostingSource } from '../postings/types/postingDetails'
 import { getPostingMatchHistory } from '../profile/api/profileMatch'
-import type { MatchRecord } from '../profile/types/profileMatch'
+import type { MatchInputs, MatchRecord, MatchView } from '../profile/types/profileMatch'
 import { DecisionError, listDecisions, sameDecisionMatch } from './decisions'
 import type { DecisionAction, DecisionMatch, MarketDecision } from './decisions'
-import { formatDay } from './observations'
+import { formatDay, webUrl } from './observations'
 import './MarketSavedDecisions.css'
 
 const decisionLabels: Record<DecisionAction, string> = { follow_up: 'Follow up', later: 'Decide later' }
@@ -22,37 +26,97 @@ function matchLabel(match: DecisionMatch) {
   return [match.title?.trim() || 'Untitled saved job', match.company?.trim()].filter(Boolean).join(' · ')
 }
 
+function matchBasis(inputs: MatchInputs) {
+  return `Profile ${inputs.profile_revision} · Goal ${inputs.goal_revision} · Rules ${inputs.rule_revision}`
+}
+
+function snapshotSource(sources: (PostingSource | undefined)[], canonicalUrl?: string): PostingSource {
+  return {
+    excerpts: [...new Set(sources.flatMap(source => source?.excerpts ?? []).filter(visiblePostingText))],
+    source_urls: [...new Set(sources.flatMap(source => source?.source_urls ?? [])
+      .filter(url => webUrl(url) && url !== canonicalUrl))],
+  }
+}
+
+function SavedPostingEvidence({ evaluation }: { evaluation: MatchRecord }) {
+  const { identity, role_content, work_conditions, requirements, compensation } = evaluation.posting_snapshot
+  const postingLink = identity?.canonical_posting_url
+  const canonicalUrl = postingLink && webUrl(postingLink.value) ? postingLink.value : undefined
+  const postingSource = snapshotSource([
+    identity?.source, role_content?.source, work_conditions.source, requirements.source,
+  ], canonicalUrl)
+  const paySource = snapshotSource([compensation.source])
+  return <>
+    {canonicalUrl && <p><a href={canonicalUrl} target="_blank" rel="noreferrer">
+      {postingLink?.origin === 'source' ? 'Open original job posting' : 'Open saved job link'}
+    </a></p>}
+    <PostingCardSourceEvidence source={postingSource} areSourcesVisible isModified={false}
+      summaryLabel="Posting excerpts and sources" />
+    <h5>Compensation at the decision</h5>
+    {compensation.entries.length > 0 ? <ul className="market-decisions__links">
+      {compensation.entries.map((entry, index) => <li key={index}>
+        {formatEnumValue(entry.compensation_type)} · {formatCompensationEntry(entry) ?? 'Amount not stated'}
+        {entry.payment_conditions && ` · ${entry.payment_conditions}`}
+        {' · '}{entry.origin === 'source' ? 'From source' : entry.origin === 'user_defined' ? 'Entered by user' : 'Origin unavailable'}
+      </li>)}
+    </ul> : <p>No compensation was recorded.</p>}
+    <PostingCardSourceEvidence source={paySource} areSourcesVisible isModified={false}
+      summaryLabel="Compensation excerpts and attachments" />
+  </>
+}
+
+type EvaluationView = MatchView & { match: MatchRecord }
+
+function CurrentEvaluation({ captured, latest }: { captured: MatchRecord; latest: EvaluationView }) {
+  const { current_inputs: inputs, match: evaluation } = latest
+  if (!inputs) return <p>The job is no longer available for a current evaluation.</p>
+  return <>
+    {latest.stale && <p className="posting-match__stale">Needs re-evaluation · Current {matchBasis(inputs)}</p>}
+    {sameDecisionMatch(evaluation, captured) ? <p>Same saved evaluation as at the decision.</p> : <>
+      <p>Review {evaluation.version}, saved revision {evaluation.revision} · {matchBasis(evaluation.inputs)}</p>
+      {evaluation.goal_snapshot?.objective && <p>Goal: {evaluation.goal_snapshot.objective}</p>}
+      <details>
+        <summary>Review latest evidence</summary>
+        <PostingCardMatchEvidence match={evaluation} />
+      </details>
+    </>}
+  </>
+}
+
 function SavedMatch({ match, side, workspace }: { match: DecisionMatch; side: string; workspace: string }) {
-  const [evaluation, setEvaluation] = useState<MatchRecord | null>(null)
+  const [readback, setReadback] = useState<{ captured: MatchRecord; latest: EvaluationView } | null>(null)
   const [status, setStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
   const active = useRef<AbortController>(null)
 
   useEffect(() => () => active.current?.abort(), [])
 
   async function read() {
-    if (active.current || evaluation) return
+    if (active.current) return
     const controller = new AbortController()
     active.current = controller
     setStatus('loading')
     try {
-      const { records } = await getPostingMatchHistory(match.card_key, controller.signal, {
+      const { records, latest } = await getPostingMatchHistory(match.card_key, controller.signal, {
         workspaceFile: workspace, includeRevisions: true,
       })
       const saved = records.find(record => sameDecisionMatch(record, match) && record.version === match.version)
-      if (!saved) throw new Error('Saved evaluation is unavailable')
+      if (!saved || !latest) throw new Error('Saved evaluation is unavailable')
       if (!controller.signal.aborted) {
-        setEvaluation(saved)
+        setReadback({ captured: saved, latest })
         setStatus('idle')
       }
-    } catch {
-      if (!controller.signal.aborted) setStatus('failed')
+    } catch (failure) {
+      if (!controller.signal.aborted) {
+        if (failure instanceof PostingCardEditWorkspaceError) setReadback(null)
+        setStatus('failed')
+      }
     } finally {
       if (active.current === controller) active.current = null
     }
   }
 
   return <details className="market-decisions__match" onToggle={event => {
-    if (event.target === event.currentTarget && event.currentTarget.open && status === 'idle') void read()
+    if (event.target === event.currentTarget && event.currentTarget.open) void read()
   }}>
     <summary>{side} · {matchLabel(match)} · Review {match.version}, saved revision {match.revision}</summary>
     {status === 'loading' && <p role="status">Reading the saved evaluation…</p>}
@@ -60,10 +124,20 @@ function SavedMatch({ match, side, workspace }: { match: DecisionMatch; side: st
       <p role="alert" className="market-page__error">Could not read the saved evaluation. Check the original workspace and retry.</p>
       <button type="button" className="market-page__action" onClick={() => void read()}>Retry saved evaluation</button>
     </>}
-    {evaluation && <>
-      {evaluation.goal_snapshot?.objective && <p>Saved Goal: {evaluation.goal_snapshot.objective}</p>}
-      <PostingCardMatchEvidence match={evaluation} />
-    </>}
+    {readback && <div className="market-decisions__evaluations">
+      <section aria-label="Evaluation at the decision">
+        <h4>Evaluation at the decision</h4>
+        <p>Review {readback.captured.version}, saved revision {readback.captured.revision} · {matchBasis(readback.captured.inputs)}</p>
+        {readback.captured.goal_snapshot?.objective && <p>Saved Goal: {readback.captured.goal_snapshot.objective}</p>}
+        <PostingCardMatchEvidence match={readback.captured} />
+        <SavedPostingEvidence evaluation={readback.captured} />
+      </section>
+      <section aria-label="Latest saved evaluation">
+        <h4>Latest saved evaluation</h4>
+        {status === 'failed' && <p>From the last successful read.</p>}
+        <CurrentEvaluation captured={readback.captured} latest={readback.latest} />
+      </section>
+    </div>}
   </details>
 }
 
@@ -84,7 +158,7 @@ export function SavedDecisionDetails({ saved, workspace }: { saved: MarketDecisi
       <div><dt>Evaluation basis</dt><dd>Profile {saved.basis.profile_revision} · Goal {saved.basis.goal_revision} · Rules {saved.basis.rule_revision}</dd></div>
     </dl>
     <h3>Original source</h3>
-    <p>{source.publisher_url
+    <p>{matchLabel(saved[saved.chosen_side])}{' · '}{source.publisher_url
       ? <a href={source.publisher_url} target="_blank" rel="noreferrer">{source.publisher ?? 'Source publisher'}</a>
       : source.publisher ?? 'Saved Card source'}
       {' · '}{source.observed_on ? <>Observed <SavedDay day={source.observed_on} /></> : 'Observation date unavailable'}

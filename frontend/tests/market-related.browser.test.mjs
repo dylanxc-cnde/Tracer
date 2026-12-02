@@ -1200,3 +1200,122 @@ for (const width of [1440, 900]) {
     await expect(form).toHaveCount(0)
   })
 }
+
+for (const width of [1440, 900]) {
+  test(`R056-12/13 compares dated evaluations and keeps each job’s source at ${width}×1000`,
+    async ({ page, context, baseURL }, testInfo) => {
+      await page.setViewportSize({ width, height: 1000 })
+      const workspace = 'c'.repeat(64)
+      const receipt = 'Tracer-Card-Edit-Workspace-File'
+      const expected = 'tracer-expected-card-edit-workspace-file'
+      const timestamp = '2026-12-02T10:30:00Z'
+      function evaluations(card, name, amount) {
+        const saved = savedMatch(card, { reason: `At decision: keep ${name} evidence` })
+        const original = saved.match.posting_snapshot
+        original.identity.canonical_posting_url = { value: `https://${name}.example.test/original`, origin: 'source' }
+        original.identity.source.excerpts = [`Original posting text for ${name}`]
+        original.compensation.source = {
+          excerpts: [`Original pay terms for ${name}`], source_urls: [`https://${name}.example.test/pay.pdf`],
+        }
+        original.compensation.entries = [{
+          origin: 'source', compensation_type: 'base_salary', minimum_amount: amount, maximum_amount: amount,
+          currency: 'EUR', period: 'hour', pay_basis: 'gross', applicable_groups: [], payment_conditions: null,
+        }]
+        const latest = structuredClone(saved)
+        latest.match.version += 1
+        latest.match.revision = 1
+        latest.match.match_id = `c${card.card_key.slice(1)}`
+        latest.current_inputs = { ...latest.current_inputs, fingerprint: `current-${name}`, goal_revision: 2 }
+        latest.match.inputs = latest.current_inputs
+        latest.match.goal_snapshot = { ...latest.match.goal_snapshot, revision: 2, objective: `New Goal for ${name}` }
+        latest.match.judgments[0].reason = `Current: revise ${name} evidence`
+        latest.match.posting_snapshot.identity.canonical_posting_url.value = `https://${name}.example.test/replacement`
+        latest.match.posting_snapshot.compensation.source.source_urls = [`https://${name}.example.test/replacement-pay.pdf`]
+        return [latest, { ...saved, current_inputs: latest.current_inputs, stale: true, stale_reasons: ['goal'] }]
+      }
+      const referenceHistory = evaluations(cards.reference, 'reference', 17)
+      const relatedHistory = evaluations(cards.near, 'compared', 22)
+      if (width === 900) {
+        relatedHistory[0].stale = true
+        relatedHistory[0].stale_reasons = ['goal']
+        for (const entry of relatedHistory) entry.current_inputs = { ...entry.current_inputs, goal_revision: 3 }
+      }
+      const id = 'c0000000-0000-4000-8000-000000000831'
+      function exactMatch(history, title) {
+        const { match } = history[1]
+        return { card_key: match.card_key, match_id: match.match_id, version: match.version, revision: match.revision, title, company: null }
+      }
+      const decision = {
+        decision_id: id, reference: exactMatch(referenceHistory, REFERENCE), related: exactMatch(relatedHistory, NEAR),
+        chosen_side: 'reference', action: 'follow_up', reason: 'Check the source after the Goal changed.',
+        revisit_on: '2026-12-09', captured_at: timestamp,
+        basis: { profile_revision: 2, goal_revision: 1, rule_revision: 'rules-1' },
+        source: { kind: 'card', source_urls: ['https://reference.example.test/original'],
+          published_on: null, observed_on: null, publisher: null, publisher_url: null, file_sha256: null, posting_id: null },
+        task: { task_id: id, title: 'Check sources', due_on: '2026-12-09', created_at: timestamp, completed_at: null },
+      }
+      let referenceReads = 0
+      let relatedReads = 0
+      const verified = (route, json, file = workspace) => route.fulfill({
+        json, headers: { [receipt]: file, 'Access-Control-Expose-Headers': receipt },
+      })
+      function historyRead(route, history, file = workspace) {
+        expect(route.request().headers()[expected]).toBe(workspace)
+        expect(new URL(route.request().url()).searchParams.get('include_revisions')).toBe('true')
+        return verified(route, history, file)
+      }
+      const { main, unexpected } = await openMarket({ page, context, baseURL }, {
+        [LIST]: route => verified(route, [cards.reference, cards.near]),
+        '/market/decisions': route => {
+          expect(route.request().headers()[expected]).toBe(workspace)
+          return verified(route, { items: [decision] })
+        },
+        [`${matchPath(cards.reference)}/history`]: route => {
+          referenceReads += 1
+          return historyRead(route, referenceHistory, referenceReads === 1 ? 'e'.repeat(64) : workspace)
+        },
+        [`${matchPath(cards.near)}/history`]: route => {
+          relatedReads += 1
+          return historyRead(route, relatedHistory)
+        },
+      })
+      const history = main.locator('.market-decisions__history')
+      await history.getByText('Saved decisions', { exact: true }).press('Enter')
+      await history.locator('.market-decisions__list > li > details > summary').press('Enter')
+      const reference = history.locator('.market-decisions__match').filter({ hasText: /^Reference job/ })
+      const related = history.locator('.market-decisions__match').filter({ hasText: /^Compared job/ })
+      await reference.locator(':scope > summary').press('Enter')
+      await expect(reference.getByRole('alert')).toHaveText(/Could not read the saved evaluation/)
+      await expect(reference.getByText('Original posting text for reference')).toHaveCount(0)
+      await reference.getByRole('button', { name: 'Retry saved evaluation' }).press('Enter')
+      await related.locator(':scope > summary').press('Enter')
+      for (const [job, name, amount] of [[reference, 'reference', 17], [related, 'compared', 22]]) {
+        const saved = job.getByRole('region', { name: 'Evaluation at the decision' })
+        const latest = job.getByRole('region', { name: 'Latest saved evaluation' })
+        await expect(saved).toContainText('Goal 1')
+        await expect(latest).toContainText('Goal 2')
+        await expect(latest).toContainText(`New Goal for ${name}`)
+        await saved.getByText(/^Abilities ·/).press('Enter')
+        await latest.getByText('Review latest evidence', { exact: true }).press('Enter')
+        await latest.getByText(/^Abilities ·/).press('Enter')
+        await expect(saved.getByText(`At decision: keep ${name} evidence`, { exact: false })).toBeVisible()
+        await expect(latest.getByText(`Current: revise ${name} evidence`, { exact: false })).toBeVisible()
+        await expect(saved.getByRole('link', { name: 'Open original job posting' })).toHaveAttribute('href', `https://${name}.example.test/original`)
+        await saved.getByText('Posting excerpts and sources', { exact: true }).press('Enter')
+        await expect(saved.locator('blockquote').filter({ hasText: `Original posting text for ${name}` })).toBeVisible()
+        await expect(saved.getByText(`${amount} EUR per hour gross`, { exact: false })).toBeVisible()
+        await saved.getByText('Compensation excerpts and attachments', { exact: true }).press('Enter')
+        await expect(saved.getByRole('link', { name: `https://${name}.example.test/pay.pdf` })).toBeVisible()
+        await expect(saved.locator('blockquote').filter({ hasText: `Original pay terms for ${name}` })).toBeVisible()
+        await expect(saved.locator('a[href*="replacement"]')).toHaveCount(0)
+        const other = name === 'reference' ? 'compared' : 'reference'
+        await expect(saved.locator(`a[href*="${other}.example.test"]`)).toHaveCount(0)
+      }
+      if (width === 900) await expect(related.getByText(/Needs re-evaluation · Current Profile 2 · Goal 3/)).toBeVisible()
+      expect(referenceReads).toBe(2)
+      expect(relatedReads).toBe(1)
+      expect(unexpected).toEqual([])
+      expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+      await page.screenshot({ path: testInfo.outputPath('r056-decision-evidence.png'), animations: 'disabled' })
+    })
+}

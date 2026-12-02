@@ -163,6 +163,7 @@ export async function getPostingMatchHistory(key: string, signal: AbortSignal, {
   includeRevisions?: boolean; workspaceFile?: string
 } = {}): Promise<{
   records: MatchRecord[]; cardMissing: boolean; earlierInputs: ReadonlySet<string>
+  latest: (MatchView & { match: MatchRecord }) | null
 }> {
   const path = `${base(key)}/history${includeRevisions ? '?include_revisions=true' : ''}`
   const entries = await request<(MatchView & { match: MatchRecord })[]>(path, 'GET',
@@ -171,6 +172,7 @@ export async function getPostingMatchHistory(key: string, signal: AbortSignal, {
     records: entries.map(entry => entry.match),
     cardMissing: entries[0]?.current_inputs === null,
     earlierInputs: new Set(entries.filter(entry => entry.stale).map(entry => entry.match.match_id)),
+    latest: entries[0] ?? null,
   }
 }
 export const evaluatePostingMatch = (key: string, fingerprint: string, workspaceFile?: string) => request<MatchView>(

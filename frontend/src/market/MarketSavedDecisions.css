@@ -87,6 +87,19 @@
   margin-block: 10px;
 }
 
+.market-decisions__evaluations {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 16px;
+  margin-block: 8px 16px;
+}
+
+.market-decisions__evaluations > section {
+  min-width: 0;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--color-border-subtle);
+}
+
 .market-decisions__history .market-page__action,
 .market-decisions__form .market-page__action {
   min-height: 44px;
