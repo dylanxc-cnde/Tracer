@@ -145,6 +145,7 @@ def test_weekly_review_captures_reflection_and_exact_application_then_restores(t
         headers = proof(client)
         original = application(client, applied_on=before_week, attach_assessment=True)
         event, reflection = interview(client, original, f"{week.isoformat()}T09:00:00+01:00", "  Exact saved reflection.\nTwo lines.  ")
+        event = adjust(client, event, title="Historically rescheduled interview")
         observation, tracking = start_tracking(client, snapshot(FIRST))
         data = read_week(client, headers, week)
         feedback = data["interviews"][0]
@@ -158,7 +159,7 @@ def test_weekly_review_captures_reflection_and_exact_application_then_restores(t
         assert feedback["reflection"] == {"text": "  Exact saved reflection.\nTwo lines.  ", "revision": 1}
         assert "Sensitive synthetic" not in json.dumps(data)
         request = make_request(
-            tracking, event_id=event["event_id"], expected_event_revision=0, expected_reflection_revision=1,
+            tracking, event_id=event["event_id"], expected_event_revision=1, expected_reflection_revision=1,
             note="  Review Germany coverage.\nAdd Hamburg.  ",
         )
         response = save_review(client, headers, request, week)
@@ -212,13 +213,46 @@ def test_weekly_review_captures_reflection_and_exact_application_then_restores(t
         assert assessment["match_id"] == feedback["application"]["assessment"]["match_id"]
         assert assessment["revision"] == feedback["application"]["assessment"]["revision"]
 
+    for record, field, changed in (
+        ("application", "cv_version", "Unverified original application version"),
+        ("event", "title", "Unverified historical interview title"),
+        ("event", "starts_at", f"{week.isoformat()}T08:15:00Z"),
+    ):
+        with closing(sqlite3.connect(database)) as connection, connection:
+            edited = json.loads(json.dumps(review))
+            edited["feedback"][record][field] = changed
+            connection.execute("UPDATE home_weekly_reviews SET payload_json=? WHERE revision=1", (json.dumps(edited),))
+        with pytest.raises(WorkspaceArchiveError, match="weekly review"):
+            export_workspace(database, tmp_path / "invalid-lineage.tracer-workspace")
     with closing(sqlite3.connect(database)) as connection, connection:
-        (payload,) = connection.execute("SELECT payload_json FROM home_weekly_reviews WHERE revision=1").fetchone()
-        edited = json.loads(payload)
-        edited["feedback"]["application"]["cv_version"] = "Unverified original application version"
-        connection.execute("UPDATE home_weekly_reviews SET payload_json=? WHERE revision=1", (json.dumps(edited),))
+        connection.execute("UPDATE home_weekly_reviews SET payload_json=? WHERE revision=1", (json.dumps(review),))
+        removed = connection.execute(
+            "DELETE FROM home_event_adjustments WHERE event_id=? AND json_extract(payload_json, '$.revision')=1",
+            (event["event_id"],),
+        )
+        assert removed.rowcount == 1
     with pytest.raises(WorkspaceArchiveError, match="weekly review"):
-        export_workspace(database, tmp_path / "invalid-lineage.tracer-workspace")
+        export_workspace(database, tmp_path / "missing-lineage.tracer-workspace")
+
+
+def test_weekly_review_preserves_legacy_adjustment_without_a_receipt(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    with open_workspace(database) as client:
+        headers = proof(client)
+        original = application(client, applied_on=date(2024, 10, 25))
+        event, _ = interview(client, original, "2024-10-29T10:00:00Z", "Saved feedback from an older client")
+        request = {"expected_revision": 0, "title": "Legacy reschedule"}
+        adjusted = check(client.patch(f"/home/events/{event['event_id']}", json=request))
+        assert adjusted["revision"] == 1
+        _, tracking = start_tracking(client, snapshot(FIRST))
+        review = check(save_review(client, headers, make_request(
+            tracking, event_id=event["event_id"], expected_event_revision=1, expected_reflection_revision=1,
+        )))
+        assert review["feedback"]["event"] == adjusted
+        assert adjust(client, adjusted, title="Newer reschedule")["revision"] == 2
+    archive = tmp_path / "legacy-adjustment.tracer-workspace"
+    export_workspace(database, archive)
+    verify_workspace_archive(archive)
 
 
 def test_weekly_review_rejects_stale_in_week_evidence_and_tracking_tip(tmp_path):
@@ -321,3 +355,26 @@ def test_weekly_review_has_one_committed_winner_and_rolls_back_failed_save(tmp_p
             connection.execute("UPDATE home_weekly_reviews SET payload_json=? WHERE revision=1", (json.dumps(edited),))
         with pytest.raises(WorkspaceArchiveError, match="weekly review"):
             export_workspace(database, tmp_path / "invalid.tracer-workspace")
+
+
+@pytest.mark.parametrize("mutation", [
+    "settings_json=json_set(settings_json, '$.conditions.role', 'Unconfirmed role')",
+    "latest_json=json_set(latest_json, '$.observed_on', '2024-01-30')",
+])
+def test_weekly_review_rolls_back_when_final_tracking_differs_from_receipt(tmp_path, mutation):
+    database = tmp_path / "tracer.sqlite3"
+    with open_workspace(database) as client:
+        headers = proof(client)
+        _, tracking = start_tracking(client, snapshot(FIRST))
+        check(save_review(client, headers, make_request(tracking)))
+        before = read_week(client, headers)
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute(f"""
+                CREATE TRIGGER rewrite_weekly_tracking AFTER INSERT ON home_weekly_reviews
+                BEGIN UPDATE market_observation_tracking SET {mutation}; END
+            """)
+        original_bytes = database.read_bytes()
+        request = make_request(before["tracking"], expected_week_revision=1, conditions=THIRD_CONDITIONS)
+        assert_error(save_review(client, headers, request), "home.storage_unavailable", 503)
+        assert database.read_bytes() == original_bytes
+        assert read_week(client, headers) == before

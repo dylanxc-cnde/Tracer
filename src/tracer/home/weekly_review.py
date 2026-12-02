@@ -10,7 +10,7 @@ from pydantic import Field, ValidationError, field_validator, model_validator
 
 from tracer.market.models import MarketSnapshotRef, MarketTrackingConditions, MarketTrackingSettings, SaveMarketTracking, SnapshotDigest
 from tracer.market.service import MarketObservationService, MarketTrackingError
-from tracer.market.store import MarketObservationStore
+from tracer.market.store import MarketObservationStore, StoredMarketTracking
 from tracer.postings.stores.workspace_transaction import posting_transaction
 from tracer.settings.workspace_file import ProfileWorkspaceFile
 
@@ -24,10 +24,11 @@ from .store import HomeStore
 _BERLIN = ZoneInfo("Europe/Berlin")
 _TABLE = "home_weekly_reviews"
 _COLUMNS = (
-    "operation_id", "week_start", "revision", "event_id", "application_id", "request_json", "payload_json",
+    "operation_id", "week_start", "revision", "event_id", "application_id", "has_adjustment_receipt",
+    "request_json", "payload_json",
 )
 _READ_REVIEW = (
-    "SELECT operation_id, week_start, revision, event_id, application_id, request_json, payload_json "
+    "SELECT operation_id, week_start, revision, event_id, application_id, has_adjustment_receipt, request_json, payload_json "
     "FROM home_weekly_reviews"
 )
 _LINKED_INTERVIEWS = """
@@ -184,6 +185,22 @@ def _feedback(
             yield WeeklyReviewFeedback(event=event, reflection=reflection, application=application)
 
 
+def _has_exact_adjustment_receipt(connection: sqlite3.Connection, event: ScheduleEvent) -> bool:
+    if event.revision == 0 or not HomeStore._exists(connection, "home_event_adjustments"):
+        return False
+    rows = connection.execute(
+        "SELECT payload_json FROM home_event_adjustments "
+        "WHERE event_id=? AND json_extract(payload_json, '$.revision')=?",
+        (str(event.event_id), event.revision),
+    )
+    has_receipt = False
+    for (payload,) in rows:
+        if ScheduleEvent.model_validate_json(payload) != event:
+            raise sqlite3.DataError("Weekly review disagrees with a saved interview adjustment")
+        has_receipt = True
+    return has_receipt
+
+
 def _same_saved_operation(request: SaveWeeklyReview, review: WeeklyReview) -> bool:
     feedback = review.feedback
     return (
@@ -202,8 +219,8 @@ def _same_saved_operation(request: SaveWeeklyReview, review: WeeklyReview) -> bo
     )
 
 
-def _decode_review(row: tuple) -> tuple[SaveWeeklyReview, WeeklyReview]:
-    operation_id, week_start, revision, event_id, application_id, request_json, payload_json = row
+def _decode_review(row: tuple) -> tuple[SaveWeeklyReview, WeeklyReview, bool]:
+    operation_id, week_start, revision, event_id, application_id, adjustment_receipt, request_json, payload_json = row
     try:
         request = SaveWeeklyReview.model_validate_json(request_json)
         review = WeeklyReview.model_validate_json(payload_json)
@@ -214,10 +231,12 @@ def _decode_review(row: tuple) -> tuple[SaveWeeklyReview, WeeklyReview]:
         (operation_id, week_start, revision) != (str(review.operation_id), review.week_start.isoformat(), review.revision)
         or event_id != (str(feedback.event.event_id) if feedback else None)
         or application_id != (str(feedback.application.application_id) if feedback else None)
+        or type(adjustment_receipt) is not int or adjustment_receipt not in (0, 1)
+        or (adjustment_receipt and (feedback is None or feedback.event.revision == 0))
         or not _same_saved_operation(request, review)
     ):
         raise sqlite3.DataError("Weekly review receipt contradicts its saved operation")
-    return request, review
+    return request, review, bool(adjustment_receipt)
 
 
 def _read_weeks(connection: sqlite3.Connection, week_start: date) -> tuple[WeeklyReview, ...]:
@@ -234,7 +253,9 @@ def _read_weeks(connection: sqlite3.Connection, week_start: date) -> tuple[Weekl
     return reviews
 
 
-def _record_review(connection: sqlite3.Connection, request: SaveWeeklyReview, review: WeeklyReview) -> None:
+def _record_review(
+    connection: sqlite3.Connection, request: SaveWeeklyReview, review: WeeklyReview, *, has_adjustment_receipt: bool,
+) -> None:
     connection.execute("""
         CREATE TABLE IF NOT EXISTS home_weekly_reviews (
             operation_id TEXT PRIMARY KEY NOT NULL,
@@ -242,6 +263,7 @@ def _record_review(connection: sqlite3.Connection, request: SaveWeeklyReview, re
             revision INTEGER NOT NULL CHECK(revision>0),
             event_id TEXT,
             application_id TEXT,
+            has_adjustment_receipt INTEGER NOT NULL CHECK(has_adjustment_receipt IN(0,1)),
             request_json TEXT NOT NULL,
             payload_json TEXT NOT NULL,
             UNIQUE(week_start, revision),
@@ -253,13 +275,14 @@ def _record_review(connection: sqlite3.Connection, request: SaveWeeklyReview, re
         str(review.operation_id), review.week_start.isoformat(), review.revision,
         str(feedback.event.event_id) if feedback else None,
         str(feedback.application.application_id) if feedback else None,
+        int(has_adjustment_receipt),
         request.model_dump_json(), review.model_dump_json(),
     )
-    connection.execute("INSERT INTO home_weekly_reviews VALUES (?,?,?,?,?,?,?)", values)
+    connection.execute("INSERT INTO home_weekly_reviews VALUES (?,?,?,?,?,?,?,?)", values)
     persisted = connection.execute(
         f"{_READ_REVIEW} WHERE operation_id=?", (str(review.operation_id),),
     ).fetchone()
-    if persisted is None or _decode_review(persisted) != (request, review):
+    if persisted is None or _decode_review(persisted) != (request, review, has_adjustment_receipt):
         raise sqlite3.DataError("Weekly review was not saved")
 
 
@@ -292,7 +315,7 @@ class WeeklyReviewStore:
                     f"{_READ_REVIEW} WHERE operation_id=?", (str(request.operation_id),),
                 ).fetchone()
                 if saved is not None:
-                    original_request, review = _decode_review(saved)
+                    original_request, review, _ = _decode_review(saved)
                     if original_request != request or review.week_start != week_start:
                         raise WeeklyReviewError("home.weekly_review_id_conflict")
                     return review
@@ -308,6 +331,7 @@ class WeeklyReviewStore:
                     or feedback.reflection.revision != request.expected_reflection_revision
                 ):
                     raise WeeklyReviewError("home.weekly_review_feedback_changed")
+            has_adjustment_receipt = feedback is not None and _has_exact_adjustment_receipt(connection, feedback.event)
             tracked = MarketObservationStore.get_tracking(connection)
             if tracked is None:
                 raise WeeklyReviewError("home.weekly_review_tracking_required")
@@ -334,11 +358,25 @@ class WeeklyReviewStore:
                 tracking_revision=applied.settings.revision, tracking_snapshot=applied.latest,
                 applies_from=saved_at.astimezone(_BERLIN).date(),
             )
-            _record_review(connection, request, review)
+            _record_review(connection, request, review, has_adjustment_receipt=has_adjustment_receipt)
+            expected_tracking = StoredMarketTracking(
+                settings=tracked.settings.model_copy(update={
+                    "revision": review.tracking_revision, "conditions": request.conditions,
+                }),
+                latest=tracked.latest,
+                comparison=tracked.comparison,
+            )
+            if (
+                MarketObservationStore.get_tracking(connection) != expected_tracking
+                or MarketSnapshotRef.from_observation(tracked.latest) != review.tracking_snapshot
+            ):
+                raise sqlite3.DataError("Weekly review and final Market tracking settings disagree")
             return review
 
 
-def _verify_feedback_archive(connection: sqlite3.Connection, feedback: WeeklyReviewFeedback) -> None:
+def _verify_feedback_archive(
+    connection: sqlite3.Connection, feedback: WeeklyReviewFeedback, *, adjustment_receipt_required: bool,
+) -> None:
     linked = next(_linked_interviews(connection, event_id=feedback.event.event_id), None)
     if linked is None:
         raise sqlite3.DataError("Weekly review feedback has no saved interview")
@@ -353,6 +391,11 @@ def _verify_feedback_archive(connection: sqlite3.Connection, feedback: WeeklyRev
         or (feedback.event.revision == 0 and ScheduleEvent(**creation.model_dump(), created_at=current_event.created_at) != feedback.event)
     ):
         raise sqlite3.DataError("Weekly review does not match its original application and interview")
+    # Older headerless adjustments could omit an adjustment ID. The verified link,
+    # immutable creation and monotonic current revision above still anchor that history.
+    has_receipt = _has_exact_adjustment_receipt(connection, feedback.event)
+    if adjustment_receipt_required and not has_receipt:
+        raise sqlite3.DataError("Weekly review lost its saved interview adjustment")
 
 
 def verify_weekly_review_archive(connection: sqlite3.Connection, tables: set[str]) -> None:
@@ -363,7 +406,8 @@ def verify_weekly_review_archive(connection: sqlite3.Connection, tables: set[str
             "SELECT name, type, [notnull], pk FROM pragma_table_info(?)", (_TABLE,),
         ).fetchall()
         expected = [
-            (name, "INTEGER" if name == "revision" else "TEXT", int(name not in {"event_id", "application_id"}), int(name == "operation_id"))
+            (name, "INTEGER" if name in {"revision", "has_adjustment_receipt"} else "TEXT",
+             int(name not in {"event_id", "application_id"}), int(name == "operation_id"))
             for name in _COLUMNS
         ]
         if columns != expected:
@@ -382,7 +426,7 @@ def verify_weekly_review_archive(connection: sqlite3.Connection, tables: set[str
         revisions: dict[date, int] = {}
         tracking = MarketObservationStore.get_tracking(connection)
         for row in connection.execute(f"{_READ_REVIEW} ORDER BY week_start, revision"):
-            _, review = _decode_review(row)
+            _, review, has_adjustment_receipt = _decode_review(row)
             expected_revision = revisions.get(review.week_start, 0) + 1
             if review.revision != expected_revision:
                 raise sqlite3.DataError("Weekly review revisions are incomplete")
@@ -395,6 +439,6 @@ def verify_weekly_review_archive(connection: sqlite3.Connection, tables: set[str
                 raise sqlite3.DataError("Weekly review has inconsistent Market tracking evidence")
             revisions[review.week_start] = expected_revision
             if review.feedback is not None:
-                _verify_feedback_archive(connection, review.feedback)
+                _verify_feedback_archive(connection, review.feedback, adjustment_receipt_required=has_adjustment_receipt)
     except (sqlite3.Error, TypeError, ValueError) as error:
         raise sqlite3.DataError("Invalid saved weekly review") from error

@@ -13,6 +13,11 @@ import './WeeklyReview.css'
 type Draft = { note: string; feedbackKey: string; conditions: TrackingConditions }
 type OpenEvidence = (kind: 'application' | 'event', feedback: WeeklyReviewFeedback, trigger: HTMLButtonElement) => void
 type Recovery = { request: SaveWeeklyReview; checked: boolean }
+export type WeeklyReviewSession = {
+  week?: string
+  drafts: Map<string, Draft>
+  attempts: Map<string, SaveWeeklyReview>
+}
 const noteLimit = 2_000
 const reviewFailure = 'Could not read the weekly review. Try again.'
 const saveFailure = 'Could not confirm the save. Read the saved week before retrying.'
@@ -30,8 +35,8 @@ function draftFor(data: WeeklyReviewRead): Draft {
   return { note: '', feedbackKey: '', conditions: data.tracking?.settings.conditions ?? { region: null, role: null } }
 }
 
-function InterviewEvidence({ item, workspaceFile, onOpen }: {
-  item: WeeklyReviewFeedback; workspaceFile: string; onOpen: OpenEvidence
+function InterviewEvidence({ item, workspaceFile, onOpen, openingDisabled }: {
+  item: WeeklyReviewFeedback; workspaceFile: string; onOpen: OpenEvidence; openingDisabled: boolean
 }) {
   const titleId = useId()
   const { event, reflection, application } = item
@@ -44,10 +49,12 @@ function InterviewEvidence({ item, workspaceFile, onOpen }: {
       <p className="weekly-review__text">{reflection.text}</p>
     </details>
     <div className="weekly-review__actions">
-      <button type="button" aria-haspopup="dialog" aria-describedby={titleId} onClick={event => onOpen('event', item, event.currentTarget)}>
+      <button type="button" aria-haspopup="dialog" aria-describedby={titleId} disabled={openingDisabled}
+        onClick={event => onOpen('event', item, event.currentTarget)}>
         Open saved interview
       </button>
-      <button type="button" aria-haspopup="dialog" aria-describedby={titleId} onClick={event => onOpen('application', item, event.currentTarget)}>
+      <button type="button" aria-haspopup="dialog" aria-describedby={titleId} disabled={openingDisabled}
+        onClick={event => onOpen('application', item, event.currentTarget)}>
         Open original application
       </button>
     </div>
@@ -56,8 +63,8 @@ function InterviewEvidence({ item, workspaceFile, onOpen }: {
   </article>
 }
 
-function SavedReview({ review, workspaceFile, onOpen, latest }: {
-  review: WeeklyReviewReceipt; workspaceFile: string; onOpen: OpenEvidence; latest: boolean
+function SavedReview({ review, workspaceFile, onOpen, latest, openingDisabled }: {
+  review: WeeklyReviewReceipt; workspaceFile: string; onOpen: OpenEvidence; latest: boolean; openingDisabled: boolean
 }) {
   const { saved_at: savedAt, applies_from: applied, tracking_snapshot: snapshot, feedback } = review
   return <details open={latest} className="weekly-review__saved">
@@ -66,22 +73,24 @@ function SavedReview({ review, workspaceFile, onOpen, latest }: {
     <p>Observation conditions · {conditionName(review.previous_conditions)} → {conditionName(review.conditions)}</p>
     <p>Applied <time dateTime={applied}>{formatDay(applied)}</time> for future observations.
       Based on the batch observed <time dateTime={snapshot.observed_on}>{formatDay(snapshot.observed_on)}</time>.</p>
-    {feedback && <InterviewEvidence item={feedback} workspaceFile={workspaceFile} onOpen={onOpen} />}
+    {feedback && <InterviewEvidence item={feedback} workspaceFile={workspaceFile} onOpen={onOpen} openingDisabled={openingDisabled} />}
   </details>
 }
 
-export function WeeklyReview({ workspaceFile, initialWeek, onSelectWeek, onClose, onOpenApplication }: {
-  workspaceFile: string; initialWeek?: string
-  onSelectWeek: (week: string) => void
+export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplication }: {
+  workspaceFile: string; session: WeeklyReviewSession
   onClose: () => void
   onOpenApplication: (applicationId: string, cardKey: string, workspaceFile: string) => void
 }) {
-  const [week, setWeek] = useState(initialWeek ?? currentReviewWeek)
+  const [week, setWeek] = useState(session.week ?? currentReviewWeek)
   const [weekInput, setWeekInput] = useState(week)
   const [data, setData] = useState<WeeklyReviewRead | null>(null)
-  const [draft, setDraft] = useState<Draft | null>(null)
-  const [editing, setEditing] = useState(false)
-  const [recovery, setRecovery] = useState<Recovery | null>(null)
+  const [draft, setDraft] = useState<Draft | null>(() => session.drafts.get(week) ?? null)
+  const [editing, setEditing] = useState(() => session.drafts.has(week))
+  const [recovery, setRecovery] = useState<Recovery | null>(() => {
+    const request = session.attempts.get(week)
+    return request ? { request, checked: false } : null
+  })
   const [reading, setReading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -89,7 +98,6 @@ export function WeeklyReview({ workspaceFile, initialWeek, onSelectWeek, onClose
   const [weekError, setWeekError] = useState('')
   const [noteError, setNoteError] = useState('')
   const [evidence, setEvidence] = useState<{ kind: 'event' | 'application'; feedback: WeeklyReviewFeedback } | null>(null)
-  const drafts = useRef(new Map<string, Draft>())
   const pending = useRef<AbortController | null>(null)
   const opener = useRef<HTMLButtonElement | null>(null)
   const title = useRef<HTMLHeadingElement>(null)
@@ -111,11 +119,15 @@ export function WeeklyReview({ workspaceFile, initialWeek, onSelectWeek, onClose
     }
   }, [editing, data])
 
-  function clearDraft() {
-    drafts.current.delete(week)
+  function confirmSaved() {
+    session.drafts.delete(week)
+    session.attempts.delete(week)
     setDraft(null)
     setEditing(false)
+    setRecovery(null)
     setNoteError('')
+    setNotice('Your review and observation conditions were saved.')
+    focusSaved.current = true
   }
 
   async function read() {
@@ -133,17 +145,14 @@ export function WeeklyReview({ workspaceFile, initialWeek, onSelectWeek, onClose
         const stored = result.reviews.find(review => review.operation_id === recovery.request.operation_id)
         if (stored) {
           if (!confirmsWeeklyReview(stored, recovery.request)) throw new WeeklyReviewError(saveFailure)
-          clearDraft()
-          setRecovery(null)
-          setNotice('Your review and observation conditions were saved.')
-          focusSaved.current = true
+          confirmSaved()
         } else {
           setRecovery({ ...recovery, checked: true })
           setNotice('The original workspace has no receipt for this save. You can retry the same save.')
         }
       }
       setData(result)
-      const retained = drafts.current.get(week)
+      const retained = session.drafts.get(week)
       if (retained) {
         setDraft(retained)
         setEditing(true)
@@ -172,7 +181,8 @@ export function WeeklyReview({ workspaceFile, initialWeek, onSelectWeek, onClose
 
   function updateDraft(next: Draft) {
     setDraft(next)
-    drafts.current.set(week, next)
+    session.week = week
+    session.drafts.set(week, next)
     setNoteError('')
   }
 
@@ -188,11 +198,11 @@ export function WeeklyReview({ workspaceFile, initialWeek, onSelectWeek, onClose
     setNotice('')
     setError('')
     setData(null)
-    setDraft(drafts.current.get(weekInput) ?? null)
+    setDraft(session.drafts.get(weekInput) ?? null)
     setEditing(false)
     setReading(true)
     setWeek(weekInput)
-    onSelectWeek(weekInput)
+    session.week = weekInput
   }
 
   async function submit() {
@@ -216,6 +226,9 @@ export function WeeklyReview({ workspaceFile, initialWeek, onSelectWeek, onClose
       conditions: { ...draft.conditions, role: draft.conditions.role?.trim() || null },
     }
     const request = new AbortController()
+    // Keep the exact request in the originating file's session before it can reach SQLite.
+    session.drafts.set(week, draft)
+    session.attempts.set(week, requestBody)
     pending.current = request
     setSaving(true)
     setNotice('')
@@ -226,15 +239,14 @@ export function WeeklyReview({ workspaceFile, initialWeek, onSelectWeek, onClose
       setData(current => current && { ...current, week_revision: saved.revision, reviews: [saved, ...current.reviews],
         tracking: current.tracking && { latest: saved.tracking_snapshot,
           settings: { ...current.tracking.settings, revision: saved.tracking_revision, conditions: saved.conditions } } })
-      clearDraft()
-      setRecovery(null)
-      setNotice('Your review and observation conditions were saved.')
-      focusSaved.current = true
+      confirmSaved()
     } catch (caught) {
       if (!request.signal.aborted) {
         const failure = caught instanceof WeeklyReviewError ? caught : new WeeklyReviewError(saveFailure, { uncertain: true })
         setError(failure.message)
-        setRecovery(failure.uncertain || (recovery && failure.workspaceChanged) ? { request: requestBody, checked: false } : null)
+        const keepAttempt = failure.uncertain || (recovery !== null && failure.workspaceChanged)
+        if (!keepAttempt) session.attempts.delete(week)
+        setRecovery(keepAttempt ? { request: requestBody, checked: false } : null)
       }
     } finally {
       if (pending.current === request) {
@@ -245,6 +257,7 @@ export function WeeklyReview({ workspaceFile, initialWeek, onSelectWeek, onClose
   }
 
   function openEvidence(kind: 'event' | 'application', feedback: WeeklyReviewFeedback, trigger: HTMLButtonElement) {
+    if (saving) return
     opener.current = trigger
     setEvidence({ kind, feedback })
   }
@@ -287,7 +300,7 @@ export function WeeklyReview({ workspaceFile, initialWeek, onSelectWeek, onClose
           <h3 ref={statusHeading} tabIndex={-1}>Saved reviews</h3>
           {data.reviews.length === 0 && <p>No review saved for this week.</p>}
           {data.reviews.map((review, index) => <SavedReview key={review.operation_id} review={review} latest={index === 0}
-            workspaceFile={workspaceFile} onOpen={openEvidence} />)}
+            workspaceFile={workspaceFile} onOpen={openEvidence} openingDisabled={saving} />)}
           {data.tracking && !editing && <button type="button" disabled={reading || !!error} onClick={() => {
             setDraft(draftFor(data))
             setEditing(true)
@@ -296,7 +309,8 @@ export function WeeklyReview({ workspaceFile, initialWeek, onSelectWeek, onClose
         <section className="weekly-review__section" aria-label="Interview feedback for this week">
           <h3>Interview feedback</h3>
           {!data.interviews.length && <p>No saved interview feedback for this week.</p>}
-          {data.interviews.map(item => <InterviewEvidence key={feedbackKey(item)} item={item} workspaceFile={workspaceFile} onOpen={openEvidence} />)}
+          {data.interviews.map(item => <InterviewEvidence key={feedbackKey(item)} item={item} workspaceFile={workspaceFile}
+            onOpen={openEvidence} openingDisabled={saving} />)}
         </section>
         <section className="weekly-review__section" aria-label="Next observation week">
           <h3>Next observation week</h3>
@@ -352,7 +366,8 @@ export function WeeklyReview({ workspaceFile, initialWeek, onSelectWeek, onClose
       expectedCard={evidence.feedback.application.card_key}
       expectedInterviewApplication={evidence.kind === 'event' ? evidence.feedback.application.application_id : undefined}
       expectedWorkspaceFile={workspaceFile} closeLabel="Back to weekly review"
-      onClose={closeEvidence} onOpenApplicationInHome={(applicationId, cardKey, file) =>
-        close(() => onOpenApplication(applicationId, cardKey, file))} />}
+      onClose={closeEvidence} onOpenApplicationInHome={(applicationId, cardKey, file) => {
+        if (!saving) close(() => onOpenApplication(applicationId, cardKey, file))
+      }} />}
   </>
 }

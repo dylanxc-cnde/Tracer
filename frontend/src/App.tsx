@@ -9,6 +9,7 @@ import { ImportHistoryPage } from './pages/ImportHistoryPage'
 import { MarketPage } from './pages/MarketPage'
 import { GlobalSearch } from './components/search/GlobalSearch'
 import { WeeklyReview } from './components/home/WeeklyReview'
+import type { WeeklyReviewSession } from './components/home/WeeklyReview'
 import type { ActivityIntent, HomeApplicationHistoryReturn, HomeCardIntent } from './home/types/home'
 import type { MarketObservationReturn, ObservedPostingReference } from './market/observationNavigation'
 import type { MarketCardOrigin } from './market/observationCardOrigin'
@@ -61,8 +62,8 @@ function marketReturnContext(location: AppLocation) {
 function App() {
   const [location, setLocation] = useState<AppLocation>({ page: 'posting-import' })
   const [homeActionAnchor, setHomeActionAnchor] = useState<HTMLDivElement | null>(null)
-  const [weeklyReview, setWeeklyReview] = useState<{ workspaceFile: string; trigger: HTMLButtonElement }>()
-  const weeklyDates = useRef(new Map<string, string>())
+  const [weeklyReview, setWeeklyReview] = useState<{ workspaceFile: string; trigger: HTMLButtonElement; session: WeeklyReviewSession }>()
+  const weeklySessions = useRef(new Map<string, WeeklyReviewSession>())
   const profile = useProfileSettings()
   const avatar = useSyncExternalStore(subscribeUserAvatar, readUserAvatar)
   const currentPage = location.page
@@ -179,7 +180,12 @@ function App() {
   }
 
   function handleOpenWeeklyReview(workspaceFile: string, trigger: HTMLButtonElement) {
-    setWeeklyReview({ workspaceFile, trigger })
+    let session = weeklySessions.current.get(workspaceFile)
+    if (!session) {
+      session = { drafts: new Map(), attempts: new Map() }
+      weeklySessions.current.set(workspaceFile, session)
+    }
+    setWeeklyReview({ workspaceFile, trigger, session })
   }
 
   function handleCloseWeeklyReview() {
@@ -320,9 +326,8 @@ function App() {
         {currentPage === 'import-history' && <ImportHistoryPage />}
         {currentPage === 'settings' && <Suspense fallback={<p role="status">Loading settings…</p>}><SettingsPage profile={profile} /></Suspense>}
       </main>
-      {weeklyReview && <WeeklyReview workspaceFile={weeklyReview.workspaceFile}
-        initialWeek={weeklyDates.current.get(weeklyReview.workspaceFile)}
-        onSelectWeek={week => weeklyDates.current.set(weeklyReview.workspaceFile, week)}
+      {weeklyReview && <WeeklyReview key={weeklyReview.workspaceFile} workspaceFile={weeklyReview.workspaceFile}
+        session={weeklyReview.session}
         onClose={handleCloseWeeklyReview}
         onOpenApplication={(applicationId, cardKey, workspaceFile) => {
           setWeeklyReview(undefined)

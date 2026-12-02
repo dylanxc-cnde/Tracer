@@ -145,6 +145,7 @@ test('weekly review retains the draft across stale feedback and retries one scop
   const digest = 'c'.repeat(64)
   const cvVersion = 'Synthetic original application CV v2'
   const note = 'Keep the dated interview feedback and widen next week’s observation.'
+  const role = 'Rail signals draft'
   const material = { application_id: APPLICATION_ID, cv_version: cvVersion, cover_letter_version: null,
     cv_text: 'Synthetic CV read from the exact original submission.', cover_letter_text: null }
   const marketSource = { name: 'Synthetic operator', url: 'https://example.test/feed', reuse_basis: 'user-provided',
@@ -152,7 +153,8 @@ test('weekly review retains the draft across stale feedback and retries one scop
   const cohort = { label: 'Synthetic Berlin observers', method_version: 'synthetic-1', country_code: 'DE' }
   const snapshot = { file_sha256: digest, observed_on: '2026-11-26', imported_at: '2026-11-26T10:00:00Z' }
   const conditions = { region: 'DE-BE', role: null }
-  let tracking = { settings: { revision: 1, state: 'active', conditions, source: marketSource, cohort }, latest: snapshot }
+  const initialTracking = { settings: { revision: 1, state: 'active', conditions, source: marketSource, cohort }, latest: snapshot }
+  let tracking = initialTracking
   let feedback = {
     event: interview(FIRST, eventId, '2026-11-25T09:30:00Z').event,
     reflection: { text: 'Synthetic dated interview feedback.', revision: 1 },
@@ -160,25 +162,36 @@ test('weekly review retains the draft across stale feedback and retries one scop
       cv_version: cvVersion, cover_letter_version: null, has_cv_text: true, has_cover_letter_text: false, assessment: null },
   }
   let currentFile = original
+  let openedFile = original
+  let releaseFirstSave
+  const firstSave = new Promise(resolve => { releaseFirstSave = resolve })
   const reviews = []
   const attempts = []
   const materialProofs = []
-  const { unexpected } = await openWorkspace({ page, context, baseURL }, { workspaceFile: original, extraRoutes: {
-    'GET /home/activity': route => route.fulfill({ headers: workspaceReceipt(original), json: { events: [], recording_started_at: null } }),
-    [`GET ${path}`]: (route, request) => {
-      expect(new URL(request.url()).searchParams.get('week_start')).toBe(weekStart)
+  const { nav, row, unexpected } = await openWorkspace({ page, context, baseURL }, { workspaceFile: original, extraRoutes: {
+    'GET /home/activity': route => route.fulfill({ headers: workspaceReceipt(openedFile), json: { events: [], recording_started_at: null } }),
+    [`GET /search/records/application/${APPLICATION_ID}`]: (route, request) => {
       expect(request.headers()[EXPECTED_FILE]).toBe(original)
-      return route.fulfill({ headers: workspaceReceipt(currentFile), json: {
-        week_start: weekStart, week_revision: reviews.length, interviews: [feedback], reviews, tracking,
+      return route.fulfill({ headers: workspaceReceipt(original), json: {
+        type: 'application', id: APPLICATION_ID, title: JOB, source: 'Home', card_key: CARD_KEY, card_missing: false, fields: [],
       } })
     },
-    [`POST ${path}`]: (route, request) => {
+    [`GET ${path}`]: (route, request) => {
+      expect(new URL(request.url()).searchParams.get('week_start')).toBe(weekStart)
+      expect(request.headers()[EXPECTED_FILE]).toBe(openedFile)
+      return route.fulfill({ headers: workspaceReceipt(currentFile), json: {
+        week_start: weekStart, week_revision: openedFile === original ? reviews.length : 0, interviews: [feedback],
+        reviews: openedFile === original ? reviews : [], tracking: openedFile === original ? tracking : initialTracking,
+      } })
+    },
+    [`POST ${path}`]: async (route, request) => {
       expect(new URL(request.url()).searchParams.get('week_start')).toBe(weekStart)
       expect(request.headers()[EXPECTED_FILE]).toBe(original)
       const body = request.postDataJSON()
       attempts.push(body)
       if (currentFile !== original) return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
       if (attempts.length === 1) {
+        await firstSave
         feedback = { ...feedback, event: { ...feedback.event, starts_at: '2026-11-26T09:30:00Z', revision: 1 } }
         return route.fulfill({ status: 409, json: { detail: 'home.weekly_review_feedback_changed' } })
       }
@@ -197,10 +210,32 @@ test('weekly review retains the draft across stale feedback and retries one scop
   const save = dialog.getByRole('button', { name: 'Save review and apply conditions', exact: true })
   const reread = dialog.getByRole('button', { name: 'Read saved week', exact: true })
   const retry = dialog.getByRole('button', { name: 'Retry same save', exact: true })
+  const close = dialog.getByRole('button', { name: 'Close weekly review', exact: true })
+  const openApplication = dialog.getByRole('region', { name: 'Interview feedback for this week', exact: true })
+    .getByRole('button', { name: 'Open original application', exact: true })
+  const region = dialog.getByLabel('Next-week region', { exact: true })
+  const roleField = dialog.getByLabel('Next-week role', { exact: true })
   await draft.fill(note)
   await feedbackChoice.selectOption(`${eventId}:0:1`)
-  await dialog.getByLabel('Next-week region', { exact: true }).selectOption('DE-BB')
+  await region.selectOption('DE-BB')
+  await roleField.fill(role)
+
+  await openApplication.press('Enter')
+  const applicationDialog = page.getByRole('dialog', { name: 'Search record', exact: true })
+  await applicationDialog.getByRole('button', { name: 'Open application in Home', exact: true }).press('Enter')
+  await expect(dialog).toHaveCount(0)
+  await expect(row.getByText(JOB, { exact: true })).toBeVisible()
+  await open.press('Enter')
+  await expect(draft).toHaveValue(note)
+  await expect(feedbackChoice).toHaveValue(`${eventId}:0:1`)
+  await expect(region).toHaveValue('DE-BB')
+  await expect(roleField).toHaveValue(role)
+  expect(attempts).toHaveLength(0)
+
   await save.press('Enter')
+  await expect(dialog.getByRole('status').filter({ hasText: 'Saving weekly review…' })).toBeVisible()
+  await expect(openApplication).toBeDisabled()
+  releaseFirstSave()
   await expect(dialog.getByRole('alert')).toContainText('The selected interview feedback changed.')
   await reread.press('Enter')
   await expect(feedbackChoice).toHaveValue('unavailable')
@@ -209,6 +244,13 @@ test('weekly review retains the draft across stale feedback and retries one scop
   await feedbackChoice.selectOption(`${eventId}:1:1`)
   await save.press('Enter')
   await expect(retry).toBeDisabled()
+  await close.press('Enter')
+  await expect(dialog).toHaveCount(0)
+  await open.press('Enter')
+  await expect(retry).toBeEnabled()
+  await expect(draft).toHaveValue(note)
+  await expect(roleField).toHaveValue(role)
+  expect(attempts).toHaveLength(2)
 
   currentFile = copy
   await reread.press('Enter')
@@ -239,12 +281,23 @@ test('weekly review retains the draft across stale feedback and retries one scop
   expect(materialProofs).toEqual([original])
   expect(attempts[0].expected_event_revision).toBe(0)
   expect(attempts[1]).toMatchObject({ note, expected_event_revision: 1, expected_reflection_revision: 1, expected_tracking_revision: 1,
-    event_id: eventId, conditions: { region: 'DE-BB', role: null } })
+    event_id: eventId, conditions: { region: 'DE-BB', role } })
   expect(attempts[2]).toEqual(attempts[1])
   expect(attempts).toHaveLength(3)
   expect(reviews).toHaveLength(1)
-  await dialog.getByRole('button', { name: 'Close weekly review', exact: true }).press('Enter')
+  await dialog.getByRole('button', { name: 'Write another review', exact: true }).press('Enter')
+  await draft.fill('Unsaved note only in the original workspace')
+  await close.press('Enter')
   await expect(open).toBeFocused()
+  currentFile = copy
+  openedFile = copy
+  await nav.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+  await open.press('Enter')
+  await expect(draft).toHaveValue('')
+  await expect(feedbackChoice).toHaveValue('')
+  await expect(region).toHaveValue('DE-BE')
+  await expect(roleField).toHaveValue('')
+  await expect(retry).toHaveCount(0)
   expect(unexpected).toEqual([])
 })
 
