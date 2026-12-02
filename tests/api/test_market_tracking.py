@@ -274,13 +274,37 @@ def test_tracking_review_checks_both_files_and_archive_readback(tmp_path):
         assert readback.headers[WORKSPACE_RECEIPT] == other_scope
         assert readback.json() == {"items": [saved.json()]}
     with closing(sqlite3.connect(database)) as connection, connection:
-        connection.execute("UPDATE market_observation_tracking_review SET posting_id = 'wrong-key'")
+        saved_change = connection.execute("SELECT change_json FROM market_observation_tracking_review").fetchone()[0]
+    for tamper in (
+        {"changed_fields": ["unexpected_field"]},
+        {"changed_fields": ["title"]},
+        {"prior_observation": saved.json()["snapshot"]},
+    ):
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute("UPDATE market_observation_tracking_review SET change_json = ?", (
+                json.dumps({**json.loads(saved_change), **tamper}),
+            ))
+        with pytest.raises(WorkspaceArchiveError, match="Market change reviews"):
+            export_workspace(database, tmp_path / "invalid.tracer-workspace")
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(
+            "UPDATE market_observation_tracking_review SET posting_id = 'wrong-key', change_json = ?",
+            (saved_change,),
+        )
     with pytest.raises(WorkspaceArchiveError, match="Market change reviews"):
         export_workspace(database, tmp_path / "invalid.tracer-workspace")
 
 
-@pytest.mark.parametrize("rejection", ["ABORT, 'Private storage detail'", "IGNORE"])
-def test_tracking_review_append_rolls_back_the_batch_on_storage_failure(tmp_path, rejection):
+@pytest.mark.parametrize(
+    ("operation", "rejection"),
+    [
+        ("INSERT ON market_observation_tracking_review", "ABORT, 'Private storage detail'"),
+        ("INSERT ON market_observation_tracking_review", "IGNORE"),
+        ("UPDATE OF latest_json ON market_observation_tracking", "IGNORE"),
+        ("UPDATE ON market_observation_tracked_postings", "IGNORE"),
+    ],
+)
+def test_tracking_review_rolls_back_the_batch_on_storage_failure(tmp_path, operation, rejection):
     database = tmp_path / "tracer.sqlite3"
     with TestClient(create_app(database_path=database)) as client:
         start_tracking(client, snapshot(FIRST, posting("changed", region="DE-BE", work_mode="onsite")))
@@ -291,13 +315,17 @@ def test_tracking_review_append_rolls_back_the_batch_on_storage_failure(tmp_path
         tracking = client.get(TRACKING).json()
         with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute(f"""
-                CREATE TRIGGER reject_review_item BEFORE INSERT ON market_observation_tracking_review
-                WHEN NOT EXISTS (SELECT 1 FROM market_observation_tracking_review WHERE file_sha256 = NEW.file_sha256)
+                CREATE TRIGGER reject_tracking_step BEFORE {operation}
                 BEGIN SELECT RAISE({rejection}); END
                 """)
         before = database.read_bytes()
-        rejected = client.put(OBSERVATION, json=snapshot(THIRD, posting("changed", region="DE-BE", work_mode="remote")))
+        rejected = client.put(
+            OBSERVATION + "/workspace-import",
+            json=snapshot(THIRD, posting("changed", region="DE-BE", work_mode="remote")),
+            headers=headers, params={"expected_file_sha256": second["file_sha256"]},
+        )
         assert (rejected.status_code, rejected.json()) == (503, {"detail": {"code": "market.storage_unavailable"}})
+        assert WORKSPACE_RECEIPT not in rejected.headers
         assert database.read_bytes() == before
         assert client.get(OBSERVATION).json() == second
         assert client.get(TRACKING).json() == tracking

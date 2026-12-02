@@ -1,5 +1,5 @@
 from datetime import date
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 import regex
@@ -10,6 +10,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    TypeAdapter,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -51,6 +52,7 @@ GermanRegion = Literal[
     "DE-ST",
     "DE-TH",
 ]
+WorkMode = Literal["onsite", "hybrid", "remote", "field_based", "other"]
 ObservationPeriod = Literal[
     "previous", "current", "outside", "after_observation", "unknown"
 ]
@@ -139,7 +141,7 @@ class MarketObservationJob(_MarketModel):
     )
     published_on: date | None = None
     region: GermanRegion | None = None
-    work_mode: Literal["onsite", "hybrid", "remote", "field_based", "other"] | None = (
+    work_mode: WorkMode | None = (
         None
     )
     posted_workplace_address: Annotated[Text, Field(max_length=320)] | None = Field(
@@ -336,6 +338,7 @@ MarketSourceField = Literal[
     "workplaces",
 ]
 MarketSourceValue = Text | Annotated[tuple[MarketWorkplace, ...], Field(min_length=1)]
+_EVIDENCE_URL = TypeAdapter(WebUrl)
 
 
 class MarketFieldEvidence(_MarketModel):
@@ -356,6 +359,12 @@ def _valid_field_evidence(
         if field == "published_on" and isinstance(fact.value, str):
             if date.fromisoformat(fact.value).isoformat() != fact.value:
                 raise ValueError("Market publication evidence requires an ISO date")
+        if field == "region" and fact.value not in get_args(GermanRegion):
+            raise ValueError("Market region evidence is invalid")
+        if field == "work_mode" and fact.value not in get_args(WorkMode):
+            raise ValueError("Market work mode evidence is invalid")
+        if field == "source_url":
+            _EVIDENCE_URL.validate_python(fact.value)
     return evidence
 
 
@@ -367,12 +376,28 @@ MarketEvidenceByField = Annotated[
 class MarketObservationChange(_MarketModel):
     kind: Literal["new", "changed", "reposted"]
     job: ImportedMarketObservationJob
-    changed_fields: tuple[str, ...]
+    changed_fields: tuple[MarketSourceField, ...]
     prior_observation: MarketSnapshotRef | None
     previous_published_on: date | None
     previous_evidence: MarketEvidenceByField = Field(
         default_factory=dict, exclude_if=lambda value: not value
     )
+
+    @model_validator(mode="after")
+    def validate_change(self) -> "MarketObservationChange":
+        fields = set(self.changed_fields)
+        if len(fields) != len(self.changed_fields) or not fields.issuperset(self.previous_evidence):
+            raise ValueError("Market evidence does not match the changed fields")
+        if self.kind == "new":
+            if fields or self.prior_observation is not None or self.previous_published_on is not None or self.job.published_on is None:
+                raise ValueError("New Market jobs require a publication date and no prior observation")
+        elif not fields or self.prior_observation is None:
+            raise ValueError("Market changes require changed fields and a prior observation")
+        elif self.kind == "reposted" and (
+            "published_on" not in fields or self.previous_published_on is None or self.job.published_on is None
+        ):
+            raise ValueError("Reposted Market jobs require both publication dates")
+        return self
 
 
 class MarketObservationComparison(_MarketModel):
@@ -389,6 +414,17 @@ class MarketTrackingReviewItem(_MarketModel):
     change: MarketObservationChange
     status: TrackingReviewStatus = "pending"
     revision: Annotated[int, Field(ge=0)] = 0
+
+    @model_validator(mode="after")
+    def validate_observation_order(self) -> "MarketTrackingReviewItem":
+        observed = self.snapshot.observed_on
+        published = self.change.job.published_on
+        prior = self.change.prior_observation
+        if (published is not None and published > observed) or (
+            prior is not None and prior.observed_on >= observed
+        ) or any(fact.observation.observed_on >= observed for fact in self.change.previous_evidence.values()):
+            raise ValueError("Market review evidence is out of observation order")
+        return self
 
 
 class MarketTrackingReview(_MarketModel):

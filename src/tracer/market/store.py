@@ -436,10 +436,12 @@ class MarketObservationStore:
         latest: ImportedMarketObservation,
         comparison: MarketObservationComparison,
     ) -> None:
-        connection.execute(
+        written = connection.execute(
             "UPDATE market_observation_tracking SET latest_json=?, comparison_json=? WHERE singleton=1",
             (latest.model_dump_json(), comparison.model_dump_json()),
         )
+        if written.rowcount != 1:
+            raise sqlite3.DataError("Market tracking comparison was not saved")
 
     @staticmethod
     def read_tracking_review(
@@ -543,7 +545,7 @@ class MarketObservationStore:
         connection: sqlite3.Connection,
         postings: tuple[MarketTrackedPosting, ...],
     ) -> None:
-        connection.executemany(
+        written = connection.executemany(
             """
             INSERT INTO market_observation_tracked_postings VALUES (?,?)
             ON CONFLICT (source_posting_id) DO UPDATE SET evidence_json=excluded.evidence_json
@@ -556,3 +558,5 @@ class MarketObservationStore:
                 for posting in postings
             ),
         )
+        if written.rowcount != len(postings):
+            raise sqlite3.DataError("Market tracking posting evidence was not saved")
