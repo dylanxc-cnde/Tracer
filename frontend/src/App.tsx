@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { IconClock, IconCompass, IconCopy, IconDownload, IconHistory, IconHome, IconSettings, IconUser } from '@tabler/icons-react'
 import './App.css'
 import { ActivityPage } from './pages/ActivityPage'
@@ -8,6 +8,7 @@ import type { CardLibraryReturn } from './pages/CardLibraryPage'
 import { ImportHistoryPage } from './pages/ImportHistoryPage'
 import { MarketPage } from './pages/MarketPage'
 import { GlobalSearch } from './components/search/GlobalSearch'
+import { WeeklyReview } from './components/home/WeeklyReview'
 import type { ActivityIntent, HomeApplicationHistoryReturn, HomeCardIntent } from './home/types/home'
 import type { MarketObservationReturn, ObservedPostingReference } from './market/observationNavigation'
 import type { MarketCardOrigin } from './market/observationCardOrigin'
@@ -60,6 +61,8 @@ function marketReturnContext(location: AppLocation) {
 function App() {
   const [location, setLocation] = useState<AppLocation>({ page: 'posting-import' })
   const [homeActionAnchor, setHomeActionAnchor] = useState<HTMLDivElement | null>(null)
+  const [weeklyReview, setWeeklyReview] = useState<{ workspaceFile: string; trigger: HTMLButtonElement }>()
+  const weeklyDates = useRef(new Map<string, string>())
   const profile = useProfileSettings()
   const avatar = useSyncExternalStore(subscribeUserAvatar, readUserAvatar)
   const currentPage = location.page
@@ -175,6 +178,16 @@ function App() {
     })
   }
 
+  function handleOpenWeeklyReview(workspaceFile: string, trigger: HTMLButtonElement) {
+    setWeeklyReview({ workspaceFile, trigger })
+  }
+
+  function handleCloseWeeklyReview() {
+    const trigger = weeklyReview?.trigger
+    setWeeklyReview(undefined)
+    requestAnimationFrame(() => trigger?.focus({ preventScroll: true }))
+  }
+
   return (
     <div className="app-shell">
       <header className="app-shell__topbar">
@@ -271,6 +284,7 @@ function App() {
             refreshAnchor={homeActionAnchor} onViewApplicationActivity={handleOpenActivity}
             applicationHistoryReturn={location.applicationHistoryReturn} onOpenMarketBrief={handleOpenMarketBrief}
             overviewWorkspaceFile={location.homeOverviewWorkspaceFile} onConfirmOverviewWorkspace={confirmHomeOverviewWorkspace}
+            onOpenWeeklyReview={handleOpenWeeklyReview}
             onBackToMarketObservation={location.marketReturn ? () => navigate('market') : undefined}
             onOpenMarketObservation={handleOpenMarketObservation} />
         </Suspense>}
@@ -301,10 +315,19 @@ function App() {
           marketReturn={location.activityCardReturn} onOpenMarketObservation={handleOpenMarketFromActivity}
           onOpenMatchInLibrary={handleOpenMatchInLibrary}
           onOpenOriginalApplication={handleOpenOriginalApplication}
+          onOpenWeeklyReview={handleOpenWeeklyReview}
           onReturnToApplications={location.activityIntent?.kind === 'application' ? handleReturnToApplications : undefined} />}
         {currentPage === 'import-history' && <ImportHistoryPage />}
         {currentPage === 'settings' && <Suspense fallback={<p role="status">Loading settings…</p>}><SettingsPage profile={profile} /></Suspense>}
       </main>
+      {weeklyReview && <WeeklyReview workspaceFile={weeklyReview.workspaceFile}
+        initialWeek={weeklyDates.current.get(weeklyReview.workspaceFile)}
+        onSelectWeek={week => weeklyDates.current.set(weeklyReview.workspaceFile, week)}
+        onClose={handleCloseWeeklyReview}
+        onOpenApplication={(applicationId, cardKey, workspaceFile) => {
+          setWeeklyReview(undefined)
+          handleOpenOriginalApplication(applicationId, cardKey, workspaceFile)
+        }} />}
     </div>
   )
 }

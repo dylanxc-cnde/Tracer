@@ -43,7 +43,7 @@ function homeSummary(data: HomeOverview): string {
 }
 
 export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity, applicationHistoryReturn, onOpenMarketBrief,
-  onBackToMarketObservation, onOpenMarketObservation, overviewWorkspaceFile, onConfirmOverviewWorkspace }: {
+  onBackToMarketObservation, onOpenMarketObservation, overviewWorkspaceFile, onConfirmOverviewWorkspace, onOpenWeeklyReview }: {
   homeIntent?: HomeCardIntent; refreshAnchor: HTMLDivElement | null; onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
   applicationHistoryReturn?: HomeApplicationHistoryReturn
   onOpenMarketBrief: (fileSha256: string | null, workspaceFile?: string) => void
@@ -51,6 +51,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   onOpenMarketObservation?: (origin: MarketCardOrigin) => void
   overviewWorkspaceFile?: string
   onConfirmOverviewWorkspace: (workspaceFile: string) => void
+  onOpenWeeklyReview: (workspaceFile: string, trigger: HTMLButtonElement) => void
 }) {
   const workspaceFile = homeIntent?.workspaceFile ?? applicationHistoryReturn?.workspaceFile ?? overviewWorkspaceFile
   const confirmedWorkspace = useRef<string | null | undefined>(workspaceFile ?? (homeIntent || applicationHistoryReturn ? null : undefined))
@@ -246,6 +247,8 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
                 onClick={onBackToMarketObservation}>Back to Market observation</button>}
               <div className="home-page__intro-topline">
                 <time className="home-page__eyebrow" dateTime={date}>{displayDate}</time>
+                {workspaceFile && overview && <button className="home-page__record-action weekly-review-trigger" type="button" aria-haspopup="dialog"
+                  onClick={event => onOpenWeeklyReview(workspaceFile, event.currentTarget)}>Review the week</button>}
               </div>
               <HomeGreeting hour={currentTime.getHours()} displayName={displayName} />
               {settingsError && <div className="home-page__settings-feedback"><p role="alert">{settingsError}</p><button className="home-page__settings-retry" type="button" onClick={handleRetrySettings} aria-label="Retry loading your display name">Retry</button></div>}

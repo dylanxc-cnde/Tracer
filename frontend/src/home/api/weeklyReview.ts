@@ -1,0 +1,196 @@
+import { EXPECTED_CARD_EDIT_WORKSPACE_HEADER, readPostingCardEditWorkspace } from '../../postings/cardEditWorkspace'
+import { isObservationCohort, isObservationSource, regions } from '../../market/observations'
+import type { TrackingConditions, TrackingSettings } from '../../market/marketTracking'
+import { assessmentTimeZone, isApplicationAssessment, isApplicationDate, isUuid } from './applicationAssessment'
+import type { ApplicationAssessment, ScheduleEvent } from '../types/home'
+
+type TrackingSnapshot = { file_sha256: string; observed_on: string; imported_at: string }
+export type WeeklyReviewFeedback = {
+  event: ScheduleEvent & { kind: 'interview'; application_id: string; card_key: string; revision: number }
+  reflection: { text: string; revision: number }
+  application: {
+    application_id: string; card_key: string; applied_on: string
+    cv_version: string | null; cover_letter_version: string | null
+    has_cv_text: boolean; has_cover_letter_text: boolean
+    assessment: ApplicationAssessment | null
+  }
+}
+export type WeeklyReviewReceipt = {
+  operation_id: string
+  week_start: string
+  revision: number
+  saved_at: string
+  note: string
+  feedback: WeeklyReviewFeedback | null
+  previous_conditions: TrackingConditions
+  conditions: TrackingConditions
+  tracking_revision: number
+  tracking_snapshot: TrackingSnapshot
+  applies_from: string
+}
+export type WeeklyReviewRead = {
+  week_start: string
+  week_revision: number
+  interviews: WeeklyReviewFeedback[]
+  reviews: WeeklyReviewReceipt[]
+  tracking: { settings: TrackingSettings; latest: TrackingSnapshot } | null
+}
+export type SaveWeeklyReview = {
+  operation_id: string
+  expected_week_revision: number
+  note: string
+  event_id: string | null
+  expected_event_revision: number | null
+  expected_reflection_revision: number | null
+  expected_tracking_revision: number
+  expected_tracking_file_sha256: string
+  conditions: TrackingConditions
+}
+
+const api = 'http://127.0.0.1:8000/home/weekly-review'
+const berlinDayFormat = new Intl.DateTimeFormat('en', {
+  timeZone: assessmentTimeZone, calendar: 'gregory', numberingSystem: 'latn',
+  year: 'numeric', month: '2-digit', day: '2-digit',
+})
+export const reviewTimeFormat = new Intl.DateTimeFormat('en-GB', {
+  timeZone: assessmentTimeZone, dateStyle: 'medium', timeStyle: 'short',
+})
+
+export function berlinReviewDay(date: Date) {
+  const { year, month, day } = Object.fromEntries(berlinDayFormat.formatToParts(date).map(({ type, value }) => [type, value]))
+  return `${year.padStart(4, '0')}-${month}-${day}`
+}
+export function addReviewDays(day: string, days: number) {
+  const date = new Date(day)
+  date.setUTCDate(date.getUTCDate() + days)
+  return date.toISOString().slice(0, 10)
+}
+export function currentReviewWeek(now = new Date()) {
+  const day = berlinReviewDay(now)
+  return addReviewDays(day, -((new Date(day).getUTCDay() + 6) % 7))
+}
+export function isReviewWeek(value: unknown): value is string {
+  return isApplicationDate(value) && new Date(value).getUTCDay() === 1
+}
+
+const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+const text = (v: unknown): v is string => typeof v === 'string'
+const nullableText = (v: unknown) => v === null || text(v)
+const count = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0
+const revision = (v: unknown) => count(v) && Number(v) > 0
+const digest = (v: unknown) => text(v) && /^[a-f0-9]{64}$/.test(v)
+const instant = (v: unknown): v is string => text(v) && /(?:Z|[+-]\d{2}:\d{2})$/i.test(v) && Number.isFinite(Date.parse(v))
+
+function conditions(v: unknown): v is TrackingConditions {
+  return record(v) && (v.region === null || v.region === 'unknown' || (text(v.region) && Object.hasOwn(regions, v.region))) &&
+    (v.role === null || (text(v.role) && v.role.trim() !== ''))
+}
+function snapshot(v: unknown): v is TrackingSnapshot {
+  return record(v) && digest(v.file_sha256) && isApplicationDate(v.observed_on) && instant(v.imported_at)
+}
+function tracking(v: unknown) {
+  return record(v) && record(v.settings) && revision(v.settings.revision) &&
+    (v.settings.state === 'active' || v.settings.state === 'paused') && conditions(v.settings.conditions) &&
+    isObservationSource(v.settings.source) && isObservationCohort(v.settings.cohort) && snapshot(v.latest)
+}
+function feedback(v: unknown, week: string): v is WeeklyReviewFeedback {
+  if (!record(v) || !record(v.application) || !record(v.event) || !record(v.reflection)) return false
+  const { application, event, reflection } = v
+  if (!instant(event.starts_at)) return false
+  const day = berlinReviewDay(new Date(event.starts_at))
+  return day >= week && day < addReviewDays(week, 7) &&
+    isUuid(event.event_id) && event.kind === 'interview' && text(event.title) && event.title.trim() !== '' &&
+    instant(event.created_at) && (event.ends_at === null || instant(event.ends_at)) &&
+    typeof event.cancelled === 'boolean' && count(event.revision) &&
+    isUuid(application.application_id) && event.application_id === application.application_id &&
+    isUuid(application.card_key) && event.card_key === application.card_key &&
+    isApplicationDate(application.applied_on) && nullableText(application.cv_version) && nullableText(application.cover_letter_version) &&
+    typeof application.has_cv_text === 'boolean' && typeof application.has_cover_letter_text === 'boolean' &&
+    (application.assessment === null || isApplicationAssessment(application.assessment)) &&
+    text(reflection.text) && reflection.text.trim() !== '' && revision(reflection.revision)
+}
+
+function receipt(v: unknown, week: string): v is WeeklyReviewReceipt {
+  return record(v) && v.week_start === week && isUuid(v.operation_id) && revision(v.revision) &&
+    instant(v.saved_at) && v.applies_from === berlinReviewDay(new Date(v.saved_at)) &&
+    text(v.note) && v.note.trim() !== '' && (v.feedback === null || feedback(v.feedback, week)) &&
+    conditions(v.previous_conditions) && conditions(v.conditions) && revision(v.tracking_revision) &&
+    snapshot(v.tracking_snapshot)
+}
+function reviewRead(v: unknown, week: string): v is WeeklyReviewRead {
+  return record(v) && v.week_start === week && count(v.week_revision) &&
+    Array.isArray(v.interviews) && v.interviews.every(item => feedback(item, week)) &&
+    new Set(v.interviews.map(item => item.event.event_id)).size === v.interviews.length &&
+    Array.isArray(v.reviews) && v.reviews.every((item, index) => receipt(item, week) && item.revision === Number(v.week_revision) - index) &&
+    v.reviews.length === v.week_revision && new Set(v.reviews.map(item => item.operation_id)).size === v.reviews.length &&
+    (v.tracking === null || tracking(v.tracking))
+}
+
+export function confirmsWeeklyReview(received: WeeklyReviewReceipt, request: SaveWeeklyReview) {
+  const { feedback, previous_conditions, conditions: saved } = received
+  const conditionsChanged = saved.region !== previous_conditions.region || saved.role !== previous_conditions.role
+  return received.operation_id === request.operation_id && received.revision === request.expected_week_revision + 1 &&
+    received.note === request.note && (feedback?.event.event_id ?? null) === request.event_id &&
+    (feedback?.event.revision ?? null) === request.expected_event_revision &&
+    (feedback?.reflection.revision ?? null) === request.expected_reflection_revision &&
+    saved.region === request.conditions.region && saved.role === request.conditions.role &&
+    received.tracking_revision === request.expected_tracking_revision + Number(conditionsChanged) &&
+    received.tracking_snapshot.file_sha256 === request.expected_tracking_file_sha256
+}
+
+export class WeeklyReviewError extends Error {
+  readonly uncertain: boolean
+  readonly workspaceChanged: boolean
+
+  constructor(message: string, { uncertain = false, workspaceChanged = false } = {}) {
+    super(message)
+    this.uncertain = uncertain
+    this.workspaceChanged = workspaceChanged
+  }
+}
+
+const readFailure = 'Could not read the weekly review. Try again.'
+const unconfirmedSave = 'Could not confirm the save. Read the saved week before retrying.'
+const conflicts: Record<string, string> = {
+  'home.weekly_review_revision_conflict': 'A newer review was saved for this week. Read the saved week and review your draft before saving.',
+  'home.weekly_review_feedback_changed': 'The selected interview feedback changed. Read the saved week and choose the feedback again.',
+  'home.weekly_review_tracking_changed': 'The saved tracking conditions or observation changed. Read the saved week before confirming your plan.',
+  'home.weekly_review_tracking_required': 'Start observation tracking in Market before confirming the next week’s conditions.',
+  'home.weekly_review_id_conflict': 'This save could not be matched to its original request. Read the saved week before starting another save.',
+}
+
+async function request(week: string, workspaceFile: string, signal: AbortSignal, body?: SaveWeeklyReview) {
+  const saving = body !== undefined
+  const response = await fetch(`${api}?${new URLSearchParams({ week_start: week })}`, {
+    method: saving ? 'POST' : 'GET', signal, cache: 'no-store', redirect: 'error',
+    headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile, ...(saving && { 'Content-Type': 'application/json' }) },
+    ...(saving && { body: JSON.stringify(body) }),
+  }).catch(() => { throw new WeeklyReviewError(saving ? unconfirmedSave : readFailure, { uncertain: saving }) })
+  const value: unknown = await response.json().catch(() => null)
+  signal.throwIfAborted()
+  if (response.ok) {
+    if (readPostingCardEditWorkspace(response) === workspaceFile) return value
+    throw new WeeklyReviewError('Could not verify the original workspace. Reopen it and read the saved week.', { uncertain: saving })
+  }
+  const code = record(value) && text(value.detail) ? value.detail : ''
+  if (code === 'posting.card_edit_workspace_changed') {
+    throw new WeeklyReviewError('The local workspace changed. Return to the original workspace and read the saved week.', { workspaceChanged: true })
+  }
+  if (response.status === 409 && Object.hasOwn(conflicts, code)) throw new WeeklyReviewError(conflicts[code])
+  if (response.status === 422) {
+    throw new WeeklyReviewError(saving ? 'Check the review note, feedback selection and tracking conditions.'
+      : 'Choose a Monday in the current or an earlier Berlin week.')
+  }
+  throw new WeeklyReviewError(saving ? unconfirmedSave : readFailure, { uncertain: saving })
+}
+
+export async function getWeeklyReview(week: string, workspaceFile: string, signal: AbortSignal) {
+  const value = await request(week, workspaceFile, signal)
+  if (!reviewRead(value, week)) throw new WeeklyReviewError(readFailure)
+  return value
+}
+export async function saveWeeklyReview(week: string, workspaceFile: string, body: SaveWeeklyReview, signal: AbortSignal) {
+  const value = await request(week, workspaceFile, signal, body)
+  if (!receipt(value, week) || !confirmsWeeklyReview(value, body)) throw new WeeklyReviewError(unconfirmedSave, { uncertain: true })
+  return value
+}

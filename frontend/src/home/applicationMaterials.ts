@@ -10,6 +10,10 @@ export type ApplicationMaterialDraft = {
 }
 
 export type ApplicationMaterialErrors = Partial<Record<keyof ApplicationMaterialDraft, string>>
+export type ApplicationMaterialReference = Pick<ApplicationRecord, 'application_id' | 'cv_version' | 'cover_letter_version'> & {
+  has_cv_text?: boolean
+  has_cover_letter_text?: boolean
+}
 
 const visible = (text: string) => /[^\p{White_Space}\p{Default_Ignorable_Code_Point}]/u.test(text)
 
@@ -60,7 +64,7 @@ export function prepareApplicationMaterials(draft: ApplicationMaterialDraft) {
   return { cvVersion, coverLetterVersion, cvText, coverLetterText, errors }
 }
 
-export function applicationMaterialsMatchRecord(materials: ApplicationMaterials, record: ApplicationRecord): boolean {
+export function applicationMaterialsMatchRecord(materials: ApplicationMaterials, record: ApplicationMaterialReference): boolean {
   return materials.application_id === record.application_id &&
     materials.cv_version === (record.cv_version ?? null) &&
     materials.cover_letter_version === (record.cover_letter_version ?? null) &&

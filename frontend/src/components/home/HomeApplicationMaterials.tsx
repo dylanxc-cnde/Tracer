@@ -1,8 +1,7 @@
 import { useId } from 'react'
 import type { RefObject } from 'react'
 import { hasVisibleApplicationMaterialText } from '../../home/applicationMaterials'
-import type { ApplicationMaterialDraft, ApplicationMaterialErrors } from '../../home/applicationMaterials'
-import type { ApplicationRecord } from '../../home/types/home'
+import type { ApplicationMaterialDraft, ApplicationMaterialErrors, ApplicationMaterialReference } from '../../home/applicationMaterials'
 import { useApplicationMaterialRead } from './useApplicationMaterialRead'
 import '../posting-card/details/components/PostingCardMatch.css'
 import './HomeApplicationMaterials.css'
@@ -68,7 +67,7 @@ export function ApplicationMaterialFields({ draft, errors, inputs, onChange }: {
 }
 
 export function RecordedApplicationMaterials({ record, titleId, workspaceFile }: {
-  record: ApplicationRecord; titleId: string; workspaceFile?: string
+  record: ApplicationMaterialReference; titleId: string; workspaceFile?: string
 }) {
   const reader = useApplicationMaterialRead(record, 'Could not read saved material versions. Try again.', workspaceFile)
   const { shown } = reader

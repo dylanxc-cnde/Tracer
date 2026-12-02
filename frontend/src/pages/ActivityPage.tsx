@@ -99,12 +99,13 @@ function updateScope(scope: ActivityScope | undefined, jobs?: ActivityLinkedJob[
 }
 
 export function ActivityPage({ initialIntent, marketReturn, onReturnToApplications, onPlanFollowUp, onOpenMatchInLibrary,
-  onOpenOriginalApplication, onOpenMarketObservation }: {
+  onOpenOriginalApplication, onOpenMarketObservation, onOpenWeeklyReview }: {
   initialIntent?: ActivityIntent; marketReturn?: ActivityCardReturn
   onReturnToApplications?: () => void; onPlanFollowUp: (card: PostingCard) => void
   onOpenMatchInLibrary: (cardKey: string, workspaceFile?: string) => void
   onOpenOriginalApplication: (applicationId: string, cardKey: string, workspaceFile?: string) => void
   onOpenMarketObservation: (origin: MarketCardOrigin, returnTo: ActivityCardReturn) => void
+  onOpenWeeklyReview: (workspaceFile: string, trigger: HTMLButtonElement) => void
 }) {
   const applicationWorkspaceFile = initialIntent?.kind === 'application' ? initialIntent.returnTo.workspaceFile : undefined
   const [handedOffJob, setHandedOffJob] = useState<ActivityScope | undefined>(() => {
@@ -378,6 +379,8 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
           <h1 ref={heading} tabIndex={-1} id="activity-page-title" className="page-title"
             aria-describedby={scopedJob ? 'activity-job-scope' : undefined}>Activity</h1>
           {onReturnToApplications && <button type="button" onClick={onReturnToApplications}>Back to recorded applications</button>}
+          {workspaceFile && <button type="button" aria-haspopup="dialog"
+            onClick={event => onOpenWeeklyReview(workspaceFile, event.currentTarget)}>Review the week</button>}
         </div>
         <div className="activity-page__controls">
           <label>Time range

@@ -135,6 +135,119 @@ async function openInterviewSessions(history, row) {
 const sessionTitle = (row, title) => row.getByText(title, { exact: true })
 const sessionToggle = (row, title) => row.locator('summary').filter({ hasText: title })
 
+test('weekly review retains the draft across stale feedback and retries one scoped save', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const weekStart = '2026-11-23'
+  const path = '/home/weekly-review'
+  const original = 'a'.repeat(64)
+  const copy = 'b'.repeat(64)
+  const eventId = 'a0000000-0000-4000-8000-00000000005b'
+  const digest = 'c'.repeat(64)
+  const cvVersion = 'Synthetic original application CV v2'
+  const note = 'Keep the dated interview feedback and widen next week’s observation.'
+  const material = { application_id: APPLICATION_ID, cv_version: cvVersion, cover_letter_version: null,
+    cv_text: 'Synthetic CV read from the exact original submission.', cover_letter_text: null }
+  const marketSource = { name: 'Synthetic operator', url: 'https://example.test/feed', reuse_basis: 'user-provided',
+    license_url: null, attribution: null, posting_id_namespace: 'synthetic-test' }
+  const cohort = { label: 'Synthetic Berlin observers', method_version: 'synthetic-1', country_code: 'DE' }
+  const snapshot = { file_sha256: digest, observed_on: '2026-11-26', imported_at: '2026-11-26T10:00:00Z' }
+  const conditions = { region: 'DE-BE', role: null }
+  let tracking = { settings: { revision: 1, state: 'active', conditions, source: marketSource, cohort }, latest: snapshot }
+  let feedback = {
+    event: interview(FIRST, eventId, '2026-11-25T09:30:00Z').event,
+    reflection: { text: 'Synthetic dated interview feedback.', revision: 1 },
+    application: { application_id: APPLICATION_ID, card_key: CARD_KEY, applied_on: application.applied_on,
+      cv_version: cvVersion, cover_letter_version: null, has_cv_text: true, has_cover_letter_text: false, assessment: null },
+  }
+  let currentFile = original
+  const reviews = []
+  const attempts = []
+  const materialProofs = []
+  const { unexpected } = await openWorkspace({ page, context, baseURL }, { workspaceFile: original, extraRoutes: {
+    'GET /home/activity': route => route.fulfill({ headers: workspaceReceipt(original), json: { events: [], recording_started_at: null } }),
+    [`GET ${path}`]: (route, request) => {
+      expect(new URL(request.url()).searchParams.get('week_start')).toBe(weekStart)
+      expect(request.headers()[EXPECTED_FILE]).toBe(original)
+      return route.fulfill({ headers: workspaceReceipt(currentFile), json: {
+        week_start: weekStart, week_revision: reviews.length, interviews: [feedback], reviews, tracking,
+      } })
+    },
+    [`POST ${path}`]: (route, request) => {
+      expect(new URL(request.url()).searchParams.get('week_start')).toBe(weekStart)
+      expect(request.headers()[EXPECTED_FILE]).toBe(original)
+      const body = request.postDataJSON()
+      attempts.push(body)
+      if (currentFile !== original) return route.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+      if (attempts.length === 1) {
+        feedback = { ...feedback, event: { ...feedback.event, starts_at: '2026-11-26T09:30:00Z', revision: 1 } }
+        return route.fulfill({ status: 409, json: { detail: 'home.weekly_review_feedback_changed' } })
+      }
+      return route.abort('failed')
+    },
+    [`GET /home/applications/${APPLICATION_ID}/materials`]: (route, request) => {
+      materialProofs.push(request.headers()[EXPECTED_FILE])
+      return route.fulfill({ headers: workspaceReceipt(original), json: material })
+    },
+  } })
+  const open = page.getByRole('button', { name: 'Review the week', exact: true })
+  await open.press('Enter')
+  const dialog = page.getByRole('dialog', { name: 'Weekly review', exact: true })
+  const draft = dialog.getByRole('textbox', { name: 'Review note', exact: true })
+  const feedbackChoice = dialog.getByRole('combobox', { name: 'Interview feedback (optional)', exact: true })
+  const save = dialog.getByRole('button', { name: 'Save review and apply conditions', exact: true })
+  const reread = dialog.getByRole('button', { name: 'Read saved week', exact: true })
+  const retry = dialog.getByRole('button', { name: 'Retry same save', exact: true })
+  await draft.fill(note)
+  await feedbackChoice.selectOption(`${eventId}:0:1`)
+  await dialog.getByLabel('Next-week region', { exact: true }).selectOption('DE-BB')
+  await save.press('Enter')
+  await expect(dialog.getByRole('alert')).toContainText('The selected interview feedback changed.')
+  await reread.press('Enter')
+  await expect(feedbackChoice).toHaveValue('unavailable')
+  await expect(draft).toHaveValue(note)
+  await expect(save).toBeDisabled()
+  await feedbackChoice.selectOption(`${eventId}:1:1`)
+  await save.press('Enter')
+  await expect(retry).toBeDisabled()
+
+  currentFile = copy
+  await reread.press('Enter')
+  await expect(dialog.getByRole('alert')).toContainText('Could not verify the original workspace.')
+  await expect(retry).toBeDisabled()
+  expect(attempts).toHaveLength(2)
+  currentFile = original
+  await reread.press('Enter')
+  await expect(retry).toBeEnabled()
+  currentFile = copy
+  await retry.press('Enter')
+  await expect(dialog.getByRole('alert')).toContainText('The local workspace changed.')
+  await expect(retry).toBeDisabled()
+  // A's first request settles after the retry was refused by B.
+  const committed = attempts[1]
+  reviews.push({ operation_id: committed.operation_id, week_start: weekStart, revision: 1, saved_at: NOW,
+    note: committed.note, feedback, previous_conditions: conditions, conditions: committed.conditions,
+    tracking_revision: 2, tracking_snapshot: snapshot, applies_from: '2026-11-29' })
+  tracking = { ...tracking, settings: { ...tracking.settings, revision: 2, conditions: committed.conditions } }
+  currentFile = original
+  await reread.press('Enter')
+  const saved = dialog.getByRole('region', { name: 'Saved weekly reviews', exact: true })
+  await expect(saved.getByText(note, { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('heading', { name: 'Saved reviews', exact: true })).toBeFocused()
+  await expect(saved.locator('time[datetime="2026-11-26T09:30:00Z"]')).toBeVisible()
+  await saved.getByRole('button', { name: 'View material versions', exact: true }).press('Enter')
+  await expect(saved.getByText(material.cv_text, { exact: true })).toBeVisible()
+  expect(materialProofs).toEqual([original])
+  expect(attempts[0].expected_event_revision).toBe(0)
+  expect(attempts[1]).toMatchObject({ note, expected_event_revision: 1, expected_reflection_revision: 1, expected_tracking_revision: 1,
+    event_id: eventId, conditions: { region: 'DE-BB', role: null } })
+  expect(attempts[2]).toEqual(attempts[1])
+  expect(attempts).toHaveLength(3)
+  expect(reviews).toHaveLength(1)
+  await dialog.getByRole('button', { name: 'Close weekly review', exact: true }).press('Enter')
+  await expect(open).toBeFocused()
+  expect(unexpected).toEqual([])
+})
+
 for (const width of [1440, 900]) {
   test(`NS-15 keeps interview sessions and notes in the verified original application at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })

@@ -273,64 +273,71 @@ class MarketObservationService:
         self, request: SaveMarketTracking, *, workspace_file: ProfileWorkspaceFile | None = None,
     ) -> MarketTracking:
         with self._store.transaction(write=True, workspace_file=workspace_file) as connection:
-            tracked = self._store.get_tracking(connection)
-            revision = tracked.settings.revision if tracked is not None else 0
-            if request.expected_revision != revision:
-                raise MarketTrackingError("market.tracking_revision_conflict")
-            if tracked is None:
-                if request.baseline_file_sha256 is None:
-                    raise MarketTrackingError("market.invalid_tracking")
-                baseline = self._store.get(connection)
-                if (
-                    baseline is None
-                    or baseline.file_sha256 != request.baseline_file_sha256
-                ):
-                    raise MarketTrackingError("market.tracking_baseline_conflict")
-                baseline = self._refresh_periods(baseline)
-                if not supports_tracking(baseline):
-                    raise MarketTrackingError("market.tracking_baseline_ineligible")
-                settings = MarketTrackingSettings(
-                    revision=1,
-                    conditions=request.conditions,
-                    state=request.state,
-                    source=baseline.source,
-                    cohort=baseline.cohort,
-                )
-                tracked = StoredMarketTracking(settings, baseline, None)
-                self._store.start_tracking(connection, tracked)
-                self._store.record_tracked_postings(
-                    connection,
-                    retain_tracked_postings(
-                        observed_postings(baseline),
-                        MarketSnapshotRef.from_observation(baseline),
-                        {},
-                    ),
-                )
-            else:
-                if request.baseline_file_sha256 is not None:
-                    raise MarketTrackingError("market.invalid_tracking")
-                if (
-                    request.state != tracked.settings.state
-                    or request.conditions != tracked.settings.conditions
-                ):
-                    settings = tracked.settings.model_copy(
-                        update={
-                            "revision": revision + 1,
-                            "state": request.state,
-                            "conditions": request.conditions,
-                        }
-                    )
-                    self._store.set_tracking_settings(connection, settings)
-                    tracked = StoredMarketTracking(
-                        settings, tracked.latest, tracked.comparison
-                    )
+            return self.save_tracking_in_transaction(
+                connection, request, verify_write=workspace_file is not None,
+            )
+
+    def save_tracking_in_transaction(
+        self, connection: Connection, request: SaveMarketTracking, *, verify_write: bool = True,
+    ) -> MarketTracking:
+        tracked = self._store.get_tracking(connection)
+        revision = tracked.settings.revision if tracked is not None else 0
+        if request.expected_revision != revision:
+            raise MarketTrackingError("market.tracking_revision_conflict")
+        if tracked is None:
+            if request.baseline_file_sha256 is None:
+                raise MarketTrackingError("market.invalid_tracking")
+            baseline = self._store.get(connection)
             if (
-                workspace_file is not None
-                and tracked.settings.revision != revision
-                and self._store.get_tracking(connection) != tracked
+                baseline is None
+                or baseline.file_sha256 != request.baseline_file_sha256
             ):
-                raise DataError("Market tracking settings were not saved")
-            return self._tracking_view(tracked)
+                raise MarketTrackingError("market.tracking_baseline_conflict")
+            baseline = self._refresh_periods(baseline)
+            if not supports_tracking(baseline):
+                raise MarketTrackingError("market.tracking_baseline_ineligible")
+            settings = MarketTrackingSettings(
+                revision=1,
+                conditions=request.conditions,
+                state=request.state,
+                source=baseline.source,
+                cohort=baseline.cohort,
+            )
+            tracked = StoredMarketTracking(settings, baseline, None)
+            self._store.start_tracking(connection, tracked)
+            self._store.record_tracked_postings(
+                connection,
+                retain_tracked_postings(
+                    observed_postings(baseline),
+                    MarketSnapshotRef.from_observation(baseline),
+                    {},
+                ),
+            )
+        else:
+            if request.baseline_file_sha256 is not None:
+                raise MarketTrackingError("market.invalid_tracking")
+            if (
+                request.state != tracked.settings.state
+                or request.conditions != tracked.settings.conditions
+            ):
+                settings = tracked.settings.model_copy(
+                    update={
+                        "revision": revision + 1,
+                        "state": request.state,
+                        "conditions": request.conditions,
+                    }
+                )
+                self._store.set_tracking_settings(connection, settings)
+                tracked = StoredMarketTracking(
+                    settings, tracked.latest, tracked.comparison
+                )
+        if (
+            verify_write
+            and tracked.settings.revision != revision
+            and self._store.get_tracking(connection) != tracked
+        ):
+            raise DataError("Market tracking settings were not saved")
+        return self._tracking_view(tracked)
 
     def _with_card_links(
         self, connection: Connection, observation: ImportedMarketObservation

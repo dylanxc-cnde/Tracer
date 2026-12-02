@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 from tracer.home.models import ApplicationCreation
+from tracer.home.weekly_review import verify_weekly_review_archive
 from tracer.market.decisions import verify_market_decision_archive
 from tracer.market.models import (
     ImportedMarketObservation,
@@ -42,6 +43,7 @@ INVALID_APPLICATION_MATERIALS = (
 INVALID_MARKET_CARD_LINKS = "The database contains inconsistent Market Card links."
 INVALID_MARKET_TRACKING_REVIEW = "The database contains inconsistent Market change reviews."
 INVALID_MARKET_DECISIONS = "The database contains inconsistent Market comparison decisions."
+INVALID_WEEKLY_REVIEWS = "The database contains inconsistent weekly reviews."
 _MARKET_RELINK_EVIDENCE = "market_observation_relink_evidence"
 _MARKET_CARD_ALIASES = "market_observation_card_aliases"
 _MARKET_CARD_LINKS = "market_observation_card_links"
@@ -441,6 +443,10 @@ def verify_workspace(path: Path) -> None:
             verify_market_decision_archive(database, table_names)
         except sqlite3.DataError:
             raise WorkspaceArchiveError(INVALID_MARKET_DECISIONS) from None
+        try:
+            verify_weekly_review_archive(database, table_names)
+        except sqlite3.DataError:
+            raise WorkspaceArchiveError(INVALID_WEEKLY_REVIEWS) from None
 
         settings = database.execute(
             "SELECT payload_json FROM app_settings WHERE settings_key='app'"

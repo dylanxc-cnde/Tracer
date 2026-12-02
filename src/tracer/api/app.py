@@ -19,6 +19,7 @@ from tracer.settings.settings_store import SettingsStore
 
 from .commute import create_market_commute_router
 from .home import create_home_router
+from .home_weekly_review import create_home_weekly_review_router
 from .market import create_market_router
 from .market_decisions import create_market_decisions_router
 from .matching import create_matching_router
@@ -217,5 +218,6 @@ def create_app(
     app.include_router(create_home_router(
         database_path=database_path, settings_store=SettingsStore(database_path),
     ))
+    app.include_router(create_home_weekly_review_router(database_path=database_path))
 
     return app
