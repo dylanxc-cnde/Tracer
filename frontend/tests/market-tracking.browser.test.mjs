@@ -118,6 +118,7 @@ test('saved change review keeps verified rows through stale, unavailable, and fo
   const other = { snapshot: latest, change: changes[0], status: 'pending', revision: 0 }
   let saved = { snapshot: latest, change: changes[1], status: 'pending', revision: 0 }
   let readMode = 'original'
+  const heldRefresh = Promise.withResolvers()
   const attempts = []
   const { unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, { routes: {
     [`GET ${observationsPath}`]: route => route.fulfill({ json: update, headers: workspaceReceipt(original) }),
@@ -128,12 +129,13 @@ test('saved change review keeps verified rows through stale, unavailable, and fo
       tracked = { ...tracked, settings: settings(2, body.state, body.conditions) }
       return route.fulfill({ json: tracked, headers: workspaceReceipt(original) })
     },
-    [`GET ${reviewPath}`]: (route, request) => {
+    [`GET ${reviewPath}`]: async (route, request) => {
       expect(request.headers()[expected]).toBe(original)
       if (readMode === 'unavailable') return route.fulfill({ status: 503, json: { detail: 'temporary failure' } })
       if (readMode === 'copy') return route.fulfill({ headers: workspaceReceipt(copy), json: { items: [{ ...saved,
         change: { ...saved.change, job: { ...saved.change.job, title: 'Job title from the copy' } },
       }] } })
+      if (readMode === 'held') await heldRefresh.promise
       const items = tracked.settings.conditions.region === 'DE-HH'
         ? [{ ...saved, change: { ...saved.change, job: { ...saved.change.job, title: hamburgTitle, region: 'DE-HH' } } }]
         : [saved, other]
@@ -169,6 +171,7 @@ test('saved change review keeps verified rows through stale, unavailable, and fo
   const retry = review.getByRole('button', { name: 'Retry loading review', exact: true })
   await expect(row.getByText('Review status · Pending', { exact: true })).toBeVisible()
   await expect(review.getByText('2 pending · 0 later', { exact: true })).toBeVisible()
+  await expect(handled).toBeEnabled()
   await handled.press('Enter')
   await expect(review.getByRole('alert')).toContainText('The saved review changed.')
   await expect(row.getByText('Review status · Pending', { exact: true })).toBeVisible()
@@ -190,10 +193,18 @@ test('saved change review keeps verified rows through stale, unavailable, and fo
   await expect(row.getByText('Review status · Later', { exact: true })).toBeVisible()
   await expect(review.getByText('1 pending · 1 later', { exact: true })).toBeVisible()
   await expect(list.getByRole('article').first()).toHaveAccessibleName(title)
+  await expect(handled).toBeEnabled()
   await handled.press('Enter')
   await expect(review.getByRole('alert')).toContainText('Could not confirm the saved status.')
   await expect(row.getByText('Review status · Later', { exact: true })).toBeVisible()
+  readMode = 'held'
   await retry.press('Enter')
+  await expect(review.getByRole('status').filter({ hasText: 'Reading saved review…' })).toBeVisible()
+  await expect(row.getByText('Review status · Later', { exact: true })).toBeVisible()
+  await expect(handled).toBeDisabled()
+  expect(attempts).toHaveLength(2)
+  heldRefresh.resolve()
+  await expect(handled).toBeEnabled()
   await handled.press('Enter')
   await expect(row.getByText('Review status · Handled', { exact: true })).toBeVisible()
   await expect(handled).toBeFocused()
@@ -223,11 +234,14 @@ test('saved change review keeps verified rows through stale, unavailable, and fo
   await panel.getByRole('button', { name: 'Refresh tracking', exact: true }).press('Enter')
   await expect(panel.getByRole('heading', { name: 'All roles · Hamburg', exact: true })).toBeVisible()
   const markLater = list.getByRole('article', { name: hamburgTitle, exact: true }).getByRole('button', { name: 'Review later', exact: true })
+  await expect(markLater).toBeEnabled()
   await markLater.press('Enter')
   await expect(list.getByText('Review status · Later', { exact: true })).toBeVisible()
   expect(attempts.at(-1)).toMatchObject({ expected_tracking_revision: 3, status: 'later' })
   tracked = { ...tracked, settings: settings(4, 'active', { region: null, role: null }) }
-  await list.getByRole('article', { name: hamburgTitle, exact: true }).getByRole('button', { name: 'Mark pending', exact: true }).press('Enter')
+  const hamburgPending = list.getByRole('article', { name: hamburgTitle, exact: true }).getByRole('button', { name: 'Mark pending', exact: true })
+  await expect(hamburgPending).toBeEnabled()
+  await hamburgPending.press('Enter')
   await expect(review.getByRole('alert')).toContainText('Use Refresh tracking')
   await expect(list.getByText('Review status · Later', { exact: true })).toBeVisible()
   expect(unexpected).toEqual([])
