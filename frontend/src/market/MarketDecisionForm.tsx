@@ -6,7 +6,7 @@ import { createDecision, DecisionError, getDecision, matchesDecisionRequest } fr
 import type { CreateDecision, DecisionAction, DecisionObservationRef, DecisionSide, MarketDecision } from './decisions'
 import { SavedDecisionDetails } from './MarketSavedDecisions'
 import { formatDay } from './observations'
-import { clearPendingDecision, readPendingDecision, storePendingDecision } from './pendingDecision'
+import { clearPendingDecision, readPendingDecision, reservePendingDecision } from './pendingDecision'
 import type { DecisionPair, PendingDecision } from './pendingDecision'
 
 type ComparedMatches = Record<DecisionSide, MatchRecord>
@@ -51,6 +51,24 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
     setBusy(true)
     setFeedback(null)
     try {
+      if (!check) {
+        const reserved = await reservePendingDecision(workspace, pair, pending, controller.signal)
+        if (controller.signal.aborted) return
+        if (!reserved) {
+          setFeedback('The browser could not keep this confirmation for recovery. Try again.')
+          return
+        }
+        if (reserved.request.decision_id !== request.decision_id) {
+          const previous = reserved.request
+          const cardKey = previous[previous.chosen_side].card_key
+          setChosen(cardKey === pair.reference ? 'reference' : 'related')
+          setAction(previous.action)
+          setReason(previous.reason)
+          setRevisit(previous.revisit_on)
+          setAttempt({ ...reserved, state: 'check' })
+          return
+        }
+      }
       const receipt = check ? await getDecision(request.decision_id, workspace, controller.signal)
         : await createDecision(request, workspace, controller.signal)
       if (controller.signal.aborted) return
@@ -58,7 +76,8 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
         throw new DecisionError('The saved decision differs from this confirmation. Review Saved decisions before another write.', true)
       }
       if (receipt) {
-        clearPendingDecision(workspace, pair, request.decision_id)
+        await clearPendingDecision(workspace, pair, request.decision_id)
+        if (controller.signal.aborted) return
         setSaved(receipt)
         setAttempt(null)
       } else {
@@ -71,7 +90,8 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
       setNeedsReviews(known?.code === 'market.decision_inputs_changed')
       // Rejection by a different workspace cannot settle a pending write to the original one.
       const checkOriginal = check || known?.uncertain || (attempt && known?.code === 'market.decision_workspace_changed')
-      if (!checkOriginal) clearPendingDecision(workspace, pair, request.decision_id)
+      if (!checkOriginal) await clearPendingDecision(workspace, pair, request.decision_id)
+      if (controller.signal.aborted) return
       setAttempt(checkOriginal ? { ...pending, state: 'check' } : null)
       setFeedback(failure instanceof Error ? failure.message : 'Could not confirm the decision. Try again.')
     } finally {
@@ -87,16 +107,6 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
     if (!trimmedReason) {
       setFeedback('Enter your reason before confirming.')
       reasonInput.current?.focus()
-      return
-    }
-    const existing = readPendingDecision(workspace, pair)
-    if (existing) {
-      const cardKey = existing.request[existing.request.chosen_side].card_key
-      setChosen(cardKey === pair.reference ? 'reference' : 'related')
-      setAction(existing.request.action)
-      setReason(existing.request.reason)
-      setRevisit(existing.request.revisit_on)
-      setAttempt({ ...existing, state: 'check' })
       return
     }
     const selectedObservation = chosen === 'reference' ? observation : undefined
@@ -115,10 +125,6 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
     const pending = { request, ...(selectedObservation && {
       observed: { observedOn: selectedObservation.observedOn, publisher: selectedObservation.publisher },
     }) }
-    if (!storePendingDecision(workspace, pair, pending)) {
-      setFeedback('This tab could not keep the decision for recovery. Try saving again.')
-      return
-    }
     void confirm(pending, false)
   }
 

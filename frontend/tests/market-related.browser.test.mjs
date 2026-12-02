@@ -313,7 +313,8 @@ const compareRow = (main, title) => main.getByRole('list', { name: 'Related save
 const matchColumn = (page, panel, title) => panel.getByRole('article').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
 
 for (const width of [1440, 900]) {
-  test(`Market preserves the confirmed comparison decision and original evaluations at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+  test(`Market preserves the confirmed comparison decision across tabs and original evaluations at ${width}×1000`, async ({ page: originalPage, context, baseURL }, testInfo) => {
+    let page = originalPage
     await page.setViewportSize({ width, height: 1000 })
     const delayed = width === 900
     const workspace = 'c'.repeat(64)
@@ -353,7 +354,7 @@ for (const width of [1440, 900]) {
       return verified(route, goal.revision === 1 ? current : stale(current), 200, activeWorkspace)
     }
     const listReads = []
-    const { main, reference, unexpected } = await openMarket({ page, context, baseURL }, {
+    const { main: initialMain, reference, unexpected } = await openMarket({ page, context, baseURL }, {
       [LIST]: route => verified(route, [cards.reference, cards.near], 200, activeWorkspace),
       [`${LIST}/${cards.reference.card_key}`]: route => scoped(route, cards.reference),
       '/market/observation': route => verified(route, {
@@ -429,6 +430,7 @@ for (const width of [1440, 900]) {
       return persisted ? scoped(route, persisted) : scoped(route, { detail: { code: 'market.decision_not_found' } }, 404)
     }
 
+    let main = initialMain
     if (delayed) {
       const explorer = main.locator('.market-evidence')
       await expect(reference).toBeVisible()
@@ -445,16 +447,16 @@ for (const width of [1440, 900]) {
       await reference.selectOption(cards.reference.card_key)
       await compareRow(main, NEAR).press('Enter')
     }
-    const comparison = comparisonIn(main)
+    let comparison = comparisonIn(main)
     await expect(comparison.getByText(SAME_INPUTS)).toBeVisible()
     await comparison.getByText('Save a comparison decision', { exact: true }).press('Enter')
-    const form = comparison.getByRole('form', { name: 'Comparison decision', exact: true })
+    let form = comparison.getByRole('form', { name: 'Comparison decision', exact: true })
     await form.getByRole('radio', { name: delayed ? /Reference job/ : /Compared job/ }).check()
     if (delayed) await expect(form.locator('time[datetime="2026-11-29"]')).toBeVisible()
     await form.getByRole('combobox', { name: 'Decision', exact: true }).selectOption(delayed ? 'later' : 'follow_up')
     await form.getByLabel('Reason', { exact: true }).fill(reason)
     await form.getByLabel('Revisit date', { exact: true }).fill(date)
-    const submit = form.getByRole('button', { name: 'Confirm decision and create task', exact: true })
+    let submit = form.getByRole('button', { name: 'Confirm decision and create task', exact: true })
     activeWorkspace = 'd'.repeat(64)
     await submit.click()
     await expect(form.getByRole('alert')).toContainText('The workspace changed.')
@@ -464,8 +466,8 @@ for (const width of [1440, 900]) {
     await submit.click()
     await expect(form.getByRole('alert')).toContainText('Save outcome unknown.')
     await expect(submit).toBeDisabled()
-    const nav = page.getByRole('navigation', { name: 'Main navigation' })
-    const enterMarket = () => nav.getByRole('button', { name: 'Market', exact: true }).press('Enter')
+    const nav = () => page.getByRole('navigation', { name: 'Main navigation' })
+    const enterMarket = () => nav().getByRole('button', { name: 'Market', exact: true }).press('Enter')
     const checkRestored = async (reverse = false) => {
       await expect(submit).toBeDisabled()
       await expect(form.getByLabel('Reason', { exact: true })).toHaveValue(reason)
@@ -477,7 +479,7 @@ for (const width of [1440, 900]) {
     }
     revised = true
     if (delayed) {
-      await nav.getByRole('button', { name: 'Settings', exact: true }).press('Enter')
+      await nav().getByRole('button', { name: 'Settings', exact: true }).press('Enter')
       await enterMarket()
       await reference.selectOption(cards.near.card_key)
       await compareRow(main, REFERENCE).press('Enter')
@@ -503,6 +505,18 @@ for (const width of [1440, 900]) {
       await expect(comparison).toHaveCount(0)
       await compareRow(main, NEAR).press('Enter')
     }
+    await checkRestored()
+    await page.close()
+    page = await context.newPage()
+    await page.setViewportSize({ width, height: 1000 })
+    await page.goto('/')
+    await enterMarket()
+    main = page.getByRole('main')
+    await main.getByRole('combobox', { name: 'Reference saved job', exact: true }).selectOption(cards.reference.card_key)
+    await compareRow(main, NEAR).press('Enter')
+    comparison = comparisonIn(main)
+    form = comparison.getByRole('form', { name: 'Comparison decision', exact: true })
+    submit = form.getByRole('button', { name: 'Confirm decision and create task', exact: true })
     await checkRestored()
     await expect(comparison.getByText(/Review 2, saved revision 4/)).toHaveCount(2)
     await page.screenshot({ path: testInfo.outputPath('market-decision-reopened-confirmation.png'), animations: 'disabled' })
@@ -534,7 +548,7 @@ for (const width of [1440, 900]) {
     await expect(form.getByLabel('Reason', { exact: true })).toHaveValue('')
     await expect(form.getByLabel('Revisit date', { exact: true })).toHaveValue('')
 
-    await nav.getByRole('button', { name: 'Settings', exact: true }).click()
+    await nav().getByRole('button', { name: 'Settings', exact: true }).click()
     const settingsGoal = page.getByRole('region', { name: 'Job preferences', exact: true })
     await settingsGoal.getByRole('button', { name: 'Edit', exact: true }).click()
     await settingsGoal.getByRole('textbox', { name: 'Objective (optional)', exact: true }).fill('A new Goal after the decision')

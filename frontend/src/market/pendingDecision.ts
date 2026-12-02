@@ -16,9 +16,9 @@ function storageKey(workspace: string, pair: DecisionPair) {
   return `tracer:pending-market-decision:v1:${workspace}:${pairKey(pair)}`
 }
 
-export function readPendingDecision(workspace: string, pair: DecisionPair): PendingDecision | null {
+function readStoredDecision(storage: 'localStorage' | 'sessionStorage', key: string, pair: DecisionPair): PendingDecision | null {
   try {
-    const raw = window.sessionStorage.getItem(storageKey(workspace, pair))
+    const raw = window[storage].getItem(key)
     const saved: unknown = raw === null ? null : JSON.parse(raw)
     if (!saved || typeof saved !== 'object' || !('request' in saved) || !isCreateDecision(saved.request)) return null
     const { request } = saved
@@ -35,20 +35,39 @@ export function readPendingDecision(workspace: string, pair: DecisionPair): Pend
   }
 }
 
-export function storePendingDecision(workspace: string, pair: DecisionPair, pending: PendingDecision) {
+export function readPendingDecision(workspace: string, pair: DecisionPair) {
+  const key = storageKey(workspace, pair)
+  return readStoredDecision('localStorage', key, pair) ?? readStoredDecision('sessionStorage', key, pair)
+}
+
+function withDecisionLock<T>(key: string, work: () => T): Promise<T> {
+  return navigator.locks ? navigator.locks.request(key, work) : Promise.resolve(work())
+}
+
+export async function reservePendingDecision(
+  workspace: string, pair: DecisionPair, proposed: PendingDecision, signal: AbortSignal,
+) {
+  const key = storageKey(workspace, pair)
   try {
-    window.sessionStorage.setItem(storageKey(workspace, pair), JSON.stringify(pending))
-    return true
+    return await withDecisionLock(key, () => {
+      signal.throwIfAborted()
+      // Store before sending and share the claim across tabs on this app origin.
+      const pending = readPendingDecision(workspace, pair) ?? proposed
+      window.localStorage.setItem(key, JSON.stringify(pending))
+      return pending
+    })
   } catch {
-    return false
+    return null
   }
 }
 
-export function clearPendingDecision(workspace: string, pair: DecisionPair, id: string) {
+export async function clearPendingDecision(workspace: string, pair: DecisionPair, id: string) {
+  const key = storageKey(workspace, pair)
   try {
-    if (readPendingDecision(workspace, pair)?.request.decision_id === id) {
-      window.sessionStorage.removeItem(storageKey(workspace, pair))
-    }
+    await withDecisionLock(key, () => {
+      if (readStoredDecision('sessionStorage', key, pair)?.request.decision_id === id) window.sessionStorage.removeItem(key)
+      if (readStoredDecision('localStorage', key, pair)?.request.decision_id === id) window.localStorage.removeItem(key)
+    })
   } catch {
     // A verified receipt can still finish in this view. The same ID stays recoverable later.
   }
