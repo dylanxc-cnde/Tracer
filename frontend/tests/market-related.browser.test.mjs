@@ -321,6 +321,10 @@ for (const width of [1440, 900]) {
     const expected = 'tracer-expected-card-edit-workspace-file'
     const decisionsPath = '/market/decisions'
     const originalSource = 'https://observations.example.test/jobs/original'
+    const batchFile = 'e'.repeat(64)
+    const postingId = 'synthetic-berlin-reference'
+    const publisher = 'Synthetic Berlin source'
+    const publisherUrl = 'https://observations.example.test/archive'
     const reason = delayed ? 'Wait for the original employer to confirm the worksite.' : 'Ask the original employer about the work schedule.'
     const date = delayed ? '2026-12-10' : '2026-12-05'
     const prior = savedMatch(cards.reference, { reason: 'Original reference judgment' })
@@ -328,7 +332,9 @@ for (const width of [1440, 900]) {
     let goal = prior.match.goal_snapshot
     let activeWorkspace = workspace
     let persisted
+    let commitDelayed
     const attempts = []
+    const rejectedAttempts = []
     const detailReads = []
     const verified = (route, json, status = 200) => route.fulfill({
       status, json, headers: { [receipt]: workspace, 'Access-Control-Expose-Headers': receipt },
@@ -343,6 +349,21 @@ for (const width of [1440, 900]) {
     const listReads = []
     const { main, reference, unexpected } = await openMarket({ page, context, baseURL }, {
       [LIST]: route => verified(route, [cards.reference, cards.near]),
+      [`${LIST}/${cards.reference.card_key}`]: route => scoped(route, cards.reference),
+      '/market/observation': route => verified(route, {
+        schema_version: 1, file_sha256: batchFile, imported_at: '2026-11-29T10:00:00Z', observed_on: '2026-11-29',
+        source: { name: publisher, url: publisherUrl, reuse_basis: 'user-provided', license_url: null, attribution: null },
+        cohort: { label: 'Synthetic Berlin study', method_version: '2026-11', country_code: 'DE' },
+        previous: { start_on: '2026-11-15', end_before: '2026-11-22', complete: true },
+        current: { start_on: '2026-11-22', end_before: '2026-11-29', complete: true },
+        comparable: true,
+        jobs: [{ source_posting_id: postingId, title: REFERENCE, employer: 'Original employer',
+          industry: null, role: 'Werkstudent', source_url: originalSource, region: 'DE-BE', work_mode: 'onsite',
+          published_on: '2026-11-24', period: 'current', card_key: cards.reference.card_key,
+          workplace: { latitude: 52.5186, longitude: 13.4081, label: 'Synthetic Berlin workplace', precision: 'worksite',
+            source_url: originalSource },
+        }],
+      }),
       [matchPath(cards.reference)]: route => scoped(route, goal.revision === 1 ? prior : stale(prior)),
       [matchPath(cards.near)]: route => scoped(route, goal.revision === 1 ? compared : stale(compared)),
       [`${matchPath(cards.reference)}/history`]: route => scoped(route, [stale(prior)]),
@@ -359,20 +380,20 @@ for (const width of [1440, 900]) {
         expect(route.request().headers()[expected]).toBe(workspace)
         const body = route.request().postDataJSON()
         if (activeWorkspace !== workspace) {
+          rejectedAttempts.push(body)
           return route.fulfill({ status: 409, json: { detail: { code: 'market.decision_workspace_changed' } } })
         }
         attempts.push(body)
-        if (attempts.length === 1 && delayed) {
-          await context.route(`${API}${decisionsPath}/${body.decision_id}`, readExact)
-          return route.abort('failed')
-        }
-        persisted = {
-          ...body, captured_at: '2026-12-02T10:30:00Z',
+        const { observation, ...facts } = body
+        const result = {
+          ...facts, captured_at: '2026-12-02T10:30:00Z',
           reference: { ...body.reference, version: 2, title: REFERENCE, company: null },
           related: { ...body.related, version: 2, title: NEAR, company: null },
           basis: { profile_revision: 2, goal_revision: 1, rule_revision: 'rules-1' },
-          source: { kind: 'card', source_urls: [originalSource], published_on: '2026-11-24', observed_on: null,
-            publisher: null, publisher_url: null, file_sha256: null, posting_id: null },
+          source: { kind: observation ? 'observation' : 'card', source_urls: [originalSource], published_on: '2026-11-24',
+            observed_on: observation ? '2026-11-29' : null, publisher: observation ? publisher : null,
+            publisher_url: observation ? publisherUrl : null, file_sha256: observation?.file_sha256 ?? null,
+            posting_id: observation?.posting_id ?? null },
           task: { task_id: body.decision_id, title: 'Confirm the original worksite', due_on: body.revisit_on,
             created_at: '2026-12-02T10:30:00Z', completed_at: null },
         }
@@ -386,11 +407,10 @@ for (const width of [1440, 900]) {
             source: 'Home', fields: [{ label: 'Due', value: date }], card_missing: false, card_key: null,
           })
         })
-        if (!delayed) {
-          await context.route(`${API}${decisionsPath}/${body.decision_id}`, readExact)
-          return route.abort('failed')
-        }
-        return scoped(route, persisted, 201)
+        await context.route(`${API}${decisionsPath}/${body.decision_id}`, readExact)
+        if (delayed) commitDelayed = () => { persisted = result }
+        else persisted = result
+        return route.abort('failed')
       },
       [decisionsPath]: route => {
         listReads.push(route.request().headers()[expected])
@@ -403,13 +423,28 @@ for (const width of [1440, 900]) {
       return persisted ? scoped(route, persisted) : scoped(route, { detail: { code: 'market.decision_not_found' } }, 404)
     }
 
-    await reference.selectOption(cards.reference.card_key)
-    await compareRow(main, NEAR).press('Enter')
+    if (delayed) {
+      const explorer = main.locator('.market-evidence')
+      await expect(reference).toBeVisible()
+      await explorer.getByText('Explore observed jobs', { exact: true }).press('Enter')
+      await explorer.getByRole('combobox', { name: 'Region', exact: true }).selectOption('DE-BE')
+      const list = explorer.getByRole('list', { name: 'Observed job results', exact: true })
+      await list.getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
+      const map = explorer.getByRole('region', { name: 'Map results', exact: true })
+      await map.getByRole('button', { name: 'Open saved Card', exact: true }).press('Enter')
+      await page.getByRole('dialog').getByRole('button', { name: 'Compare with a saved job', exact: true }).press('Enter')
+      await main.getByRole('combobox', { name: 'Other saved job', exact: true }).selectOption(cards.near.card_key)
+      await main.getByRole('button', { name: 'Compare selected jobs', exact: true }).press('Enter')
+    } else {
+      await reference.selectOption(cards.reference.card_key)
+      await compareRow(main, NEAR).press('Enter')
+    }
     const comparison = comparisonIn(main)
     await expect(comparison.getByText(SAME_INPUTS)).toBeVisible()
     await comparison.getByText('Save a comparison decision', { exact: true }).press('Enter')
     const form = comparison.getByRole('form', { name: 'Comparison decision', exact: true })
-    await form.getByRole('radio', { name: delayed ? /Compared job/ : /Reference job/ }).check()
+    await form.getByRole('radio', { name: delayed ? /Reference job/ : /Compared job/ }).check()
+    if (delayed) await expect(form.locator('time[datetime="2026-11-29"]')).toBeVisible()
     await form.getByRole('combobox', { name: 'Decision', exact: true }).selectOption(delayed ? 'later' : 'follow_up')
     await form.getByLabel('Reason', { exact: true }).fill(reason)
     await form.getByLabel('Revisit date', { exact: true }).fill(date)
@@ -426,17 +461,25 @@ for (const width of [1440, 900]) {
     await form.getByRole('button', { name: 'Check saved decision', exact: true }).press('Enter')
     if (delayed) {
       await expect(form.getByRole('alert')).toContainText('You can retry the same save.')
+      activeWorkspace = 'd'.repeat(64)
       await form.getByRole('button', { name: 'Retry same save', exact: true }).press('Enter')
-      expect(attempts).toHaveLength(2)
-      expect(attempts[1]).toEqual(attempts[0])
+      await expect(form.getByRole('alert')).toContainText('The workspace changed.')
+      await expect(submit).toBeDisabled()
+      expect(rejectedAttempts).toHaveLength(2)
+      expect(rejectedAttempts[1]).toEqual(attempts[0])
+      commitDelayed()
+      activeWorkspace = workspace
+      await form.getByRole('button', { name: 'Check saved decision', exact: true }).press('Enter')
     }
     await expect(comparison.getByText('Decision and one Home task saved.')).toBeVisible()
-    expect(detailReads).toEqual([persisted.decision_id])
+    expect(attempts).toHaveLength(1)
+    expect(detailReads).toEqual(Array(delayed ? 2 : 1).fill(persisted.decision_id))
     expect(attempts[0]).toEqual({
       decision_id: persisted.decision_id,
       reference: { card_key: cards.reference.card_key, match_id: prior.match.match_id, revision: prior.match.revision },
       related: { card_key: cards.near.card_key, match_id: compared.match.match_id, revision: compared.match.revision },
-      chosen_side: delayed ? 'related' : 'reference', action: delayed ? 'later' : 'follow_up', reason, revisit_on: date,
+      chosen_side: delayed ? 'reference' : 'related', action: delayed ? 'later' : 'follow_up', reason, revisit_on: date,
+      ...(delayed && { observation: { file_sha256: batchFile, posting_id: postingId } }),
     })
 
     const nav = page.getByRole('navigation', { name: 'Main navigation' })
@@ -457,6 +500,7 @@ for (const width of [1440, 900]) {
     await expect(history.getByText('Confirm the original worksite', { exact: false })).toBeVisible()
     await expect(history.locator(`time[datetime="${date}"]`)).toHaveCount(2)
     await expect(history.locator('time[datetime="2026-11-24"]')).toBeVisible()
+    if (delayed) await expect(history.locator('time[datetime="2026-11-29"]')).toBeVisible()
     await expect(history.getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', originalSource)
     await history.getByText(/^Reference job · .* · Review 2, saved revision 3/).press('Enter')
     await history.getByText(/^Compared job · .* · Review 2, saved revision 3/).press('Enter')

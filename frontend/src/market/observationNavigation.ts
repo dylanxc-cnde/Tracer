@@ -35,6 +35,7 @@ export type MarketObservationReturn = ObservationView & {
   observation: MarketObservation
   workspaceFile?: string
   focus: ObservationReturnFocus
+  observedPostingId?: string
   missingCardKeys: ReadonlySet<string>
   trackedPosting?: TrackedPostingReturn
   recheckBeforeFocus?: true

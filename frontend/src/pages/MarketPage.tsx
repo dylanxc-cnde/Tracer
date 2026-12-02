@@ -322,7 +322,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   const currentReference = comparison && cards.find(card => card.card_key === comparison.reference.card_key)
   const currentRelated = comparison && cards.find(card => card.card_key === comparison.related.card_key)
   const observedReturn = observationComparison?.returnTo
-  const observedPostingId = observedReturn?.focus.target === 'posting' ? observedReturn.focus.id : observedReturn?.selectedId
+  const observedPostingId = observedReturn?.observedPostingId
   const decisionObservation = observedReturn && observedReturn.workspaceFile === savedJobsWorkspaceFile && observedPostingId &&
     observedReturn.observation.jobs.some(job => job.source_posting_id === observedPostingId && job.card_key === comparison?.reference.card_key)
     ? { file_sha256: observedReturn.observation.file_sha256, posting_id: observedPostingId,

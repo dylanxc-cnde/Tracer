@@ -329,6 +329,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   function snapshotFor(focus: ObservationReturnFocus): MarketObservationReturn | undefined {
     if (observation) return { observation, conditions, period, industry, view, selectedId, focus, limit, missingCardKeys,
       workspaceFile: observationWorkspaceFile,
+      observedPostingId: focus.target === 'posting' ? focus.id : selected?.job.source_posting_id,
       ...(trackedPosting ? { trackedPosting } : {}) }
   }
 

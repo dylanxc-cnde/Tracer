@@ -60,8 +60,11 @@ export function MarketDecisionForm({ compared, jobs, observation, workspace, onR
       }
     } catch (failure) {
       if (controller.signal.aborted) return
-      setNeedsReviews(failure instanceof DecisionError && failure.code === 'market.decision_inputs_changed')
-      setAttempt(check || (failure instanceof DecisionError && failure.uncertain) ? { request, state: 'check' } : null)
+      const known = failure instanceof DecisionError ? failure : null
+      setNeedsReviews(known?.code === 'market.decision_inputs_changed')
+      // Rejection by a different workspace cannot settle a pending write to the original one.
+      const checkOriginal = check || known?.uncertain || (attempt && known?.code === 'market.decision_workspace_changed')
+      setAttempt(checkOriginal ? { request, state: 'check' } : null)
       setFeedback(failure instanceof Error ? failure.message : 'Could not confirm the decision. Try again.')
     } finally {
       if (active.current === controller) active.current = null
