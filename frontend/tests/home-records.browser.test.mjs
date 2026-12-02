@@ -1900,6 +1900,36 @@ for (const viewport of VIEWPORTS) {
       await starts.fill(localInput(2, 9, 30))
       await openLinkedJob(fromApplication)
       await expect(plan).toHaveCount(0)
+      await page.getByRole('form', { name: 'Add event', exact: true, includeHidden: true })
+        .getByRole('button', { name: 'Cancel editing', exact: true, includeHidden: true }).evaluate(cancel => {
+          const card = document.querySelector('dialog.posting-card-details[open]')
+          const close = card.close
+          const schedule = window.requestAnimationFrame
+          const cancelFrame = window.cancelAnimationFrame
+          const frameId = schedule.call(window, () => {})
+          let pendingReturn
+          // Delay the Card's focus callback until the editor has received the next keyboard action.
+          card.close = (...args) => {
+            close.apply(card, args)
+            delete card.close
+            window.requestAnimationFrame = callback => {
+              window.requestAnimationFrame = schedule
+              pendingReturn = callback
+              return frameId
+            }
+          }
+          window.cancelAnimationFrame = id => {
+            if (id === frameId) pendingReturn = undefined
+            cancelFrame.call(window, id)
+          }
+          cancel.addEventListener('click', () => {
+            window.requestAnimationFrame = callback => {
+              window.requestAnimationFrame = schedule
+              window.cancelAnimationFrame = cancelFrame
+              return schedule.call(window, time => { pendingReturn?.(time); callback(time) })
+            }
+          }, { once: true })
+        })
       await page.keyboard.press('Escape')
       await expect(fromApplication).toBeFocused()
       await expect(title).toHaveValue(LONG_EVENT)

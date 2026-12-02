@@ -535,6 +535,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   const [applicationStatusFilter, setApplicationStatusFilter] = useState<ApplicationHistoryStatusFilter>(applicationHistoryReturn?.statusFilter ?? 'all')
   const [statusReceipts, setStatusReceipts] = useState(() => new Map<string, ApplicationStatusReceipt>())
   const pendingLinkedJob = useRef<(LinkedJobRead & { controller: AbortController }) | null>(null)
+  const cardReturnFrame = useRef<number | null>(null)
   const active = useRef(false)
   const jobsGuard = useRef(false)
   const applicationHeading = useRef<HTMLHeadingElement>(null)
@@ -610,7 +611,11 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   }, [data.applications, workspaceFile])
   useEffect(() => {
     active.current = true
-    return () => { active.current = false; pendingLinkedJob.current?.controller.abort() }
+    return () => {
+      active.current = false
+      pendingLinkedJob.current?.controller.abort()
+      if (cardReturnFrame.current !== null) cancelAnimationFrame(cardReturnFrame.current)
+    }
   }, [])
   useLayoutEffect(() => {
     if (applicationHistoryList.current) applicationHistoryList.current.hidden = noMatchingApplications
@@ -684,6 +689,10 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
     setApplicationEditor(null)
   }
   function closeEvent(saved = false, laterChange?: ScheduleEvent) {
+    if (cardReturnFrame.current !== null) {
+      cancelAnimationFrame(cardReturnFrame.current)
+      cardReturnFrame.current = null
+    }
     const interview = eventEditor?.kind === 'create' ? eventEditor.interview : undefined
     const applicationId = interview?.applicationId ?? (eventEditor?.kind === 'adjust' ? eventEditor.event.application_id : undefined)
     if (saved && applicationId) setInterviewRefresh(current => ({ ...current, [applicationId]: (current[applicationId] ?? 0) + 1 }))
@@ -741,7 +750,9 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   function handleCloseOpenedCard() {
     const previousOpener = openedJob?.opener
     setOpenedJob(null)
-    requestAnimationFrame(() => {
+    if (cardReturnFrame.current !== null) cancelAnimationFrame(cardReturnFrame.current)
+    cardReturnFrame.current = requestAnimationFrame(() => {
+      cardReturnFrame.current = null
       if (!previousOpener || (document.activeElement !== document.body && document.activeElement !== previousOpener.trigger)) return
       if (canUseCardOpener(previousOpener)) {
         previousOpener.trigger.focus({ preventScroll: true })
