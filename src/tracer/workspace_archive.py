@@ -21,6 +21,7 @@ from tracer.market.relink import (
     matches_original_card,
     same_accepted_observation,
 )
+from tracer.market.store import verify_tracking_review_archive
 from tracer.postings.models.posting_card import PostingCard
 from tracer.postings.services.create_posting_card import confirmation_request_hash
 from tracer.settings.models import AppSettings
@@ -38,6 +39,7 @@ INVALID_APPLICATION_MATERIALS = (
     "The database contains incompatible application materials."
 )
 INVALID_MARKET_CARD_LINKS = "The database contains inconsistent Market Card links."
+INVALID_MARKET_TRACKING_REVIEW = "The database contains inconsistent Market change reviews."
 _MARKET_RELINK_EVIDENCE = "market_observation_relink_evidence"
 _MARKET_CARD_ALIASES = "market_observation_card_aliases"
 _MARKET_CARD_LINKS = "market_observation_card_links"
@@ -429,6 +431,10 @@ def verify_workspace(path: Path) -> None:
             _verify_market_card_links(database)
         if {_MARKET_RELINK_EVIDENCE, _MARKET_CARD_ALIASES} & table_names:
             _verify_market_card_relinks(database, table_names)
+        try:
+            verify_tracking_review_archive(database, table_names)
+        except sqlite3.DataError:
+            raise WorkspaceArchiveError(INVALID_MARKET_TRACKING_REVIEW) from None
 
         settings = database.execute(
             "SELECT payload_json FROM app_settings WHERE settings_key='app'"

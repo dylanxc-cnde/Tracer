@@ -13,14 +13,22 @@ from tracer.settings.workspace_file import ProfileWorkspaceFile
 
 from .models import (
     ImportedMarketObservation,
+    MarketObservationChange,
     MarketObservationComparison,
     MarketObservedPostingReference,
+    MarketSnapshotRef,
     MarketTrackedPosting,
+    MarketTrackingReviewItem,
     MarketTrackingSettings,
 )
 
 
 _SELECT = "SELECT file_sha256, payload_json FROM market_observation WHERE singleton = 1"
+_TRACKING_REVIEW_TABLE = "market_observation_tracking_review"
+_SELECT_TRACKING_REVIEW = """
+    SELECT file_sha256, posting_id, snapshot_json, change_json, status, revision
+    FROM market_observation_tracking_review
+"""
 
 
 def _decode[T: BaseModel](model: type[T], payload: str) -> T:
@@ -46,6 +54,42 @@ def _table_exists(connection: sqlite3.Connection, table: str) -> bool:
         ).fetchone()
         is not None
     )
+
+
+def _review_item(row: tuple[str, str, str, str, str, int]) -> MarketTrackingReviewItem:
+    file_sha256, posting_id, snapshot_json, change_json, status, revision = row
+    snapshot = _decode(MarketSnapshotRef, snapshot_json)
+    change = _decode(MarketObservationChange, change_json)
+    if snapshot.file_sha256 != file_sha256 or change.job.source_posting_id != posting_id:
+        raise sqlite3.DataError("Stored Market review does not match its key")
+    try:
+        return MarketTrackingReviewItem(snapshot=snapshot, change=change, status=status, revision=revision)
+    except ValidationError:
+        raise sqlite3.DataError("Stored Market review status is invalid") from None
+
+
+def verify_tracking_review_archive(connection: sqlite3.Connection, tables: set[str]) -> None:
+    """Validate an optional review ledger when inspecting a portable workspace."""
+    if _TRACKING_REVIEW_TABLE not in tables:
+        return
+    columns = connection.execute(
+        'SELECT name, type, "notnull", pk, hidden FROM pragma_table_xinfo(?) ORDER BY cid',
+        (_TRACKING_REVIEW_TABLE,),
+    ).fetchall()
+    if "market_observation_tracking" not in tables or columns != [
+        ("file_sha256", "TEXT", 1, 1, 0),
+        ("posting_id", "TEXT", 1, 2, 0),
+        ("snapshot_json", "TEXT", 1, 0, 0),
+        ("change_json", "TEXT", 1, 0, 0),
+        ("status", "TEXT", 1, 0, 0),
+        ("revision", "INTEGER", 1, 0, 0),
+    ]:
+        raise sqlite3.DataError("Stored Market review schema is invalid")
+    snapshots: dict[str, MarketSnapshotRef] = {}
+    for row in connection.execute(_SELECT_TRACKING_REVIEW):
+        item = _review_item(row)
+        if snapshots.setdefault(item.snapshot.file_sha256, item.snapshot) != item.snapshot:
+            raise sqlite3.DataError("Stored Market review has inconsistent snapshot metadata")
 
 
 @dataclass(frozen=True)
@@ -396,6 +440,84 @@ class MarketObservationStore:
             "UPDATE market_observation_tracking SET latest_json=?, comparison_json=? WHERE singleton=1",
             (latest.model_dump_json(), comparison.model_dump_json()),
         )
+
+    @staticmethod
+    def read_tracking_review(
+        connection: sqlite3.Connection, comparison: MarketObservationComparison | None,
+    ) -> tuple[MarketTrackingReviewItem, ...]:
+        items: dict[tuple[str, str], MarketTrackingReviewItem] = {}
+        if _table_exists(connection, _TRACKING_REVIEW_TABLE):
+            for row in connection.execute(_SELECT_TRACKING_REVIEW):
+                items[(row[0], row[1])] = _review_item(row)
+        if comparison is not None:
+            for change in comparison.changes:
+                key = (comparison.current.file_sha256, change.job.source_posting_id)
+                if key not in items:
+                    items[key] = MarketTrackingReviewItem(snapshot=comparison.current, change=change)
+        return tuple(sorted(items.values(), key=lambda item: (
+            -item.snapshot.observed_on.toordinal(), item.snapshot.file_sha256, item.change.job.source_posting_id,
+        )))
+
+    @staticmethod
+    def read_tracking_review_item(
+        connection: sqlite3.Connection, file_sha256: str, posting_id: str,
+        comparison: MarketObservationComparison | None = None,
+    ) -> MarketTrackingReviewItem | None:
+        if _table_exists(connection, _TRACKING_REVIEW_TABLE):
+            row = connection.execute(
+                _SELECT_TRACKING_REVIEW + "WHERE file_sha256 = ? AND posting_id = ?",
+                (file_sha256, posting_id),
+            ).fetchone()
+            if row is not None:
+                return _review_item(row)
+        if comparison is not None and comparison.current.file_sha256 == file_sha256:
+            for change in comparison.changes:
+                if change.job.source_posting_id == posting_id:
+                    return MarketTrackingReviewItem(snapshot=comparison.current, change=change)
+        return None
+
+    @staticmethod
+    def remember_tracking_review(
+        connection: sqlite3.Connection, comparison: MarketObservationComparison | None,
+    ) -> None:
+        if comparison is None or not comparison.changes:
+            return
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS market_observation_tracking_review (
+                file_sha256 TEXT NOT NULL,
+                posting_id TEXT NOT NULL,
+                snapshot_json TEXT NOT NULL,
+                change_json TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('pending', 'handled', 'later')),
+                revision INTEGER NOT NULL CHECK (revision >= 0),
+                PRIMARY KEY (file_sha256, posting_id)
+            )
+            """)
+        snapshot = comparison.current
+        snapshot_json = snapshot.model_dump_json()
+        existing_ids = {row[0] for row in connection.execute(
+            "SELECT posting_id FROM market_observation_tracking_review WHERE file_sha256 = ?",
+            (snapshot.file_sha256,),
+        )}
+        pending = [
+            (snapshot.file_sha256, change.job.source_posting_id, snapshot_json, change.model_dump_json())
+            for change in comparison.changes
+            if change.job.source_posting_id not in existing_ids
+        ]
+        inserted = connection.executemany("""
+            INSERT INTO market_observation_tracking_review
+                (file_sha256, posting_id, snapshot_json, change_json, status, revision)
+            VALUES (?, ?, ?, ?, 'pending', 0)
+            """, pending)
+        if inserted.rowcount != len(pending):
+            raise sqlite3.DataError("Market changes were not recorded for review")
+
+    @staticmethod
+    def set_tracking_review_status(connection: sqlite3.Connection, item: MarketTrackingReviewItem) -> None:
+        connection.execute("""
+            UPDATE market_observation_tracking_review SET status = ?, revision = ?
+            WHERE file_sha256 = ? AND posting_id = ? AND revision = ?
+            """, (item.status, item.revision, item.snapshot.file_sha256, item.change.job.source_posting_id, item.revision - 1))
 
     @staticmethod
     def get_tracked_postings(

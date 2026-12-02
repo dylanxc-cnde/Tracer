@@ -18,7 +18,10 @@ from tracer.market.models import (
     MarketObservedPostingReference,
     MarketRelinkCandidate,
     MarketTracking,
+    MarketTrackingReview,
+    MarketTrackingReviewItem,
     SaveMarketTracking,
+    SaveMarketTrackingReview,
     SnapshotDigest,
 )
 from tracer.market.relink import MarketRelinkError, MarketRelinkService
@@ -90,6 +93,10 @@ class _ObservationRoute(_NoStoreMarketRoute):
 
 class _TrackingRoute(_NoStoreMarketRoute):
     invalid_request_code = "market.invalid_tracking"
+
+
+class _TrackingReviewRoute(_NoStoreMarketRoute):
+    invalid_request_code = "market.invalid_tracking_review"
 
 
 class _CardHistoryRoute(_NoStoreMarketRoute):
@@ -434,6 +441,51 @@ def create_market_router(*, database_path: Path) -> APIRouter:
     router.add_api_route(
         "/observation/tracking/workspace-save", save_market_tracking_in_workspace, methods=["PUT"],
         route_class_override=_TrackingRoute,
+    )
+
+    def read_market_tracking_review(
+        response: Response, expected_workspace_file: _RequiredWorkspaceFile,
+    ) -> MarketTrackingReview:
+        if expected_workspace_file != workspace_file.scope:
+            raise _tracking_workspace_changed()
+        try:
+            review = service.read_tracking_review(workspace_file=workspace_file)
+        except UserSettingsWorkspaceChanged:
+            raise _tracking_workspace_changed() from None
+        except sqlite3.Error:
+            raise _storage_unavailable() from None
+        response.headers[CARD_EDIT_WORKSPACE_FILE_HEADER] = workspace_file.scope
+        return review
+
+    async def save_market_tracking_review(
+        request: Request, response: Response, expected_workspace_file: _RequiredWorkspaceFile,
+    ) -> MarketTrackingReviewItem:
+        if expected_workspace_file != workspace_file.scope:
+            raise _tracking_workspace_changed()
+        try:
+            await run_in_threadpool(workspace_file.check_identity)
+            review = SaveMarketTrackingReview.model_validate_json(await _json_body(request))
+            item = await run_in_threadpool(service.save_tracking_review, review, workspace_file=workspace_file)
+        except UserSettingsWorkspaceChanged:
+            raise _tracking_workspace_changed() from None
+        except ValidationError:
+            raise HTTPException(422, detail={"code": "market.invalid_tracking_review"}) from None
+        except MarketTrackingError as error:
+            code = str(error)
+            status = 404 if code == "market.tracking_review_item_missing" else 409
+            raise HTTPException(status, detail={"code": code}) from None
+        except sqlite3.Error:
+            raise _storage_unavailable() from None
+        response.headers[CARD_EDIT_WORKSPACE_FILE_HEADER] = workspace_file.scope
+        return item
+
+    router.add_api_route(
+        "/observation/tracking/review", read_market_tracking_review, methods=["GET"],
+        route_class_override=_TrackingReviewRoute,
+    )
+    router.add_api_route(
+        "/observation/tracking/review", save_market_tracking_review, methods=["PUT"],
+        route_class_override=_TrackingReviewRoute,
     )
 
     return router

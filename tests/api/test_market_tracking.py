@@ -10,12 +10,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tracer.api.app import create_app
-from tracer.workspace_archive import export_workspace, restore_workspace
+from tracer.workspace_archive import WorkspaceArchiveError, export_workspace, restore_workspace
 
 
 OBSERVATION = "/market/observation"
 TRACKING = f"{OBSERVATION}/tracking"
 WORKSPACE_SAVE = f"{TRACKING}/workspace-save"
+REVIEW = f"{TRACKING}/review"
 EXPECTED_WORKSPACE = "Tracer-Expected-Card-Edit-Workspace-File"
 WORKSPACE_RECEIPT = "Tracer-Card-Edit-Workspace-File"
 FIRST = date(2024, 1, 29)
@@ -119,6 +120,188 @@ def change_ids(tracking):
         change["job"]["source_posting_id"]
         for change in tracking["comparison"]["changes"]
     ]
+
+
+def test_tracking_review_lists_dated_versions_and_keeps_decisions_across_imports(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    conditions = {"region": "DE-BE", "role": "Werkstudent"}
+    first = snapshot(
+        FIRST,
+        posting("changed", region="DE-BE", work_mode="onsite"),
+        posting("repost", region="DE-BE", published_on="2024-01-20"),
+        posting("unchanged", region="DE-BE", employer="Same employer"),
+    )
+    second = snapshot(
+        SECOND,
+        posting("changed", region="DE-BE", work_mode="hybrid"),
+        posting("repost", region="DE-BE", published_on="2024-02-08"),
+        posting("unchanged", region="DE-BE", employer="Same employer"),
+        posting("new", region="DE-BE", published_on="2024-02-08"),
+        posting("outside", region="DE-HH", published_on="2024-02-08"),
+    )
+    third = snapshot(
+        THIRD,
+        posting("changed", region="DE-BE", work_mode="remote"),
+        posting("repost", region="DE-BE", published_on="2024-02-08"),
+        posting("unchanged", region="DE-BE", employer="Same employer"),
+        posting("new", region="DE-BE", published_on="2024-02-08"),
+    )
+    with TestClient(create_app(database_path=database)) as client:
+        scope = client.get("/posting/card-creation-workspace").json()["workspace_file"]
+        headers = {EXPECTED_WORKSPACE: scope}
+        assert client.get(REVIEW).status_code == 422
+        assert client.get(REVIEW, headers=headers).json() == {"items": []}
+        baseline, _ = start_tracking(client, first, conditions=conditions)
+        accepted = accept(client, second)
+        initial = client.get(REVIEW, headers=headers)
+        assert initial.status_code == 200 and initial.headers[WORKSPACE_RECEIPT] == scope
+        assert initial.headers["Cache-Control"] == "no-store"
+        items = {item["change"]["job"]["source_posting_id"]: item for item in initial.json()["items"]}
+        assert {key: item["change"]["kind"] for key, item in items.items()} == {
+            "changed": "changed", "repost": "reposted", "new": "new",
+        }
+        assert items["changed"]["change"]["previous_evidence"]["work_mode"]["observation"] == ref(baseline)
+        assert all(item["snapshot"] == ref(accepted) and item["status"] == "pending" and item["revision"] == 0
+                   for item in items.values())
+
+        for key, state in (("changed", "handled"), ("repost", "later")):
+            request = {"file_sha256": accepted["file_sha256"], "posting_id": key, "status": state, "expected_revision": 0}
+            response = client.put(REVIEW, json=request, headers=headers)
+            assert response.status_code == 200 and response.headers[WORKSPACE_RECEIPT] == scope
+            assert response.json() == {**items[key], "status": state, "revision": 1}
+            before = database.read_bytes()
+            rejected = client.put(REVIEW, json={**request, "status": "pending"}, headers=headers)
+            assert (rejected.status_code, rejected.json()) == (
+                409, {"detail": {"code": "market.tracking_review_revision_conflict"}},
+            )
+            assert database.read_bytes() == before
+
+        assert accept(client, second) == accepted
+        latest = accept(client, third)
+        assert accept(client, third) == latest
+    with TestClient(create_app(database_path=database)) as client:
+        output = client.get(REVIEW, headers=headers).json()["items"]
+        assert [(item["snapshot"]["observed_on"], item["change"]["job"]["source_posting_id"], item["status"], item["revision"])
+                for item in output] == [
+            (THIRD.isoformat(), "changed", "pending", 0),
+            (SECOND.isoformat(), "changed", "handled", 1),
+            (SECOND.isoformat(), "new", "pending", 0),
+            (SECOND.isoformat(), "repost", "later", 1),
+        ]
+        assert output[0]["change"]["previous_evidence"]["work_mode"]["observation"] == ref(accepted)
+        assert configure(client, 1, conditions={"region": "DE-HH", "role": "Werkstudent"}).status_code == 200
+        visible = client.get(REVIEW, headers=headers).json()["items"]
+        assert [item["change"]["job"]["source_posting_id"] for item in visible] == ["outside"]
+        before = database.read_bytes()
+        hidden = client.put(REVIEW, json={
+            "file_sha256": accepted["file_sha256"], "posting_id": "changed", "status": "pending", "expected_revision": 1,
+        }, headers=headers)
+        assert (hidden.status_code, hidden.json()) == (404, {"detail": {"code": "market.tracking_review_item_missing"}})
+        assert database.read_bytes() == before
+        assert configure(client, 2, conditions=conditions).status_code == 200
+        assert client.get(REVIEW, headers=headers).json() == {"items": output}
+
+
+@pytest.mark.parametrize("decide_before_import", [False, True], ids=["migrate-on-import", "migrate-on-decision"])
+def test_tracking_review_preserves_a_legacy_comparison_without_writing_on_read(tmp_path, decide_before_import):
+    database = tmp_path / "tracer.sqlite3"
+    with TestClient(create_app(database_path=database)) as client:
+        start_tracking(client, snapshot(FIRST, posting("changed", region="DE-BE", work_mode="onsite")))
+        second = accept(client, snapshot(SECOND, posting("changed", region="DE-BE", work_mode="hybrid")))
+        scope = client.get("/posting/card-creation-workspace").json()["workspace_file"]
+        headers = {EXPECTED_WORKSPACE: scope}
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute("DROP TABLE market_observation_tracking_review")
+        before = database.read_bytes()
+        review = client.get(REVIEW, headers=headers).json()["items"]
+        assert len(review) == 1 and review[0]["snapshot"] == ref(second)
+        assert review[0]["status"] == "pending" and review[0]["revision"] == 0
+        request = {"file_sha256": second["file_sha256"], "posting_id": "changed", "status": "later", "expected_revision": 1}
+        assert client.put(REVIEW, json=request, headers=headers).status_code == 409
+        assert database.read_bytes() == before
+        if decide_before_import:
+            saved = client.put(REVIEW, json={**request, "expected_revision": 0}, headers=headers)
+            assert saved.status_code == 200
+            review[0] = {**review[0], "status": "later", "revision": 1}
+            assert saved.json() == review[0]
+        third = accept(client, snapshot(THIRD, posting("changed", region="DE-BE", work_mode="remote")))
+        newer, retained = client.get(REVIEW, headers=headers).json()["items"]
+        assert newer["snapshot"] == ref(third) and newer["status"] == "pending" and newer["revision"] == 0
+        assert retained == review[0]
+
+
+def test_tracking_review_checks_both_files_and_archive_readback(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    original = tmp_path / "original.sqlite3"
+    replacement = tmp_path / "replacement.sqlite3"
+    archive = tmp_path / "market.tracer-workspace"
+    restored = tmp_path / "restored"
+    with TestClient(create_app(database_path=database)) as client:
+        start_tracking(client, snapshot(FIRST, posting("changed", region="DE-BE", work_mode="onsite")))
+        second = accept(client, snapshot(SECOND, posting("changed", region="DE-BE", work_mode="hybrid")))
+        scope = client.get("/posting/card-creation-workspace").json()["workspace_file"]
+        headers = {EXPECTED_WORKSPACE: scope}
+        request = {"file_sha256": second["file_sha256"], "posting_id": "changed", "status": "later", "expected_revision": 0}
+        assert client.put(REVIEW, json=request).status_code == 422
+        invalid = client.put(REVIEW, json={**request, "status": "private input"}, headers=headers)
+        assert (invalid.status_code, invalid.json()) == (422, {"detail": {"code": "market.invalid_tracking_review"}})
+        before = database.read_bytes()
+        shutil.copyfile(database, replacement)
+        database.rename(original)
+        replacement.rename(database)
+        try:
+            with TestClient(create_app(database_path=database)) as reopened:
+                for active in (client, reopened):
+                    for response in (active.get(REVIEW, headers=headers), active.put(REVIEW, json=request, headers=headers)):
+                        assert (response.status_code, response.json()) == (409, {"detail": {"code": "market.tracking_workspace_changed"}})
+                        assert response.headers["Cache-Control"] == "no-store"
+                        assert WORKSPACE_RECEIPT not in response.headers
+            assert database.read_bytes() == original.read_bytes() == before
+        finally:
+            database.rename(replacement)
+            original.rename(database)
+        saved = client.put(REVIEW, json=request, headers=headers)
+        assert saved.status_code == 200
+        assert saved.json()["revision"] == 1 and saved.json()["status"] == "later"
+        assert replacement.read_bytes() == before
+
+    export_workspace(database, archive)
+    restore_workspace(archive, restored)
+    with TestClient(create_app(database_path=restored / "tracer.sqlite3")) as client:
+        other_scope = client.get("/posting/card-creation-workspace").json()["workspace_file"]
+        assert other_scope != scope and client.get(REVIEW, headers=headers).status_code == 409
+        readback = client.get(REVIEW, headers={EXPECTED_WORKSPACE: other_scope})
+        assert readback.headers[WORKSPACE_RECEIPT] == other_scope
+        assert readback.json() == {"items": [saved.json()]}
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("UPDATE market_observation_tracking_review SET posting_id = 'wrong-key'")
+    with pytest.raises(WorkspaceArchiveError, match="Market change reviews"):
+        export_workspace(database, tmp_path / "invalid.tracer-workspace")
+
+
+@pytest.mark.parametrize("rejection", ["ABORT, 'Private storage detail'", "IGNORE"])
+def test_tracking_review_append_rolls_back_the_batch_on_storage_failure(tmp_path, rejection):
+    database = tmp_path / "tracer.sqlite3"
+    with TestClient(create_app(database_path=database)) as client:
+        start_tracking(client, snapshot(FIRST, posting("changed", region="DE-BE", work_mode="onsite")))
+        second = accept(client, snapshot(SECOND, posting("changed", region="DE-BE", work_mode="hybrid")))
+        scope = client.get("/posting/card-creation-workspace").json()["workspace_file"]
+        headers = {EXPECTED_WORKSPACE: scope}
+        review = client.get(REVIEW, headers=headers).json()
+        tracking = client.get(TRACKING).json()
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute(f"""
+                CREATE TRIGGER reject_review_item BEFORE INSERT ON market_observation_tracking_review
+                WHEN NOT EXISTS (SELECT 1 FROM market_observation_tracking_review WHERE file_sha256 = NEW.file_sha256)
+                BEGIN SELECT RAISE({rejection}); END
+                """)
+        before = database.read_bytes()
+        rejected = client.put(OBSERVATION, json=snapshot(THIRD, posting("changed", region="DE-BE", work_mode="remote")))
+        assert (rejected.status_code, rejected.json()) == (503, {"detail": {"code": "market.storage_unavailable"}})
+        assert database.read_bytes() == before
+        assert client.get(OBSERVATION).json() == second
+        assert client.get(TRACKING).json() == tracking
+        assert client.get(REVIEW, headers=headers).json() == review
 
 
 def test_tracking_starts_only_from_explicit_good_current_baseline_and_preserves_legacy(

@@ -5,7 +5,7 @@
   background: var(--color-surface);
 }
 
-.market-tracking > summary {
+:is(.market-tracking, .market-tracking__review) > summary {
   min-height: 44px;
   padding: 11px 12px;
   color: var(--color-action-primary);
@@ -20,7 +20,7 @@
   padding: 0 12px 12px;
 }
 
-.market-tracking__body > ul {
+:is(.market-tracking__body, .market-tracking__review-body) > ul {
   display: grid;
   gap: 8px;
   padding: 0;
@@ -60,6 +60,41 @@
 
 .market-tracking__job-title > h4 { flex: 1 1 240px; min-width: 0; }
 .market-tracking__scope a { display: inline-flex; align-items: center; min-height: 44px; }
+
+.market-tracking__review {
+  min-width: 0;
+  border-block: 1px solid var(--color-border-subtle);
+}
+
+.market-tracking__review > summary { padding-inline: 0; }
+
+.market-tracking__review-body {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-block-end: 10px;
+}
+
+.market-tracking__review-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.market-tracking__review-header > p {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+}
+
+.market-tracking__review-status {
+  display: grid;
+  gap: 4px;
+  margin-block-start: 4px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--color-border-subtle);
+}
 
 .market-tracking__field-comparison {
   overflow-wrap: anywhere;

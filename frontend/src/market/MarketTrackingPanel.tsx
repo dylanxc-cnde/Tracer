@@ -1,13 +1,13 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { RefObject } from 'react'
-import { MarketJobSourceLinks } from './MarketObservedJob'
-import { MarketTrackedFieldEvidence } from './MarketTrackedFieldEvidence'
+import { ChangeRow } from './MarketTrackedChangeRow'
+import { MarketTrackingReview } from './MarketTrackingReview'
 import { formatDay, regions } from './observations'
 import type { MarketObservation } from './observations'
-import { changedFieldLabels, getMarketTracking, MarketTrackingError, MarketTrackingWorkspaceError,
+import { getMarketTracking, MarketTrackingError, MarketTrackingWorkspaceError,
   sameTrackingConditions, sameTrackingScope, saveMarketTracking } from './marketTracking'
 import type {
-  MarketTracking, ObservationChange, SaveMarketTracking, TrackingChoice, TrackingConditions, TrackingScope,
+  MarketTracking, SaveMarketTracking, TrackingChoice, TrackingConditions, TrackingScope,
 } from './marketTracking'
 import type { MarketJobRead } from '../pages/marketJobs'
 import './MarketTrackingPanel.css'
@@ -15,8 +15,6 @@ import './MarketTrackingPanel.css'
 type Draft = { intent: 'start' | 'conditions' | 'state'; choice: TrackingChoice; scope: TrackingScope; baseline?: string }
 type Recovery = { draft: Draft; checked: boolean; previouslyChecked?: boolean }
 type Feedback = { error: boolean; text: string }
-
-const kindLabels = { new: 'New', changed: 'Changed', reposted: 'Reposted' } as const
 
 function conditionName({ region, role }: TrackingConditions) {
   const place = region === 'unknown' ? 'Unknown region' : region ? regions[region] : 'All regions'
@@ -33,33 +31,6 @@ function matchesChoice(tracking: MarketTracking, draft: Draft) {
   const saved = tracking.settings
   return !!saved && sameTrackingScope(saved, draft.scope) && saved.state === draft.choice.state &&
     sameTrackingConditions(saved.conditions, draft.choice.conditions)
-}
-
-function ChangeRow({ change, observedOn, onOpenCard, opening, cardMissing, onShowCurrent }: {
-  change: ObservationChange; observedOn: string; onOpenCard: (key: string, trigger: HTMLButtonElement) => void
-  opening: boolean; cardMissing: boolean
-  onShowCurrent?: (trigger: HTMLButtonElement) => void
-}) {
-  const { job } = change
-  const cardKey = job.card_key
-  return <li>
-    <article className="market-tracking__change" aria-label={job.title}>
-      <div className="market-tracking__job-title"><span>{kindLabels[change.kind]}</span><h4>{job.title}</h4></div>
-      {job.employer && <p>{job.employer}</p>}
-      <p>Observed <time dateTime={observedOn}>{formatDay(observedOn)}</time> · Published{' '}
-        {job.published_on ? <time dateTime={job.published_on}>{formatDay(job.published_on)}</time> : 'unknown'}</p>
-      {change.changed_fields.length > 0 && <p>Changed fields · {change.changed_fields.map(field => changedFieldLabels[field]).join(', ')}</p>}
-      {change.prior_observation && <p>Previously observed <time dateTime={change.prior_observation.observed_on}>{formatDay(change.prior_observation.observed_on)}</time>
-        {change.previous_published_on && <> · Previous publication <time dateTime={change.previous_published_on}>{formatDay(change.previous_published_on)}</time></>}</p>}
-      <MarketTrackedFieldEvidence change={change} observedOn={observedOn} />
-      <div className="market-evidence__actions">
-        <MarketJobSourceLinks job={job} />
-        {onShowCurrent && <button type="button" onClick={event => onShowCurrent(event.currentTarget)}>Show in observed postings</button>}
-        {cardKey && !cardMissing && <button type="button" data-card-key={cardKey} aria-disabled={opening}
-          onClick={event => { if (!opening) onOpenCard(cardKey, event.currentTarget) }}>Open saved Card</button>}
-      </div>
-    </article>
-  </li>
 }
 
 export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDismissCard, cardRead, missingCardKeys,
@@ -261,6 +232,9 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
       </div>}
       {!recovery && <div className="market-evidence__actions"><button type="button" aria-disabled={busy || !observationReady}
         onClick={() => { if (!busy) void read() }}>{readFailed ? 'Retry loading tracking' : 'Refresh tracking'}</button></div>}
+      {workspaceFile && <MarketTrackingReview key={workspaceFile} workspaceFile={workspaceFile}
+        active={open && observationReady && !suspended} observation={observation} trackingRevision={settings?.revision ?? null} onOpenCard={onOpenCard}
+        onDismissCard={onDismissCard} cardRead={cardRead} missingCardKeys={missingCardKeys} onShowCurrent={onShowCurrent} />}
       {settings && !comparison && <p>Import a later comparable batch from this source to see changes.</p>}
       {comparison && <>
         <div className="market-tracking__comparison"><h3>Tracked changes</h3>

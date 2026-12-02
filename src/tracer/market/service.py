@@ -16,9 +16,12 @@ from .models import (
     MarketObservedPostingReference,
     MarketSnapshotRef,
     MarketTracking,
+    MarketTrackingReview,
+    MarketTrackingReviewItem,
     MarketTrackingSettings,
     ObservationPeriod,
     SaveMarketTracking,
+    SaveMarketTrackingReview,
 )
 from .relink import (
     accepted_observation,
@@ -31,6 +34,7 @@ from .tracking import (
     compare_snapshots,
     comparison_in_scope,
     follows_tracked_snapshot,
+    matches_tracking_conditions,
     observed_postings,
     retain_tracked_postings,
     supports_tracking,
@@ -218,6 +222,8 @@ class MarketObservationService:
                     tuple(job.source_posting_id for job in jobs),
                 )
                 comparison = compare_snapshots(tracked.latest, accepted, jobs, known)
+                self._store.remember_tracking_review(connection, tracked.comparison)
+                self._store.remember_tracking_review(connection, comparison)
                 self._store.advance_tracking(connection, accepted, comparison)
                 self._store.record_tracked_postings(
                     connection, retain_tracked_postings(jobs, comparison.current, known)
@@ -227,6 +233,41 @@ class MarketObservationService:
     def read_tracking(self, *, workspace_file: ProfileWorkspaceFile | None = None) -> MarketTracking:
         with self._store.transaction(workspace_file=workspace_file) as connection:
             return self._tracking_view(self._store.get_tracking(connection))
+
+    def read_tracking_review(self, *, workspace_file: ProfileWorkspaceFile) -> MarketTrackingReview:
+        with self._store.transaction(workspace_file=workspace_file) as connection:
+            tracked = self._store.get_tracking(connection)
+            if tracked is None:
+                return MarketTrackingReview(items=())
+            return MarketTrackingReview(items=tuple(
+                item for item in self._store.read_tracking_review(connection, tracked.comparison)
+                if matches_tracking_conditions(item.change.job, tracked.settings.conditions)
+            ))
+
+    def save_tracking_review(
+        self, request: SaveMarketTrackingReview, *, workspace_file: ProfileWorkspaceFile,
+    ) -> MarketTrackingReviewItem:
+        with self._store.transaction(write=True, workspace_file=workspace_file) as connection:
+            tracked = self._store.get_tracking(connection)
+            if tracked is None:
+                raise MarketTrackingError("market.tracking_review_item_missing")
+            key = (request.file_sha256, request.posting_id)
+            stored = self._store.read_tracking_review_item(connection, *key)
+            item = stored or self._store.read_tracking_review_item(connection, *key, tracked.comparison)
+            if item is None or not matches_tracking_conditions(item.change.job, tracked.settings.conditions):
+                raise MarketTrackingError("market.tracking_review_item_missing")
+            if item.revision != request.expected_revision:
+                raise MarketTrackingError("market.tracking_review_revision_conflict")
+            if item.status == request.status:
+                return item
+            if stored is None:
+                self._store.remember_tracking_review(connection, tracked.comparison)
+            updated = item.model_copy(update={"status": request.status, "revision": item.revision + 1})
+            self._store.set_tracking_review_status(connection, updated)
+            saved = self._store.read_tracking_review_item(connection, *key)
+            if saved != updated:
+                raise DataError("Market tracking review was not saved")
+            return saved
 
     def save_tracking(
         self, request: SaveMarketTracking, *, workspace_file: ProfileWorkspaceFile | None = None,

@@ -103,6 +103,105 @@ async function submitFile(explorer) {
   await expect(explorer.getByText('Observation imported.', { exact: true })).toBeVisible()
 }
 
+test('saved change review keeps verified rows through stale, unavailable, and foreign receipts', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const reviewPath = `${trackingPath}/review`
+  const original = '1'.repeat(64)
+  const copy = '2'.repeat(64)
+  const expected = 'tracer-expected-card-edit-workspace-file'
+  const workspaceReceipt = file => ({ 'Tracer-Card-Edit-Workspace-File': file,
+    'Access-Control-Expose-Headers': 'Tracer-Card-Edit-Workspace-File' })
+  let tracked = { settings: settings(1, 'active'), latest, comparison }
+  const changedTitle = changes[1].job.title
+  const other = { snapshot: latest, change: changes[0], status: 'pending', revision: 0 }
+  let saved = { snapshot: latest, change: changes[1], status: 'pending', revision: 0 }
+  let readMode = 'original'
+  const attempts = []
+  const { unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, { routes: {
+    [`GET ${observationsPath}`]: route => route.fulfill({ json: update, headers: workspaceReceipt(original) }),
+    [`GET ${trackingPath}`]: route => route.fulfill({ json: tracked, headers: workspaceReceipt(original) }),
+    [`PUT ${trackingPath}/workspace-save`]: (route, request) => {
+      expect(request.headers()[expected]).toBe(original)
+      const body = request.postDataJSON()
+      tracked = { ...tracked, settings: settings(2, body.state, body.conditions) }
+      return route.fulfill({ json: tracked, headers: workspaceReceipt(original) })
+    },
+    [`GET ${reviewPath}`]: (route, request) => {
+      expect(request.headers()[expected]).toBe(original)
+      if (readMode === 'unavailable') return route.fulfill({ status: 503, json: { detail: 'temporary failure' } })
+      if (readMode === 'copy') return route.fulfill({ headers: workspaceReceipt(copy), json: { items: [{ ...saved,
+        change: { ...saved.change, job: { ...saved.change.job, title: 'Job title from the copy' } },
+      }] } })
+      return route.fulfill({ json: { items: [saved, other] }, headers: workspaceReceipt(original) })
+    },
+    [`PUT ${reviewPath}`]: (route, request) => {
+      expect(request.headers()[expected]).toBe(original)
+      const body = request.postDataJSON()
+      attempts.push(body)
+      if (attempts.length === 1) {
+        saved = { ...saved, status: 'later', revision: 1 }
+        return route.fulfill({ status: 409, json: { detail: { code: 'market.tracking_review_revision_conflict' } } })
+      }
+      if (attempts.length === 2) return route.fulfill({ headers: workspaceReceipt(original), json: {
+        ...saved, change: changes[2], status: 'handled', revision: 2,
+      } })
+      saved = { ...saved, status: body.status, revision: body.expected_revision + 1 }
+      return route.fulfill({ headers: workspaceReceipt(original), json: saved })
+    },
+  } })
+  await page.goto('/')
+  const { panel } = await openTracking(page)
+  const review = panel.locator('.market-tracking__review')
+  await review.locator('summary').first().press('Enter')
+  const list = review.getByRole('list', { name: 'Changes to review', exact: true })
+  const row = list.getByRole('article', { name: changedTitle, exact: true })
+  const handled = row.getByRole('button', { name: 'Mark handled', exact: true })
+  const retry = review.getByRole('button', { name: 'Retry loading review', exact: true })
+  await expect(row.getByText('Review status · Pending', { exact: true })).toBeVisible()
+  await expect(review.getByText('2 pending · 0 later', { exact: true })).toBeVisible()
+  await handled.press('Enter')
+  await expect(review.getByRole('alert')).toContainText('The saved review changed.')
+  await expect(row.getByText('Review status · Pending', { exact: true })).toBeVisible()
+  await expect(handled).toBeDisabled()
+
+  readMode = 'unavailable'
+  await retry.press('Enter')
+  await expect(review.getByRole('alert')).toContainText('Showing the last saved review.')
+  await expect(row.getByText('Review status · Pending', { exact: true })).toBeVisible()
+  readMode = 'copy'
+  await retry.press('Enter')
+  await expect(review.getByRole('alert')).toContainText('Could not verify the original workspace.')
+  await expect(list.getByText('Job title from the copy', { exact: true })).toHaveCount(0)
+  await expect(handled).toBeDisabled()
+  expect(attempts).toHaveLength(1)
+
+  readMode = 'original'
+  await retry.press('Enter')
+  await expect(row.getByText('Review status · Later', { exact: true })).toBeVisible()
+  await expect(review.getByText('1 pending · 1 later', { exact: true })).toBeVisible()
+  await expect(list.getByRole('article').first()).toHaveAccessibleName(title)
+  await handled.press('Enter')
+  await expect(review.getByRole('alert')).toContainText('Could not confirm the saved status.')
+  await expect(row.getByText('Review status · Later', { exact: true })).toBeVisible()
+  await retry.press('Enter')
+  await handled.press('Enter')
+  await expect(row.getByText('Review status · Handled', { exact: true })).toBeVisible()
+  await expect(handled).toBeFocused()
+  expect(attempts).toEqual([0, 1, 1].map(expected_revision => ({
+    file_sha256: latest.file_sha256, posting_id: changes[1].job.source_posting_id, status: 'handled', expected_revision,
+  })))
+  readMode = 'unavailable'
+  await panel.getByRole('button', { name: 'Save tracking conditions', exact: true }).press('Enter')
+  await expect(review.getByRole('alert')).toContainText('Showing the last saved review.')
+  const markPending = row.getByRole('button', { name: 'Mark pending', exact: true })
+  await expect(markPending).toBeDisabled()
+  readMode = 'original'
+  await retry.press('Enter')
+  await expect(markPending).toBeEnabled()
+  expect(unexpected).toEqual([])
+  expect(diagnostics.filter(message => !/status of (409|503)/.test(message))).toEqual([])
+})
+
 for (const width of [1440, 900]) {
   test(`R054-11 native Market retains the workspace and reviews a newer batch at ${width}×1000`, async ({ page, context, baseURL }) => {
     await page.setViewportSize({ width, height: 1000 })

@@ -56,7 +56,7 @@ def _workplaces(job: MarketObservationJob) -> tuple[MarketWorkplace, ...]:
     return job.workplaces or ((job.workplace,) if job.workplace else ())
 
 
-def _matches_tracking_conditions(
+def matches_tracking_conditions(
     job: MarketObservationJob,
     conditions: MarketTrackingConditions,
 ) -> bool:
@@ -80,7 +80,7 @@ def comparison_in_scope(
     changes = tuple(
         change
         for change in comparison.changes
-        if _matches_tracking_conditions(change.job, conditions)
+        if matches_tracking_conditions(change.job, conditions)
     )
     return comparison.model_copy(update={"changes": changes})
 

@@ -381,6 +381,27 @@ class MarketObservationComparison(_MarketModel):
     changes: tuple[MarketObservationChange, ...]
 
 
+TrackingReviewStatus = Literal["pending", "handled", "later"]
+
+
+class MarketTrackingReviewItem(_MarketModel):
+    snapshot: MarketSnapshotRef
+    change: MarketObservationChange
+    status: TrackingReviewStatus = "pending"
+    revision: Annotated[int, Field(ge=0)] = 0
+
+
+class MarketTrackingReview(_MarketModel):
+    items: tuple[MarketTrackingReviewItem, ...]
+
+
+class SaveMarketTrackingReview(_MarketModel):
+    file_sha256: SnapshotDigest
+    posting_id: Text
+    status: TrackingReviewStatus
+    expected_revision: Annotated[int, Field(ge=0)]
+
+
 class MarketTracking(_MarketModel):
     settings: MarketTrackingSettings | None = None
     latest: MarketSnapshotRef | None = None
