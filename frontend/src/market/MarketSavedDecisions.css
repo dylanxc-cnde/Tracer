@@ -1,0 +1,100 @@
+.market-decisions__form,
+.market-decisions__history {
+  margin-block: 16px;
+  padding: 12px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  overflow-wrap: anywhere;
+}
+
+.market-decisions__form > summary,
+.market-decisions__history > summary {
+  min-height: 44px;
+  padding-block-start: 10px;
+  font-weight: 600;
+}
+
+.market-decisions__fields {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 12px 0 0;
+  border: 0;
+}
+
+.market-decisions__field {
+  display: grid;
+  width: min(100%, 460px);
+  gap: 4px;
+}
+
+.market-decisions__fields :is(select, textarea, input[type='date']) {
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+}
+
+.market-decisions__list {
+  display: grid;
+  gap: 8px;
+  padding-inline-start: 16px;
+}
+
+.market-decisions__list > li {
+  border-block-start: 1px solid var(--color-border-subtle);
+  padding-block: 8px;
+}
+
+.market-decisions__detail {
+  margin-block-end: 12px;
+}
+
+.market-decisions__detail dl {
+  display: grid;
+  gap: 8px;
+}
+
+.market-decisions__detail dt {
+  font-weight: 600;
+}
+
+.market-decisions__detail dd {
+  margin-inline-start: 0;
+}
+
+.market-decisions__reason {
+  white-space: pre-wrap;
+}
+
+.market-decisions__task {
+  display: block;
+  margin-block-start: 6px;
+}
+
+.market-decisions__links {
+  padding-inline-start: 16px;
+}
+
+.market-decisions__match {
+  margin-block: 10px;
+}
+
+.market-decisions__history .market-page__action,
+.market-decisions__form .market-page__action {
+  min-height: 44px;
+}
+
+.market-decisions__history summary:focus-visible,
+.market-decisions__form summary:focus-visible,
+.market-decisions__fields :is(input, select, textarea):focus-visible {
+  outline: 2px solid var(--color-action-primary);
+  outline-offset: 3px;
+}

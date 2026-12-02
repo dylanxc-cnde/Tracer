@@ -20,6 +20,7 @@ from tracer.settings.settings_store import SettingsStore
 from .commute import create_market_commute_router
 from .home import create_home_router
 from .market import create_market_router
+from .market_decisions import create_market_decisions_router
 from .matching import create_matching_router
 from .postings import (
     CARD_CREATION_ID_HEADER,
@@ -205,6 +206,7 @@ def create_app(
     app.include_router(create_matching_router(database_path=database_path))
     app.include_router(create_search_router(database_path=database_path))
     app.include_router(create_market_router(database_path=database_path))
+    app.include_router(create_market_decisions_router(database_path=database_path))
     app.include_router(
         create_market_commute_router(
             database_path=database_path, provider=commute_provider

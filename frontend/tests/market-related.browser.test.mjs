@@ -312,6 +312,178 @@ const compareRow = (main, title) => main.getByRole('list', { name: 'Related save
   .getByRole('listitem').filter({ hasText: title }).getByRole('button', { name: 'Compare saved matches', exact: true })
 const matchColumn = (page, panel, title) => panel.getByRole('article').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
 
+for (const width of [1440, 900]) {
+  test(`Market preserves the confirmed comparison decision and original evaluations at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const delayed = width === 900
+    const workspace = 'c'.repeat(64)
+    const receipt = 'Tracer-Card-Edit-Workspace-File'
+    const expected = 'tracer-expected-card-edit-workspace-file'
+    const decisionsPath = '/market/decisions'
+    const originalSource = 'https://observations.example.test/jobs/original'
+    const reason = delayed ? 'Wait for the original employer to confirm the worksite.' : 'Ask the original employer about the work schedule.'
+    const date = delayed ? '2026-12-10' : '2026-12-05'
+    const prior = savedMatch(cards.reference, { reason: 'Original reference judgment' })
+    const compared = savedMatch(cards.near, { reason: 'Original compared judgment' })
+    let goal = prior.match.goal_snapshot
+    let activeWorkspace = workspace
+    let persisted
+    const attempts = []
+    const detailReads = []
+    const verified = (route, json, status = 200) => route.fulfill({
+      status, json, headers: { [receipt]: workspace, 'Access-Control-Expose-Headers': receipt },
+    })
+    const scoped = (route, json, status = 200) => {
+      expect(route.request().headers()[expected]).toBe(workspace)
+      return verified(route, json, status)
+    }
+    const stale = ({ match, current_inputs }) => ({
+      match, current_inputs: { ...current_inputs, goal_revision: goal.revision }, stale: true, stale_reasons: ['goal'],
+    })
+    const listReads = []
+    const { main, reference, unexpected } = await openMarket({ page, context, baseURL }, {
+      [LIST]: route => verified(route, [cards.reference, cards.near]),
+      [matchPath(cards.reference)]: route => scoped(route, goal.revision === 1 ? prior : stale(prior)),
+      [matchPath(cards.near)]: route => scoped(route, goal.revision === 1 ? compared : stale(compared)),
+      [`${matchPath(cards.reference)}/history`]: route => scoped(route, [stale(prior)]),
+      [`${matchPath(cards.near)}/history`]: route => scoped(route, [stale(compared)]),
+      '/profile': route => route.fulfill({ json: prior.match.profile_snapshot }),
+      '/goal': route => route.fulfill({ json: goal }),
+      'PUT /goal': route => {
+        const body = route.request().postDataJSON()
+        expect(body.expected_revision).toBe(1)
+        goal = { ...goal, objective: body.objective, revision: 2 }
+        return route.fulfill({ json: goal })
+      },
+      [`POST ${decisionsPath}`]: async route => {
+        expect(route.request().headers()[expected]).toBe(workspace)
+        const body = route.request().postDataJSON()
+        if (activeWorkspace !== workspace) {
+          return route.fulfill({ status: 409, json: { detail: { code: 'market.decision_workspace_changed' } } })
+        }
+        attempts.push(body)
+        if (attempts.length === 1 && delayed) {
+          await context.route(`${API}${decisionsPath}/${body.decision_id}`, readExact)
+          return route.abort('failed')
+        }
+        persisted = {
+          ...body, captured_at: '2026-12-02T10:30:00Z',
+          reference: { ...body.reference, version: 2, title: REFERENCE, company: null },
+          related: { ...body.related, version: 2, title: NEAR, company: null },
+          basis: { profile_revision: 2, goal_revision: 1, rule_revision: 'rules-1' },
+          source: { kind: 'card', source_urls: [originalSource], published_on: '2026-11-24', observed_on: null,
+            publisher: null, publisher_url: null, file_sha256: null, posting_id: null },
+          task: { task_id: body.decision_id, title: 'Confirm the original worksite', due_on: body.revisit_on,
+            created_at: '2026-12-02T10:30:00Z', completed_at: null },
+        }
+        await context.route(`${API}/search/records/task/${body.decision_id}`, taskRoute => {
+          expect(taskRoute.request().headers()[expected]).toBe(workspace)
+          if (activeWorkspace !== workspace) {
+            return taskRoute.fulfill({ status: 409, json: { detail: 'posting.card_edit_workspace_changed' } })
+          }
+          return verified(taskRoute, {
+            type: 'task', id: body.decision_id, title: persisted.task.title,
+            source: 'Home', fields: [{ label: 'Due', value: date }], card_missing: false, card_key: null,
+          })
+        })
+        if (!delayed) {
+          await context.route(`${API}${decisionsPath}/${body.decision_id}`, readExact)
+          return route.abort('failed')
+        }
+        return scoped(route, persisted, 201)
+      },
+      [decisionsPath]: route => {
+        listReads.push(route.request().headers()[expected])
+        return scoped(route, { items: persisted ? [persisted] : [] })
+      },
+    })
+    function readExact(route) {
+      const id = new URL(route.request().url()).pathname.split('/').at(-1)
+      detailReads.push(id)
+      return persisted ? scoped(route, persisted) : scoped(route, { detail: { code: 'market.decision_not_found' } }, 404)
+    }
+
+    await reference.selectOption(cards.reference.card_key)
+    await compareRow(main, NEAR).press('Enter')
+    const comparison = comparisonIn(main)
+    await expect(comparison.getByText(SAME_INPUTS)).toBeVisible()
+    await comparison.getByText('Save a comparison decision', { exact: true }).press('Enter')
+    const form = comparison.getByRole('form', { name: 'Comparison decision', exact: true })
+    await form.getByRole('radio', { name: delayed ? /Compared job/ : /Reference job/ }).check()
+    await form.getByRole('combobox', { name: 'Decision', exact: true }).selectOption(delayed ? 'later' : 'follow_up')
+    await form.getByLabel('Reason', { exact: true }).fill(reason)
+    await form.getByLabel('Revisit date', { exact: true }).fill(date)
+    const submit = form.getByRole('button', { name: 'Confirm decision and create task', exact: true })
+    activeWorkspace = 'd'.repeat(64)
+    await submit.click()
+    await expect(form.getByRole('alert')).toContainText('The workspace changed.')
+    await expect(form.getByLabel('Reason', { exact: true })).toHaveValue(reason)
+    expect(attempts).toHaveLength(0)
+    activeWorkspace = workspace
+    await submit.click()
+    await expect(form.getByRole('alert')).toContainText('Save outcome unknown.')
+    await expect(submit).toBeDisabled()
+    await form.getByRole('button', { name: 'Check saved decision', exact: true }).press('Enter')
+    if (delayed) {
+      await expect(form.getByRole('alert')).toContainText('You can retry the same save.')
+      await form.getByRole('button', { name: 'Retry same save', exact: true }).press('Enter')
+      expect(attempts).toHaveLength(2)
+      expect(attempts[1]).toEqual(attempts[0])
+    }
+    await expect(comparison.getByText('Decision and one Home task saved.')).toBeVisible()
+    expect(detailReads).toEqual([persisted.decision_id])
+    expect(attempts[0]).toEqual({
+      decision_id: persisted.decision_id,
+      reference: { card_key: cards.reference.card_key, match_id: prior.match.match_id, revision: prior.match.revision },
+      related: { card_key: cards.near.card_key, match_id: compared.match.match_id, revision: compared.match.revision },
+      chosen_side: delayed ? 'related' : 'reference', action: delayed ? 'later' : 'follow_up', reason, revisit_on: date,
+    })
+
+    const nav = page.getByRole('navigation', { name: 'Main navigation' })
+    await nav.getByRole('button', { name: 'Settings', exact: true }).click()
+    const settingsGoal = page.getByRole('region', { name: 'Job preferences', exact: true })
+    await settingsGoal.getByRole('button', { name: 'Edit', exact: true }).click()
+    await settingsGoal.getByRole('textbox', { name: 'Objective (optional)', exact: true }).fill('A new Goal after the decision')
+    await settingsGoal.getByRole('checkbox', { name: /I confirm these goals and preferences/ }).check()
+    await settingsGoal.getByRole('button', { name: 'Save job preferences', exact: true }).click()
+    await expect(settingsGoal.getByRole('status')).toHaveText('Job preferences saved and confirmed.')
+    await expect(settingsGoal).toContainText('A new Goal after the decision')
+
+    await nav.getByRole('button', { name: 'Market', exact: true }).press('Enter')
+    await main.getByText('Saved decisions', { exact: true }).press('Enter')
+    const history = main.locator('.market-decisions__history')
+    await history.locator('.market-decisions__list summary').first().press('Enter')
+    await expect(history.getByText(reason, { exact: true })).toBeVisible()
+    await expect(history.getByText('Confirm the original worksite', { exact: false })).toBeVisible()
+    await expect(history.locator(`time[datetime="${date}"]`)).toHaveCount(2)
+    await expect(history.locator('time[datetime="2026-11-24"]')).toBeVisible()
+    await expect(history.getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', originalSource)
+    await history.getByText(/^Reference job · .* · Review 2, saved revision 3/).press('Enter')
+    await history.getByText(/^Compared job · .* · Review 2, saved revision 3/).press('Enter')
+    await expect(history.getByText(/Saved Goal: Kommunale Verkehrsdatenanalyse/)).toHaveCount(2)
+    const evidence = history.getByText(/Abilities · kommunale Datenanalyse/)
+    await evidence.nth(0).press('Enter')
+    await evidence.nth(1).press('Enter')
+    await expect(history.getByText(/Original reference judgment/)).toBeVisible()
+    await expect(history.getByText(/Original compared judgment/)).toBeVisible()
+    const task = history.getByRole('button', { name: 'Open saved Home task', exact: true })
+    activeWorkspace = 'd'.repeat(64)
+    await task.press('Enter')
+    const taskDialog = page.getByRole('dialog', { name: 'Search record', exact: true })
+    await expect(taskDialog.getByRole('alert')).toContainText('Could not verify the original workspace.')
+    await expect(taskDialog.getByText(persisted.task.title, { exact: true })).toHaveCount(0)
+    activeWorkspace = workspace
+    await taskDialog.getByRole('button', { name: 'Retry opening record', exact: true }).press('Enter')
+    await expect(taskDialog.getByRole('heading', { name: persisted.task.title, exact: true })).toBeVisible()
+    await taskDialog.getByRole('button', { name: 'Back to saved decision', exact: true }).press('Enter')
+    await expect(task).toBeFocused()
+    expect(listReads).toEqual([workspace])
+    expect(unexpected).toEqual([])
+    expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('market-decision-original-evidence.png'), animations: 'disabled' })
+  })
+}
+
 test('R053-11 does not carry an unverified missing Watchlist Card into the first verified Market list', async ({ page, context, baseURL }) => {
   const releaseList = Promise.withResolvers()
   const workspace = 'c'.repeat(64)

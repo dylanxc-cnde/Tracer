@@ -195,12 +195,32 @@ class HomeStore:
             saved = self._replay(connection, "home_tasks", "task_id", request.task_id, request, Task)
             if saved is not None:
                 return saved
-            task = Task(**request.model_dump(), created_at=datetime.now(timezone.utc))
-            connection.execute("INSERT INTO home_tasks VALUES(?,?,?)", (
-                str(task.task_id), request.model_dump_json(), task.model_dump_json(),
-            ))
-            # Creating a task is not a completed workspace action.
-            return task
+            return self.insert_task_in_transaction(connection, request, datetime.now(timezone.utc))
+
+    @staticmethod
+    def insert_task_in_transaction(
+        connection: sqlite3.Connection, request: CreateTaskRequest, created_at: datetime,
+    ) -> Task:
+        task = Task(**request.model_dump(), created_at=created_at)
+        connection.execute("INSERT INTO home_tasks VALUES(?,?,?)", (
+            str(task.task_id), request.model_dump_json(), task.model_dump_json(),
+        ))
+        # Creating a task is not a completed workspace action.
+        return task
+
+    @classmethod
+    def read_task_in_transaction(cls, connection: sqlite3.Connection, task_id: UUID) -> Task | None:
+        if not cls._exists(connection, "home_tasks"):
+            return None
+        row = connection.execute(
+            "SELECT payload_json FROM home_tasks WHERE task_id=?", (str(task_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        task = Task.model_validate_json(row[0])
+        if task.task_id != task_id:
+            raise sqlite3.DataError("Stored Home task does not match its key")
+        return task
 
     def set_task_completed(self, task_id: UUID, completed: bool) -> Task:
         with closing(sqlite3.connect(self.database_path)) as connection, connection:

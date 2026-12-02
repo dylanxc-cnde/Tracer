@@ -110,7 +110,7 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
   closeLabel?: string
   onClose: () => void
   onGoHome?: () => void
-  onOpenApplicationInHome: (applicationId: string, cardKey: string, workspaceFile: string) => void
+  onOpenApplicationInHome?: (applicationId: string, cardKey: string, workspaceFile: string) => void
   onOpenMarketObservation?: (origin: MarketCardOrigin) => void
   onMatchCardMissing?: (cardKey: string) => void
 }) {
@@ -223,7 +223,8 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
   }
 
   async function handleOpenApplicationInHome(application: SearchRecord, dismiss: (finish: () => void) => void) {
-    if (application.type !== 'application' || !application.card_key || !recordWorkspaceFile || homeRequest.current) return
+    if (!onOpenApplicationInHome || application.type !== 'application' || !application.card_key ||
+      !recordWorkspaceFile || homeRequest.current) return
     const controller = new AbortController()
     homeRequest.current = controller
     setHomeRead('loading')
@@ -305,7 +306,7 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
           {!reflection.open && applicationButton}
           {recordWorkspaceFile && cardKey && !record.card_missing && <button ref={linkedJobButton} type="button"
             onClick={() => openLinkedRecord({ kind: 'card', id: cardKey })}>Open linked job</button>}
-          {record.type === 'application' && cardKey && recordWorkspaceFile
+          {onOpenApplicationInHome && record.type === 'application' && cardKey && recordWorkspaceFile
             ? <button type="button" aria-disabled={homeRead === 'loading'} onClick={() => void handleOpenApplicationInHome(record, dismiss)}>
               Open application in Home
             </button>

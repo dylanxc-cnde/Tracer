@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
 import { MarketEvidenceExplorer } from '../market/MarketEvidenceExplorer'
 import { MarketNationalContext } from '../market/MarketNationalContext'
+import { MarketSavedDecisions } from '../market/MarketSavedDecisions'
 import type { MarketObservationReturn, ObservedPostingReference } from '../market/observationNavigation'
 import type { MarketCardOrigin } from '../market/observationCardOrigin'
 import { getPostingCard, listPostingCardsInMarket, MissingPostingCardError, PostingCardEditWorkspaceError } from '../postings/api/postings'
@@ -320,6 +321,13 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   const comparedKey = comparison?.related.card_key
   const currentReference = comparison && cards.find(card => card.card_key === comparison.reference.card_key)
   const currentRelated = comparison && cards.find(card => card.card_key === comparison.related.card_key)
+  const observedReturn = observationComparison?.returnTo
+  const observedPostingId = observedReturn?.focus.target === 'posting' ? observedReturn.focus.id : observedReturn?.selectedId
+  const decisionObservation = observedReturn && observedReturn.workspaceFile === savedJobsWorkspaceFile && observedPostingId &&
+    observedReturn.observation.jobs.some(job => job.source_posting_id === observedPostingId && job.card_key === comparison?.reference.card_key)
+    ? { file_sha256: observedReturn.observation.file_sha256, posting_id: observedPostingId,
+      observedOn: observedReturn.observation.observed_on, publisher: observedReturn.observation.source.name }
+    : undefined
   const missingNotice = detail?.status === 'failed' && detail.missing ? detail.message : null
 
   function handleCompareJob(card: PostingCard, trigger: HTMLButtonElement, manuallySelected = false) {
@@ -431,6 +439,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
           ref={comparisonActions} reference={currentReference ?? comparison.reference} related={currentRelated ?? comparison.related}
           revealOnOpen={Boolean(observationComparison)}
           workspaceFile={savedJobsWorkspaceFile}
+          decisionObservation={decisionObservation}
           relatedLabel={comparison.manuallySelected ? 'Selected job' : undefined}
           referenceDistinction={currentReference ? optionDistinctions.get(currentReference.card_key) : comparison.referenceDistinction}
           relatedDistinction={currentRelated ? optionDistinctions.get(currentRelated.card_key) : comparison.relatedDistinction}
@@ -440,6 +449,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
           onRecordApplication={card => onRecordApplication(card, homeReturn(observationComparison?.returnTo))}
           onOpenMatchInLibrary={onOpenMatchInLibrary} />}
       </section>
+      {savedJobsWorkspaceFile && <MarketSavedDecisions key={savedJobsWorkspaceFile} workspace={savedJobsWorkspaceFile} />}
       {savedJobs.status === 'ready' && <MarketRoleDomains
         cards={domainCards}
         detailRead={detail?.scope === 'role-domains' && detail.status !== 'opened' ? detail : null}

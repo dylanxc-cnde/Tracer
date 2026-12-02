@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import type { Ref } from 'react'
 import { PostingCardMatchEvidence } from '../components/posting-card/details/components/PostingCardMatchEvidence'
+import { MarketDecisionForm } from '../market/MarketDecisionForm'
+import type { DecisionObservationRef } from '../market/decisions'
 import { getPostingCard, MissingPostingCardError, PostingCardEditWorkspaceError } from '../postings/api/postings'
 import type { PostingCard } from '../postings/types/postingCard'
 import { getPostingMatch, MissingPostingMatchCardError } from '../profile/api/profileMatch'
@@ -20,6 +22,7 @@ type Props = {
   related: PostingCard
   revealOnOpen?: boolean
   workspaceFile?: string
+  decisionObservation?: DecisionObservationRef & { observedOn: string; publisher: string }
   relatedLabel?: string
   referenceDistinction?: string
   relatedDistinction?: string
@@ -40,7 +43,7 @@ function confirmedBasis(read: MatchRead) {
       match.inputs.rule_revision !== current_inputs.rule_revision ||
       match.profile_snapshot.revision !== current_inputs.profile_revision ||
       match.goal_snapshot.revision !== current_inputs.goal_revision) return null
-  return { profile: match.profile_snapshot, goal: match.goal_snapshot, rules: current_inputs.rule_revision }
+  return { profile: match.profile_snapshot, goal: match.goal_snapshot, rules: current_inputs.rule_revision, match }
 }
 
 function MarketMatchColumn({ card, side, label, distinction, read, action, busy, missing, onRetry, onAction, onOpenMatchInLibrary }: {
@@ -116,7 +119,8 @@ function MarketMatchColumn({ card, side, label, distinction, read, action, busy,
   </article>
 }
 
-export function MarketMatchComparison({ ref, reference, related, revealOnOpen = false, workspaceFile, relatedLabel = 'Related job', referenceDistinction, relatedDistinction, missingCardKeys,
+export function MarketMatchComparison({ ref, reference, related, revealOnOpen = false, workspaceFile, decisionObservation,
+  relatedLabel = 'Related job', referenceDistinction, relatedDistinction, missingCardKeys,
   onClose, onCardMissing, onActionStart, onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary }: Props) {
   const [reads, setReads] = useState<Record<Side, MatchRead>>({ reference: { status: 'loading' }, related: { status: 'loading' } })
   const [actions, setActions] = useState<Partial<Record<Side, ActionRead>>>({})
@@ -240,5 +244,15 @@ export function MarketMatchComparison({ ref, reference, related, revealOnOpen = 
         onRetry={() => void loadMatch('related', relatedKey)} onAction={kind => void handleAction('related', relatedKey, kind)}
         onOpenMatchInLibrary={() => handleOpenInLibrary(relatedKey)} />
     </div>
+    {workspaceFile && <MarketDecisionForm key={workspaceFile} workspace={workspaceFile} observation={decisionObservation}
+      compared={comparable ? { reference: leftBasis.match, related: rightBasis.match } : null}
+      jobs={{
+        reference: [savedJobTitle(reference), referenceDistinction, savedJobCompany(reference)].filter(Boolean).join(' · '),
+        related: [savedJobTitle(related), relatedDistinction, savedJobCompany(related)].filter(Boolean).join(' · '),
+      }}
+      onReloadComparison={() => {
+        if (!referenceMissing) void loadMatch('reference', referenceKey)
+        if (!relatedMissing) void loadMatch('related', relatedKey)
+      }} />}
   </section>
 }

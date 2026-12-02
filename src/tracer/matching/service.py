@@ -139,9 +139,13 @@ class MatchService:
         self, card_key: UUID, *, workspace_file: ProfileWorkspaceFile | None = None,
     ) -> MatchView:
         with posting_transaction(self.database_path, workspace_file) as connection:
-            inputs, _, _, _ = self._inputs(connection, card_key)
-            records = MatchStore.read_all(connection, card_key)
-            return self._view(inputs, records[0] if records else None)
+            return self.read_current_in_transaction(connection, card_key)
+
+    @classmethod
+    def read_current_in_transaction(cls, connection: sqlite3.Connection, card_key: UUID) -> MatchView:
+        inputs, _, _, _ = cls._inputs(connection, card_key)
+        records = MatchStore.read_all(connection, card_key)
+        return cls._view(inputs, records[0] if records else None)
 
     def history(
         self, card_key: UUID, *, include_revisions: bool = False,
