@@ -1,7 +1,8 @@
 import {
-  isObservationCohort, isObservationDay, isObservationSource, isObservationWorkplace, isObservedJob, regions, webUrl, workModes,
+  formatDay, isObservationCohort, isObservationDay, isObservationSource, isObservationWorkplace, isObservedJob, regions, webUrl, workModes, workplacesFor,
 } from './observations'
 import type { ObservationCohort, ObservationSource, ObservedJob, Workplace } from './observations'
+import { jobIdentityDistinctions } from '../postings/savedJobIdentity'
 import { EXPECTED_CARD_EDIT_WORKSPACE_HEADER, readPostingCardEditWorkspace } from '../postings/cardEditWorkspace'
 
 export type TrackingConditions = { region: keyof typeof regions | 'unknown' | null; role: string | null }
@@ -47,6 +48,7 @@ export type TrackingReviewItem = {
   status: TrackingReviewStatus
   revision: number
 }
+type TrackingReview = { settings: TrackingSettings | null; items: TrackingReviewItem[] }
 
 const trackingUrl = 'http://127.0.0.1:8000/market/observation/tracking'
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -122,6 +124,12 @@ export function sameTrackingScope(left: TrackingScope, right: TrackingScope) {
 
 export function sameTrackingConditions(left: TrackingConditions, right: TrackingConditions) {
   return left.region === right.region && left.role === right.role
+}
+
+export function sameReviewTrackingSettings(left: TrackingSettings | null, right: TrackingSettings | null) {
+  return left === right || (left !== null && right !== null &&
+    left.revision === right.revision && left.state === right.state &&
+    sameTrackingScope(left, right) && sameTrackingConditions(left.conditions, right.conditions))
 }
 
 export class MarketTrackingError extends Error {}
@@ -201,6 +209,7 @@ function isReviewItem(value: unknown): value is TrackingReviewItem {
 
 const reviewReadFailure = 'Could not read the saved review. Try again.'
 const reviewWriteFailure = 'Could not confirm the saved status. Read the saved review before choosing again.'
+export const reviewSettingsChanged = 'Saved tracking conditions changed. Use Refresh tracking to review the current conditions.'
 
 async function readReviewResponse(response: Response, workspaceFile: string, failure: string) {
   const value: unknown = await response.json().catch(() => null)
@@ -210,30 +219,33 @@ async function readReviewResponse(response: Response, workspaceFile: string, fai
   if (response.ok || code === 'market.tracking_workspace_changed') {
     throw new MarketTrackingError('Could not verify the original workspace. Reopen it and read the saved review.')
   }
+  if (code === 'market.tracking_review_settings_conflict') throw new MarketTrackingError(reviewSettingsChanged)
   if (code === 'market.tracking_review_revision_conflict' || code === 'market.tracking_review_item_missing') {
     throw new MarketTrackingError('The saved review changed. Read the latest status before choosing again.')
   }
   throw new MarketTrackingError(failure)
 }
 
-export async function getMarketTrackingReview(workspaceFile: string, signal: AbortSignal) {
+export async function getMarketTrackingReview(workspaceFile: string, signal: AbortSignal): Promise<TrackingReview> {
   const response = await fetch(`${trackingUrl}/review`, {
     headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile }, signal, cache: 'no-store', redirect: 'error',
   })
   const value = await readReviewResponse(response, workspaceFile, reviewReadFailure)
   if (!record(value) || !Array.isArray(value.items) || !value.items.every(isReviewItem) ||
+    (value.settings !== null && !isSettings(value.settings)) ||
+    (value.settings === null && value.items.length > 0) ||
     new Set(value.items.map(trackingReviewKey)).size !== value.items.length) {
     throw new MarketTrackingError(reviewReadFailure)
   }
-  return value.items as TrackingReviewItem[]
+  return { items: value.items, settings: value.settings }
 }
 
 export async function saveMarketTrackingReview(item: TrackingReviewItem, status: TrackingReviewStatus,
-  workspaceFile: string, signal: AbortSignal) {
+  trackingRevision: number, workspaceFile: string, signal: AbortSignal) {
   const response = await fetch(`${trackingUrl}/review`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json', [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile },
     body: JSON.stringify({ file_sha256: item.snapshot.file_sha256, posting_id: item.change.job.source_posting_id,
-      status, expected_revision: item.revision }), signal, cache: 'no-store', redirect: 'error',
+      status, expected_revision: item.revision, expected_tracking_revision: trackingRevision }), signal, cache: 'no-store', redirect: 'error',
   })
   const saved = await readReviewResponse(response, workspaceFile, reviewWriteFailure)
   if (!isReviewItem(saved) || trackingReviewKey(saved) !== trackingReviewKey(item) ||
@@ -241,4 +253,22 @@ export async function saveMarketTrackingReview(item: TrackingReviewItem, status:
     throw new MarketTrackingError(reviewWriteFailure)
   }
   return saved
+}
+
+export type RowDistinction = { detail: string; label: string }
+
+export function trackedChangeDistinctions(rows: { key: string; change: ObservationChange; observedOn: string }[]) {
+  const postingIds = new Map(rows.map(({ key, change }) => [key, change.job.source_posting_id]))
+  const distinctions = jobIdentityDistinctions(rows.map(({ key, change: { job } }) => {
+    const places = workplacesFor(job)
+    const worksite = places.length === 1 && places[0].workplace.precision === 'worksite' ? places[0].workplace.label : null
+    return { cardKey: key, title: job.title, company: job.employer ?? '',
+      address: job.posted_workplace_address ?? worksite, jobId: job.source_posting_id }
+  }), key => `Posting ID: ${postingIds.get(key)}`)
+  const result = new Map<string, RowDistinction>()
+  for (const { key, change: { job }, observedOn } of rows) {
+    const detail = distinctions.get(key)
+    if (detail) result.set(key, { detail, label: `${job.title} · ${detail} · Observed ${formatDay(observedOn)}` })
+  }
+  return result
 }

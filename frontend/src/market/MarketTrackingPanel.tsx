@@ -5,7 +5,7 @@ import { MarketTrackingReview } from './MarketTrackingReview'
 import { formatDay, regions } from './observations'
 import type { MarketObservation } from './observations'
 import { getMarketTracking, MarketTrackingError, MarketTrackingWorkspaceError,
-  sameTrackingConditions, sameTrackingScope, saveMarketTracking } from './marketTracking'
+  sameTrackingConditions, sameTrackingScope, saveMarketTracking, trackedChangeDistinctions } from './marketTracking'
 import type {
   MarketTracking, SaveMarketTracking, TrackingChoice, TrackingConditions, TrackingScope,
 } from './marketTracking'
@@ -154,6 +154,9 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
   const busy = loading || saving
   const canChange = observationReady && !busy && !readFailed && tracking !== null
   const comparison = tracking?.comparison
+  const distinctions = comparison && trackedChangeDistinctions(comparison.changes.map(change => ({
+    change, key: change.job.source_posting_id, observedOn: comparison.current.observed_on,
+  })))
   const currentPostingIds = observation && comparison?.current.file_sha256 === observation.file_sha256
     ? new Set(observation.jobs.map(job => job.source_posting_id)) : null
   const savedLatest = tracking?.latest
@@ -233,7 +236,8 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
       {!recovery && <div className="market-evidence__actions"><button type="button" aria-disabled={busy || !observationReady}
         onClick={() => { if (!busy) void read() }}>{readFailed ? 'Retry loading tracking' : 'Refresh tracking'}</button></div>}
       {workspaceFile && <MarketTrackingReview key={workspaceFile} workspaceFile={workspaceFile}
-        active={open && observationReady && !suspended} observation={observation} trackingRevision={settings?.revision ?? null} onOpenCard={onOpenCard}
+        active={open && observationReady && !suspended && !busy && !readFailed && tracking !== null}
+        observation={observation} settings={settings ?? null} onOpenCard={onOpenCard}
         onDismissCard={onDismissCard} cardRead={cardRead} missingCardKeys={missingCardKeys} onShowCurrent={onShowCurrent} />}
       {settings && !comparison && <p>Import a later comparable batch from this source to see changes.</p>}
       {comparison && <>
@@ -243,7 +247,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
         {comparison.changes.length === 0 && <p>No tracked changes match these conditions.</p>}
         {comparison.changes.length > 0 && <ul aria-label="Tracked job changes">
           {comparison.changes.slice(0, limit).map(change => <ChangeRow key={change.job.source_posting_id} change={change}
-            observedOn={comparison.current.observed_on} onOpenCard={onOpenCard}
+            observedOn={comparison.current.observed_on} onOpenCard={onOpenCard} distinction={distinctions?.get(change.job.source_posting_id)}
             opening={cardRead?.status === 'loading' && cardRead.cardKey === change.job.card_key}
             cardMissing={change.job.card_key !== null && missingCardKeys.has(change.job.card_key)}
             onShowCurrent={currentPostingIds?.has(change.job.source_posting_id)

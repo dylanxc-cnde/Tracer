@@ -122,6 +122,62 @@ def change_ids(tracking):
     ]
 
 
+def test_tracking_review_refuses_a_prior_settings_revision_in_the_same_file(tmp_path):
+    database = tmp_path / "tracer.sqlite3"
+    with TestClient(create_app(database_path=database)) as first, TestClient(create_app(database_path=database)) as second:
+        conditions = {"region": "DE-BE", "role": "Werkstudent"}
+        start_tracking(first, snapshot(FIRST, posting("kept", region="DE-BE", work_mode="onsite")))
+        accepted = accept(first, snapshot(
+            SECOND,
+            posting("kept", region="DE-BE", work_mode="hybrid"),
+            posting("outside", region="DE-HH", published_on="2024-02-08"),
+        ))
+        scope = first.get("/posting/card-creation-workspace").json()["workspace_file"]
+        headers = {EXPECTED_WORKSPACE: scope}
+        original = first.get(REVIEW, headers=headers).json()
+        assert original["settings"]["revision"] == 1 and original["settings"]["conditions"] == conditions
+        assert [item["change"]["job"]["source_posting_id"] for item in original["items"]] == ["kept"]
+
+        request = {"file_sha256": accepted["file_sha256"], "posting_id": "kept", "status": "handled",
+                   "expected_revision": 0, "expected_tracking_revision": original["settings"]["revision"]}
+        handled = first.put(REVIEW, json=request, headers=headers)
+        assert handled.status_code == 200 and handled.json()["revision"] == 1
+        assert handled.json()["status"] == "handled"
+        retained_draft = {**request, "status": "later", "expected_revision": 1}
+
+        # The posting stays in scope when a second tab widens the saved region filter.
+        widened = configure(second, 1, conditions={"region": None, "role": "Werkstudent"}).json()
+        current = second.get(REVIEW, headers=headers).json()
+        assert current["settings"] == widened["settings"] and current["settings"]["revision"] == 2
+        assert current["items"][0] == handled.json()
+        assert [item["change"]["job"]["source_posting_id"] for item in current["items"]] == ["kept", "outside"]
+        before = database.read_bytes()
+        refused = first.put(REVIEW, json=retained_draft, headers=headers)
+        assert (refused.status_code, refused.json()) == (
+            409, {"detail": {"code": "market.tracking_review_settings_conflict"}},
+        )
+        obsolete_client = {field: value for field, value in retained_draft.items() if field != "expected_tracking_revision"}
+        invalid = first.put(REVIEW, json=obsolete_client, headers=headers)
+        assert (invalid.status_code, invalid.json()) == (422, {"detail": {"code": "market.invalid_tracking_review"}})
+        assert database.read_bytes() == before
+        assert second.get(REVIEW, headers=headers).json() == current
+
+        # The same conditions after a second edit still require a new settings receipt.
+        restored = configure(second, 2, conditions=conditions).json()
+        before = database.read_bytes()
+        refused = first.put(REVIEW, json=retained_draft, headers=headers)
+        assert (refused.status_code, refused.json()) == (
+            409, {"detail": {"code": "market.tracking_review_settings_conflict"}},
+        )
+        assert WORKSPACE_RECEIPT not in refused.headers
+        assert database.read_bytes() == before
+        reloaded = first.get(REVIEW, headers=headers).json()
+        assert reloaded == {"settings": restored["settings"], "items": [handled.json()]}
+        saved = first.put(REVIEW, json={**retained_draft, "expected_tracking_revision": 3}, headers=headers)
+        assert saved.status_code == 200 and saved.json() == {**handled.json(), "status": "later", "revision": 2}
+        assert first.get(REVIEW, headers=headers).json() == {"settings": restored["settings"], "items": [saved.json()]}
+
+
 def test_tracking_review_lists_dated_versions_and_keeps_decisions_across_imports(tmp_path):
     database = tmp_path / "tracer.sqlite3"
     conditions = {"region": "DE-BE", "role": "Werkstudent"}
@@ -150,12 +206,13 @@ def test_tracking_review_lists_dated_versions_and_keeps_decisions_across_imports
         scope = client.get("/posting/card-creation-workspace").json()["workspace_file"]
         headers = {EXPECTED_WORKSPACE: scope}
         assert client.get(REVIEW).status_code == 422
-        assert client.get(REVIEW, headers=headers).json() == {"items": []}
-        baseline, _ = start_tracking(client, first, conditions=conditions)
+        assert client.get(REVIEW, headers=headers).json() == {"items": [], "settings": None}
+        baseline, tracking = start_tracking(client, first, conditions=conditions)
         accepted = accept(client, second)
         initial = client.get(REVIEW, headers=headers)
         assert initial.status_code == 200 and initial.headers[WORKSPACE_RECEIPT] == scope
         assert initial.headers["Cache-Control"] == "no-store"
+        assert initial.json()["settings"] == tracking["settings"]
         items = {item["change"]["job"]["source_posting_id"]: item for item in initial.json()["items"]}
         assert {key: item["change"]["kind"] for key, item in items.items()} == {
             "changed": "changed", "repost": "reposted", "new": "new",
@@ -165,7 +222,8 @@ def test_tracking_review_lists_dated_versions_and_keeps_decisions_across_imports
                    for item in items.values())
 
         for key, state in (("changed", "handled"), ("repost", "later")):
-            request = {"file_sha256": accepted["file_sha256"], "posting_id": key, "status": state, "expected_revision": 0}
+            request = {"file_sha256": accepted["file_sha256"], "posting_id": key, "status": state,
+                       "expected_revision": 0, "expected_tracking_revision": 1}
             response = client.put(REVIEW, json=request, headers=headers)
             assert response.status_code == 200 and response.headers[WORKSPACE_RECEIPT] == scope
             assert response.json() == {**items[key], "status": state, "revision": 1}
@@ -195,11 +253,13 @@ def test_tracking_review_lists_dated_versions_and_keeps_decisions_across_imports
         before = database.read_bytes()
         hidden = client.put(REVIEW, json={
             "file_sha256": accepted["file_sha256"], "posting_id": "changed", "status": "pending", "expected_revision": 1,
+            "expected_tracking_revision": 2,
         }, headers=headers)
         assert (hidden.status_code, hidden.json()) == (404, {"detail": {"code": "market.tracking_review_item_missing"}})
         assert database.read_bytes() == before
-        assert configure(client, 2, conditions=conditions).status_code == 200
-        assert client.get(REVIEW, headers=headers).json() == {"items": output}
+        restored = configure(client, 2, conditions=conditions)
+        assert restored.status_code == 200
+        assert client.get(REVIEW, headers=headers).json() == {"items": output, "settings": restored.json()["settings"]}
 
 
 @pytest.mark.parametrize("decide_before_import", [False, True], ids=["migrate-on-import", "migrate-on-decision"])
@@ -216,7 +276,8 @@ def test_tracking_review_preserves_a_legacy_comparison_without_writing_on_read(t
         review = client.get(REVIEW, headers=headers).json()["items"]
         assert len(review) == 1 and review[0]["snapshot"] == ref(second)
         assert review[0]["status"] == "pending" and review[0]["revision"] == 0
-        request = {"file_sha256": second["file_sha256"], "posting_id": "changed", "status": "later", "expected_revision": 1}
+        request = {"file_sha256": second["file_sha256"], "posting_id": "changed", "status": "later",
+                   "expected_revision": 1, "expected_tracking_revision": 1}
         assert client.put(REVIEW, json=request, headers=headers).status_code == 409
         assert database.read_bytes() == before
         if decide_before_import:
@@ -241,7 +302,8 @@ def test_tracking_review_checks_both_files_and_archive_readback(tmp_path):
         second = accept(client, snapshot(SECOND, posting("changed", region="DE-BE", work_mode="hybrid")))
         scope = client.get("/posting/card-creation-workspace").json()["workspace_file"]
         headers = {EXPECTED_WORKSPACE: scope}
-        request = {"file_sha256": second["file_sha256"], "posting_id": "changed", "status": "later", "expected_revision": 0}
+        request = {"file_sha256": second["file_sha256"], "posting_id": "changed", "status": "later",
+                   "expected_revision": 0, "expected_tracking_revision": 1}
         assert client.put(REVIEW, json=request).status_code == 422
         invalid = client.put(REVIEW, json={**request, "status": "private input"}, headers=headers)
         assert (invalid.status_code, invalid.json()) == (422, {"detail": {"code": "market.invalid_tracking_review"}})
@@ -272,7 +334,7 @@ def test_tracking_review_checks_both_files_and_archive_readback(tmp_path):
         assert other_scope != scope and client.get(REVIEW, headers=headers).status_code == 409
         readback = client.get(REVIEW, headers={EXPECTED_WORKSPACE: other_scope})
         assert readback.headers[WORKSPACE_RECEIPT] == other_scope
-        assert readback.json() == {"items": [saved.json()]}
+        assert readback.json() == {"items": [saved.json()], "settings": client.get(TRACKING).json()["settings"]}
     with closing(sqlite3.connect(database)) as connection, connection:
         saved_change = connection.execute("SELECT change_json FROM market_observation_tracking_review").fetchone()[0]
     for tamper in (

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { createHash } from 'node:crypto'
+import { writeFile } from 'node:fs/promises'
 import { answerAppSettings } from './fixtures/app-settings.mjs'
 import { postingFixture } from './fixtures/posting.mjs'
 
@@ -112,6 +113,7 @@ test('saved change review keeps verified rows through stale, unavailable, and fo
   const workspaceReceipt = file => ({ 'Tracer-Card-Edit-Workspace-File': file,
     'Access-Control-Expose-Headers': 'Tracer-Card-Edit-Workspace-File' })
   let tracked = { settings: settings(1, 'active'), latest, comparison }
+  const hamburgTitle = 'Hamburg-only review (DEMO)'
   const changedTitle = changes[1].job.title
   const other = { snapshot: latest, change: changes[0], status: 'pending', revision: 0 }
   let saved = { snapshot: latest, change: changes[1], status: 'pending', revision: 0 }
@@ -132,12 +134,18 @@ test('saved change review keeps verified rows through stale, unavailable, and fo
       if (readMode === 'copy') return route.fulfill({ headers: workspaceReceipt(copy), json: { items: [{ ...saved,
         change: { ...saved.change, job: { ...saved.change.job, title: 'Job title from the copy' } },
       }] } })
-      return route.fulfill({ json: { items: [saved, other] }, headers: workspaceReceipt(original) })
+      const items = tracked.settings.conditions.region === 'DE-HH'
+        ? [{ ...saved, change: { ...saved.change, job: { ...saved.change.job, title: hamburgTitle, region: 'DE-HH' } } }]
+        : [saved, other]
+      return route.fulfill({ json: { items, settings: tracked.settings }, headers: workspaceReceipt(original) })
     },
     [`PUT ${reviewPath}`]: (route, request) => {
       expect(request.headers()[expected]).toBe(original)
       const body = request.postDataJSON()
       attempts.push(body)
+      if (body.expected_tracking_revision !== tracked.settings.revision) {
+        return route.fulfill({ status: 409, json: { detail: { code: 'market.tracking_review_settings_conflict' } } })
+      }
       if (attempts.length === 1) {
         saved = { ...saved, status: 'later', revision: 1 }
         return route.fulfill({ status: 409, json: { detail: { code: 'market.tracking_review_revision_conflict' } } })
@@ -146,11 +154,13 @@ test('saved change review keeps verified rows through stale, unavailable, and fo
         ...saved, change: changes[2], status: 'handled', revision: 2,
       } })
       saved = { ...saved, status: body.status, revision: body.expected_revision + 1 }
-      return route.fulfill({ headers: workspaceReceipt(original), json: saved })
+      const receipt = tracked.settings.conditions.region === 'DE-HH'
+        ? { ...saved, change: { ...saved.change, job: { ...saved.change.job, title: hamburgTitle, region: 'DE-HH' } } } : saved
+      return route.fulfill({ headers: workspaceReceipt(original), json: receipt })
     },
   } })
   await page.goto('/')
-  const { panel } = await openTracking(page)
+  const { explorer, panel } = await openTracking(page)
   const review = panel.locator('.market-tracking__review')
   await review.locator('summary').first().press('Enter')
   const list = review.getByRole('list', { name: 'Changes to review', exact: true })
@@ -189,18 +199,191 @@ test('saved change review keeps verified rows through stale, unavailable, and fo
   await expect(handled).toBeFocused()
   expect(attempts).toEqual([0, 1, 1].map(expected_revision => ({
     file_sha256: latest.file_sha256, posting_id: changes[1].job.source_posting_id, status: 'handled', expected_revision,
+    expected_tracking_revision: 1,
   })))
   readMode = 'unavailable'
+  await explorer.getByRole('combobox', { name: 'Region', exact: true }).selectOption('DE-BE')
   await panel.getByRole('button', { name: 'Save tracking conditions', exact: true }).press('Enter')
-  await expect(review.getByRole('alert')).toContainText('Showing the last saved review.')
+  await expect(review.getByRole('alert')).toContainText('Could not read the saved review.')
   const markPending = row.getByRole('button', { name: 'Mark pending', exact: true })
-  await expect(markPending).toBeDisabled()
+  await expect(row).toHaveCount(0)
   readMode = 'original'
   await retry.press('Enter')
   await expect(markPending).toBeEnabled()
+  await expect(panel.getByRole('heading', { name: 'All roles · Berlin', exact: true })).toBeVisible()
+  tracked = { ...tracked, settings: settings(3, 'active', { region: 'DE-HH', role: null }) }
+  await review.getByRole('button', { name: 'Refresh review', exact: true }).press('Enter')
+  await expect(review.getByRole('alert')).toContainText('Use Refresh tracking')
+  await expect(panel.getByRole('heading', { name: 'All roles · Berlin', exact: true })).toBeVisible()
+  await expect(list.getByText(hamburgTitle, { exact: true })).toHaveCount(0)
+  await expect(markPending).toBeDisabled()
+  await markPending.focus()
+  await page.keyboard.press('Enter')
+  expect(attempts).toHaveLength(3)
+  await panel.getByRole('button', { name: 'Refresh tracking', exact: true }).press('Enter')
+  await expect(panel.getByRole('heading', { name: 'All roles · Hamburg', exact: true })).toBeVisible()
+  const markLater = list.getByRole('article', { name: hamburgTitle, exact: true }).getByRole('button', { name: 'Review later', exact: true })
+  await markLater.press('Enter')
+  await expect(list.getByText('Review status · Later', { exact: true })).toBeVisible()
+  expect(attempts.at(-1)).toMatchObject({ expected_tracking_revision: 3, status: 'later' })
+  tracked = { ...tracked, settings: settings(4, 'active', { region: null, role: null }) }
+  await list.getByRole('article', { name: hamburgTitle, exact: true }).getByRole('button', { name: 'Mark pending', exact: true }).press('Enter')
+  await expect(review.getByRole('alert')).toContainText('Use Refresh tracking')
+  await expect(list.getByText('Review status · Later', { exact: true })).toBeVisible()
   expect(unexpected).toEqual([])
   expect(diagnostics.filter(message => !/status of (409|503)/.test(message))).toEqual([])
 })
+
+async function sampleReviewDisclosure(page, summary, open) {
+  await page.evaluate(() => new Promise(resolve => {
+    const disclosure = document.querySelector('.market-tracking__review')
+    const following = document.querySelector('.market-tracking__comparison')
+    const main = document.querySelector('main')
+    const samples = []
+    window.reviewMotionProof = new Promise(finish => {
+      function sample(frameTime) {
+        const review = disclosure.getBoundingClientRect()
+        const next = following.getBoundingClientRect()
+        samples.push({ frameTime, open: disclosure.open, height: review.height,
+          span: next.top - review.top, viewportY: next.top, scrollTop: main.scrollTop })
+        if (samples.length === 1) resolve()
+        if (samples.length === 24) finish(samples)
+        else requestAnimationFrame(sample)
+      }
+      requestAnimationFrame(sample)
+    })
+  }))
+  await summary.press('Enter')
+  const frames = await page.evaluate(() => window.reviewMotionProof)
+  const first = frames.findIndex(frame => frame.open === open)
+  expect(first).toBeGreaterThan(0)
+  const before = frames[first - 1].span
+  const after = frames.at(-1).span
+  return { before, after, first, frames }
+}
+
+for (const width of [1440, 900]) {
+  test(`R055 review identifies same-title rows and keeps keyboard focus and disclosure motion at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    const workspace = '1'.repeat(64)
+    const headers = { 'Tracer-Card-Edit-Workspace-File': workspace, 'Access-Control-Expose-Headers': 'Tracer-Card-Edit-Workspace-File' }
+    const expected = 'tracer-expected-card-edit-workspace-file'
+    const sharedTitle = 'Student planner at shared vacancy'
+    const sharedSite = 'https://public-observations.example.test/shared'
+    const duplicate = (id, address) => aJob(id, sharedTitle, { employer: 'Synthetic employer', source_url: sharedSite,
+      ...(address ? { posted_workplace_address: address } : {}) })
+    const jobs = [
+      duplicate('berlin-east', 'Alexanderplatz 1, Berlin'),
+      duplicate('berlin-west', 'Bismarckstraße 2, Berlin'),
+      duplicate('berlin-neutral', null),
+      ...Array.from({ length: 16 }, (_, index) => aJob(`job-${index}`, `Other observed job ${index}`)),
+    ]
+    const live = batch(latest, jobs)
+    const changeRows = jobs.map(job => ({ kind: 'new', job, changed_fields: [], prior_observation: null,
+      previous_published_on: null }))
+    const tracked = { settings: settings(7, 'active'), latest, comparison: { ...comparison, changes: changeRows } }
+    const items = changeRows.map(change => ({ snapshot: latest, change, status: 'pending', revision: 0 }))
+    const writes = []
+    const { unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, { routes: {
+      [`GET ${observationsPath}`]: route => route.fulfill({ headers, json: live }),
+      [`GET ${trackingPath}`]: route => route.fulfill({ headers, json: tracked }),
+      [`GET ${trackingPath}/review`]: (route, request) => {
+        expect(request.headers()[expected]).toBe(workspace)
+        return route.fulfill({ headers, json: { settings: tracked.settings, items } })
+      },
+      [`PUT ${trackingPath}/review`]: (route, request) => {
+        expect(request.headers()[expected]).toBe(workspace)
+        const body = request.postDataJSON()
+        writes.push(body)
+        items[0] = { ...items[0], status: body.status, revision: 1 }
+        return route.fulfill({ headers, json: items[0] })
+      },
+    } })
+    await page.goto('/')
+    const { panel } = await openTracking(page)
+    const trackedRows = panel.getByRole('list', { name: 'Tracked job changes', exact: true })
+    await expect(trackedRows.getByRole('article', { name: /Alexanderplatz 1, Berlin/ })).toBeVisible()
+    await expect(trackedRows.getByRole('article', { name: /Bismarckstraße 2, Berlin/ })).toBeVisible()
+    const review = panel.locator('.market-tracking__review')
+    const summary = review.locator(':scope > summary')
+    const openFrames = await sampleReviewDisclosure(page, summary, true)
+    const checkMotion = ({ before, after, first, frames }) => {
+      const delta = Math.abs(after - before)
+      expect(delta).toBeGreaterThan(100)
+      expect(Math.abs(frames[first].span - before)).toBeLessThan(delta * 0.48)
+      expect(frames.slice(first).some(frame => Math.abs(frame.span - before) > delta * 0.14 && Math.abs(frame.span - after) > delta * 0.14)).toBe(true)
+    }
+    checkMotion(openFrames)
+    const queue = review.getByRole('list', { name: 'Changes to review', exact: true })
+    const firstRow = queue.getByRole('article', { name: /Alexanderplatz 1, Berlin/ })
+    const neighbor = queue.getByRole('article', { name: /Bismarckstraße 2, Berlin/ })
+    const fallback = queue.getByRole('article', { name: /Posting ID: berlin-neutral/ })
+    await expect(firstRow.getByText('Alexanderplatz 1, Berlin', { exact: true })).toBeVisible()
+    await expect(neighbor.getByRole('button', { name: /Mark handled.*Bismarckstraße 2, Berlin/ })).toBeVisible()
+    await expect(fallback.getByText('Posting ID: berlin-neutral', { exact: true })).toBeVisible()
+
+    const handle = firstRow.getByRole('button', { name: /Mark handled.*Alexanderplatz 1, Berlin/ })
+    await firstRow.getByRole('button', { name: /Mark pending.*Alexanderplatz 1, Berlin/ }).focus()
+    await page.keyboard.press('Tab')
+    await expect(handle).toBeFocused()
+    await handle.evaluate(button => new Promise(resolve => {
+      const row = button.closest('li')
+      const main = button.closest('main')
+      const samples = []
+      window.reviewFocusProof = new Promise(finish => {
+        function sample(frameTime) {
+          const viewport = main.getBoundingClientRect()
+          const currentRow = row.getBoundingClientRect()
+          const action = button.getBoundingClientRect()
+          samples.push({ frameTime, status: row.querySelector('.market-tracking__review-status strong').textContent,
+            focused: document.activeElement === button, top: Math.max(viewport.top, 0), bottom: Math.min(viewport.bottom, innerHeight),
+            rowTop: currentRow.top, rowBottom: currentRow.bottom, actionTop: action.top, actionBottom: action.bottom })
+          if (samples.length === 1) resolve()
+          if (samples.length === 24) finish(samples)
+          else requestAnimationFrame(sample)
+        }
+        requestAnimationFrame(sample)
+      })
+    }))
+    await page.keyboard.press('Enter')
+    await expect(firstRow.getByText('Review status · Handled', { exact: true })).toBeVisible()
+    await expect(queue.getByRole('article').last()).toHaveAccessibleName(/Alexanderplatz 1, Berlin/)
+    await expect(handle).toBeFocused()
+    const bounds = () => handle.evaluate(button => {
+      const visible = button.closest('main').getBoundingClientRect()
+      const row = button.closest('li').getBoundingClientRect()
+      const action = button.getBoundingClientRect()
+      return { top: Math.max(visible.top, 0), bottom: Math.min(visible.bottom, window.innerHeight),
+        rowTop: row.top, rowBottom: row.bottom, actionTop: action.top, actionBottom: action.bottom }
+    })
+    await expect.poll(async () => {
+      const position = await bounds()
+      return position.rowTop >= position.top - 1 && position.rowBottom <= position.bottom + 1
+    }).toBe(true)
+    const focusedBounds = await bounds()
+    const focusFrames = await page.evaluate(() => window.reviewFocusProof)
+    const movedFrames = focusFrames.filter(frame => frame.status === 'Handled')
+    expect(movedFrames.length).toBeGreaterThan(1)
+    expect(movedFrames.every(frame => frame.focused && frame.actionTop >= frame.top - 1 && frame.actionBottom <= frame.bottom + 1)).toBe(true)
+    await page.keyboard.press('Tab')
+    await expect(firstRow.getByRole('button', { name: /Review later.*Alexanderplatz 1, Berlin/ })).toBeFocused()
+    expect(writes).toEqual([{ file_sha256: latest.file_sha256, posting_id: 'berlin-east', status: 'handled',
+      expected_revision: 0, expected_tracking_revision: 7 }])
+    const closeFrames = await sampleReviewDisclosure(page, summary, false)
+    checkMotion(closeFrames)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await summary.press('Enter')
+    await expect(queue).toBeVisible()
+    const reduced = await sampleReviewDisclosure(page, summary, false)
+    expect(Math.abs(reduced.frames[reduced.first].span - reduced.after)).toBeLessThan(2)
+    const evidencePath = testInfo.outputPath('review-motion-and-focus.json')
+    await writeFile(evidencePath, JSON.stringify({ width, focusedBounds, focusFrames, openFrames, closeFrames, reduced }, null, 2))
+    await testInfo.attach('review-motion-and-focus.json', { contentType: 'application/json', path: evidencePath })
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
 
 for (const width of [1440, 900]) {
   test(`R054-11 native Market retains the workspace and reviews a newer batch at ${width}×1000`, async ({ page, context, baseURL }) => {

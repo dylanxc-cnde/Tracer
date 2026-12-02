@@ -429,6 +429,7 @@ class MarketTrackingReviewItem(_MarketModel):
 
 class MarketTrackingReview(_MarketModel):
     items: tuple[MarketTrackingReviewItem, ...]
+    settings: MarketTrackingSettings | None
 
 
 class SaveMarketTrackingReview(_MarketModel):
@@ -436,6 +437,7 @@ class SaveMarketTrackingReview(_MarketModel):
     posting_id: Text
     status: TrackingReviewStatus
     expected_revision: Annotated[int, Field(ge=0)]
+    expected_tracking_revision: Annotated[int, Field(ge=1)]
 
 
 class MarketTracking(_MarketModel):

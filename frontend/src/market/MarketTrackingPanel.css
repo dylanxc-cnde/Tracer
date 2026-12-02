@@ -68,12 +68,14 @@
 
 .market-tracking__review > summary { padding-inline: 0; }
 
-.market-tracking__review-body {
+.market-tracking__review .market-tracking__review-body {
   display: grid;
   gap: 8px;
   min-width: 0;
   padding-block-end: 10px;
 }
+
+.market-tracking__review-body > ul > li { scroll-margin-block: 12px; }
 
 .market-tracking__review-header {
   display: flex;
