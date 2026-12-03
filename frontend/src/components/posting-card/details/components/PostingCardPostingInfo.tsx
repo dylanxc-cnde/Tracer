@@ -1,4 +1,6 @@
 import './PostingCardPostingInfo.css'
+import { useFirstVisitLanguage } from '../../../../firstVisitLanguage'
+import { formatDate } from '../../../../presentation'
 import type { PostingIdentity } from '../../../../postings/types/postingDetails'
 import { getSafeHttpUrl } from '../PostingCardSanitizers'
 import type { PostingInfoDraft } from '../editor/PostingCardDraft'
@@ -24,13 +26,14 @@ export function PostingCardPostingInfo({
   isSavingCardChanges,
   onTextChange,
 }: PostingCardPostingInfoProps) {
+  const { language } = useFirstVisitLanguage()
   const postingUrl = identity.canonical_posting_url?.value ?? null
   const safePostingUrl = getSafeHttpUrl(postingUrl)
   const publishedParts = draft.publishedOn.split('-')
   const fields: { key: keyof PostingInfoDraft; label: string; value: string | null }[] = [
     { key: 'canonicalPostingUrl', label: 'Posting URL', value: postingUrl },
     { key: 'sourcePlatform', label: 'Source platform', value: identity.source_platform?.value ?? null },
-    { key: 'publishedOn', label: 'Published', value: identity.published_on?.value ?? null },
+    { key: 'publishedOn', label: 'Published', value: identity.published_on ? formatDate(identity.published_on.value, language) : null },
     { key: 'postingLanguage', label: 'Language', value: identity.posting_language?.value ?? null },
   ]
 
@@ -90,7 +93,7 @@ export function PostingCardPostingInfo({
                     <textarea
                       className="posting-card-posting-info__input"
                       aria-label={field.label}
-                      placeholder="None"
+                      placeholder="—"
                       value={draft[field.key]}
                       disabled={isSavingCardChanges}
                       onChange={(event) => onTextChange(field.key, event.target.value)}
@@ -107,7 +110,7 @@ export function PostingCardPostingInfo({
                   {field.value}
                 </a>
               ) : (
-                <span className="posting-card-posting-info__value">{field.value ?? 'None'}</span>
+                <span className="posting-card-posting-info__value">{field.value ?? '—'}</span>
               )}
             </dd>
           </div>

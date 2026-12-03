@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { useFirstVisitLanguage } from '../../firstVisitLanguage'
 import { useModalSurface } from '../motion/useModalSurface'
+import { formatDate } from '../../presentation'
 
 const title = 'Werkstudent (m/w/d) für Datenanalyse'
 const employer = 'Beispielwerk Mobilität'
@@ -13,7 +14,6 @@ function SamplePosting({ onClose }: { onClose: () => void }) {
   const closeButton = useRef<HTMLButtonElement>(null)
   const { dialog, close } = useModalSurface(closeButton)
   const money = new Intl.NumberFormat(language, { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 })
-  const date = new Intl.DateTimeFormat(language, { dateStyle: 'long', timeZone: 'UTC' })
   return <dialog ref={dialog} className="home-sample" aria-label={t('sampleDialog')}
     onCancel={event => { event.preventDefault(); close(onClose) }}>
     <header>
@@ -23,7 +23,7 @@ function SamplePosting({ onClose }: { onClose: () => void }) {
     <h2 lang="de">{title}</h2>
     <p lang="de">{employer}</p>
     <dl>
-      <div><dt>{t('deadline')}</dt><dd><time dateTime={deadline}>{date.format(new Date(deadline))}</time></dd></div>
+      <div><dt>{t('deadline')}</dt><dd><time dateTime={deadline}>{formatDate(deadline, language)}</time></dd></div>
       <div><dt>{t('pay')}</dt><dd>{money.format(18)} {t('hourly')}</dd></div>
     </dl>
     <h3>{t('requirements')}</h3>

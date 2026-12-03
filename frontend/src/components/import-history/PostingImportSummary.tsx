@@ -1,9 +1,11 @@
-import { useFirstVisitLanguage } from '../../firstVisitLanguage'
+import { formatDateTime } from '../../presentation'
 import type { PostingImportRequest } from '../../postings/types/postingImport'
+import { useImportHistoryCopy } from './importHistoryCopy'
 
 type PostingImportSummaryProps = {
     postingImport: PostingImportRequest
     isDeleting: boolean
+    deleteFailed: boolean
     onDelete: (importKey: string) => void
     onRetry: (request: PostingImportRequest) => void
 }
@@ -25,36 +27,33 @@ function getSourceSummary(postingImport: PostingImportRequest): string {
 }
 
 export function PostingImportSummary(
-    {postingImport, isDeleting, onDelete, onRetry}: PostingImportSummaryProps
+    {postingImport, isDeleting, deleteFailed, onDelete, onRetry}: PostingImportSummaryProps
 ) {
-    const { t } = useFirstVisitLanguage()
+    const { copy, language, t } = useImportHistoryCopy()
     return (
         <article className="posting-import-summary">
             <h2 className="posting-import-summary__title">
-                {postingImport.source.kind === 'url'
-                    ? 'URL import'
-                    : 'Text import'}
+                {copy(postingImport.source.kind === 'url' ? 'url' : 'text')}
             </h2>
             <p className="posting-import-summary__metadata">
                 {getSourceSummary(postingImport)}
             </p>
             <p className="posting-import-summary__metadata">
-                Imported at: {postingImport.submitted_at}
-            </p>
-            <p className="posting-import-summary__metadata">
-                Import key: {postingImport.import_key}
+                {copy('imported')}{' '}
+                <time dateTime={postingImport.submitted_at}>{formatDateTime(postingImport.submitted_at, language)}</time>
             </p>
             {postingImport.parse_failed && <>
                 <p>{t('failed')}</p>
                 <button type="button" onClick={() => onRetry(postingImport)}>{t('retry')}</button>
             </>}
+            {deleteFailed && <p role="alert">{copy('deleteError')}</p>}
             <button
                 className="button--danger posting-import-summary__delete-button"
                 type="button"
                 onClick={() => onDelete(postingImport.import_key)}
                 disabled={isDeleting}
             >
-                {isDeleting ? 'Deleting...' : 'Delete'}
+                {copy(isDeleting ? 'removing' : 'remove')}
             </button>
         </article>
     )

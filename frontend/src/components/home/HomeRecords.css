@@ -217,3 +217,4 @@
   .home-page__task-form { grid-template-columns: minmax(0, 1fr); }
   .home-page__task-row { flex-wrap: wrap; }
 }
+.home-page__overdue { color: var(--color-attention); font-weight: 600; }

@@ -35,7 +35,7 @@ export function PostingCardRoleDomains({
 
   if (isEditing) {
     if (draft.length === 0) {
-      return <p className="posting-card-details__empty-value">None</p>
+      return <p className="posting-card-details__empty-value">—</p>
     }
 
     return (
@@ -92,7 +92,7 @@ export function PostingCardRoleDomains({
   }
 
   if (domains.length === 0) {
-    return <p className="posting-card-details__empty-value">None</p>
+    return <p className="posting-card-details__empty-value">—</p>
   }
 
   return (

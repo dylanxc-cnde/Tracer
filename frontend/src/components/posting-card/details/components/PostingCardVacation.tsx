@@ -26,7 +26,7 @@ export function PostingCardVacation({
           className={`posting-card-vacation__text${isEditing ? ' posting-card-vacation__text--sizing' : ''}${isEmpty ? ' posting-card-details__empty-value' : ''}`}
           aria-hidden={isEditing ? true : undefined}
         >
-          {isEmpty ? 'None' : displayedValue}
+          {isEmpty ? '—' : displayedValue}
         </span>
 
         {isEditing && (

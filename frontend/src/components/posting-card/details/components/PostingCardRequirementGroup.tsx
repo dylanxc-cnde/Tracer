@@ -203,7 +203,7 @@ export function PostingCardRequirementGroup({
           )}
         </div>
 
-        {displayedItems.length === 0 && <p className="posting-card-details__empty">None</p>}
+        {displayedItems.length === 0 && <p className="posting-card-details__empty">—</p>}
 
         {coreItems.length > 0 && (
           <div className="posting-card-requirements__pill-list">

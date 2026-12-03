@@ -2,18 +2,22 @@ import { useState, type ReactNode } from 'react'
 import { useFirstVisitLanguage } from '../../firstVisitLanguage'
 import { createTask, localDate } from '../../home/api/home'
 import { daysUntil, type DeadlineJob } from '../../home/briefDeadlines'
+import { downloadBrief } from '../../home/downloadBrief'
 import type { BriefJob, HomeOverview, ScheduleEvent } from '../../home/types/home'
+import { formatDate, formatDateTime } from '../../presentation'
 import type { HomeRecordsRefresh } from './useRecordWrite'
 import './HomeBrief.css'
 
 type RenderJob = (place: string, job: BriefJob) => ReactNode
 
+function deadlineText(date: string, today: string, language: string) {
+  const relative = new Intl.RelativeTimeFormat(language, { numeric: 'auto' }).format(daysUntil(date, today), 'day')
+  return `${formatDate(date, language)} · ${relative}`
+}
+
 function DeadlineDate({ date, today }: { date: string; today: string }) {
   const { language } = useFirstVisitLanguage()
-  const day = daysUntil(date, today)
-  const relative = new Intl.RelativeTimeFormat(language, { numeric: 'auto' }).format(day, 'day')
-  const formatted = new Intl.DateTimeFormat(language, { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(date))
-  return <time dateTime={date} className={day <= 3 ? 'home-brief__soon' : undefined}>{formatted} · {relative}</time>
+  return <time dateTime={date} className={daysUntil(date, today) <= 3 ? 'home-brief__soon' : undefined}>{deadlineText(date, today, language)}</time>
 }
 
 export function BriefDeadlineList({ jobs, today, renderJob, place }: { jobs: DeadlineJob[]; today: string; renderJob: RenderJob; place: string }) {
@@ -54,21 +58,37 @@ export function HomeBrief({ data, jobs, deadlines, today, renderJob, refresh, in
 }) {
   const { t, language } = useFirstVisitLanguage()
   const number = new Intl.NumberFormat(language)
-  const dateTime = new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' })
   const applications = data.applications.map(({ record }) => record)
   const applied = new Set(applications.map(record => record.card_key))
   const toApply = deadlines.find(job => !applied.has(job.card_key))
   const suggestion = deadlines.find(job => job.suggested_task_id && !applied.has(job.card_key)) ?? toApply
   const interviewFirst = interview && (!toApply || localDate(new Date(interview.starts_at)) <= toApply.deadline)
   const interviewDetails = interview && <><a href={`#home-interview-${interview.event_id}`}>{interview.title}</a>
-    <time dateTime={interview.starts_at}>{dateTime.format(new Date(interview.starts_at))}</time></>
+    <time dateTime={interview.starts_at}>{formatDateTime(interview.starts_at, language)}</time></>
   const stages = [['saved', jobs.length], ['applied', applications.length],
     ['interviewing', applications.filter(record => record.status === 'interviewing').length],
     ['offers', applications.filter(record => record.status === 'offer').length]] as const
   const total = Math.max(jobs.length, applications.length, 1)
   const paid = jobs.filter(job => job.hourly_eur)
+  function download() {
+    const datedJob = (job: DeadlineJob, highlight = false) => ({ text: job.title, date: {
+      value: job.deadline, label: deadlineText(job.deadline, today, language), soon: highlight && daysUntil(job.deadline, today) <= 3,
+    } })
+    const appointment = interview && { text: interview.title, date: { value: interview.starts_at, label: formatDateTime(interview.starts_at, language) } }
+    downloadBrief(language, t('brief'), today, [
+      { heading: t('nextStep'), rows: interviewFirst && appointment ? [appointment] : toApply ? [datedJob(toApply)] : [{ text: t('reviewSaved') }] },
+      { heading: t('progress'), rows: stages.map(([label, count]) => ({ text: `${t(label)} · ${number.format(count)}` })) },
+      { heading: t('briefDeadlines'), rows: deadlines.length ? deadlines.map((job, index) => datedJob(job, index === 0)) : [{ text: t('briefNoDate') }] },
+      { heading: t('briefPay'), rows: [{ text: `${number.format(paid.length)} / ${number.format(jobs.length)} · ${t('briefPayKnown')}` }, ...paid.map(job => ({ text: job.title }))] },
+      ...(suggestion ? [{ heading: t('suggestedTask'), rows: [{ ...datedJob(suggestion), text: `${t('applyTo')} ${suggestion.title}` }] }] : []),
+      ...(appointment && !interviewFirst ? [{ heading: t('nextInterview'), rows: [appointment] }] : []),
+    ])
+  }
   return <section className="home-brief" aria-labelledby="home-brief-title">
-    <h2 id="home-brief-title">{t('brief')}</h2>
+    <div className="home-brief__header">
+      <h2 id="home-brief-title">{t('brief')}</h2>
+      <button className="home-page__record-action" type="button" onClick={download}>{t('downloadBrief')}</button>
+    </div>
     <div className="home-brief__grid">
       <article className="home-brief__pane" data-brief-block="next" aria-labelledby="home-brief-next">
         <h3 id="home-brief-next">{t('nextStep')}</h3>

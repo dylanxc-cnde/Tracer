@@ -182,7 +182,7 @@ function RequirementSection({
             }}
           />
         )}
-        {orderedRequirements.length === 0 && <p className="posting-card-details__empty">None</p>}
+        {orderedRequirements.length === 0 && <p className="posting-card-details__empty">—</p>}
         {/* Bind the box ID here; Group only needs to report which pill changed. */}
         {orderedRequirements.map((requirement) => (
           <PostingCardRequirementGroup
@@ -224,7 +224,7 @@ export function PostingCardRequirementSections({
 
   return (
     <div ref={containerRef} tabIndex={-1} aria-label="Requirement sections">
-      {isEditing && draft.length === 0 && <p className="posting-card-details__empty">None</p>}
+      {isEditing && draft.length === 0 && <p className="posting-card-details__empty">—</p>}
       {REQUIREMENT_IMPORTANCES.map((option) => (
         <RequirementSection
           key={option.key}

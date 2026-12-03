@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { pathToFileURL } from 'node:url'
 import { CARD } from './profile-matching.browser.test.mjs'
 import { answerAppSettings } from './fixtures/app-settings.mjs'
 
@@ -6,7 +7,7 @@ const api = 'http://127.0.0.1:8000'
 const today = new Date('2026-12-03T11:00:00Z')
 const id = (n) => `b0000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const titles = ['Werkstudent Fahrgastanalyse', 'Praktikum Verkehrsplanung', 'Datenanalyse und barrierefreie Umstiege',
-  'Werkstudent Stadtentwicklung', 'Praktikum Radverkehr', 'Fallstudie Nahverkehr']
+  'Werkstudent Stadtentwicklung', 'Praktikum Radverkehr', 'Fallstudie & <strong data-probe>Nahverkehr</strong>']
 const deadlines = ['2026-12-05', '2026-12-10', null, '2027-01-03', '2026-12-01', '2026-12-23']
 const saved = titles.map((title, i) => ({ card_key: id(i), title, deadline: deadlines[i], hourly_eur: i < 2,
   suggested_task_id: deadlines[i] ? id(20 + i) : null }))
@@ -82,6 +83,29 @@ for (const width of [1440, 900]) {
     await expect(block('pay')).toContainText('2 / 6')
     await page.screenshot({ path: testInfo.outputPath('home-light.png'), animations: 'disabled' })
 
+    const report = width === 900 ? await context.newPage() : undefined
+    async function openExport(label, name) {
+      const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: label }).press('Enter')])
+      const path = testInfo.outputPath(name)
+      await download.saveAs(path)
+      await report.goto(pathToFileURL(path).href)
+    }
+    if (report) {
+      await openExport('Download HTML', 'brief-system.html')
+      await expect(report.locator('html')).toHaveAttribute('data-appearance', 'system')
+      const deadlinesPanel = report.locator('.grid > article').nth(2)
+      const neighbor = report.locator('.grid > article').nth(1)
+      const canvas = () => report.locator('html').evaluate(node => getComputedStyle(node).backgroundColor)
+      await expect(deadlinesPanel).toContainText(titles[5])
+      await expect(report.locator('[data-probe]')).toHaveCount(0)
+      await expect(report.locator('time.soon')).toHaveCount(1)
+      const light = await canvas()
+      await report.emulateMedia({ colorScheme: 'dark' })
+      await expect.poll(canvas).not.toBe(light)
+      await expect(deadlinesPanel).toHaveCSS('background-color', await neighbor.evaluate(node => getComputedStyle(node).backgroundColor))
+      await expect(deadlinesPanel).toHaveCSS('border-top-color', await neighbor.evaluate(node => getComputedStyle(node).borderTopColor))
+    }
+
     const open = async (section, title) => {
       const source = section.getByRole('button', { name: title, exact: true })
       await source.press('Enter')
@@ -142,6 +166,14 @@ for (const width of [1440, 900]) {
       await page.locator('.app-shell__language').selectOption(locale)
       await expect(page.getByRole('button', { name: appearance, exact: true })).toBeVisible()
       await expect(page.getByRole('combobox', { name: label }).getByRole('option')).toHaveText(options)
+    }
+    if (report) {
+      await page.getByRole('navigation', { name: 'Navigation principale' }).getByRole('button', { name: 'Accueil', exact: true }).press('Enter')
+      await openExport('Télécharger le HTML', 'brief-light-fr.html')
+      await expect(report.locator('html')).toHaveAttribute('lang', 'fr')
+      await expect(report.locator('html')).toHaveCSS('color-scheme', 'light')
+      await expect(report.getByRole('heading', { name: 'Dates limites à venir' })).toBeVisible()
+      await report.close()
     }
     expect(tasks.map(({ task_id, due_on }) => [task_id, due_on])).toEqual([[id(20), '2026-12-05'], [id(21), '2026-12-10']])
     expect(unexpected).toEqual([])

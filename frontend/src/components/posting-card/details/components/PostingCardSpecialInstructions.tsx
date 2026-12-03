@@ -34,7 +34,7 @@ export function PostingCardSpecialInstructions({
 
   if (isEditing) {
     if (draft.length === 0) {
-      return <p className="posting-card-details__empty-value">None</p>
+      return <p className="posting-card-details__empty-value">—</p>
     }
 
     return (
@@ -91,7 +91,7 @@ export function PostingCardSpecialInstructions({
   }
 
   if (specialInstructions.length === 0) {
-    return <p className="posting-card-details__empty-value">None</p>
+    return <p className="posting-card-details__empty-value">—</p>
   }
 
   return (

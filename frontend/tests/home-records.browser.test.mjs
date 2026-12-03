@@ -232,7 +232,8 @@ const taskForm = (page) => page.getByRole('form', { name: 'Add task' })
 const taskList = (page) => page.getByRole('list', { name: "Today's tasks" })
 const metric = (page, label) => page.locator('.home-page__metric').filter({ hasText: label }).locator('dd')
 const completedSummary = (page) => page.locator('details.home-page__completed summary')
-const heatCell = (page, date, text) => page.locator(`rect[aria-label="${date}: ${text}"]`)
+const heatDate = new Intl.DateTimeFormat('en-GB', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })
+const heatCell = (page, date, text) => page.locator(`rect[aria-label="${heatDate.format(new Date(date))}: ${text}"]`)
 
 async function openHome(page, viewport) {
   if (viewport) await page.setViewportSize(viewport)
@@ -317,7 +318,7 @@ test('Home keeps the verified Card when a newer projection has malformed compens
     await expect(refresh).toBeEnabled()
     await expect(recent.getByText(savedTitle, { exact: true })).toBeVisible()
     await expect(recent.getByText('Unverified title', { exact: true })).toHaveCount(0)
-    await expect(page.getByText('Home could not be loaded. Please retry.', { exact: true })).toHaveCount(0)
+    await expect(page.getByText('Could not load Home.', { exact: true })).toHaveCount(0)
   }
   expect(errors).toEqual([])
   expect(state.unexpected).toEqual([])
@@ -552,7 +553,7 @@ test('R045 Home keeps keyboard focus through a standalone Activity retry and foc
     },
   } })
   await openHome(page, VIEWPORTS[1])
-  const calendar = page.getByRole('region', { name: 'Workspace activity', exact: true }).locator('.home-page__activity-scroll')
+  const calendar = page.getByRole('region', { name: 'Activity calendar', exact: true }).locator('.home-page__activity-scroll')
   const retry = page.getByRole('button', { name: 'Retry activity', exact: true })
   const refresh = page.getByRole('button', { name: 'Refresh UI', exact: true })
   await expect(retry).toBeVisible()
@@ -603,16 +604,16 @@ test('HF-LOAD-ERR failed overview and activity reads show errors with Retry, nev
 
   const errors = page.locator('.home-page__load-error')
   await expect(errors).toHaveCount(2)
-  await expect(errors.first()).toContainText('Local storage is unavailable')
+  await expect(errors.first()).toContainText('Could not load Home.')
   await expect(page.getByRole('button', { name: 'Retry Home', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Retry activity', exact: true })).toBeVisible()
   // A failed read is not "no records": no empty-state copy, no zero-valued cells, no entry form.
-  for (const text of [/No pending tasks for today/, /No recorded operations yet/, /No provider budget configured/, /No activity has been recorded yet/, /No saved jobs yet/]) {
+  for (const text of [/No pending tasks for today/, /No recent activity/, /No provider budget configured/, /No activity yet/, /No saved jobs yet/]) {
     await expect(page.getByText(text)).toHaveCount(0)
   }
   await expect(taskForm(page)).toHaveCount(0)
   await expect(page.locator('.home-page__summary')).toHaveCount(0)
-  await expect(page.locator('rect[aria-label$="recorded workspace operations"]')).toHaveCount(0)
+  await expect(page.locator('rect[aria-label$="entries"]')).toHaveCount(0)
 
   failing = false
   retryGate = firstRetry
@@ -661,19 +662,19 @@ test('HF-EMPTY a new user sees short explanations and entry points, unrecorded h
   await expect(region(page, 'Today').getByText(/No pending tasks for today/)).toBeVisible()
   await expect(completedSummary(page)).toHaveText('0 completed today')
   await expect(region(page, 'Upcoming').getByRole('button', { name: 'Add event' })).toBeVisible()
-  await expect(region(page, 'Upcoming').getByText(/No recorded deadlines or events/)).toBeVisible()
+  await expect(region(page, 'Upcoming').getByText(/No events or deadlines/)).toBeVisible()
   await expect(region(page, 'Your search').getByRole('button', { name: 'Record application', exact: true })).toBeVisible()
   for (const label of ['Active applications', 'Awaiting reply', 'Interviews in next 7 days']) await expect(metric(page, label)).toHaveText('0')
   await expect(region(page, 'Recent jobs').getByText(/No saved jobs yet.*Import posting/)).toBeVisible()
-  await expect(region(page, 'Recent activity').getByText(/No recorded operations yet/)).toBeVisible()
+  await expect(region(page, 'Recent activity').getByText(/No recent activity/)).toBeVisible()
   await expect(page.locator('section.home-page__usage').getByText('No provider budget configured.')).toBeVisible()
   await expect(page.getByRole('alert')).toHaveCount(0)
 
   // With no recorded operation there is no recording start: every elapsed day is "not recorded".
-  await expect(page.getByText(/No activity has been recorded yet/)).toBeVisible()
-  await expect(heatCell(page, dateOf(0), 'Not recorded')).toHaveCount(1)
-  await expect(heatCell(page, `${homeNow.getUTCFullYear()}-01-01`, 'Not recorded')).toHaveCount(1)
-  await expect(page.locator('rect[aria-label$=": 0 recorded workspace operations"]')).toHaveCount(0)
+  await expect(page.getByText(/No activity yet/)).toBeVisible()
+  await expect(heatCell(page, dateOf(0), 'No history')).toHaveCount(1)
+  await expect(heatCell(page, `${homeNow.getUTCFullYear()}-01-01`, 'No history')).toHaveCount(1)
+  await expect(page.locator('rect[aria-label$=": 0 entries"]')).toHaveCount(0)
   expect(state.unexpected, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
 
@@ -686,6 +687,7 @@ test('HF-SEEDED many records with long German text render from server facts with
   // 3 open tasks today (overdue + 2 undated), 1 event today, 2 active applications.
   await expect(page.locator('.home-page__summary')).toHaveText(/\b3\b.*tasks?.*\b1\b.*events?.*\b2\b.*applications?/i)
   await expect(taskList(page).getByRole('listitem')).toContainText([LONG_TASK, 'Lebenslauf aktualisieren (DEMO)', 'Referenzen sammeln (DEMO)'])
+  await expect(taskList(page).getByRole('listitem').first().getByText('Overdue · 26 Nov 2026')).toBeVisible()
   await expect(page.locator('.home-page__featured-event')).toContainText(LONG_EVENT)
   await expect(completedSummary(page)).toHaveText('1 completed today')
   await completedSummary(page).click()
@@ -713,8 +715,8 @@ test('HF-SEEDED many records with long German text render from server facts with
 
   await expect(region(page, 'Recent activity').getByRole('listitem'))
     .toContainText(['Task completed', 'Application recorded · Job deleted', 'Application recorded', 'Job saved', 'Job saved'])
-  await expect(heatCell(page, dateOf(0), '1 recorded workspace operations')).toHaveCount(1)
-  await expect(heatCell(page, `${homeNow.getUTCFullYear()}-01-01`, 'Not recorded')).toHaveCount(1)
+  await expect(heatCell(page, dateOf(0), '1 entry')).toHaveCount(1)
+  await expect(heatCell(page, `${homeNow.getUTCFullYear()}-01-01`, 'No history')).toHaveCount(1)
 
   // Long text wraps inside the column and stays uncovered at both required window sizes.
   for (const viewport of VIEWPORTS) {
@@ -997,7 +999,7 @@ test('HF-TASK-DONE completing a task updates every area once, even after a lost 
   await openHome(page, VIEWPORTS[0])
   const completeCalls = () => count(state, 'POST /home/tasks/:id/complete')
   await expect(completedSummary(page)).toHaveText('0 completed today')
-  await expect(heatCell(page, dateOf(0), '0 recorded workspace operations')).toHaveCount(1)
+  await expect(heatCell(page, dateOf(0), '0 entries')).toHaveCount(1)
   await expect(page.getByRole('button', { name: 'Try a sample posting' })).toBeVisible()
   await expect(page.locator('.home-page__summary')).toHaveText(/\b2\b.*tasks/i)
 
@@ -1009,9 +1011,10 @@ test('HF-TASK-DONE completing a task updates every area once, even after a lost 
   expect(completeCalls()).toBe(1)
   await rowA.getByRole('button', { name: 'Refresh to check', exact: true }).click()
   await expect(taskList(page).getByRole('listitem')).toHaveCount(1)
+  await expect(region(page, 'Today').getByText('1 task', { exact: true })).toBeVisible()
   expect(completeCalls(), 'checking must not write again').toBe(1)
   await expect(completedSummary(page)).toHaveText('1 completed today')
-  await expect(heatCell(page, dateOf(0), '1 recorded workspace operations')).toHaveCount(1)
+  await expect(heatCell(page, dateOf(0), '1 entry')).toHaveCount(1)
   await expect(page.locator('.home-page__summary')).toHaveText(/\b1\b.*task/i)
 
   // A double click on the other row sends exactly one completion.
@@ -1024,7 +1027,7 @@ test('HF-TASK-DONE completing a task updates every area once, even after a lost 
   await expect(completedSummary(page)).toHaveText('2 completed today')
   await expect(taskList(page).getByRole('listitem')).toHaveCount(0)
   await expect(page.getByText(/No pending tasks for today/)).toBeVisible()
-  await expect(heatCell(page, dateOf(0), '2 recorded workspace operations')).toHaveCount(1)
+  await expect(heatCell(page, dateOf(0), '2 entries')).toHaveCount(1)
   await expect(region(page, 'Recent activity').getByRole('listitem')).toContainText(['Task completed', 'Task completed', 'Job saved'])
   expect(state.unexpected, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
@@ -1259,8 +1262,7 @@ for (const viewport of VIEWPORTS) {
     } finally {
       releaseRefresh.resolve()
     }
-    await expect(page.getByRole('alert')).toHaveText('Local storage is unavailable. Please retry.')
-    await expect(page.getByText('Showing the last loaded records, not a confirmed current overview. Drafts remain here.', { exact: true })).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveText('Refresh failed, so you’re seeing your last results.')
     await expect(row.getByRole('status')).toContainText('Saved, but the updated overview could not be loaded.')
     await expect(row).toContainText(`${LONG_TITLE} · interviewing`)
     await expect(statusFilter).toBeFocused()
@@ -1334,7 +1336,7 @@ test('Home keeps the newer application status when an older save receipt arrives
   } finally {
     releaseReceipt.resolve()
   }
-  await expect(page.getByRole('alert')).toHaveText('Local storage is unavailable. Please retry.')
+  await expect(page.getByRole('alert')).toHaveText('Refresh failed, so you’re seeing your last results.')
   await expect(row.getByRole('status')).toContainText('Saved, but the updated overview could not be loaded.')
   await expect(row).toContainText(`${LONG_TITLE} · offer`)
   await expect(editor).toHaveCount(0)
@@ -2209,7 +2211,7 @@ for (const viewport of VIEWPORTS) {
       await duplicateOpen.press('Enter')
       await expect(back).toBeVisible()
       heldHomeOverview = deferred()
-      const search = page.getByRole('combobox', { name: 'Search your workspace', exact: true })
+      const search = page.getByRole('combobox', { name: 'Search jobs and activity', exact: true })
       try {
         await back.press('Enter')
         await expect(main.getByText('Loading Home…', { exact: true })).toBeVisible()
@@ -2816,7 +2818,7 @@ for (const viewport of VIEWPORTS) {
     await save.press('Enter')
     await expect(form).toHaveCount(0)
     await expect(retryHome).toBeVisible()
-    await expect(main.getByRole('alert')).toContainText('Local storage is unavailable.')
+    await expect(main.getByRole('alert')).toContainText('Refresh failed, so you’re seeing your last results.')
     expect(state.applications[0].status).toBe('offer')
     expect(state.writes).toEqual([{ key: STATUS_PATCH, path: `/home/applications/${application.application_id}/workspace-status`, body: {
       change_id: expect.stringMatching(UUID_PATTERN), expected_updated_at: application.updated_at, status: 'offer',
@@ -2987,7 +2989,7 @@ test('A delayed Home follow-up draft preserves workspace-search focus', async ({
   const watched = page.getByRole('list', { name: 'Watched jobs', exact: true })
   await watched.getByRole('button', { name: `View saved job: ${LONG_TITLE} at ${LONG_COMPANY}`, exact: true }).press('Enter')
   const dialog = page.getByRole('dialog')
-  const search = page.getByRole('combobox', { name: 'Search your workspace', exact: true })
+  const search = page.getByRole('combobox', { name: 'Search jobs and activity', exact: true })
   const draft = region(page, 'Upcoming').getByRole('form', { name: 'Add event', exact: true })
   try {
     await dialog.getByRole('button', { name: 'Plan follow-up', exact: true }).press('Enter')
@@ -3331,7 +3333,7 @@ test('HF-EVENT-ADJ adjusting an event validates first, then moves Today, Upcomin
   await expect(metric(page, 'Interviews in next 7 days')).toHaveText('1')
   await expectEmptyToday()
   await expect(upcoming).toContainText([FAR, 'Zweites Gespräch (DEMO)'])
-  await expect(heatCell(page, dateOf(0), '0 recorded workspace operations')).toHaveCount(1)
+  await expect(heatCell(page, dateOf(0), '0 entries')).toHaveCount(1)
 
   // Add event: nothing is sent until the explicit submit, then exactly one POST with a new UUID
   // and the typed local time converted to UTC; no end time stays null.
@@ -3354,7 +3356,7 @@ test('HF-EVENT-ADJ adjusting an event validates first, then moves Today, Upcomin
   await expect(featured).toContainText(LONG_EVENT)
   await expect(upcoming).toContainText([LONG_EVENT, FAR, 'Zweites Gespräch (DEMO)'])
   await expect(region(page, 'Recent activity').getByRole('listitem').first()).toContainText('Event recorded')
-  await expect(heatCell(page, dateOf(0), '1 recorded workspace operations')).toHaveCount(1)
+  await expect(heatCell(page, dateOf(0), '1 entry')).toHaveCount(1)
 
   await adjustEvent.click()
   const form = page.getByRole('form', { name: 'Adjust event' })
@@ -3379,7 +3381,7 @@ test('HF-EVENT-ADJ adjusting an event validates first, then moves Today, Upcomin
   await expectEmptyToday()
   await expect(upcoming).toContainText([FAR, 'Zweites Gespräch (DEMO)', LONG_EVENT])
   await expect(region(page, 'Recent activity').getByRole('listitem').first()).toContainText('Event adjusted')
-  await expect(heatCell(page, dateOf(0), '2 recorded workspace operations')).toHaveCount(1)
+  await expect(heatCell(page, dateOf(0), '2 entries')).toHaveCount(1)
   expect(posts(), 'adjusting must not create a second event').toHaveLength(1)
   await expect(upcoming.filter({ hasText: LONG_EVENT }).getByRole('button', { name: 'Adjust', exact: true })).toBeFocused()
   expect(state.unexpected, 'All non-Vite requests must be explicitly mocked').toEqual([])
@@ -4182,7 +4184,7 @@ async function captureHomeEvidence({ page, context, baseURL }, testInfo, viewpor
 
   // 2. Lower half: heatmap and recent activity, scrolled inside the real overview container.
   await capture('lower-activity', [
-    ['Workspace activity heading', heading(page, 'Workspace activity')],
+    ['Activity calendar heading', heading(page, 'Activity calendar')],
     ['Recent activity heading', heading(page, 'Recent activity')],
     ['First recent activity row', region(page, 'Recent activity').getByRole('listitem').first()],
   ])
@@ -4778,14 +4780,22 @@ for (const viewport of VIEWPORTS) for (const reducedMotion of ['no-preference', 
       }
       const arrivals = []
       const heightChanges = []
+      const heightAnimations = []
       const play = Element.prototype.animate
       Element.prototype.animate = function (frames, options) {
         if (selected.has(this.dataset?.homeRecord)) {
           arrivals.push({ key: this.dataset.homeRecord, top: this.getBoundingClientRect().top,
             lag: options.delay, from: frames[0], to: frames[1] })
         }
-        if (records.contains(this) && frames[0]?.height) heightChanges.push({ from: frames[0].height, to: frames[1].height })
-        return play.call(this, frames, options)
+        const animation = play.call(this, frames, options)
+        if (records.contains(this) && frames[0]?.height) {
+          heightChanges.push({ from: frames[0].height, to: frames[1].height })
+          // Sample the layout on the animations' timelines so a slow CI frame cannot skip the transition.
+          animation.pause()
+          animation.currentTime = 0
+          heightAnimations.push(animation)
+        }
+        return animation
       }
       const frames = [measure()]
       let stopAt = Infinity
@@ -4797,8 +4807,15 @@ for (const viewport of VIEWPORTS) for (const reducedMotion of ['no-preference', 
         }
         requestAnimationFrame(frame)
       })
-      return { arrivals, heightChanges, frames, finished, stop: () => { stopAt = performance.now() + 400 },
-        restore: () => { Element.prototype.animate = play } }
+      const sampleHeights = () => [0, 1 / 3, 2 / 3, 1].map(progress => {
+        for (const animation of heightAnimations) animation.currentTime = animation.effect.getTiming().duration * progress
+        return measure()
+      })
+      return { arrivals, heightChanges, frames, finished, sampleHeights, stop: () => { stopAt = performance.now() + 400 },
+        restore: () => {
+          Element.prototype.animate = play
+          for (const animation of heightAnimations) animation.finish()
+        } }
     }, { scroller: viewport.width === 900 ? '.app-shell__content--home' : '.home-page__overview', ids, jobKeys: cards.map(card => card.card_key) })
     try {
       state.cards.push(...cards)
@@ -4809,19 +4826,20 @@ for (const viewport of VIEWPORTS) for (const reducedMotion of ['no-preference', 
       await refresh.press('Enter')
       await expect(history.getByText(cards[0].posting.identity.position_title.value, { exact: true })).toBeVisible()
       await expect(refresh).toBeEnabled()
-      const { frames, arrivals, heightChanges } = await probe.evaluate(async run => {
+      const { frames, arrivals, heightChanges, layoutFrames } = await probe.evaluate(async run => {
         run.stop()
         await run.finished
-        return { frames: run.frames, arrivals: run.arrivals, heightChanges: run.heightChanges }
+        return { frames: run.frames, arrivals: run.arrivals, heightChanges: run.heightChanges,
+          layoutFrames: run.heightChanges.length ? run.sampleHeights() : run.frames }
       })
       const frameFile = testInfo.outputPath('home-simultaneous-refresh-frames.json')
-      await writeFile(frameFile, JSON.stringify({ frames, arrivals, heightChanges }))
+      await writeFile(frameFile, JSON.stringify({ frames, arrivals, heightChanges, layoutFrames }))
       const first = frames[0]
-      const last = frames.at(-1)
+      const last = layoutFrames.at(-1)
       expect(last.rows).toHaveLength(8)
       for (const key of ['activity', 'search', 'recent']) {
         expect(last[key] - first[key]).toBeGreaterThan(10)
-        const middle = frames.filter(frame => frame[key] > first[key] + 1 && frame[key] < last[key] - 1)
+        const middle = layoutFrames.filter(frame => frame[key] > first[key] + 1 && frame[key] < last[key] - 1)
         if (reducedMotion === 'reduce') expect.soft(middle, key).toHaveLength(0)
         else expect.soft(middle.length, key).toBeGreaterThan(1)
       }
@@ -5312,7 +5330,7 @@ for (const viewport of VIEWPORTS) {
     })
     state.cards = state.cards.filter(card => card.card_key !== gone.card_key)
 
-    const input = page.getByRole('combobox', { name: 'Search your workspace', exact: true })
+    const input = page.getByRole('combobox', { name: 'Search jobs and activity', exact: true })
     const results = page.getByRole('listbox', { name: 'Search results', exact: true })
     await input.fill('buslinien')
     await expect(results.getByRole('option')).toHaveCount(1)

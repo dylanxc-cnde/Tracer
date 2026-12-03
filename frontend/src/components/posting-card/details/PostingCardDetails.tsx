@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import './PostingCardDetails.css'
+import { useFirstVisitLanguage } from '../../../firstVisitLanguage'
+import { formatDateTime } from '../../../presentation'
 import type {
   PostingCard,
   PostingSourceObservation,
@@ -94,6 +96,7 @@ export function PostingCardDetails({
   expectedMarketWorkspaceFile,
   expectedMatchWorkspaceFile,
 }: PostingCardDetailsProps) {
+  const { language, t } = useFirstVisitLanguage()
   const initialEditButton = useRef<HTMLButtonElement>(null)
   const { dialog: dialogRef, close: closeDialog } = useModalSurface(focusEditOnOpen ? initialEditButton : 'dialog')
   const liveCardActions = useRef<{
@@ -810,7 +813,7 @@ export function PostingCardDetails({
         />
 
         <p className="posting-card-details__created-at">
-          Created at <time dateTime={card.created_at}>{card.created_at}</time>
+          {t('savedOn')} <time dateTime={card.created_at}>{formatDateTime(card.created_at, language)}</time>
         </p>
       </div>
     </dialog>

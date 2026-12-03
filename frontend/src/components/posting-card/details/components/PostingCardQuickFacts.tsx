@@ -1,5 +1,8 @@
 import './PostingCardQuickFacts.css'
+import type { ReactNode } from 'react'
+import { useFirstVisitLanguage, type Language } from '../../../../firstVisitLanguage'
 import type { PostingDetails } from '../../../../postings/types/postingDetails'
+import { PostingCardDeadline } from './PostingCardDeadline'
 import {
   formatCompensationEntry,
   formatEnumValue,
@@ -9,26 +12,32 @@ import {
 
 type PostingCardQuickFact = {
   label: string
-  value: string
+  value: ReactNode
 }
 
 type PostingCardQuickFactsProps = {
   posting: PostingDetails
 }
 
-function createQuickFacts(posting: PostingDetails) {
+function createQuickFacts(posting: PostingDetails, language: Language, deadlineLabel: string) {
+  const [location, mode, workload, type, contract, hours, salary] = {
+    en: ['Location', 'Work mode', 'Workload', 'Job type', 'Contract type', 'Weekly hours', 'Salary'],
+    'zh-CN': ['地点', '工作方式', '工作时间类型', '岗位类型', '合同类型', '每周工时', '薪酬'],
+    de: ['Ort', 'Arbeitsform', 'Arbeitszeitmodell', 'Stellenart', 'Vertragsart', 'Wochenstunden', 'Gehalt'],
+    fr: ['Lieu', 'Mode de travail', 'Temps de travail', 'Type de poste', 'Type de contrat', 'Heures par semaine', 'Salaire'],
+  }[language]
   const facts: PostingCardQuickFact[] = []
   const address = formatAddressPreview(
     posting.work_conditions.primary_address?.value ?? null,
   )
 
   if (address !== null) {
-    facts.push({ label: 'Location', value: address })
+    facts.push({ label: location, value: address })
   }
 
   if (posting.work_conditions.work_modes !== null) {
     facts.push({
-      label: 'Work mode',
+      label: mode,
       value: posting.work_conditions.work_modes.value
         .map(formatEnumValue)
         .join(' · '),
@@ -39,7 +48,7 @@ function createQuickFacts(posting: PostingDetails) {
     const workloadType = posting.classification.workload_type.value
 
     facts.push({
-      label: 'Workload',
+      label: workload,
       value: workloadType === 'either'
         ? 'Full time / Part time'
         : formatEnumValue(workloadType),
@@ -48,7 +57,7 @@ function createQuickFacts(posting: PostingDetails) {
 
   if (posting.classification.role_families !== null) {
     facts.push({
-      label: 'Job type',
+      label: type,
       value: posting.classification.role_families.value
         .map(formatEnumValue)
         .join(' · '),
@@ -57,7 +66,7 @@ function createQuickFacts(posting: PostingDetails) {
 
   if (posting.classification.contract_type !== null) {
     facts.push({
-      label: 'Contract type',
+      label: contract,
       value: formatEnumValue(posting.classification.contract_type.value),
     })
   }
@@ -65,11 +74,12 @@ function createQuickFacts(posting: PostingDetails) {
   if (posting.work_conditions.weekly_hours !== null) {
     const weeklyHours = formatWeeklyHours(
       posting.work_conditions.weekly_hours,
+      language,
     )
 
     if (weeklyHours !== null) {
       facts.push({
-        label: 'Weekly hours',
+        label: hours,
         value: weeklyHours,
       })
     }
@@ -77,8 +87,8 @@ function createQuickFacts(posting: PostingDetails) {
 
   if (posting.application_instructions.application_deadline !== null) {
     facts.push({
-      label: 'Deadline',
-      value: posting.application_instructions.application_deadline.value,
+      label: deadlineLabel,
+      value: <PostingCardDeadline value={posting.application_instructions.application_deadline.value} />,
     })
   }
 
@@ -89,7 +99,7 @@ function createQuickFacts(posting: PostingDetails) {
 
   if (salaries.length > 0) {
     facts.push({
-      label: 'Salary',
+      label: salary,
       value: salaries.join(' · '),
     })
   }
@@ -100,7 +110,8 @@ function createQuickFacts(posting: PostingDetails) {
 export function PostingCardQuickFacts({
   posting,
 }: PostingCardQuickFactsProps) {
-  const facts = createQuickFacts(posting)
+  const { language, t } = useFirstVisitLanguage()
+  const facts = createQuickFacts(posting, language, t('deadline'))
 
   if (facts.length === 0) {
     return null

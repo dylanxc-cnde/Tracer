@@ -81,14 +81,14 @@ function CompensationText({
         className={`posting-card-compensation__value${isEditing ? ' posting-card-compensation__value--sizing' : ''}`}
         aria-hidden={isEditing || undefined}
       >
-        {value || 'None'}
+        {value || '—'}
       </span>
       {isEditing && (isMultiline ? (
         <textarea
           className="posting-card-compensation__input"
           aria-label={label}
           value={value}
-          placeholder="None"
+          placeholder="—"
           disabled={isDisabled}
           onChange={(event) => onChange(event.target.value)}
         />
@@ -99,7 +99,7 @@ function CompensationText({
           inputMode={isAmount ? 'decimal' : undefined}
           aria-label={label}
           value={value}
-          placeholder="None"
+          placeholder="—"
           disabled={isDisabled}
           onChange={(event) => onChange(event.target.value)}
         />
@@ -325,7 +325,7 @@ function CompensationField({
       </div>
       <div className="posting-card-compensation__groups">
         {entry.applicableGroups.length === 0 && (
-          <span className="posting-card-details__empty-value">None</span>
+          <span className="posting-card-details__empty-value">—</span>
         )}
         {entry.applicableGroups.map((group, groupIndex) => (
           <span className="posting-card-compensation__pill" key={group.id}>
@@ -410,7 +410,7 @@ export function PostingCardCompensation({
   return (
     <>
       {displayedEntries.length === 0 ? (
-        <p className="posting-card-details__empty-value">None</p>
+        <p className="posting-card-details__empty-value">—</p>
       ) : (
         <ul className="posting-card-compensation">
           {displayedEntries.map((entry, index) => (

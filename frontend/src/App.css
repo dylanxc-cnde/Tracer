@@ -1132,6 +1132,10 @@ button:disabled {
   font-size: var(--font-size-ui);
 }
 
+.posting-import-summary__metadata {
+  overflow-wrap: anywhere;
+}
+
 .posting-card-summary__action,
 .posting-import-summary__delete-button,
 .posting-candidate__select-button {

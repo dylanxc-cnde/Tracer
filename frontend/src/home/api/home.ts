@@ -5,6 +5,7 @@ import {
   readPostingCardEditWorkspace, requirePostingCardEditWorkspace,
 } from '../../postings/cardEditWorkspace'
 import type { PostingCard } from '../../postings/types/postingCard'
+import { localDateKey as localDate } from '../../presentation'
 import { isApplicationStatus } from '../applicationStatuses'
 import { isSavedMaterialText, materialVersion } from '../applicationMaterials'
 import { isApplicationAssessment, isApplicationDate, isUuid } from './applicationAssessment'
@@ -19,6 +20,8 @@ export class HomeApiError extends Error {
   readonly uncertain: boolean
   constructor(message: string, uncertain = false) { super(message); this.uncertain = uncertain }
 }
+
+export class HomeLibraryChangedError extends HomeApiError {}
 
 export class HomeAssessmentAfterApplicationError extends HomeApiError {
   constructor() {
@@ -39,9 +42,7 @@ export class HomeApplicationStatusConflictError extends HomeApiError {
   }
 }
 
-export function localDate(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
+export { localDate }
 export function overviewWindow(date: string): OverviewWindow {
   const [year, month, day] = date.split('-').map(Number)
   // Construct each local midnight separately, including across daylight-saving changes.
@@ -139,7 +140,7 @@ async function requestWithResponse<T>(path: string, method: 'GET' | 'POST' | 'PA
   const conflict: unknown = response.status === 409 && (workspaceFile || applicationWrite)
     ? await response.json().catch(() => null) : null
   if (workspaceFile && hasCardEditWorkspaceConflict(conflict)) {
-    throw new HomeApiError('The local workspace changed. Reopen the original workspace and try again.')
+    throw new HomeLibraryChangedError('The local workspace changed. Reopen the original workspace and try again.')
   }
   if (workspaceFile && (response.ok || response.status === 404)) {
     try {
@@ -148,7 +149,7 @@ async function requestWithResponse<T>(path: string, method: 'GET' | 'POST' | 'PA
       if (writing && response.ok) {
         throw new HomeApiError('Save could not be confirmed in the original workspace. Refresh to check saved records before retrying.', true)
       }
-      throw new HomeApiError('This service cannot verify the original workspace. Reopen it and try again.')
+      throw new HomeLibraryChangedError('This service cannot verify the original workspace. Reopen it and try again.')
     }
   }
   if (!response.ok) {

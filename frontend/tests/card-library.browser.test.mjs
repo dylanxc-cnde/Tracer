@@ -60,6 +60,7 @@ async function openCardLibrary({ page, context, baseURL }, routes, initialPage =
 for (const width of [1440, 900]) {
   test(`R009-01 Card library uses visible saved titles at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
+    await page.clock.setFixedTime(new Date('2026-12-03T12:00:00Z'))
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     const aliases = [null, '', '  ', '\u200b', 'Meine Wahl für das Wintersemester (DEMO)', '\u200b']
     const company = 'Verkehrsverbund für nachhaltige Mobilität (DEMO)'
@@ -83,6 +84,10 @@ for (const width of [1440, 900]) {
     page.on('console', msg => { if (['warning', 'error'].includes(msg.type())) diagnostics.push(msg.text()) })
     const chosen = cards[3]
     const unknown = cards[5]
+    chosen.posting.application_instructions.application_deadline = { origin: 'source', value: '2026-11-17' }
+    chosen.posting.work_conditions.weekly_hours = { origin: 'source', minimum: 0, maximum: 0 }
+    unknown.posting.application_instructions.application_deadline = { origin: 'source', value: '2026-12-03' }
+    unknown.posting.work_conditions.weekly_hours = { origin: 'user_defined', minimum: 0, maximum: 0 }
     const { calls, unexpected } = await openCardLibrary({ page, context, baseURL }, {
       [`GET ${LIST_PATH}`]: route => route.fulfill({ json: cards }),
       [`GET ${LIST_PATH}/${chosen.card_key}`]: route => route.fulfill({ json: chosen }),
@@ -105,11 +110,24 @@ for (const width of [1440, 900]) {
     await opener.press('Enter')
     const dialog = page.getByRole('dialog')
     await expect(dialog.getByRole('heading', { name: titles[3], exact: true })).toBeVisible()
+    const quickFacts = dialog.locator('.posting-card-quick-facts')
+    const applicationDeadline = dialog.locator('.posting-card-application-facts__field--applicationDeadline')
+    await expect(quickFacts.locator('time')).toHaveText('17 Nov 2026')
+    await expect(dialog.locator('.posting-card-details__created-at time')).toHaveText(
+      new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(chosen.created_at)))
+    await expect(quickFacts).toContainText('Passed')
+    await expect(applicationDeadline.locator('dd')).toHaveText('Passed · 17 Nov 2026')
+    await expect(quickFacts.getByText('Weekly hours', { exact: true })).toHaveCount(0)
+    await expect(dialog.getByText('Department', { exact: true }).locator('..').locator('dd')).toHaveText('—')
+    await expect(dialog.getByText('Contract type', { exact: true }).locator('..').locator('dd')).toHaveText('—')
+    await page.screenshot({ path: testInfo.outputPath('trustworthy-saved-card.png'), animations: 'disabled' })
     await page.keyboard.press('Escape')
     await expect(page.getByRole('dialog', { includeHidden: true })).toHaveCount(0)
     await expect(opener).toBeFocused()
     await rows.nth(5).getByRole('button', { name: `View details: Unknown position at ${company}`, exact: true }).press('Enter')
     await expect(dialog.getByRole('heading', { name: 'Unknown Position', exact: true })).toBeVisible()
+    await expect(quickFacts.getByText('0 hours/week', { exact: true })).toBeVisible()
+    await expect(applicationDeadline.locator('dd')).toHaveText('3 Dec 2026')
     expect(calls).toEqual([`GET ${LIST_PATH}`, `GET ${LIST_PATH}/${chosen.card_key}`, `GET ${LIST_PATH}/${unknown.card_key}`])
     expect(unexpected).toEqual([])
     expect(diagnostics).toEqual([])

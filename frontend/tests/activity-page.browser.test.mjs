@@ -264,7 +264,7 @@ async function expectVerifiedApplicationReturn(fixture, trigger) {
   const retry = main.getByRole('button', { name: 'Retry Home', exact: true })
   const record = main.locator(`[data-home-record="application:${applicationId}"]`)
   await expect(retry).toBeFocused()
-  await expect(main.getByRole('alert').filter({ hasText: /original workspace/i })).toBeVisible()
+  await expect(retry.locator('..').getByRole('alert')).toHaveText('Open the original data file, then try again.')
   await expect(record).toHaveCount(0)
   await expect(main.getByText(`CV version: ${copiedCV}`, { exact: true })).toHaveCount(0)
   expect(new Set(overviewScopes)).toEqual(new Set([originalFile]))
@@ -1405,7 +1405,7 @@ test('Activity handoff preserves search focus while opening a Library match', as
     readMatch: route => route.fulfill({ json: stale }),
   })
   const handoff = await openActivityMatchHandoff(page, navigation)
-  const search = page.getByRole('combobox', { name: 'Search your workspace', exact: true })
+  const search = page.getByRole('combobox', { name: 'Search jobs and activity', exact: true })
   const dialog = page.getByRole('dialog')
   try {
     await handoff.press('Enter')

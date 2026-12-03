@@ -6,7 +6,7 @@ import { HomeRecordPresentation } from '../components/home/HomeRecordPresentatio
 import { HomeRecords } from '../components/home/HomeRecords'
 import { HomeActivity } from '../components/home/HomeActivity'
 import { HomeMarketBrief } from '../components/home/HomeMarketBrief'
-import { getHomeActivity, getHomeOverview, HomeApiError, localDate, overviewWindow } from '../home/api/home'
+import { getHomeActivity, getHomeOverview, HomeApiError, HomeLibraryChangedError, localDate, overviewWindow } from '../home/api/home'
 import type { ApplicationActivityIntent, HomeActivityData, HomeApplicationHistoryReturn, HomeCardIntent, HomeOverview } from '../home/types/home'
 import type { MarketCardOrigin } from '../market/observationCardOrigin'
 import { isPostingCardResponse } from '../postings/api/postingCardResponse'
@@ -15,6 +15,7 @@ import { rememberProjectedPostingCards } from '../postings/currentPostingCards'
 import { getSettings } from '../settings/api/settings'
 import type { AppSettings } from '../settings/types/appSettings'
 import { useFirstVisitLanguage } from '../firstVisitLanguage'
+import { formatDate } from '../presentation'
 import { IconRefresh } from '@tabler/icons-react'
 
 type ActivityRequest = 'idle' | 'records' | 'manual'
@@ -47,7 +48,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   const [settingsLoadAttempt, setSettingsLoadAttempt] = useState(0)
   const settingsRequest = useRef<Promise<AppSettings> | null>(null)
   const [overview, setOverview] = useState<HomeOverview | null>(null)
-  const [overviewError, setOverviewError] = useState<string | null>(null)
+  const [overviewError, setOverviewError] = useState<'homeFailed' | 'homeLibrary' | null>(null)
   const [overviewLoading, setOverviewLoading] = useState(true)
   const [overviewGeneration, setOverviewGeneration] = useState(0)
   const searchApplicationReturn = applicationHistoryReturn?.expectedCardKey ? applicationHistoryReturn : undefined
@@ -114,7 +115,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   }
   const date = localDate(currentTime)
   const year = currentTime.getFullYear()
-  const displayDate = currentTime.toLocaleDateString(language === 'en' ? 'en-GB' : language, { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })
+  const displayDate = formatDate(date, language)
 
   const refreshActivity = useCallback(async (year: number, manual = false) => {
     const generation = ++activityGeneration.current
@@ -161,7 +162,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
         }
         return data
       } catch (caught) {
-        if (isCurrentOverview(generation)) setOverviewError(caught instanceof HomeApiError ? caught.message : 'Home could not be loaded. Please retry.')
+        if (isCurrentOverview(generation)) setOverviewError(caught instanceof HomeLibraryChangedError ? 'homeLibrary' : 'homeFailed')
         throw caught
       } finally {
         if (isCurrentOverview(generation)) {
@@ -234,8 +235,8 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
             </header>
             {firstVisit && <HomeIntroduction named={Boolean(displayName)} onAddPosting={onAddPosting} />}
             <div className="home-page__record-status" aria-busy={overviewLoading}>
-              {overviewError && <div className="home-page__load-error"><p role="alert">{overviewError}</p>{overview && <p>Showing the last loaded records, not a confirmed current overview. Drafts remain here.</p>}<button ref={bindOverviewRetry} className="home-page__record-action" type="button" aria-disabled={homeLoading} onClick={handleRefreshHome}>Retry Home</button></div>}
-              {overviewLoading && !overview && <p role="status">Loading Home…</p>}
+              {overviewError && <div className="home-page__load-error"><p role="alert">{t(overview && overviewError === 'homeFailed' ? 'homePrevious' : overviewError)}</p><button ref={bindOverviewRetry} className="home-page__record-action" type="button" aria-disabled={homeLoading} onClick={handleRefreshHome}>{t('retryHome')}</button></div>}
+              {overviewLoading && !overview && <p role="status">{t('loadHome')}</p>}
             </div>
             {overview && <HomeRecordPresentation data={overview} skipIntro={!!homeIntent || !!applicationHistoryReturn}>
               <HomeRecords data={overview} today={date} homeIntent={homeIntent} onViewApplicationActivity={onViewApplicationActivity}

@@ -39,19 +39,13 @@ import type { HomeRecordsRefresh } from './useRecordWrite'
 import { BriefDeadlineList, HomeBrief } from './HomeBrief'
 import { useFirstVisitLanguage } from '../../firstVisitLanguage'
 import { briefDeadlines } from '../../home/briefDeadlines'
+import { formatDate, formatDateTime } from '../../presentation'
 import type { BriefJob } from '../../home/types/home'
 import './HomeRecords.css'
 
 function jobTitle(card: PostingCard): string {
   return visiblePostingText(card.posting_alias) ?? visiblePostingText(card.posting.identity.position_title?.value) ?? 'Untitled job'
 }
-function dateTime(value: string): string {
-  return new Date(value).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-}
-function dateFact(value: string): string {
-  return new Date(`${value}T12:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
-}
-
 function TaskForm({ today, refresh }: { today: string; refresh: HomeRecordsRefresh }) {
   const [title, setTitle] = useState('')
   const [due, setDue] = useState('')
@@ -82,10 +76,15 @@ function TaskForm({ today, refresh }: { today: string; refresh: HomeRecordsRefre
   </form>
 }
 
-function TaskRow({ task, refresh }: { task: Task; refresh: HomeRecordsRefresh }) {
+function TaskRow({ task, today, refresh }: { task: Task; today: string; refresh: HomeRecordsRefresh }) {
+  const { t, language } = useFirstVisitLanguage()
   const write = useRecordWrite(refresh)
+  const overdue = task.due_on !== null && task.due_on < today
   return <li className="home-page__task-row" data-home-record={`task:${task.task_id}`}>
-    <div className="home-page__row-copy"><strong>{task.title}</strong><span>{task.due_on ? `Due ${dateFact(task.due_on)}` : 'No due date'}</span><WriteFeedback write={write} /></div>
+    <div className="home-page__row-copy"><strong>{task.title}</strong>{task.due_on ?
+      <time dateTime={task.due_on} className={overdue ? 'home-page__overdue' : undefined}>
+        {overdue ? `${t('overdue')} · ` : `${t('due')} `}{formatDate(task.due_on, language)}
+      </time> : <span>{t('noDue')}</span>}<WriteFeedback write={write} /></div>
     <button className="home-page__record-action" type="button" disabled={write.pending || (write.uncertain && !write.checked)} onClick={() => void write.run({
       send: () => completeTask(task.task_id), saved: () => {},
       matches: data => data.today.completed_tasks.some(t => t.task_id === task.task_id),
@@ -316,6 +315,7 @@ function ApplicationRow({ record, title, saved, refresh, linkedJobAction, interv
   onStatusConfirmed: (receipt: ApplicationStatusReceipt) => void
   workspaceFile?: string
 }) {
+  const { language } = useFirstVisitLanguage()
   const [draft, setDraft] = useState<{ initial: ApplicationStatus; status: ApplicationStatus; updatedAt: string } | null>(null)
   const [needsStatusReload, setNeedsStatusReload] = useState(false)
   const [reloadingStatus, setReloadingStatus] = useState(false)
@@ -460,7 +460,7 @@ function ApplicationRow({ record, title, saved, refresh, linkedJobAction, interv
     <div className="home-page__application-row-summary">
       <span className="home-page__application-row-copy">
         <strong ref={titleTarget} className="home-page__application-row-title" id={titleId} tabIndex={-1}>{title}</strong>
-        {' · '}{savedStatus} · <time dateTime={record.applied_on}>{dateFact(record.applied_on)}</time>
+        {' · '}{savedStatus} · <time dateTime={record.applied_on}>{formatDate(record.applied_on, language)}</time>
         {cvVersion && <small className="home-page__application-material">CV version: {cvVersion}</small>}
         {coverLetterVersion && <small className="home-page__application-material">Cover letter version: {coverLetterVersion}</small>}
       </span>
@@ -508,7 +508,9 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   overviewWorkspaceFile?: string
 }) {
   const workspaceFile = homeIntent?.workspaceFile ?? applicationHistoryReturn?.workspaceFile ?? overviewWorkspaceFile
-  const { t } = useFirstVisitLanguage()
+  const { t, language } = useFirstVisitLanguage()
+  const taskCount = data.today.tasks.length
+  const taskNoun = new Intl.PluralRules(language).select(taskCount) === 'one' ? t('taskOne') : t('taskMany')
   const currentCards = useSyncExternalStore(subscribeCurrentPostingCards, readCurrentPostingCards)
   const [eventEditor, setEventEditor] = useState<EventEditor | null>(() =>
     homeIntent?.kind === 'follow-up' ? { kind: 'create', initialJob: homeIntent.card } : null)
@@ -865,12 +867,12 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
       <HomeBrief data={data} jobs={briefJobs} deadlines={deadlines} today={today} renderJob={renderBriefJob} refresh={refresh} interview={interview?.event} />}
     <div className="home-page__schedule-columns" ref={schedule}>
       <section className="home-page__today" aria-labelledby="home-today-title">
-        <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-today-title">Today</h2><span className="home-page__count">{data.today.tasks.length} tasks</span></div>
+        <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-today-title">{t('today')}</h2><span className="home-page__count">{new Intl.NumberFormat(language).format(taskCount)} {taskNoun}</span></div>
         {(nextEvent || !briefJobs.length) && <div className="home-page__featured-event" ref={todayCard}>
           <div ref={todayCardContent}>
             {nextEvent ? <article className="home-page__featured-event-content" data-home-record={`event:${nextEvent.event.event_id}`}>
               <span className="home-page__eyebrow">Next up · {nextEvent.event.kind}</span><strong>{nextEvent.event.title}</strong>
-              <span>{dateTime(nextEvent.event.starts_at)}{nextEvent.card_missing ? ' · Job deleted' : ''}</span>
+              <span>{formatDateTime(nextEvent.event.starts_at, language)}{nextEvent.card_missing ? ' · Job deleted' : ''}</span>
               <button className="home-page__record-action" type="button" disabled={eventEditor !== null} data-adjust-event={nextEvent.event.event_id}
                 onClick={() => setEventEditor({ kind: 'adjust', event: nextEvent.event, fromToday: true })}>Adjust event</button>
               {renderLinkedJobAction(`today:${nextEvent.event.event_id}`, nextEvent.event.card_key, nextEvent.event.title, nextEvent.card_missing)}
@@ -882,7 +884,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
         <TaskForm today={today} refresh={refresh} />
         <div className="information-height" ref={todayTasks}>
           <div ref={todayTaskContent}>
-            <ul className="home-page__task-list home-page__stable-list" aria-label="Today's tasks">{data.today.tasks.map(t => <TaskRow key={t.task_id} task={t} refresh={refresh} />)}</ul>
+            <ul className="home-page__task-list home-page__stable-list" aria-label="Today's tasks">{data.today.tasks.map(t => <TaskRow key={t.task_id} task={t} today={today} refresh={refresh} />)}</ul>
             {data.today.tasks.length === 0 && <p className="home-page__empty">No pending tasks for today. Add your next step above.</p>}
             <details className="home-page__completed"><summary>{data.today.completed_count} completed today</summary><ul>{data.today.completed_tasks.map(t => <li key={t.task_id} data-home-record={`task:${t.task_id}`}>{t.title}</li>)}</ul></details>
           </div>
@@ -894,15 +896,15 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
           editor={eventEditor} refresh={refresh} close={closeEvent} unavailableJobKey={unavailableEventJobKey} workspaceFile={workspaceFile} />}
         {!eventEditor && changedStandaloneInterview && <div className="home-page__write-feedback" role="status">
           <p>Interview saved. The event was changed later.</p>
-          <p>{changedStandaloneInterview.title} · <time dateTime={changedStandaloneInterview.starts_at}>{dateTime(changedStandaloneInterview.starts_at)}</time>
-            {changedStandaloneInterview.ends_at && <> to <time dateTime={changedStandaloneInterview.ends_at}>{dateTime(changedStandaloneInterview.ends_at)}</time></>}
+          <p>{changedStandaloneInterview.title} · <time dateTime={changedStandaloneInterview.starts_at}>{formatDateTime(changedStandaloneInterview.starts_at, language)}</time>
+            {changedStandaloneInterview.ends_at && <> to <time dateTime={changedStandaloneInterview.ends_at}>{formatDateTime(changedStandaloneInterview.ends_at, language)}</time></>}
             {' · '}{changedStandaloneInterview.cancelled ? 'Cancelled' : 'Scheduled'}</p>
         </div>}
         <div className="information-height" ref={upcomingList}>
           <div ref={upcomingContent}>
-            {upcoming.length === 0 ? (deadlines.length === 0 && !laterInterview && <p className="home-page__empty">No recorded deadlines or events in the next 14 days.</p>) : <ul className="home-page__upcoming-list" aria-label="Upcoming records">{upcoming.map(item => <li className="home-page__upcoming-row home-page__record-upcoming" key={item.key} data-home-record={`${item.event ? 'event' : 'task'}:${item.key}`}
+            {upcoming.length === 0 ? (deadlines.length === 0 && !laterInterview && <p className="home-page__empty">{t('emptySchedule')}</p>) : <ul className="home-page__upcoming-list" aria-label="Upcoming records">{upcoming.map(item => <li className="home-page__upcoming-row home-page__record-upcoming" key={item.key} data-home-record={`${item.event ? 'event' : 'task'}:${item.key}`}
               id={item.event?.kind === 'interview' ? `home-interview-${item.key}` : undefined} tabIndex={item.event?.kind === 'interview' ? -1 : undefined}>
-              <div className="home-page__row-copy"><time dateTime={item.date}>{dateTime(item.date)}</time><strong>{item.title}</strong><span>{item.detail}</span></div>
+              <div className="home-page__row-copy"><time dateTime={item.event ? item.date : item.date.slice(0, 10)}>{formatDateTime(item.event ? item.date : item.date.slice(0, 10), language)}</time><strong>{item.title}</strong><span>{item.detail}</span></div>
               {item.event && <div className="home-page__record-actions">
                 <button className="home-page__record-action" type="button" disabled={eventEditor !== null} data-adjust-event={item.event.event_id}
                   onClick={() => { if (item.event) setEventEditor({ kind: 'adjust', event: item.event }) }}>Adjust</button>
@@ -911,7 +913,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
             </li>)}</ul>}
             {laterInterview && <div className="home-page__upcoming-row" id={`home-interview-${laterInterview.event.event_id}`} tabIndex={-1}>
               <div className="home-page__row-copy"><span>{t('nextInterview')}</span><strong>{laterInterview.event.title}</strong>
-                <time dateTime={laterInterview.event.starts_at}>{dateTime(laterInterview.event.starts_at)}</time></div>
+                <time dateTime={laterInterview.event.starts_at}>{formatDateTime(laterInterview.event.starts_at, language)}</time></div>
               <button className="home-page__record-action" type="button" disabled={eventEditor !== null} data-adjust-event={laterInterview.event.event_id}
                 onClick={() => setEventEditor({ kind: 'adjust', event: laterInterview.event })}>{t('adjust')}</button>
               {renderLinkedJobAction(`upcoming:${laterInterview.event.event_id}`, laterInterview.event.card_key, laterInterview.event.title, laterInterview.card_missing)}

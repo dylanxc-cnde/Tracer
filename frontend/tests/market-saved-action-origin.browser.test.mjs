@@ -59,7 +59,7 @@ const batch = {
 const verified = { file_sha256: batch.file_sha256, posting_id: postingId, card_key: cardKey }
 
 async function openSearchCard(page, company) {
-  const search = page.getByRole('combobox', { name: 'Search your workspace', exact: true })
+  const search = page.getByRole('combobox', { name: 'Search jobs and activity', exact: true })
   await search.click()
   await search.fill(searchQuery)
   await page.getByRole('listbox', { name: 'Search results', exact: true }).getByRole('option').filter({ hasText: company }).click()
@@ -1208,7 +1208,7 @@ test('NS-06 Search retries the current Market origin and opens the same map Card
   await retryOrigin.press('Enter')
   await expect(dialog).toHaveCount(0)
   await expectExactMarketRow(page)
-  const search = page.getByRole('combobox', { name: 'Search your workspace', exact: true })
+  const search = page.getByRole('combobox', { name: 'Search jobs and activity', exact: true })
   await expect(search).toHaveValue(searchQuery)
   await expect(search).toHaveAttribute('aria-expanded', 'false')
   const explorer = marketExplorer(page)

@@ -111,7 +111,7 @@ async function openSearch({ page, context, baseURL }, {
   await answerAppSettings(context)
 
   await openStartPage(page, 'Import posting')
-  const input = page.getByRole('combobox', { name: 'Search your workspace' })
+  const input = page.getByRole('combobox', { name: 'Search jobs and activity' })
   await input.focus()
   await expect(input).toBeFocused()
   return { input, searches, searchScopes, recordReads, matchReads, unexpected }
@@ -160,7 +160,7 @@ test('An existing headerless Home does not adopt proof for a later overview', as
   await draft.fill('Unsaved legacy task')
   confirmed = true
   await page.getByRole('button', { name: 'Refresh UI', exact: true }).press('Enter')
-  await expect(page.getByRole('alert').filter({ hasText: 'Reopen Home to verify the workspace' })).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'Refresh failed, so you’re seeing your last results.' })).toBeVisible()
   await expect(draft).toHaveValue('Unsaved legacy task')
   await expect(recent.getByRole('button', { name: originalTitle, exact: true })).toBeVisible()
   await expect(recent.getByRole('button', { name: copiedTitle, exact: true })).toHaveCount(0)

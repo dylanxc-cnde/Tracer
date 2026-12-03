@@ -86,7 +86,7 @@ function JobDetailField({ label, value, isFullWidth = false, children }: JobDeta
     <div className={`posting-card-job-details__field${isFullWidth ? ' posting-card-job-details__field--full-width' : ''}`}>
       <dt>{label}</dt>
       <dd className={!children && !value ? 'posting-card-job-details__empty' : undefined}>
-        {children || value || 'None'}
+        {children || value || '—'}
       </dd>
     </div>
   )
@@ -105,7 +105,7 @@ function JobDetailChoice({ label, value, options, isDisabled, onChange }: JobDet
   return (
     <div className="posting-card-job-details__editor">
       <span className="posting-card-job-details__value posting-card-job-details__sizing" aria-hidden="true">
-        {selectedOption?.label ?? 'None'}
+        {selectedOption?.label ?? '—'}
       </span>
       <select
         className="posting-card-job-details__select"
@@ -114,7 +114,7 @@ function JobDetailChoice({ label, value, options, isDisabled, onChange }: JobDet
         disabled={isDisabled}
         onChange={(event) => onChange(event.target.value || null)}
       >
-        <option value="">None</option>
+        <option value="">—</option>
         {options.map((option) => (
           <option value={option.key} key={option.key}>{option.label}</option>
         ))}
@@ -163,7 +163,7 @@ function JobDetailSelection({ label, value, isDisabled, children }: JobDetailSel
         disabled={isDisabled}
         onClick={() => setIsOpen((current) => !current)}
       >
-        {value || 'None'}
+        {value || '—'}
       </button>
       {isOpen && !isDisabled && (
         <div
@@ -228,7 +228,7 @@ function JobDetailAddressCandidates({
       </dt>
       <dd>
         {isEmpty ? (
-          <span className="posting-card-job-details__empty">None</span>
+          <span className="posting-card-job-details__empty">—</span>
         ) : (
           <ul className="posting-card-job-details__address-list" role="list">
             {isEditing ? draft.map((address, index) => (
@@ -345,13 +345,13 @@ export function PostingCardJobDetails({
         {isEditing && (
           <div className="posting-card-job-details__editor">
             <span className="posting-card-job-details__value posting-card-job-details__sizing" aria-hidden="true">
-              {draft.positionTitle || 'None'}
+              {draft.positionTitle || '—'}
             </span>
             <textarea
               className="posting-card-job-details__input"
               aria-label="Position title"
               value={draft.positionTitle}
-              placeholder="None"
+              placeholder="—"
               disabled={isSavingCardChanges}
               onChange={(event) => onChange({ ...draft, positionTitle: event.target.value })}
             />
@@ -365,13 +365,13 @@ export function PostingCardJobDetails({
         {isEditing && (
           <div className="posting-card-job-details__editor">
             <span className="posting-card-job-details__value posting-card-job-details__sizing" aria-hidden="true">
-              {draft.companyName || 'None'}
+              {draft.companyName || '—'}
             </span>
             <textarea
               className="posting-card-job-details__input"
               aria-label="Company name"
               value={draft.companyName}
-              placeholder="None"
+              placeholder="—"
               disabled={isSavingCardChanges}
               onChange={(event) => onChange({ ...draft, companyName: event.target.value })}
             />
@@ -385,13 +385,13 @@ export function PostingCardJobDetails({
         {isEditing && (
           <div className="posting-card-job-details__editor">
             <span className="posting-card-job-details__value posting-card-job-details__sizing" aria-hidden="true">
-              {draft.departmentName || 'None'}
+              {draft.departmentName || '—'}
             </span>
             <textarea
               className="posting-card-job-details__input"
               aria-label="Department"
               value={draft.departmentName}
-              placeholder="None"
+              placeholder="—"
               disabled={isSavingCardChanges}
               onChange={(event) => onChange({ ...draft, departmentName: event.target.value })}
             />
@@ -405,13 +405,13 @@ export function PostingCardJobDetails({
         {isEditing && (
           <div className="posting-card-job-details__editor">
             <span className="posting-card-job-details__value posting-card-job-details__sizing" aria-hidden="true">
-              {draft.externalJobId || 'None'}
+              {draft.externalJobId || '—'}
             </span>
             <textarea
               className="posting-card-job-details__input"
               aria-label="Job ID"
               value={draft.externalJobId}
-              placeholder="None"
+              placeholder="—"
               disabled={isSavingCardChanges}
               onChange={(event) => onChange({ ...draft, externalJobId: event.target.value })}
             />
@@ -521,13 +521,13 @@ export function PostingCardJobDetails({
         {isEditing && (
           <div className="posting-card-job-details__editor">
             <span className="posting-card-job-details__value posting-card-job-details__sizing" aria-hidden="true">
-              {draft.primaryAddress || 'None'}
+              {draft.primaryAddress || '—'}
             </span>
             <textarea
               className="posting-card-job-details__input"
               aria-label="Primary address"
               value={draft.primaryAddress}
-              placeholder="None"
+              placeholder="—"
               disabled={isSavingCardChanges}
               onChange={(event) => onChange({ ...draft, primaryAddress: event.target.value })}
             />
@@ -566,13 +566,13 @@ export function PostingCardJobDetails({
         {isEditing && (
           <div className="posting-card-job-details__editor">
             <span className="posting-card-job-details__value posting-card-job-details__sizing" aria-hidden="true">
-              {draft.eligibility || 'None'}
+              {draft.eligibility || '—'}
             </span>
             <textarea
               className="posting-card-job-details__input"
               aria-label="Eligibility"
               value={draft.eligibility}
-              placeholder="None"
+              placeholder="—"
               disabled={isSavingCardChanges}
               onChange={(event) => onChange({ ...draft, eligibility: event.target.value })}
             />

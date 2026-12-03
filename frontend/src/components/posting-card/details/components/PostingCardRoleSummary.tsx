@@ -33,7 +33,7 @@ export function PostingCardRoleSummary({
             summary === null ? 'posting-card-details__empty-value' : undefined
           }
         >
-          {summary?.value ?? 'None'}
+          {summary?.value ?? '—'}
         </p>
       )}
     </div>

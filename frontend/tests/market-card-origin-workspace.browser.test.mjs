@@ -106,7 +106,7 @@ async function openExistingCard(page, nav, entry) {
     await page.getByText('Watchlist', { exact: true }).press('Enter')
     await page.getByRole('list', { name: 'Watched jobs', exact: true }).getByRole('button', { name: /^View saved job:/ }).press('Enter')
   } else {
-    const search = page.getByRole('combobox', { name: 'Search your workspace', exact: true })
+    const search = page.getByRole('combobox', { name: 'Search jobs and activity', exact: true })
     await search.fill('Mobilitätsplanung')
     await page.getByRole('listbox', { name: 'Search results', exact: true }).getByRole('option').filter({ hasText: title }).click()
   }

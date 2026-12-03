@@ -7,6 +7,7 @@ import type { SearchResultsRead } from '../../search/api/search'
 import type { SearchResult } from '../../search/types/search'
 import { SearchResultViewer } from './SearchResultViewer'
 import { useInformationHeight } from '../motion/useInformationHeight'
+import { useFirstVisitLanguage } from '../../firstVisitLanguage'
 import './GlobalSearch.css'
 
 function resultKey(result: SearchResult) {
@@ -21,6 +22,7 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketOb
   onOpenMarketObservation: (origin: MarketCardOrigin) => void
   initialWorkspaceFile?: string
 }) {
+  const { t } = useFirstVisitLanguage()
   const [query, setQuery] = useState('')
   const [isOpen, setIsOpen] = useState(false)
   const [data, setData] = useState<SearchResultsRead | null>(null)
@@ -192,7 +194,7 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketOb
     }}>
       <div className="global-search__field">
         <IconSearch aria-hidden="true" />
-        <input ref={input} type="text" role="combobox" aria-label="Search your workspace" placeholder="Search your workspace…"
+        <input ref={input} type="text" role="combobox" aria-label={t('search')} placeholder={`${t('search')}…`}
           autoComplete="off" maxLength={200} value={query} aria-expanded={isOpen} aria-controls={isOpen ? listId : undefined}
           aria-autocomplete="list" aria-activedescendant={isOpen && activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
           aria-describedby={isOpen ? helpId : undefined} onFocus={open} onClick={open}

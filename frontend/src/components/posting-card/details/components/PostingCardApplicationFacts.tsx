@@ -1,10 +1,12 @@
 import { useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import './PostingCardApplicationFacts.css'
+import { useFirstVisitLanguage } from '../../../../firstVisitLanguage'
 import type { ApplicationChannel, ApplicationInstructions } from '../../../../postings/types/postingDetails'
 import { formatEnumValue } from '../PostingCardFormatters'
 import { getSafeHttpUrl } from '../PostingCardSanitizers'
 import type { ApplicationFactsDraft, ApplicationTextField } from '../editor/PostingCardDraft'
+import { PostingCardDeadline } from './PostingCardDeadline'
 
 const APPLICATION_CHANNELS: { key: ApplicationChannel; label: string }[] = [
   { key: 'portal', label: 'Portal' },
@@ -79,7 +81,7 @@ function ApplicationChannelsChoice({ channels, isDisabled, onChange }: Applicati
         disabled={isDisabled}
         onClick={() => setIsOpen((current) => !current)}
       >
-        {channels.length > 0 ? channels.map(formatEnumValue).join(' · ') : 'None'}
+        {channels.length > 0 ? channels.map(formatEnumValue).join(' · ') : '—'}
       </button>
       {isOpen && !isDisabled && (
         <div
@@ -107,6 +109,7 @@ function ApplicationChannelsChoice({ channels, isDisabled, onChange }: Applicati
 
 function createApplicationFacts(
   applicationInstructions: ApplicationInstructions,
+  deadlineLabel: string,
 ) {
   const channels =
     applicationInstructions.channels !== null &&
@@ -131,7 +134,7 @@ function createApplicationFacts(
     },
     {
       key: 'applicationDeadline',
-      label: 'Deadline',
+      label: deadlineLabel,
       value: applicationInstructions.application_deadline?.value ?? null,
       url: null,
     },
@@ -148,7 +151,9 @@ function ApplicationFact({ fact, isEditing, children }: ApplicationFactProps) {
   let content: ReactNode = children
   if (!isEditing) {
     if (fact.value === null) {
-      content = 'None'
+      content = '—'
+    } else if (fact.key === 'applicationDeadline') {
+      content = <PostingCardDeadline value={fact.value} />
     } else if (fact.url === null) {
       content = <span className="posting-card-application-facts__value">{fact.value}</span>
     } else {
@@ -187,7 +192,8 @@ export function PostingCardApplicationFacts({
   onChannelChange,
   onTextChange,
 }: PostingCardApplicationFactsProps) {
-  const facts = createApplicationFacts(applicationInstructions)
+  const { t } = useFirstVisitLanguage()
+  const facts = createApplicationFacts(applicationInstructions, t('deadline'))
   const deadlineParts = draft.applicationDeadline.split('-')
 
   function handleDeadlinePartChange(index: number, value: string) {
@@ -249,7 +255,7 @@ export function PostingCardApplicationFacts({
                 <textarea
                   className="posting-card-application-facts__input"
                   aria-label={fact.label}
-                  placeholder="None"
+                  placeholder="—"
                   value={draft[field]}
                   disabled={isSavingCardChanges}
                   onChange={(event) => onTextChange(field, event.target.value)}

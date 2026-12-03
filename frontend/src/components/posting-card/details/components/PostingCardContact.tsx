@@ -50,7 +50,7 @@ function ContactField({
                 aria-label={`Contact ${label.toLowerCase()}`}
                 value={draft}
                 disabled={isSavingCardChanges}
-                placeholder="None"
+                placeholder="—"
                 onChange={(event) => onChange(event.target.value)}
               />
             </>
@@ -58,7 +58,7 @@ function ContactField({
             <span
               className={`posting-card-contact__value${value === null ? ' posting-card-details__empty-value' : ''}`}
             >
-              {value ?? 'None'}
+              {value ?? '—'}
             </span>
           )}
         </div>

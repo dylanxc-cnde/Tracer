@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import './PostingCardWorkConditions.css'
+import { useFirstVisitLanguage } from '../../../../firstVisitLanguage'
+import { formatDate } from '../../../../presentation'
 import type { WorkConditions } from '../../../../postings/types/postingDetails'
 import { formatWeeklyHours } from '../PostingCardFormatters'
 import { PostingCardDeleteConfirmation } from './PostingCardDeleteConfirmation'
@@ -114,13 +116,14 @@ export function PostingCardWorkConditions({
   onWeeklyHoursChange,
   onDelete,
 }: PostingCardWorkConditionsProps) {
+  const { language } = useFirstVisitLanguage()
   const [pendingDeleteField, setPendingDeleteField] = useState<WorkConditionField | null>(null)
   const startDateParts = (draft.startOn ?? '').split('-')
   const values: Record<WorkConditionField, string | null> = {
-    weeklyHours: workConditions.weekly_hours === null ? null : formatWeeklyHours(workConditions.weekly_hours),
+    weeklyHours: workConditions.weekly_hours === null ? null : formatWeeklyHours(workConditions.weekly_hours, language),
     schedule: workConditions.schedule?.value ?? null,
     travelRequirement: workConditions.travel_requirement?.value ?? null,
-    startOn: workConditions.start_on?.value ?? null,
+    startOn: workConditions.start_on ? formatDate(workConditions.start_on.value, language) : null,
     duration: workConditions.duration?.value ?? null,
   }
   const visibleFields = WORK_CONDITION_FIELDS.filter((field) =>
@@ -149,7 +152,7 @@ export function PostingCardWorkConditions({
   return (
     <>
       {visibleFields.length === 0 ? (
-        <p className="posting-card-details__empty-value">None</p>
+        <p className="posting-card-details__empty-value">—</p>
       ) : (
         <dl className="posting-card-work-conditions">
           {visibleFields.map(({ key, label }) => (
@@ -242,7 +245,7 @@ export function PostingCardWorkConditions({
                     aria-label={label}
                     value={draft[key] ?? ''}
                     disabled={isSavingCardChanges}
-                    placeholder="None"
+                    placeholder="—"
                     onChange={(event) => onTextChange(key, event.target.value)}
                   />
                 </div>

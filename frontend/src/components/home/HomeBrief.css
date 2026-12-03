@@ -1,5 +1,6 @@
 .home-brief h2, .home-brief h3, .home-brief p, .home-brief dl, .home-brief dd { margin: 0; }
-.home-brief h2 { font-size: 1.375rem; margin-bottom: 12px; }
+.home-brief h2 { font-size: 1.375rem; }
+.home-brief__header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin-block-end: 12px; }
 .home-brief__grid { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .home-brief__pane {
   display: grid; align-content: start; justify-items: start; gap: 6px;

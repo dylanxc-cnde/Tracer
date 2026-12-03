@@ -49,7 +49,6 @@ for (const width of [1440, 900]) {
     await page.getByRole('button', { name: 'Back to posting' }).click()
     await expect(source).toHaveValue(draft)
     await nav.getByRole('button', { name: 'Import history' }).click()
-    await page.getByRole('button', { name: 'Load import history' }).click()
     await expect(page.getByText('Analysis unsuccessful')).toBeVisible()
     await page.getByRole('button', { name: 'Try again' }).click()
     await expect(page.getByRole('alert')).toHaveText('Add an OpenAI API key to analyze your posting.')

@@ -1,3 +1,5 @@
+import { useFirstVisitLanguage } from '../../firstVisitLanguage'
+import { formatDateTime } from '../../presentation'
 import type { PostingCard } from '../../postings/types/postingCard'
 import { formatAddressPreview, visiblePostingText } from './details/PostingCardFormatters'
 
@@ -12,6 +14,7 @@ type PostingCardSummaryProps = {
 export function PostingCardSummary(
     {card, isDeleting, onDelete, onOpen, onShowOriginal} : PostingCardSummaryProps
 ) {
+    const { language, t } = useFirstVisitLanguage()
     const posting = card.posting
     const title = visiblePostingText(card.posting_alias) ??
         visiblePostingText(posting.identity.position_title?.value) ??
@@ -35,7 +38,7 @@ export function PostingCardSummary(
             <p className="posting-card-summary__metadata">{location}</p>
             <p className="posting-card-summary__metadata">{workMode}</p>
             <p className="posting-card-summary__metadata">
-                Saved at: {card.created_at}
+                {t('savedOn')} <time dateTime={card.created_at}>{formatDateTime(card.created_at, language)}</time>
             </p>
             <button
                 className="button--danger posting-card-summary__action"

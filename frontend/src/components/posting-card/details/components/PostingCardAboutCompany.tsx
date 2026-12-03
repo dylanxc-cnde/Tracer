@@ -69,7 +69,7 @@ export function PostingCardAboutCompany({
           <p
             className={`posting-card-about-company__value${company.company_summary === null ? ' posting-card-details__empty-value' : ''}`}
           >
-            {company.company_summary?.value ?? 'None'}
+            {company.company_summary?.value ?? '—'}
           </p>
         )}
       </div>
@@ -94,7 +94,7 @@ export function PostingCardAboutCompany({
 
         {isEditing ? (
           industryTagsDraft.length === 0 ? (
-            <p className="posting-card-details__empty-value">None</p>
+            <p className="posting-card-details__empty-value">—</p>
           ) : (
             <div className="posting-card-about-company__pill-list">
               {industryTagsDraft.map((industry, index) => (
@@ -134,7 +134,7 @@ export function PostingCardAboutCompany({
             </div>
           )
         ) : company.industry_tags.length === 0 ? (
-          <p className="posting-card-details__empty-value">None</p>
+          <p className="posting-card-details__empty-value">—</p>
         ) : (
           <div className="posting-card-about-company__pill-list">
             {company.industry_tags.map((industry, index) => (
@@ -189,7 +189,7 @@ export function PostingCardAboutCompany({
             <p
               className={`posting-card-about-company__value${company.employee_range === null ? ' posting-card-details__empty-value' : ''}`}
             >
-              {company.employee_range?.value ?? 'None'}
+              {company.employee_range?.value ?? '—'}
             </p>
           )}
         </div>

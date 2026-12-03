@@ -1,3 +1,4 @@
+import type { Language } from '../../../firstVisitLanguage'
 import type { MatchGroup, MatchTarget } from '../../../profile/types/profileMatch'
 import type {
   CompensationEntry,
@@ -31,21 +32,27 @@ export function formatAddressPreview(address: string | null): string | null {
   return text.length > 80 ? `${text.slice(0, 79)}…` : text
 }
 
-export function formatWeeklyHours(weeklyHours: WeeklyHours) {
+export function formatWeeklyHours(weeklyHours: WeeklyHours, language: Language = 'en') {
   const { minimum, maximum } = weeklyHours
+  if (weeklyHours.origin === 'source' && (minimum ?? 0) === 0 && (maximum ?? 0) === 0) return null
+  const [unit, from, upTo] = {
+    en: ['hours/week', 'From', 'Up to'], 'zh-CN': ['小时/周', '至少', '最多'],
+    de: ['Std./Woche', 'Ab', 'Bis zu'], fr: ['h/semaine', 'À partir de', 'Jusqu’à'],
+  }[language]
+  const number = new Intl.NumberFormat(language)
 
   if (minimum !== null && maximum !== null) {
     return minimum === maximum
-      ? `${minimum} hours/week`
-      : `${minimum}–${maximum} hours/week`
+      ? `${number.format(minimum)} ${language === 'en' && minimum === 1 ? 'hour/week' : unit}`
+      : `${number.format(minimum)}–${number.format(maximum)} ${unit}`
   }
 
   if (minimum !== null) {
-    return `From ${minimum} hours/week`
+    return `${from} ${number.format(minimum)} ${language === 'en' && minimum === 1 ? 'hour/week' : unit}`
   }
 
   if (maximum !== null) {
-    return `Up to ${maximum} hours/week`
+    return `${upTo} ${number.format(maximum)} ${language === 'en' && maximum === 1 ? 'hour/week' : unit}`
   }
 
   return null
