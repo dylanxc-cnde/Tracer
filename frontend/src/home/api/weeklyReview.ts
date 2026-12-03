@@ -64,13 +64,6 @@ const berlinDayFormat = new Intl.DateTimeFormat('en', {
   timeZone: assessmentTimeZone, calendar: 'gregory', numberingSystem: 'latn',
   year: 'numeric', month: '2-digit', day: '2-digit',
 })
-export const reviewTimeFormat = new Intl.DateTimeFormat('en-GB', {
-  timeZone: assessmentTimeZone, dateStyle: 'medium', timeStyle: 'short',
-})
-export const reviewInterviewTimeFormat = new Intl.DateTimeFormat('en-GB', {
-  timeZone: assessmentTimeZone, year: 'numeric', month: 'short', day: 'numeric',
-  hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset',
-})
 
 export function berlinReviewDay(date: Date) {
   const { year, month, day } = Object.fromEntries(berlinDayFormat.formatToParts(date).map(({ type, value }) => [type, value]))
@@ -206,25 +199,29 @@ export function confirmsWeeklyReview(received: WeeklyReviewReceipt, request: Sav
     received.tracking_snapshot.file_sha256 === request.expected_tracking_file_sha256
 }
 
+const conflicts = {
+  'home.weekly_review_revision_conflict': 'revisionConflict',
+  'home.weekly_review_feedback_changed': 'feedbackConflict',
+  'home.weekly_review_tracking_changed': 'trackingConflict',
+  'home.weekly_review_tracking_required': 'noTrackingSave',
+  'home.weekly_review_id_conflict': 'saveConflict',
+} as const
+
+export type WeeklyReviewErrorCode =
+  | typeof conflicts[keyof typeof conflicts]
+  | 'readFailed' | 'saveFailed' | 'originalFile' | 'differentFile' | 'invalidReview' | 'invalidWeek'
+
 export class WeeklyReviewError extends Error {
+  readonly code: WeeklyReviewErrorCode
   readonly uncertain: boolean
   readonly workspaceChanged: boolean
 
-  constructor(message: string, { uncertain = false, workspaceChanged = false } = {}) {
-    super(message)
+  constructor(code: WeeklyReviewErrorCode, { uncertain = false, workspaceChanged = false } = {}) {
+    super(code)
+    this.code = code
     this.uncertain = uncertain
     this.workspaceChanged = workspaceChanged
   }
-}
-
-const readFailure = 'Could not read the weekly review. Try again.'
-const unconfirmedSave = 'Could not confirm the save. Read the saved week before retrying.'
-const conflicts: Record<string, string> = {
-  'home.weekly_review_revision_conflict': 'A newer review was saved for this week. Read the saved week and review your draft before saving.',
-  'home.weekly_review_feedback_changed': 'The selected interview feedback changed. Read the saved week and choose the feedback again.',
-  'home.weekly_review_tracking_changed': 'The saved tracking conditions or observation changed. Read the saved week before confirming your plan.',
-  'home.weekly_review_tracking_required': 'Start observation tracking in Market before confirming the next week’s conditions.',
-  'home.weekly_review_id_conflict': 'This save could not be matched to its original request. Read the saved week before starting another save.',
 }
 
 async function request(week: string, workspaceFile: string, signal: AbortSignal, body?: SaveWeeklyReview) {
@@ -233,32 +230,31 @@ async function request(week: string, workspaceFile: string, signal: AbortSignal,
     method: saving ? 'POST' : 'GET', signal, cache: 'no-store', redirect: 'error',
     headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile, ...(saving && { 'Content-Type': 'application/json' }) },
     ...(saving && { body: JSON.stringify(body) }),
-  }).catch(() => { throw new WeeklyReviewError(saving ? unconfirmedSave : readFailure, { uncertain: saving }) })
+  }).catch(() => { throw new WeeklyReviewError(saving ? 'saveFailed' : 'readFailed', { uncertain: saving }) })
   const value: unknown = await response.json().catch(() => null)
   signal.throwIfAborted()
   if (response.ok) {
     if (readPostingCardEditWorkspace(response) === workspaceFile) return value
-    throw new WeeklyReviewError('Could not verify the original workspace. Reopen it and read the saved week.', { uncertain: saving })
+    throw new WeeklyReviewError('originalFile', { uncertain: saving })
   }
   const code = record(value) && text(value.detail) ? value.detail : ''
   if (code === 'posting.card_edit_workspace_changed') {
-    throw new WeeklyReviewError('The local workspace changed. Return to the original workspace and read the saved week.', { workspaceChanged: true })
+    throw new WeeklyReviewError('differentFile', { workspaceChanged: true })
   }
-  if (response.status === 409 && Object.hasOwn(conflicts, code)) throw new WeeklyReviewError(conflicts[code])
+  if (response.status === 409 && Object.hasOwn(conflicts, code)) throw new WeeklyReviewError(conflicts[code as keyof typeof conflicts])
   if (response.status === 422) {
-    throw new WeeklyReviewError(saving ? 'Check the review note, feedback selection and tracking conditions.'
-      : 'Choose a Monday in the current or an earlier Berlin week.')
+    throw new WeeklyReviewError(saving ? 'invalidReview' : 'invalidWeek')
   }
-  throw new WeeklyReviewError(saving ? unconfirmedSave : readFailure, { uncertain: saving })
+  throw new WeeklyReviewError(saving ? 'saveFailed' : 'readFailed', { uncertain: saving })
 }
 
 export async function getWeeklyReview(week: string, workspaceFile: string, signal: AbortSignal) {
   const value = await request(week, workspaceFile, signal)
-  if (!reviewRead(value, week)) throw new WeeklyReviewError(readFailure)
+  if (!reviewRead(value, week)) throw new WeeklyReviewError('readFailed')
   return value
 }
 export async function saveWeeklyReview(week: string, workspaceFile: string, body: SaveWeeklyReview, signal: AbortSignal) {
   const value = await request(week, workspaceFile, signal, body)
-  if (!receipt(value, week) || !confirmsWeeklyReview(value, body)) throw new WeeklyReviewError(unconfirmedSave, { uncertain: true })
+  if (!receipt(value, week) || !confirmsWeeklyReview(value, body)) throw new WeeklyReviewError('saveFailed', { uncertain: true })
   return value
 }

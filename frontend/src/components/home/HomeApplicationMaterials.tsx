@@ -3,6 +3,7 @@ import type { RefObject } from 'react'
 import { hasVisibleApplicationMaterialText } from '../../home/applicationMaterials'
 import type { ApplicationMaterialDraft, ApplicationMaterialErrors, ApplicationMaterialReference } from '../../home/applicationMaterials'
 import { useApplicationMaterialRead } from './useApplicationMaterialRead'
+import { useHomeRecordsCopy } from './homeRecordsCopy'
 import '../posting-card/details/components/PostingCardMatch.css'
 import './HomeApplicationMaterials.css'
 
@@ -69,38 +70,43 @@ export function ApplicationMaterialFields({ draft, errors, inputs, onChange }: {
 export function RecordedApplicationMaterials({ record, titleId, workspaceFile }: {
   record: ApplicationMaterialReference; titleId: string; workspaceFile?: string
 }) {
-  const reader = useApplicationMaterialRead(record, 'Could not read saved material versions. Try again.', workspaceFile)
+  const { copy } = useHomeRecordsCopy()
+  const reader = useApplicationMaterialRead(record, copy('failedMaterials'), workspaceFile, copy('originalMaterials'))
   const { shown } = reader
   const materials = shown?.kind === 'ready' ? shown.value : null
 
   return <div className="home-application-materials">
     <button ref={reader.opener} className="home-page__record-action" type="button" aria-describedby={titleId}
       aria-expanded={reader.open} aria-controls={reader.panelId}
-      onClick={() => reader.open ? reader.close() : void reader.load()}>View material versions</button>
+      onClick={() => reader.open ? reader.close() : void reader.load()}>{copy('openMaterials')}</button>
     <div ref={reader.frameRef} id={reader.panelId} className="home-application-materials__reveal">
       <div ref={reader.contentRef} inert={!reader.open}>
         {shown && <section className="posting-match posting-match__panel home-application-materials__panel"
           aria-labelledby={`${reader.panelId}-title`} onKeyDown={event => {
-            if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.stopPropagation(); reader.close() }
+            if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              event.stopPropagation()
+              reader.close()
+            }
           }}>
           <div className="posting-match__heading">
-            <h3 id={`${reader.panelId}-title`} ref={reader.heading} tabIndex={-1}>Saved material versions</h3>
-            <button type="button" onClick={reader.close}>Close material versions</button>
+            <h3 id={`${reader.panelId}-title`} ref={reader.heading} tabIndex={-1}>{copy('savedMaterials')}</h3>
+            <button type="button" onClick={reader.close}>{copy('closeMaterials')}</button>
           </div>
-          {shown.kind === 'loading' && <p role="status">Reading saved material versions…</p>}
+          {shown.kind === 'loading' && <p role="status">{copy('loadingMaterials')}</p>}
           {shown.kind === 'error' && <>
             <p role="alert" className="posting-match__error">{shown.message}</p>
-            <button type="button" onClick={() => void reader.load()}>Retry material versions</button>
+            <button type="button" onClick={() => void reader.load()}>{copy('retryMaterials')}</button>
           </>}
           {materials && [
-            { label: 'CV', version: materials.cv_version, text: materials.cv_text },
-            { label: 'Cover letter', version: materials.cover_letter_version, text: materials.cover_letter_text },
+            { label: copy('cv'), version: materials.cv_version, text: materials.cv_text },
+            { label: copy('coverLetter'), version: materials.cover_letter_version, text: materials.cover_letter_text },
           ].map(({ label, version, text }) => version !== null && <section key={label} className="home-application-materials__item">
             <h4>{label}</h4>
             <p>{version}</p>
-            {text === null ? <p>No text saved for this version.</p>
+            {text === null ? <p>{copy('noMaterialText')}</p>
                 : hasVisibleApplicationMaterialText(text) ? <pre className="home-application-materials__text">{text}</pre>
-                : <p>Saved text contains only invisible characters.</p>}
+                : <p>{copy('blankMaterialText')}</p>}
           </section>)}
         </section>}
       </div>

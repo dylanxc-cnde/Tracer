@@ -2,6 +2,7 @@ import { formatDay, precisionLabels, regions, workModes } from './observations'
 import type { Workplace } from './observations'
 import { changedFieldLabels } from './marketTracking'
 import type { ObservationChange } from './marketTracking'
+import { languages, useFirstVisitLanguage } from '../firstVisitLanguage'
 
 type ChangedField = ObservationChange['changed_fields'][number]
 type ObservedValue = string | Workplace[] | null
@@ -51,10 +52,12 @@ function CapturedField({ field, side, observation }: {
 }
 
 export function MarketTrackedFieldEvidence({ change, observedOn }: { change: ObservationChange; observedOn: string }) {
+  const { language } = useFirstVisitLanguage()
+  const compare = ['Compare changed fields', '对比变化内容', 'Geänderte Angaben vergleichen', 'Comparer les informations modifiées'][languages.indexOf(language)]
   if (change.changed_fields.length === 0) return null
   const { job } = change
   return <details className="market-tracking__field-comparison information-details">
-    <summary>Compare changed fields</summary>
+    <summary>{compare}</summary>
     <dl className="information-reveal">{change.changed_fields.map(field => {
       const prior = change.previous_evidence?.[field]
       const previous = prior && { value: prior.value, observedOn: prior.observation.observed_on,

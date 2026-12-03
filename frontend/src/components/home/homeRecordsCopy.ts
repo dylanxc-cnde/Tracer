@@ -1,6 +1,17 @@
 import { languages, useFirstVisitLanguage } from '../../firstVisitLanguage'
 
 const messages = {
+  openMaterials: ['View material versions', '查看申请材料版本', 'Versionen der Unterlagen ansehen', 'Voir les versions des documents'],
+  savedMaterials: ['Saved material versions', '已保存的申请材料版本', 'Gespeicherte Versionen der Unterlagen', 'Versions enregistrées des documents'],
+  closeMaterials: ['Close material versions', '关闭材料版本', 'Versionen der Unterlagen schließen', 'Fermer les versions des documents'],
+  loadingMaterials: ['Reading saved material versions…', '正在加载申请材料版本…', 'Versionen der Unterlagen werden geladen…', 'Chargement des versions des documents…'],
+  retryMaterials: ['Retry material versions', '重新加载材料版本', 'Versionen der Unterlagen erneut laden', 'Recharger les versions des documents'],
+  failedMaterials: ['Could not read saved material versions. Try again.', '暂时无法加载材料版本，请重试。', 'Versionen der Unterlagen konnten nicht geladen werden. Versuche es erneut.', 'Impossible de charger les versions des documents. Réessayez.'],
+  originalMaterials: ['Open the original data file, then retry.', '请打开原来的数据文件，再重试。', 'Öffne die ursprüngliche Datendatei und versuche es erneut.', 'Ouvrez le fichier de données d’origine, puis réessayez.'],
+  cv: ['CV', '简历', 'Lebenslauf', 'CV'],
+  coverLetter: ['Cover letter', '求职信', 'Anschreiben', 'Lettre de motivation'],
+  noMaterialText: ['No text saved for this version.', '这个版本没有保存正文。', 'Für diese Version ist kein Text gespeichert.', 'Aucun texte enregistré pour cette version.'],
+  blankMaterialText: ['Saved text contains only invisible characters.', '此版本没有可显示的文字。', 'Dieser Text enthält keine sichtbaren Zeichen.', 'Cette version ne contient aucun caractère visible.'],
   taskTitle: ['Task title', '任务名称', 'Aufgabentitel', 'Intitulé de la tâche'],
   nextTask: ['Your next step', '你的下一步', 'Dein nächster Schritt', 'Votre prochaine étape'],
   dueDate: ['Due date', '截止日期', 'Fällig am', 'Date d’échéance'],

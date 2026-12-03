@@ -1,13 +1,16 @@
 import { useLayoutEffect, useState } from 'react'
 import { applicationMaterialsMatchRecord } from '../../home/applicationMaterials'
 import type { ApplicationMaterialReference } from '../../home/applicationMaterials'
-import { getApplicationMaterials } from '../../home/api/home'
+import { getApplicationMaterials, HomeLibraryChangedError } from '../../home/api/home'
 import { useInformationHeight } from '../motion/useInformationHeight'
 import { useHomeRecordRead } from './useHomeRecordRead'
 
-export function useApplicationMaterialRead(record: ApplicationMaterialReference, unreadable: string, workspaceFile?: string) {
+export function useApplicationMaterialRead(record: ApplicationMaterialReference, unreadable: string, workspaceFile?: string, wrongFile?: string) {
   const reader = useHomeRecordRead(async signal => {
-    const materials = await getApplicationMaterials(record.application_id, signal, workspaceFile)
+    const materials = await getApplicationMaterials(record.application_id, signal, workspaceFile).catch(error => {
+      if (!wrongFile) throw error
+      throw new Error(error instanceof HomeLibraryChangedError ? wrongFile : unreadable)
+    })
     if (!applicationMaterialsMatchRecord(materials, record)) throw new Error(unreadable)
     return materials
   }, unreadable)

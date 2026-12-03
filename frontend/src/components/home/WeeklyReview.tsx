@@ -1,17 +1,18 @@
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
-import { confirmsWeeklyReview, currentReviewWeek, getWeeklyReview, isReviewWeek, reviewTimeFormat, reviewInterviewTimeFormat, addReviewDays,
+import { confirmsWeeklyReview, currentReviewWeek, getWeeklyReview, isReviewWeek, addReviewDays,
   saveWeeklyReview, weeklyInterviewKey, WeeklyReviewError } from '../../home/api/weeklyReview'
-import type { SaveWeeklyReview, WeeklyReviewFeedback, WeeklyReviewInterview, WeeklyReviewRead, WeeklyReviewReceipt } from '../../home/api/weeklyReview'
+import type { SaveWeeklyReview, WeeklyReviewErrorCode, WeeklyReviewFeedback, WeeklyReviewInterview, WeeklyReviewRead, WeeklyReviewReceipt } from '../../home/api/weeklyReview'
 import { SavedDecisionDetails } from '../../market/MarketSavedDecisions'
 import type { MarketDecision } from '../../market/decisions'
 import type { TrackingConditions } from '../../market/marketTracking'
-import { formatDay, regions } from '../../market/observations'
+import { regions } from '../../market/observations'
 import { SearchResultViewer } from '../search/SearchResultViewer'
 import { useModalSurface } from '../motion/useModalSurface'
 import { visiblePostingText } from '../posting-card/details/PostingCardFormatters'
 import { RecordedApplicationMaterials } from './HomeApplicationMaterials'
 import { WeeklyMarketActivity } from './WeeklyMarketActivity'
 import type { WeeklyEvidenceRecord } from './WeeklyMarketActivity'
+import { useWeeklyReviewCopy } from './weeklyReviewCopy'
 import './WeeklyReview.css'
 
 type ConditionField = keyof TrackingConditions
@@ -24,37 +25,32 @@ export type WeeklyReviewSession = {
   attempts: Map<string, SaveWeeklyReview>
 }
 const noteLimit = 2_000
-const reviewFailure = 'Could not read the weekly review. Try again.'
-const saveFailure = 'Could not confirm the save. Read the saved week before retrying.'
+type ReviewDisplay = ReturnType<typeof useWeeklyReviewCopy>
 
 function feedbackKey(feedback: WeeklyReviewFeedback) {
   return `${weeklyInterviewKey(feedback)}:${feedback.reflection.revision}`
 }
 
-function conditionName({ region, role }: TrackingConditions) {
-  return `${conditionValue('role', role)} · ${conditionValue('region', region)}`
+function conditionName({ region, role }: TrackingConditions, copy: ReviewDisplay['copy']) {
+  return `${conditionValue('role', role, copy)} · ${conditionValue('region', region, copy)}`
 }
 
-function conditionValue(field: ConditionField, value: string | null) {
-  if (field === 'role') return value ?? 'All roles'
-  return value === 'unknown' ? 'Unknown region' : value ? regions[value as keyof typeof regions] : 'All regions'
-}
-
-function appointmentTime(event: WeeklyReviewInterview['event']) {
-  return reviewInterviewTimeFormat.format(new Date(event.starts_at))
+function conditionValue(field: ConditionField, value: string | null, copy: ReviewDisplay['copy']) {
+  if (field === 'role') return value ?? copy('allRoles')
+  return value === 'unknown' ? copy('unknownRegion') : value ? regions[value as keyof typeof regions] : copy('allRegions')
 }
 
 function visibleSessionTitle(title: string) {
   return title.replace(/[\t\n\f\r ]+/gu, ' ').trim()
 }
 
-function disambiguateSession(item: WeeklyReviewInterview, sessions: WeeklyReviewInterview[]) {
+function disambiguateSession(item: WeeklyReviewInterview, sessions: WeeklyReviewInterview[], { copy, interviewTime }: ReviewDisplay) {
   const { event } = item
   const title = visibleSessionTitle(event.title)
-  const time = appointmentTime(event)
+  const time = interviewTime(event.starts_at)
   return sessions.some(({ event: other }) => other.event_id !== event.event_id && other.cancelled === event.cancelled &&
-    visibleSessionTitle(other.title) === title && appointmentTime(other) === time)
-    ? ` · Interview reference ${event.event_id}` : ''
+    visibleSessionTitle(other.title) === title && interviewTime(other.starts_at) === time)
+    ? ` · ${copy('interviewReference')} ${event.event_id}` : ''
 }
 
 function newDraft(): Draft {
@@ -65,6 +61,7 @@ function InterviewEvidence({ item, decisions, distinction = '', workspaceFile, o
   item: WeeklyReviewInterview | WeeklyReviewFeedback; decisions: MarketDecision[]; distinction?: string
   workspaceFile: string; onOpen: OpenEvidence; openingDisabled: boolean
 }) {
+  const { copy, day, timestamp, interviewTime } = useWeeklyReviewCopy()
   const titleId = useId()
   const dateId = useId()
   const describedBy = `${titleId} ${dateId}`
@@ -72,29 +69,29 @@ function InterviewEvidence({ item, decisions, distinction = '', workspaceFile, o
   const reflection = 'reflection' in item ? item.reflection : null
   return <article className="weekly-review__evidence" aria-labelledby={titleId} aria-describedby={dateId}>
     <h4 id={titleId}>{event.title}</h4>
-    <p id={dateId}><time dateTime={event.starts_at}>{appointmentTime(event)}</time>
-      {event.cancelled && ' · Cancelled'}{distinction} · Applied <time dateTime={application.applied_on}>{formatDay(application.applied_on)}</time></p>
+    <p id={dateId}><time dateTime={event.starts_at}>{interviewTime(event.starts_at)}</time>
+      {event.cancelled && ` · ${copy('cancelled')}`}{distinction} · {copy('applied')} <time dateTime={application.applied_on}>{day(application.applied_on)}</time></p>
     {reflection ? <details>
-      <summary>Read interview feedback</summary>
+      <summary>{copy('readFeedback')}</summary>
       <p className="weekly-review__text">{reflection.text}</p>
-    </details> : <p>No feedback saved for this interview.</p>}
+    </details> : <p>{copy('noInterviewFeedback')}</p>}
     <div className="weekly-review__actions">
       <button type="button" aria-haspopup="dialog" aria-describedby={describedBy} disabled={openingDisabled}
         onClick={event => onOpen('event', item, event.currentTarget)}>
-        Open saved interview
+        {copy('openInterview')}
       </button>
       <button type="button" aria-haspopup="dialog" aria-describedby={describedBy} disabled={openingDisabled}
         onClick={event => onOpen('application', item, event.currentTarget)}>
-        Open original application
+        {copy('openApplication')}
       </button>
     </div>
     {(application.cv_version || application.cover_letter_version) &&
       <RecordedApplicationMaterials record={application} titleId={titleId} workspaceFile={workspaceFile} />}
     {decisions.length > 0 && <div className="weekly-review__interview-decisions">
-      <h5>Decisions using this application’s evaluation before the interview</h5>
+      <h5>{copy('decisionsForInterview')}</h5>
       {decisions.map(decision => <details key={decision.decision_id}>
-        <summary>{decision.action === 'follow_up' ? 'Follow up' : 'Decide later'} · {decision.source.kind === 'observation' ? 'Observed posting' : 'Saved card'} ·{' '}
-          <time dateTime={decision.captured_at}>{reviewTimeFormat.format(new Date(decision.captured_at))}</time></summary>
+        <summary>{copy(decision.action === 'follow_up' ? 'followUp' : 'later')} · {copy(decision.source.kind === 'observation' ? 'observedPosting' : 'savedCard')} ·{' '}
+          <time dateTime={decision.captured_at}>{timestamp(decision.captured_at)}</time></summary>
         <SavedDecisionDetails saved={decision} workspace={workspaceFile} />
       </details>)}
     </div>}
@@ -105,13 +102,14 @@ function SavedReview({ review, decisions, distinction, workspaceFile, onOpen, la
   review: WeeklyReviewReceipt; decisions: MarketDecision[]; workspaceFile: string
   distinction: string; onOpen: OpenEvidence; latest: boolean; openingDisabled: boolean
 }) {
+  const { copy, day, timestamp } = useWeeklyReviewCopy()
   const { saved_at: savedAt, applies_from: applied, tracking_snapshot: snapshot, feedback } = review
   return <details open={latest} className="weekly-review__saved">
-    <summary>Review saved <time dateTime={savedAt}>{reviewTimeFormat.format(new Date(savedAt))}</time></summary>
+    <summary>{copy('reviewSaved')} <time dateTime={savedAt}>{timestamp(savedAt)}</time></summary>
     <p className="weekly-review__text">{review.note}</p>
-    <p>Observation conditions · {conditionName(review.previous_conditions)} → {conditionName(review.conditions)}</p>
-    <p>Applied <time dateTime={applied}>{formatDay(applied)}</time> for future observations.
-      Based on the batch observed <time dateTime={snapshot.observed_on}>{formatDay(snapshot.observed_on)}</time>.</p>
+    <p>{copy('conditionsChanged')} · {conditionName(review.previous_conditions, copy)} → {conditionName(review.conditions, copy)}</p>
+    <p>{copy('appliesOn')} <time dateTime={applied}>{day(applied)}</time> {copy('futureObservations')}{' '}
+      {copy('batchObserved')} <time dateTime={snapshot.observed_on}>{day(snapshot.observed_on)}</time>.</p>
     {feedback && <InterviewEvidence item={feedback} decisions={decisions} distinction={distinction}
       workspaceFile={workspaceFile} onOpen={onOpen} openingDisabled={openingDisabled} />}
   </details>
@@ -122,6 +120,8 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
   onClose: () => void
   onOpenApplication: (applicationId: string, cardKey: string, workspaceFile: string) => void
 }) {
+  const display = useWeeklyReviewCopy()
+  const { copy, day, interviewTime } = display
   const [week, setWeek] = useState(session.week ?? currentReviewWeek)
   const [weekInput, setWeekInput] = useState(week)
   const [data, setData] = useState<WeeklyReviewRead | null>(null)
@@ -133,10 +133,10 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
   })
   const [reading, setReading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const [weekError, setWeekError] = useState('')
-  const [noteError, setNoteError] = useState('')
+  const [error, setError] = useState<WeeklyReviewErrorCode | ''>('')
+  const [notice, setNotice] = useState<'savedNotice' | 'notSavedYet' | ''>('')
+  const [weekError, setWeekError] = useState(false)
+  const [noteError, setNoteError] = useState(false)
   const [evidence, setEvidence] = useState<WeeklyEvidenceRecord | null>(null)
   const pending = useRef<AbortController | null>(null)
   const opener = useRef<HTMLButtonElement | null>(null)
@@ -174,8 +174,8 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
     setDraft(null)
     setEditing(false)
     setRecovery(null)
-    setNoteError('')
-    setNotice('Your review and observation conditions were saved.')
+    setNoteError(false)
+    setNotice('savedNotice')
     focusSaved.current = true
   }
 
@@ -193,11 +193,11 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
       if (recovery) {
         const stored = result.reviews.find(review => review.operation_id === recovery.request.operation_id)
         if (stored) {
-          if (!confirmsWeeklyReview(stored, recovery.request)) throw new WeeklyReviewError(saveFailure)
+          if (!confirmsWeeklyReview(stored, recovery.request)) throw new WeeklyReviewError('saveFailed')
           confirmSaved()
         } else {
           setRecovery({ ...recovery, checked: true })
-          setNotice('The original workspace has no receipt for this save. You can retry the same save.')
+          setNotice('notSavedYet')
         }
       }
       setData(result)
@@ -210,7 +210,7 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
         setEditing(true)
       }
     } catch (caught) {
-      if (!request.signal.aborted) setError(caught instanceof WeeklyReviewError ? caught.message : reviewFailure)
+      if (!request.signal.aborted) setError(caught instanceof WeeklyReviewError ? caught.code : 'readFailed')
     } finally {
       if (pending.current === request) {
         pending.current = null
@@ -232,7 +232,7 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
     setDraft(next)
     session.week = week
     session.drafts.set(week, next)
-    setNoteError('')
+    setNoteError(false)
   }
 
   function editCondition<Field extends ConditionField>(field: Field, value: TrackingConditions[Field], confirmed = false) {
@@ -252,12 +252,12 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
   function openWeek() {
     if (reading || saving || recovery) return
     if (!isReviewWeek(weekInput) || weekInput > todayWeek) {
-      setWeekError('Choose a Monday in the current or an earlier Berlin week.')
+      setWeekError(true)
       return
     }
     if (weekInput === week) return
-    setWeekError('')
-    setNoteError('')
+    setWeekError(false)
+    setNoteError(false)
     setNotice('')
     setError('')
     setData(null)
@@ -272,7 +272,7 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
     if (!data?.tracking || !draft || !nextConditions || error || reading || saving || pending.current || (recovery && !recovery.checked)) return
     const note = draft.note.trim()
     if (!recovery && (!visiblePostingText(note) || Array.from(note).length > noteLimit)) {
-      setNoteError('Enter a review note of up to 2,000 characters.')
+      setNoteError(true)
       noteField.current?.focus()
       return
     }
@@ -305,8 +305,8 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
       confirmSaved()
     } catch (caught) {
       if (!request.signal.aborted) {
-        const failure = caught instanceof WeeklyReviewError ? caught : new WeeklyReviewError(saveFailure, { uncertain: true })
-        setError(failure.message)
+        const failure = caught instanceof WeeklyReviewError ? caught : new WeeklyReviewError('saveFailed', { uncertain: true })
+        setError(failure.code)
         const keepAttempt = failure.uncertain || (recovery !== null && failure.workspaceChanged)
         if (!keepAttempt) session.attempts.delete(week)
         setRecovery(keepAttempt ? { request: requestBody, checked: false } : null)
@@ -337,111 +337,110 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
   }
 
   return <>
-    <dialog ref={dialog} className="weekly-review app-modal" aria-label="Weekly review" onCancel={event => {
+    <dialog ref={dialog} className="weekly-review app-modal" aria-label={copy('title')} onCancel={event => {
       event.preventDefault()
       if (!saving && !evidence) close(onClose)
     }}>
       <header className="weekly-review__header">
-        <h2 ref={title} tabIndex={-1}>Weekly review</h2>
-        <button type="button" aria-disabled={saving} onClick={() => { if (!saving) close(onClose) }}>Close weekly review</button>
+        <h2 ref={title} tabIndex={-1}>{copy('title')}</h2>
+        <button type="button" aria-disabled={saving} onClick={() => { if (!saving) close(onClose) }}>{copy('close')}</button>
       </header>
       <form className="weekly-review__week" onSubmit={event => { event.preventDefault(); openWeek() }}>
-        <label>Week starting Monday
+        <label>{copy('weekStart')}
           <input type="date" required min="0001-01-01" max={todayWeek} value={weekInput} disabled={saving || Boolean(recovery)}
-            onChange={event => { setWeekInput(event.target.value); setWeekError('') }} />
+            onChange={event => { setWeekInput(event.target.value); setWeekError(false) }} />
         </label>
         <div className="weekly-review__actions">
-          <button type="submit" disabled={reading || saving || !!recovery || weekInput === week}>Open review week</button>
+          <button type="submit" disabled={reading || saving || !!recovery || weekInput === week}>{copy('openWeek')}</button>
           <button type="button" disabled={reading || saving} onClick={() => void read()}>
-            {error || recovery ? 'Read saved week' : 'Refresh weekly review'}
+            {copy(error || recovery ? 'readSaved' : 'refresh')}
           </button>
         </div>
       </form>
-      {weekError && <p role="alert">{weekError}</p>}
+      {weekError && <p role="alert">{copy('invalidWeek')}</p>}
       <p className="weekly-review__muted">
-        <time dateTime={week}>{formatDay(week)}</time> to <time dateTime={addReviewDays(week, 6)}>{formatDay(addReviewDays(week, 6))}</time> · Berlin dates
+        {copy('rangeStart')}<time dateTime={week}>{day(week)}</time> {copy('rangeTo')} <time dateTime={addReviewDays(week, 6)}>{day(addReviewDays(week, 6))}</time> · {copy('berlinDates')}
       </p>
-      {reading && <p role="status">Reading saved week…</p>}
-      {saving && <p role="status">Saving weekly review…</p>}
-      {error && <p role="alert">{error}{data && ' The last verified week is still shown.'}</p>}
-      {notice && <p role="status">{notice}</p>}
+      {reading && <p role="status">{copy('reading')}</p>}
+      {saving && <p role="status">{copy('saving')}</p>}
+      {error && <p role="alert">{copy(error)}{data && copy('lastResult')}</p>}
+      {notice && <p role="status">{copy(notice)}</p>}
       {data && <>
-        <section className="weekly-review__section" aria-label="Saved weekly reviews">
-          <h3 ref={statusHeading} tabIndex={-1}>Saved reviews</h3>
-          {data.reviews.length === 0 && <p>No review saved for this week.</p>}
+        <section className="weekly-review__section" aria-label={copy('savedSection')}>
+          <h3 ref={statusHeading} tabIndex={-1}>{copy('saved')}</h3>
+          {data.reviews.length === 0 && <p>{copy('noSaved')}</p>}
           {data.reviews.map((review, index) => <SavedReview key={review.operation_id} review={review} latest={index === 0}
             decisions={review.feedback ? data.interview_decisions?.[weeklyInterviewKey(review.feedback)] ?? [] : []}
-            distinction={review.feedback ? disambiguateSession(review.feedback, interviews) : ''}
+            distinction={review.feedback ? disambiguateSession(review.feedback, interviews, display) : ''}
             workspaceFile={workspaceFile} onOpen={openEvidence} openingDisabled={saving} />)}
           {data.tracking && !editing && <button type="button" disabled={reading || !!error} onClick={() => {
             setDraft(newDraft())
             setEditing(true)
-          }}>Write another review</button>}
+          }}>{copy('another')}</button>}
         </section>
-        <section className="weekly-review__section" aria-label="Interview feedback for this week">
-          <h3>Interview feedback</h3>
-          {!interviews.length && <p>No linked interviews for this week.</p>}
+        <section className="weekly-review__section" aria-label={copy('interviewSection')}>
+          <h3>{copy('interviews')}</h3>
+          {!interviews.length && <p>{copy('noInterviews')}</p>}
           {interviews.map(item => <InterviewEvidence key={item.event.event_id} item={item} workspaceFile={workspaceFile}
-            distinction={disambiguateSession(item, interviews)} decisions={data.interview_decisions?.[weeklyInterviewKey(item)] ?? []}
+            distinction={disambiguateSession(item, interviews, display)} decisions={data.interview_decisions?.[weeklyInterviewKey(item)] ?? []}
             onOpen={openEvidence} openingDisabled={saving} />)}
         </section>
         {data.market && <WeeklyMarketActivity market={data.market} workspaceFile={workspaceFile}
           onOpenRecord={openRecord} openingDisabled={saving} />}
-        <section className="weekly-review__section" aria-label="Next observation week">
-          <h3>Next observation week</h3>
-          {!data.tracking && <p>Start observation tracking in Market to set conditions here.</p>}
+        <section className="weekly-review__section" aria-label={copy('next')}>
+          <h3>{copy('next')}</h3>
+          {!data.tracking && <p>{copy('noTracking')}</p>}
           {data.tracking && <>
-            <p>Current conditions · {conditionName(data.tracking.settings.conditions)}</p>
+            <p>{copy('currentConditions')} · {conditionName(data.tracking.settings.conditions, copy)}</p>
             <p><a href={data.tracking.settings.source.url} target="_blank" rel="noreferrer">{data.tracking.settings.source.name}</a>
-              {' · Observed '}<time dateTime={data.tracking.latest.observed_on}>{formatDay(data.tracking.latest.observed_on)}</time></p>
-            <p className="weekly-review__muted">Saving applies the chosen conditions now to future observations.</p>
+              {` · ${copy('observed')} `}<time dateTime={data.tracking.latest.observed_on}>{day(data.tracking.latest.observed_on)}</time></p>
+            <p className="weekly-review__muted">{copy('saveApplies')}</p>
           </>}
-          {draft && editing && nextConditions && <form aria-label="Save weekly review" onSubmit={event => { event.preventDefault(); void submit() }}>
+          {draft && editing && nextConditions && <form aria-label={copy('saveForm')} onSubmit={event => { event.preventDefault(); void submit() }}>
             <fieldset disabled={saving || !!recovery}>
-              <label>Review note<textarea ref={noteField} value={draft.note} maxLength={noteLimit * 2} required rows={4}
+              <label>{copy('note')}<textarea ref={noteField} value={draft.note} maxLength={noteLimit * 2} required rows={4}
                 aria-invalid={!!noteError} onChange={event => updateDraft({ ...draft, note: event.target.value })} /></label>
-              {noteError && <p role="alert">{noteError}</p>}
-              <label><span id={feedbackLabelId}>Interview feedback (optional)</span>
+              {noteError && <p role="alert">{copy('invalidNote')}</p>}
+              <label><span id={feedbackLabelId}>{copy('feedbackChoice')}</span>
                 <select aria-labelledby={feedbackLabelId} value={pickedFeedback ? draft.feedbackKey : feedbackChanged ? 'unavailable' : ''}
                   aria-describedby={feedbackChanged ? feedbackChangedId : undefined}
                   onChange={event => updateDraft({ ...draft, feedbackKey: event.target.value })}>
-                  {feedbackChanged && <option value="unavailable" disabled>Previously selected feedback changed</option>}
-                  <option value="">No interview feedback</option>
+                  {feedbackChanged && <option value="unavailable" disabled>{copy('unavailableFeedback')}</option>}
+                  <option value="">{copy('noFeedbackChoice')}</option>
                   {data.interviews.map(item => <option key={feedbackKey(item)} value={feedbackKey(item)}>
-                    {item.event.title} · {appointmentTime(item.event)}{item.event.cancelled && ' · Cancelled'}{disambiguateSession(item, data.interviews)}
+                    {item.event.title} · {interviewTime(item.event.starts_at)}{item.event.cancelled && ` · ${copy('cancelled')}`}{disambiguateSession(item, data.interviews, display)}
                   </option>)}
                 </select>
               </label>
-              {feedbackChanged && <p role="alert" id={feedbackChangedId}>Choose the updated feedback or continue without it.</p>}
+              {feedbackChanged && <p role="alert" id={feedbackChangedId}>{copy('chooseFeedback')}</p>}
               <div className="weekly-review__conditions">
-                <label><span id={regionLabelId}>Next-week region</span>
+                <label><span id={regionLabelId}>{copy('nextRegion')}</span>
                   <select aria-labelledby={regionLabelId} value={nextConditions.region ?? ''}
                     onChange={event => editCondition('region', (event.target.value || null) as TrackingConditions['region'])}>
-                    <option value="">All regions</option>
+                    <option value="">{copy('allRegions')}</option>
                     {Object.entries(regions).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
-                    <option value="unknown">Unknown region</option>
+                    <option value="unknown">{copy('unknownRegion')}</option>
                   </select>
                 </label>
-                <label>Next-week role
-                  <input type="text" maxLength={200} value={nextConditions.role ?? ''} placeholder="All roles"
+                <label>{copy('nextRole')}
+                  <input type="text" maxLength={200} value={nextConditions.role ?? ''} placeholder={copy('allRoles')}
                     onChange={event => editCondition('role', event.target.value || null)} />
                 </label>
               </div>
               {currentConditions && conditionConflicts.map(field => {
-                const label = field === 'role' ? 'role' : 'region'
-                return <div key={field} className="weekly-review__evidence" aria-label={`Resolve next-week ${label}`}>
-                  <p role="alert">The saved {label} changed to {conditionValue(field, currentConditions[field])} while you were editing.
-                    Your draft says {conditionValue(field, nextConditions[field])}.</p>
+                const values = { field: copy(field), saved: conditionValue(field, currentConditions[field], copy), draft: conditionValue(field, nextConditions[field], copy) }
+                return <div key={field} className="weekly-review__evidence" aria-label={copy('resolveField', values)}>
+                  <p role="alert">{copy('fieldConflict', values)}</p>
                   <div className="weekly-review__actions">
-                    <button type="button" onClick={() => editCondition(field, currentConditions[field], true)}>Use saved {label}</button>
-                    <button type="button" onClick={() => editCondition(field, nextConditions[field], true)}>Keep my {label}</button>
+                    <button type="button" onClick={() => editCondition(field, currentConditions[field], true)}>{copy('useSaved', values)}</button>
+                    <button type="button" onClick={() => editCondition(field, nextConditions[field], true)}>{copy('keepMine', values)}</button>
                   </div>
                 </div>
               })}
             </fieldset>
             <button type="submit" className="weekly-review__primary"
               disabled={reading || saving || !!error || (recovery ? !recovery.checked : feedbackChanged || conditionConflicts.length > 0)}>
-              {recovery ? 'Retry same save' : 'Save review and apply conditions'}
+              {copy(recovery ? 'retrySave' : 'save')}
             </button>
           </form>}
         </section>
@@ -450,7 +449,7 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
     {evidence && <SearchResultViewer target={evidence.target}
       expectedCard={evidence.expectedCard}
       expectedInterviewApplication={evidence.interviewApplication}
-      expectedWorkspaceFile={workspaceFile} closeLabel="Back to weekly review"
+      expectedWorkspaceFile={workspaceFile} closeLabel={copy('back')}
       onClose={closeEvidence} onOpenApplicationInHome={(applicationId, cardKey, file) => {
         if (!saving) close(() => onOpenApplication(applicationId, cardKey, file))
       }} />}

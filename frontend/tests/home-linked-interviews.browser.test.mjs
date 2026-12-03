@@ -254,7 +254,7 @@ test('weekly review retains the draft across stale feedback and retries one scop
 
   currentFile = copy
   await reread.press('Enter')
-  await expect(dialog.getByRole('alert')).toContainText('Could not verify the original workspace.')
+  await expect(dialog.getByRole('alert')).toContainText('Open the original data file, then read the saved week.')
   await expect(retry).toBeDisabled()
   expect(attempts).toHaveLength(2)
   currentFile = original
@@ -262,7 +262,7 @@ test('weekly review retains the draft across stale feedback and retries one scop
   await expect(retry).toBeEnabled()
   currentFile = copy
   await retry.press('Enter')
-  await expect(dialog.getByRole('alert')).toContainText('The local workspace changed.')
+  await expect(dialog.getByRole('alert')).toContainText('The data file changed.')
   await expect(retry).toBeDisabled()
   // A's first request settles after the retry was refused by B.
   const committed = attempts[1]
@@ -276,8 +276,15 @@ test('weekly review retains the draft across stale feedback and retries one scop
   await expect(saved.getByText(note, { exact: true })).toBeVisible()
   await expect(dialog.getByRole('heading', { name: 'Saved reviews', exact: true })).toBeFocused()
   await expect(saved.locator('time[datetime="2026-11-26T09:30:00Z"]')).toBeVisible()
-  await saved.getByRole('button', { name: 'View material versions', exact: true }).press('Enter')
+  const materials = saved.getByRole('button', { name: 'View material versions', exact: true })
+  await materials.press('Enter')
   await expect(saved.getByText(material.cv_text, { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeVisible()
+  await expect(materials).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(open).toBeFocused()
+  await open.press('Enter')
   expect(materialProofs).toEqual([original])
   expect(attempts[0].expected_event_revision).toBe(0)
   expect(attempts[1]).toMatchObject({ note, expected_event_revision: 1, expected_reflection_revision: 1, expected_tracking_revision: 1,
@@ -301,7 +308,7 @@ test('weekly review retains the draft across stale feedback and retries one scop
   expect(unexpected).toEqual([])
 })
 
-async function openWeeklyDraft(browser, width, interviews = [], withoutFeedback = []) {
+async function openWeeklyDraft(browser, width, interviews = [], withoutFeedback = [], { locale, entry = 'Home', labels = {} } = {}) {
   const { page } = browser
   const workspaceFile = 'a'.repeat(64)
   const weekStart = '2026-10-19'
@@ -313,12 +320,17 @@ async function openWeeklyDraft(browser, width, interviews = [], withoutFeedback 
   let settings = { revision: 1, state: 'active', conditions, source, cohort }
   const attempts = []
   const reviews = []
+  let unavailable = false
   await page.setViewportSize({ width, height: 1000 })
   const workspace = await openWorkspace(browser, { workspaceFile, extraRoutes: {
     'GET /home/activity': route => route.fulfill({ headers: workspaceReceipt(workspaceFile), json: { events: [], recording_started_at: null } }),
     'GET /home/weekly-review': (route, request) => {
       expect(request.headers()[EXPECTED_FILE]).toBe(workspaceFile)
       const week = new URL(request.url()).searchParams.get('week_start')
+      if (unavailable) {
+        unavailable = false
+        return route.fulfill({ status: 503, headers: workspaceReceipt(workspaceFile), json: { detail: 'Unreachable in this test' } })
+      }
       return route.fulfill({ headers: workspaceReceipt(workspaceFile), json: {
         week_start: week, week_revision: reviews.length, interviews: week === weekStart ? interviews : [],
         interviews_without_feedback: week === weekStart ? withoutFeedback : [],
@@ -345,24 +357,75 @@ async function openWeeklyDraft(browser, width, interviews = [], withoutFeedback 
       return route.fulfill({ headers: workspaceReceipt(workspaceFile), json: review })
     },
   } })
-  const open = page.getByRole('button', { name: 'Review the week', exact: true })
-  const dialog = page.getByRole('dialog', { name: 'Weekly review', exact: true })
+  if (locale) await page.locator('.app-shell__language').selectOption(locale)
+  if (entry === 'Activity') await page.getByRole('button', { name: labels.activity, exact: true }).press('Enter')
+  const open = page.getByRole('button', { name: labels[entry] ?? 'Review the week', exact: true })
+  const dialog = page.getByRole('dialog', { name: labels.dialog ?? 'Weekly review', exact: true })
+  const note = dialog.getByRole('textbox', { name: labels.note ?? 'Review note', exact: true })
   await open.press('Enter')
-  await dialog.getByLabel('Week starting Monday', { exact: true }).fill(weekStart)
-  const openWeek = dialog.getByRole('button', { name: 'Open review week', exact: true })
+  await dialog.getByLabel(labels.week ?? 'Week starting Monday', { exact: true }).fill(weekStart)
+  const openWeek = dialog.getByRole('button', { name: labels.openWeek ?? 'Open review week', exact: true })
   await expect(openWeek).toBeEnabled()
   await openWeek.press('Enter')
   await expect(dialog.locator(`time[datetime="${weekStart}"]`)).toBeVisible()
-  await expect(dialog.getByRole('textbox', { name: 'Review note', exact: true })).toBeVisible()
+  await expect(note).toBeVisible()
   return {
-    ...workspace, open, dialog, attempts,
+    ...workspace, open, dialog, attempts, note,
+    failNextRead: () => { unavailable = true },
     changeTracking: next => { settings = { ...settings, conditions: next, revision: settings.revision + 1 } },
-    note: dialog.getByRole('textbox', { name: 'Review note', exact: true }),
     region: dialog.getByLabel('Next-week region', { exact: true }),
     role: dialog.getByLabel('Next-week role', { exact: true }),
-    save: dialog.getByRole('button', { name: 'Save review and apply conditions', exact: true }),
+    save: dialog.getByRole('button', { name: labels.save ?? 'Save review and apply conditions', exact: true }),
     close: dialog.getByRole('button', { name: 'Close weekly review', exact: true }),
   }
+}
+
+for (const { width, locale, entry, labels } of [
+  { width: 1440, locale: 'de', entry: 'Home', labels: {
+    Home: 'Wochenrückblick', Activity: 'Woche auswerten', home: 'Übersicht', activity: 'Aktivitäten',
+    dialog: 'Wochenrückblick', week: 'Woche ab Montag', openWeek: 'Woche öffnen', saved: 'Gespeicherte Rückblicke',
+    empty: 'Für diese Woche wurde noch kein Rückblick gespeichert.', interviews: 'Für diese Woche sind keine Gespräche verknüpft.',
+    refresh: 'Wochenrückblick aktualisieren', retry: 'Gespeicherte Woche lesen', error: 'Der Wochenrückblick konnte nicht geladen werden. Versuche es erneut.',
+    note: 'Rückblick-Notiz', save: 'Rückblick speichern und Suchkriterien anwenden', dates: ['19. Okt. 2026', '25. Okt. 2026'],
+  } },
+  { width: 900, locale: 'fr', entry: 'Activity', labels: {
+    Home: 'Bilan de la semaine', Activity: 'Faire le bilan de la semaine', home: 'Accueil', activity: 'Activité',
+    dialog: 'Bilan de la semaine', week: 'Semaine à partir du lundi', openWeek: 'Ouvrir la semaine', saved: 'Bilans enregistrés',
+    empty: 'Aucun bilan enregistré pour cette semaine.', interviews: 'Aucun entretien associé cette semaine.',
+    refresh: 'Actualiser le bilan', retry: 'Relire la semaine enregistrée', error: 'Impossible de charger le bilan de la semaine. Réessayez.',
+    note: 'Note du bilan', save: 'Enregistrer le bilan et appliquer les critères', dates: ['19 oct. 2026', '25 oct. 2026'],
+  } },
+]) {
+  test(`Weekly review localizes the ${entry} journey in ${locale} at ${width}×1000`, async ({ page, context, baseURL }) => {
+    const { open, dialog, note, save, attempts, failNextRead, unexpected } = await openWeeklyDraft(
+      { page, context, baseURL }, width, [], [], { locale, entry, labels })
+    await expect(dialog.getByText(labels.empty, { exact: true })).toBeVisible()
+    await expect(dialog.getByText(labels.interviews, { exact: true })).toBeVisible()
+    for (const [index, date] of ['2026-10-19', '2026-10-25'].entries()) {
+      await expect(dialog.locator(`time[datetime="${date}"]`)).toHaveText(labels.dates[index])
+    }
+    const reflection = '复盘｜Nach dem Gespräch: Rückfrage zur S-Bahn.'
+    await note.fill(reflection)
+    failNextRead()
+    await dialog.getByRole('button', { name: labels.refresh, exact: true }).press('Enter')
+    await expect(dialog.getByRole('alert')).toContainText(labels.error)
+    await dialog.getByRole('button', { name: labels.retry, exact: true }).press('Enter')
+    await expect(dialog.getByRole('alert')).toHaveCount(0)
+    await expect(note).toHaveValue(reflection)
+    await expect(save).toBeEnabled()
+    await save.press('Enter')
+    await expect(dialog.getByRole('heading', { name: labels.saved, exact: true })).toBeFocused()
+    expect(attempts.map(attempt => attempt.note)).toEqual([reflection])
+    await page.keyboard.press('Escape')
+    await expect(open).toBeFocused()
+
+    const alternate = entry === 'Home' ? 'Activity' : 'Home'
+    await page.getByRole('button', { name: labels[alternate.toLowerCase()], exact: true }).press('Enter')
+    await page.getByRole('button', { name: labels[alternate], exact: true }).press('Enter')
+    await expect(dialog.getByText(reflection, { exact: true })).toBeVisible()
+    expect(attempts).toHaveLength(1)
+    expect(unexpected).toEqual([])
+  })
 }
 
 for (const width of [1440, 900]) {
