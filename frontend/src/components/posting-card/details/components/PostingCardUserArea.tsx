@@ -2,6 +2,7 @@ import { useState } from 'react'
 import './PostingCardUserArea.css'
 import { PostingCardDeleteConfirmation } from './PostingCardDeleteConfirmation'
 import type { PostingCardUserDraft } from '../editor/PostingCardDraft'
+import { useCardDetailCopy } from '../cardDetailCopy'
 
 type PostingCardUserAreaProps = {
   draft: PostingCardUserDraft
@@ -24,6 +25,7 @@ export function PostingCardUserArea({
   onTagDelete,
   onNotesChange,
 }: PostingCardUserAreaProps) {
+  const { copy } = useCardDetailCopy()
   const [pendingDeleteTagId, setPendingDeleteTagId] = useState<string | null>(null)
   const pendingDeleteTag = draft.tags.find((tag) => tag.id === pendingDeleteTagId)
 
@@ -38,10 +40,10 @@ export function PostingCardUserArea({
 
   return (
     <section className="posting-card-user-area">
-      <h3>My card</h3>
+      <h3>{copy('myCard')}</h3>
 
       <div className="posting-card-user-area__field">
-        <label htmlFor="posting-card-alias">Alias</label>
+        <label htmlFor="posting-card-alias">{copy('alias')}</label>
         <div className="posting-card-user-area__text">
           {isEditing ? (
             <>
@@ -49,7 +51,7 @@ export function PostingCardUserArea({
                 className={`posting-card-user-area__value posting-card-user-area__value--sizing${!draft.postingAlias ? ' is-empty' : ''}`}
                 aria-hidden="true"
               >
-                {draft.postingAlias || 'No alias yet'}
+                {draft.postingAlias || copy('noAlias')}
               </span>
               <textarea
                 id="posting-card-alias"
@@ -62,7 +64,7 @@ export function PostingCardUserArea({
             </>
           ) : (
             <p className={`posting-card-user-area__value${!draft.postingAlias ? ' is-empty' : ''}`}>
-              {draft.postingAlias || 'No alias yet'}
+              {draft.postingAlias || copy('noAlias')}
             </p>
           )}
         </div>
@@ -70,7 +72,7 @@ export function PostingCardUserArea({
 
       <div className="posting-card-user-area__field posting-card-user-area__field--tags">
         <div className="posting-card-user-area__tag-heading">
-          <span className="posting-card-user-area__label">Tags</span>
+          <span className="posting-card-user-area__label">{copy('tags')}</span>
 
           {isEditing && (
             <button
@@ -132,7 +134,7 @@ export function PostingCardUserArea({
             ))}
           </div>
         ) : (
-          <p className="is-empty">No tags yet</p>
+          <p className="is-empty">{copy('noTags')}</p>
         )}
 
         {isEditing && pendingDeleteTag !== undefined && (
@@ -148,7 +150,7 @@ export function PostingCardUserArea({
       </div>
 
       <div className="posting-card-user-area__field">
-        <label htmlFor="posting-card-notes">Notes</label>
+        <label htmlFor="posting-card-notes">{copy('notes')}</label>
         <div className="posting-card-user-area__text">
           {isEditing ? (
             <>
@@ -156,7 +158,7 @@ export function PostingCardUserArea({
                 className={`posting-card-user-area__value posting-card-user-area__value--sizing${!draft.userNotes ? ' is-empty' : ''}`}
                 aria-hidden="true"
               >
-                {draft.userNotes || 'No notes yet'}
+                {draft.userNotes || copy('noNotes')}
               </span>
               <textarea
                 id="posting-card-notes"
@@ -169,7 +171,7 @@ export function PostingCardUserArea({
             </>
           ) : (
             <p className={`posting-card-user-area__value${!draft.userNotes ? ' is-empty' : ''}`}>
-              {draft.userNotes || 'No notes yet'}
+              {draft.userNotes || copy('noNotes')}
             </p>
           )}
         </div>

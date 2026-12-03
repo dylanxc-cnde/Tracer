@@ -4,11 +4,7 @@ import type {
   RequirementItem,
   RequirementItemRule,
 } from '../../../../postings/types/postingDetails'
-import {
-  formatEnumValue,
-  formatRequirementItemRuleConnector,
-  formatRequirementItemRuleLabel,
-} from '../PostingCardFormatters'
+import { useCardDetailCopy } from '../cardDetailCopy'
 import type { RequirementItemDraft } from '../editor/PostingCardDraft'
 import { PostingCardDeleteConfirmation } from './PostingCardDeleteConfirmation'
 
@@ -34,12 +30,13 @@ function RequirementPill({
   onExampleToggle,
   onDelete,
 }: RequirementPillProps) {
+  const { copy } = useCardDetailCopy()
   const toggleLabel = item.is_example ? 'Convert to requirement' : 'Convert to example'
 
   return (
     <span
       className={`posting-card-requirements__pill${item.is_example ? ' posting-card-requirements__pill--example' : ''}`}
-      title={formatEnumValue(item.category)}
+      title={copy(item.category)}
     >
       {isEditing && (
         <button
@@ -56,7 +53,7 @@ function RequirementPill({
           </svg>
         </button>
       )}
-      {item.is_example && <span className="posting-card-requirements__example-prefix">e.g.</span>}
+      {item.is_example && <span className="posting-card-requirements__example-prefix">{copy('example')}</span>}
       <span className="posting-card-requirements__pill-text">
         {/* Invisible text sizes the input so switching modes doesn't move the label. */}
         <span
@@ -120,6 +117,7 @@ export function PostingCardRequirementGroup({
   onItemExampleToggle,
   onItemDelete,
 }: PostingCardRequirementGroupProps) {
+  const { copy } = useCardDetailCopy()
   // Only the confirmation lives here; actual item changes go back to the editor hook.
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
   const addButtonRef = useRef<HTMLButtonElement>(null)
@@ -127,9 +125,9 @@ export function PostingCardRequirementGroup({
   const groupRef = useRef<HTMLElement>(null)
   const toggledItemIdRef = useRef<string | null>(null)
   const pendingDeleteItem = draft.find((item) => item.id === pendingDeleteId)
-  const itemRuleLabel = formatRequirementItemRuleLabel(itemRule)
+  const itemRuleLabel = copy(itemRule === 'unknown' ? 'unclearRule' : itemRule)
   // AND/OR comes from the group's rule; it isn't a saved item.
-  const itemConnector = formatRequirementItemRuleConnector(itemRule)
+  const itemConnector = itemRule === 'unknown' ? null : copy(itemRule === 'all_of' ? 'and' : 'or')
   const displayedItems = isEditing ? draft : items.map((item, index) => ({ ...item, id: `item-${index}` }))
   const coreItems = displayedItems.filter((item) => !item.is_example)
   const exampleItems = displayedItems.filter((item) => item.is_example)
@@ -183,9 +181,7 @@ export function PostingCardRequirementGroup({
     >
       <div className="posting-card-requirements__requirement-items">
         <div className="posting-card-requirements__group-heading">
-          {itemRuleLabel !== null && (
-            <span className="posting-card-requirements__item-rule">{itemRuleLabel}</span>
-          )}
+          <span className="posting-card-requirements__item-rule">{itemRuleLabel}</span>
           {isEditing && (
             <button
               ref={addButtonRef}

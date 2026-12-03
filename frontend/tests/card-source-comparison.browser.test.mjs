@@ -145,7 +145,7 @@ for (const width of [1440, 900]) {
     await expect(dialog).toHaveCount(0)
     await expect(opener).toBeFocused()
     await navigation.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
-    await page.getByRole('button', { name: `Show original: ${TITLE}`, exact: true }).press('Enter')
+    await page.getByRole('button', { name: `View first card version: ${TITLE}`, exact: true }).press('Enter')
     await expect(dialog.getByRole('heading', { name: TITLE, exact: true })).toBeVisible()
     await expect(role.getByText(EXCERPT, { exact: true })).toBeVisible()
     await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toHaveCount(0)

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import './PostingCardDetails.css'
-import { useFirstVisitLanguage } from '../../../firstVisitLanguage'
 import { formatDateTime } from '../../../presentation'
 import type {
   PostingCard,
@@ -47,6 +46,7 @@ import { PostingCardSaveRecovery } from './components/PostingCardSaveRecovery'
 import { PostingCardMatch } from './components/PostingCardMatch'
 import { PostingCardMarketOriginAction } from './components/PostingCardMarketOriginAction'
 import { useModalSurface } from '../../motion/useModalSurface'
+import { useCardDetailCopy } from './cardDetailCopy'
 
 type PostingCardDetailsProps = {
   card: PostingCard
@@ -96,7 +96,7 @@ export function PostingCardDetails({
   expectedMarketWorkspaceFile,
   expectedMatchWorkspaceFile,
 }: PostingCardDetailsProps) {
-  const { language, t } = useFirstVisitLanguage()
+  const { language, t, copy } = useCardDetailCopy()
   const initialEditButton = useRef<HTMLButtonElement>(null)
   const { dialog: dialogRef, close: closeDialog } = useModalSurface(focusEditOnOpen ? initialEditButton : 'dialog')
   const liveCardActions = useRef<{
@@ -137,6 +137,7 @@ export function PostingCardDetails({
   const originalPosting = comparison?.originalPosting ?? null
   const isReadOnly = readOnly || isOriginalSnapshot
   const editor = usePostingCardEditor(card, onUpdate, isReadOnly, onSavedVersion)
+  const displayedTitle = editor.displayedTitle ?? copy('unknownPosition')
   const posting = card.posting
   // Job details draws facts from Identity, Classification and Work Conditions.
   const jobDetailsSources = [
@@ -273,6 +274,7 @@ export function PostingCardDetails({
     <dialog
       ref={dialogRef}
       className="posting-card-details app-modal"
+      aria-label={displayedTitle}
       tabIndex={-1}
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return
@@ -287,7 +289,7 @@ export function PostingCardDetails({
       }}
     >
       <PostingCardDetailsTopbar
-        displayedTitle={editor.displayedTitle}
+        displayedTitle={displayedTitle}
         positionTitle={editor.positionTitle}
         isPositionTitleVisible={editor.isPositionTitleVisible}
         isEditing={editor.isEditing}
@@ -326,12 +328,12 @@ export function PostingCardDetails({
       <header className="posting-card-details__header">
         <div className="posting-card-details__metadata-row">
           <p className="posting-card-details__company">
-            {posting.identity.company_name?.value ?? 'Unknown Company'}
+            {posting.identity.company_name?.value ?? copy('unknownCompany')}
             {posting.identity.department_name !== null && (
               <span> · {posting.identity.department_name.value}</span>
             )}
             {posting.identity.external_job_id !== null && (
-              <span> · Job ID: {posting.identity.external_job_id.value}</span>
+              <span> · {copy('jobId')}: {posting.identity.external_job_id.value}</span>
             )}
           </p>
 
@@ -342,7 +344,7 @@ export function PostingCardDetails({
             aria-controls="posting-card-details-posting-info"
             onClick={() => setPostingInfo(current => current === 'open' ? 'closed' : 'open')}
           >
-            Posting info
+            {copy('postingInfo')}
             <span aria-hidden="true">▾</span>
           </button>
         </div>
@@ -351,22 +353,22 @@ export function PostingCardDetails({
           <div className="posting-card-details__job-actions">
             {onCompareSavedJob && (
               <button ref={bindLiveActionButton} type="button" onClick={event => handleCardAction('compareSavedJob', event.currentTarget)}>
-                Compare with a saved job
+                {copy('compareSavedJob')}
               </button>
             )}
             {onPlanFollowUp && (
               <button ref={bindLiveActionButton} type="button" onClick={event => handleCardAction('planFollowUp', event.currentTarget)}>
-                Plan follow-up
+                {copy('planFollowUp')}
               </button>
             )}
             {onRecordApplication && (
               <button ref={bindLiveActionButton} type="button" onClick={event => handleCardAction('recordApplication', event.currentTarget)}>
-                Record application
+                {copy('recordApplication')}
               </button>
             )}
             {onViewActivity && (
               <button ref={bindLiveActionButton} type="button" onClick={event => handleCardAction('viewActivity', event.currentTarget)}>
-                View activity
+                {copy('viewActivity')}
               </button>
             )}
             {onOpenMarketObservation && <PostingCardMarketOriginAction key={card.card_key} cardKey={card.card_key}
@@ -409,17 +411,17 @@ export function PostingCardDetails({
             checked={areSourcesVisible}
             onChange={(event) => setSourceInspection(event.target.checked ? { cardKey: card.card_key } : null)}
           />
-          <span>Show sources</span>
+          <span>{copy('showSources')}</span>
         </label>
 
         {areSourcesVisible && !isOriginalSnapshot && (
           comparison === null ? (
             <p className="posting-card-details__source-comparison-notice" role="status">
-              Checking changes against the original…
+              {copy('comparing')}
             </p>
           ) : originalPosting === null ? (
             <p className="posting-card-details__source-comparison-notice" role="status">
-              Could not compare with the original. Hide and show sources to retry.
+              {copy('compareFailed')}
             </p>
           ) : null
         )}
@@ -433,10 +435,10 @@ export function PostingCardDetails({
             onOpenInLibrary={onOpenMatchInLibrary ? trigger => handleCardAction('openMatchInLibrary', trigger) : undefined} />
         )}
         <section className="posting-card-details__section">
-          <h3>What you’ll do</h3>
+          <h3>{copy('role')}</h3>
 
           <div className="posting-card-details__field">
-            <h4>Role summary</h4>
+            <h4>{copy('roleSummary')}</h4>
 
             <PostingCardRoleSummary
               summary={posting.role_content.role_summary}
@@ -449,7 +451,7 @@ export function PostingCardDetails({
 
           <div className="posting-card-details__field">
             <div className="posting-card-details__field-heading">
-              <h4>Responsibilities</h4>
+              <h4>{copy('responsibilities')}</h4>
 
               {editor.isEditing && (
                 <button
@@ -477,7 +479,7 @@ export function PostingCardDetails({
 
           <div className="posting-card-details__field">
             <div className="posting-card-details__field-heading">
-              <h4>Role domains</h4>
+              <h4>{copy('roleDomains')}</h4>
 
               {editor.isEditing && (
                 <button
@@ -513,7 +515,7 @@ export function PostingCardDetails({
         {(editor.isEditing || posting.requirements.groups.length > 0) && (
           <section className="posting-card-details__section">
             <div className="posting-card-requirements__heading">
-              <h3>What they’re looking for</h3>
+              <h3>{copy('lookingFor')}</h3>
               {editor.isEditing && (
                 <PostingCardRequirementAdd
                   draft={editor.draft.requirements}
@@ -546,7 +548,7 @@ export function PostingCardDetails({
         )}
 
         <section className="posting-card-details__section">
-          <h3>Job details</h3>
+          <h3>{copy('jobDetails')}</h3>
 
           <PostingCardJobDetails
             posting={posting}
@@ -568,7 +570,7 @@ export function PostingCardDetails({
 
         <section className="posting-card-details__section">
           <div className="posting-card-work-conditions__heading">
-            <h3>Work conditions</h3>
+            <h3>{copy('workConditions')}</h3>
             {editor.isEditing && (
               <PostingCardWorkConditionAdd
                 draft={editor.draft.workConditions}
@@ -597,11 +599,11 @@ export function PostingCardDetails({
         </section>
 
         <section className="posting-card-details__section">
-          <h3>Salary and benefits</h3>
+          <h3>{copy('salaryAndBenefits')}</h3>
 
           <div className="posting-card-details__field">
             <div className="posting-card-compensation__heading">
-              <h4>Salary</h4>
+              <h4>{copy('salary')}</h4>
               {editor.isEditing && (
                 <PostingCardCompensationAdd
                   isSavingCardChanges={editor.isSavingCardChanges}
@@ -623,7 +625,7 @@ export function PostingCardDetails({
 
           <div className="posting-card-details__benefits">
             <div className="posting-card-details__field-heading">
-              <h4>Benefits</h4>
+              <h4>{copy('benefits')}</h4>
 
               {editor.isEditing && (
                 <button
@@ -650,7 +652,7 @@ export function PostingCardDetails({
           </div>
 
           <div className="posting-card-details__field">
-            <h4>Vacation</h4>
+            <h4>{copy('vacation')}</h4>
 
             <PostingCardVacation
               vacationDays={posting.compensation.vacation_days}
@@ -669,7 +671,7 @@ export function PostingCardDetails({
         </section>
 
         <section className="posting-card-details__section">
-          <h3>Application</h3>
+          <h3>{copy('application')}</h3>
 
           <PostingCardApplicationFacts
             applicationInstructions={posting.application_instructions}
@@ -682,7 +684,7 @@ export function PostingCardDetails({
 
           <div className="posting-card-details__application-field">
             <div className="posting-card-details__field-heading">
-              <h4>Required documents</h4>
+              <h4>{copy('documents')}</h4>
 
               {editor.isEditing && (
                 <button
@@ -712,7 +714,7 @@ export function PostingCardDetails({
 
           <div className="posting-card-details__application-field">
             <div className="posting-card-details__field-heading">
-              <h4>Special instructions</h4>
+              <h4>{copy('instructions')}</h4>
 
               {editor.isEditing && (
                 <button
@@ -748,7 +750,7 @@ export function PostingCardDetails({
         </section>
 
         <details className="posting-card-details__disclosure" open>
-          <summary>Contact</summary>
+          <summary>{copy('contact')}</summary>
 
           <div className="posting-card-details__disclosure-content">
             <PostingCardContact
@@ -776,7 +778,7 @@ export function PostingCardDetails({
         </details>
 
         <details className="posting-card-details__disclosure" open>
-          <summary>About the company</summary>
+          <summary>{copy('aboutCompany')}</summary>
 
           <div className="posting-card-details__disclosure-content">
             <PostingCardAboutCompany

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import './PostingCardWorkConditions.css'
-import { useFirstVisitLanguage } from '../../../../firstVisitLanguage'
+import { languages, useFirstVisitLanguage } from '../../../../firstVisitLanguage'
 import { formatDate } from '../../../../presentation'
 import type { WorkConditions } from '../../../../postings/types/postingDetails'
 import { formatWeeklyHours } from '../PostingCardFormatters'
@@ -12,13 +12,13 @@ import type {
   WorkConditionsDraft,
 } from '../editor/PostingCardDraft'
 
-const WORK_CONDITION_FIELDS: { key: WorkConditionField; label: string }[] = [
-  { key: 'weeklyHours', label: 'Weekly hours' },
-  { key: 'schedule', label: 'Schedule' },
-  { key: 'travelRequirement', label: 'Travel requirement' },
-  { key: 'startOn', label: 'Start date' },
-  { key: 'duration', label: 'Duration' },
-]
+const WORK_CONDITION_FIELDS = [
+  { key: 'weeklyHours', labels: ['Weekly hours', '每周工时', 'Wochenstunden', 'Heures par semaine'] },
+  { key: 'schedule', labels: ['Schedule', '工作时间安排', 'Arbeitszeit', 'Horaires'] },
+  { key: 'travelRequirement', labels: ['Travel requirement', '出差要求', 'Reiseanforderungen', 'Déplacements requis'] },
+  { key: 'startOn', labels: ['Start date', '开始日期', 'Beginn', 'Date de début'] },
+  { key: 'duration', labels: ['Duration', '时长', 'Dauer', 'Durée'] },
+] as const
 
 const START_DATE_PARTS = [
   { label: 'Year', placeholder: 'YYYY', length: 4 },
@@ -38,6 +38,7 @@ export function PostingCardWorkConditionAdd({
   onAdd,
 }: PostingCardWorkConditionAddProps) {
   const availableFields = WORK_CONDITION_FIELDS.filter((field) => draft[field.key] === null)
+    .map(({ key, labels }) => ({ key, label: labels[0] }))
 
   return (
     <div className="posting-card-work-conditions__add-control">
@@ -117,6 +118,7 @@ export function PostingCardWorkConditions({
   onDelete,
 }: PostingCardWorkConditionsProps) {
   const { language } = useFirstVisitLanguage()
+  const labelIndex = isEditing ? 0 : languages.indexOf(language)
   const [pendingDeleteField, setPendingDeleteField] = useState<WorkConditionField | null>(null)
   const startDateParts = (draft.startOn ?? '').split('-')
   const values: Record<WorkConditionField, string | null> = {
@@ -155,10 +157,10 @@ export function PostingCardWorkConditions({
         <p className="posting-card-details__empty-value">—</p>
       ) : (
         <dl className="posting-card-work-conditions">
-          {visibleFields.map(({ key, label }) => (
+          {visibleFields.map(({ key, labels }) => (
             <WorkConditionField
               key={key}
-              label={label}
+              label={labels[labelIndex]}
               value={values[key]}
               isEditing={isEditing}
               isSavingCardChanges={isSavingCardChanges}
@@ -242,7 +244,7 @@ export function PostingCardWorkConditions({
                   </span>
                   <textarea
                     className="posting-card-work-conditions__input"
-                    aria-label={label}
+                    aria-label={labels[labelIndex]}
                     value={draft[key] ?? ''}
                     disabled={isSavingCardChanges}
                     placeholder="—"
@@ -258,7 +260,7 @@ export function PostingCardWorkConditions({
       {isEditing && pendingDelete !== undefined && (
         <div className="posting-card-work-conditions__confirmation">
           <PostingCardDeleteConfirmation
-            message={`Delete ${pendingDelete.label.toLowerCase()}?`}
+            message={`Delete ${pendingDelete.labels[0].toLowerCase()}?`}
             isDisabled={isSavingCardChanges}
             onCancel={() => setPendingDeleteField(null)}
             onConfirm={handleDeleteField}

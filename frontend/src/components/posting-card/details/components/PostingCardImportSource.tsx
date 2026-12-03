@@ -3,7 +3,9 @@ import type { SyntheticEvent } from 'react'
 import { getPostingCardSourceReceipt } from '../../../../postings/api/postings'
 import type { PostingSourceObservation } from '../../../../postings/types/postingCard'
 import type { PostingImportReceipt } from '../../../../postings/types/postingImport'
+import { formatDateTime } from '../../../../presentation'
 import { getSafeHttpUrl } from '../PostingCardSanitizers'
+import { useCardDetailCopy } from '../cardDetailCopy'
 import { PostingCardOriginalMarketObservation } from './PostingCardOriginalMarketObservation'
 import { PostingCardSourceChecks } from './PostingCardSourceChecks'
 import './PostingCardImportSource.css'
@@ -18,6 +20,7 @@ export function PostingCardImportSource({ cardKey, importKey, workspaceFile, isR
   isReadOnly: boolean
   onSourceCheckObserved?: (observation: PostingSourceObservation) => void
 }) {
+  const { language, copy } = useCardDetailCopy()
   const [sourceDisclosure, setSourceDisclosure] = useState({ open: false, session: 0 })
   const isOpen = sourceDisclosure.open
   const disclosure = useRef<HTMLDetailsElement>(null)
@@ -62,21 +65,19 @@ export function PostingCardImportSource({ cardKey, importKey, workspaceFile, isR
 
   return (
     <details className="posting-card-import-source" ref={disclosure} onToggle={handleToggle}>
-      <summary ref={summary}>Import source</summary>
+      <summary ref={summary}>{copy('importSource')}</summary>
       {isOpen && <div className="posting-card-import-source__receipt">
         <div role="status">
-          {isReading && <p>Reading import receipt…</p>}
-          {read.status === 'failed' && <p>Could not load the import receipt.</p>}
-          {read.status === 'ready' && receipt === null && <p>Import receipt is unavailable.</p>}
+          {isReading && <p>{copy('loadingSource')}</p>}
+          {read.status === 'failed' && <p>{copy('sourceFailed')}</p>}
+          {read.status === 'ready' && receipt === null && <p>{copy('noSource')}</p>}
           {receipt && <dl>
-            <dt>Input</dt>
-            <dd>{receipt.kind === 'url' ? 'Submitted link' : 'Pasted text'}</dd>
-            <dt>Submitted</dt>
-            <dd><time dateTime={receipt.submitted_at}>{new Date(receipt.submitted_at).toLocaleString('en-GB', {
-              dateStyle: 'medium', timeStyle: 'short',
-            })}</time></dd>
+            <dt>{copy('input')}</dt>
+            <dd>{copy(receipt.kind === 'url' ? 'submittedLink' : 'pastedText')}</dd>
+            <dt>{copy('submitted')}</dt>
+            <dd><time dateTime={receipt.submitted_at}>{formatDateTime(receipt.submitted_at, language)}</time></dd>
             {safeSourceUrl !== null && <>
-              <dt>Source link</dt>
+              <dt>{copy('sourceLink')}</dt>
               <dd><a href={safeSourceUrl} target="_blank" rel="noopener noreferrer">{receipt.source_url}</a></dd>
             </>}
           </dl>}
@@ -86,7 +87,7 @@ export function PostingCardImportSource({ cardKey, importKey, workspaceFile, isR
           type="button"
           aria-disabled={isReading}
           onClick={() => { if (!isReading) setRead({ status: 'retrying' }) }}
-        >Retry</button>}
+        >{copy('retry')}</button>}
       </div>}
       {isOpen && <PostingCardOriginalMarketObservation
         key={sourceDisclosure.session} cardKey={cardKey} workspaceFile={workspaceFile}

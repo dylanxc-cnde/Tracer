@@ -1,9 +1,9 @@
 import { useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import './PostingCardApplicationFacts.css'
-import { useFirstVisitLanguage } from '../../../../firstVisitLanguage'
+import { languages, useFirstVisitLanguage, type Language } from '../../../../firstVisitLanguage'
 import type { ApplicationChannel, ApplicationInstructions } from '../../../../postings/types/postingDetails'
-import { formatEnumValue } from '../PostingCardFormatters'
+import { formatCardFact, formatEnumValue } from '../PostingCardFormatters'
 import { getSafeHttpUrl } from '../PostingCardSanitizers'
 import type { ApplicationFactsDraft, ApplicationTextField } from '../editor/PostingCardDraft'
 import { PostingCardDeadline } from './PostingCardDeadline'
@@ -14,6 +14,12 @@ const APPLICATION_CHANNELS: { key: ApplicationChannel; label: string }[] = [
   { key: 'postal', label: 'Postal' },
   { key: 'other', label: 'Other' },
 ]
+
+const copy = {
+  channels: ['Channels', '申请方式', 'Bewerbungswege', 'Modes de candidature'],
+  url: ['Application URL', '申请链接', 'Bewerbungslink', 'Lien de candidature'],
+  emailSubject: ['Email subject', '邮件主题', 'E-Mail-Betreff', 'Objet de l’e-mail'],
+} as const
 
 const DEADLINE_PARTS = [
   { label: 'Year', placeholder: 'YYYY', length: 4 },
@@ -110,11 +116,13 @@ function ApplicationChannelsChoice({ channels, isDisabled, onChange }: Applicati
 function createApplicationFacts(
   applicationInstructions: ApplicationInstructions,
   deadlineLabel: string,
+  language: Language,
 ) {
+  const index = languages.indexOf(language)
   const channels =
     applicationInstructions.channels !== null &&
     applicationInstructions.channels.value.length > 0
-      ? applicationInstructions.channels.value.map(formatEnumValue).join(' · ')
+      ? applicationInstructions.channels.value.map((channel) => formatCardFact(channel, language)).join(' · ')
       : null
   const applicationUrl =
     applicationInstructions.application_url?.value ?? null
@@ -122,13 +130,13 @@ function createApplicationFacts(
   return [
     {
       key: 'channels',
-      label: 'Channels',
+      label: copy.channels[index],
       value: channels,
       url: null,
     },
     {
       key: 'applicationUrl',
-      label: 'Application URL',
+      label: copy.url[index],
       value: applicationUrl,
       url: applicationUrl === null ? null : getSafeHttpUrl(applicationUrl),
     },
@@ -140,7 +148,7 @@ function createApplicationFacts(
     },
     {
       key: 'requiredEmailSubject',
-      label: 'Email subject',
+      label: copy.emailSubject[index],
       value: applicationInstructions.required_email_subject?.value ?? null,
       url: null,
     },
@@ -192,8 +200,8 @@ export function PostingCardApplicationFacts({
   onChannelChange,
   onTextChange,
 }: PostingCardApplicationFactsProps) {
-  const { t } = useFirstVisitLanguage()
-  const facts = createApplicationFacts(applicationInstructions, t('deadline'))
+  const { language, t } = useFirstVisitLanguage()
+  const facts = createApplicationFacts(applicationInstructions, t('deadline'), language)
   const deadlineParts = draft.applicationDeadline.split('-')
 
   function handleDeadlinePartChange(index: number, value: string) {

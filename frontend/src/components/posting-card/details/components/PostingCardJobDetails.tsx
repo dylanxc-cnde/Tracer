@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import './PostingCardJobDetails.css'
+import { languages } from '../../../../firstVisitLanguage'
 import type {
   ContractType,
   InternshipRequirement,
@@ -10,9 +11,10 @@ import type {
   WorkloadType,
   WorkMode,
 } from '../../../../postings/types/postingDetails'
-import { formatEnumValue } from '../PostingCardFormatters'
+import { formatCardFact, formatEnumValue } from '../PostingCardFormatters'
 import { PostingCardDeleteConfirmation } from './PostingCardDeleteConfirmation'
 import type { JobDetailsDraft, TextItemDraft } from '../editor/PostingCardDraft'
+import { useCardDetailCopy } from '../cardDetailCopy'
 
 const WORKLOAD_TYPES: { key: WorkloadType; label: string }[] = [
   { key: 'full_time', label: 'Full Time' },
@@ -62,6 +64,35 @@ const INTERNSHIP_REQUIREMENTS: { key: InternshipRequirement; label: string }[] =
   { key: 'either', label: 'Mandatory / Voluntary' },
   { key: 'not_applicable', label: 'Not Applicable' },
 ]
+
+const jobFields = {
+  company: ['Company name', '公司名称', 'Unternehmen', 'Entreprise'],
+  department: ['Department', '部门', 'Abteilung', 'Service'],
+  workload: ['Workload', '工作时间类型', 'Arbeitszeitmodell', 'Temps de travail'],
+  jobType: ['Job type', '岗位类型', 'Stellenart', 'Type de poste'],
+  contract: ['Contract type', '合同类型', 'Vertragsart', 'Type de contrat'],
+  seniority: ['Seniority', '经验级别', 'Erfahrungsstufe', 'Niveau d’expérience'],
+  workMode: ['Work mode', '工作方式', 'Arbeitsform', 'Mode de travail'],
+  primaryAddress: ['Primary address', '主要工作地址', 'Hauptarbeitsort', 'Adresse principale'],
+  otherAddresses: ['Other address candidates', '其他可能的地址', 'Weitere mögliche Adressen', 'Autres adresses possibles'],
+  internship: ['Internship requirement', '实习要求', 'Praktikumsanforderung', 'Type de stage requis'],
+  eligibility: ['Eligibility', '申请资格', 'Bewerbungsvoraussetzungen', 'Conditions de candidature'],
+} as const
+
+const seniorityLabels = {
+  student: ['Student', '在读学生', 'Studierende', 'Étudiant'],
+  entry: ['Entry', '入门级', 'Berufseinstieg', 'Débutant'],
+  experienced: ['Experienced', '有经验', 'Berufserfahren', 'Confirmé'],
+  lead: ['Lead', '负责人', 'Leitungsfunktion', 'Responsable'],
+  other: ['Other', '其他', 'Sonstiges', 'Autre'],
+} as const
+
+const internshipLabels = {
+  mandatory: ['Mandatory', '必修实习', 'Pflichtpraktikum', 'Stage obligatoire'],
+  voluntary: ['Voluntary', '自愿实习', 'Freiwilliges Praktikum', 'Stage facultatif'],
+  either: ['Mandatory / Voluntary', '必修或自愿实习', 'Pflichtpraktikum oder freiwilliges Praktikum', 'Stage obligatoire ou facultatif'],
+  not_applicable: ['Not Applicable', '不适用', 'Nicht zutreffend', 'Sans objet'],
+} as const
 
 type PostingCardJobDetailsProps = {
   posting: PostingDetails
@@ -198,6 +229,7 @@ function JobDetailAddressCandidates({
   onChange,
   onDelete,
 }: JobDetailAddressCandidatesProps) {
+  const { language } = useCardDetailCopy()
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
   const isEmpty = isEditing ? draft.length === 0 : addresses.length === 0
 
@@ -212,7 +244,7 @@ function JobDetailAddressCandidates({
   return (
     <div className="posting-card-job-details__field--full-width posting-card-job-details__address-candidates">
       <dt className="posting-card-job-details__address-heading">
-        Other address candidates
+        {jobFields.otherAddresses[languages.indexOf(language)]}
         {isEditing && (
           <button
             className="posting-card-job-details__add-address button--primary"
@@ -294,25 +326,18 @@ export function PostingCardJobDetails({
   onAddressCandidateChange,
   onAddressCandidateDelete,
 }: PostingCardJobDetailsProps) {
+  const { language, copy } = useCardDetailCopy()
+  const labelIndex = isEditing ? 0 : languages.indexOf(language)
+  const label = (key: keyof typeof jobFields) => jobFields[key][labelIndex]
+  const fact = (value: Parameters<typeof formatCardFact>[0]) => formatCardFact(value, language)
   const identity = posting.identity
   const classification = posting.classification
   const workConditions = posting.work_conditions
   const workloadType = classification.workload_type?.value ?? null
   const internshipRequirement = classification.internship_requirement?.value ?? null
 
-  let workload: string | null = null
-  if (workloadType !== null) {
-    workload = workloadType === 'either'
-      ? 'Full time / Part time'
-      : formatEnumValue(workloadType)
-  }
-
-  let internship: string | null = null
-  if (internshipRequirement !== null) {
-    internship = internshipRequirement === 'either'
-      ? 'Mandatory / Voluntary'
-      : formatEnumValue(internshipRequirement)
-  }
+  const workload = workloadType === null ? null : fact(workloadType)
+  const internship = internshipRequirement === null ? null : internshipLabels[internshipRequirement][labelIndex]
 
   function handleRoleFamilyChange(roleFamily: RoleFamily, isSelected: boolean) {
     if (isSavingCardChanges) {
@@ -339,7 +364,7 @@ export function PostingCardJobDetails({
   return (
     <dl className="posting-card-job-details">
       <JobDetailField
-        label="Position title"
+        label={copy('positionTitle')}
         value={identity.position_title?.value ?? null}
       >
         {isEditing && (
@@ -359,7 +384,7 @@ export function PostingCardJobDetails({
         )}
       </JobDetailField>
       <JobDetailField
-        label="Company name"
+        label={label('company')}
         value={identity.company_name?.value ?? null}
       >
         {isEditing && (
@@ -379,7 +404,7 @@ export function PostingCardJobDetails({
         )}
       </JobDetailField>
       <JobDetailField
-        label="Department"
+        label={label('department')}
         value={identity.department_name?.value ?? null}
       >
         {isEditing && (
@@ -399,7 +424,7 @@ export function PostingCardJobDetails({
         )}
       </JobDetailField>
       <JobDetailField
-        label="Job ID"
+        label={copy('jobId')}
         value={identity.external_job_id?.value ?? null}
       >
         {isEditing && (
@@ -419,7 +444,7 @@ export function PostingCardJobDetails({
         )}
       </JobDetailField>
       <JobDetailField
-        label="Workload"
+        label={label('workload')}
         value={workload}
       >
         {isEditing && (
@@ -433,8 +458,8 @@ export function PostingCardJobDetails({
         )}
       </JobDetailField>
       <JobDetailField
-        label="Job type"
-        value={classification.role_families?.value.map(formatEnumValue).join(' · ') ?? null}
+        label={label('jobType')}
+        value={classification.role_families?.value.map(fact).join(' · ') ?? null}
       >
         {isEditing && (
           <JobDetailSelection
@@ -457,10 +482,10 @@ export function PostingCardJobDetails({
         )}
       </JobDetailField>
       <JobDetailField
-        label="Contract type"
+        label={label('contract')}
         value={classification.contract_type === null
           ? null
-          : formatEnumValue(classification.contract_type.value)}
+          : fact(classification.contract_type.value)}
       >
         {isEditing && (
           <JobDetailChoice
@@ -473,10 +498,10 @@ export function PostingCardJobDetails({
         )}
       </JobDetailField>
       <JobDetailField
-        label="Seniority"
+        label={label('seniority')}
         value={classification.seniority === null
           ? null
-          : formatEnumValue(classification.seniority.value)}
+          : seniorityLabels[classification.seniority.value][labelIndex]}
       >
         {isEditing && (
           <JobDetailChoice
@@ -489,8 +514,8 @@ export function PostingCardJobDetails({
         )}
       </JobDetailField>
       <JobDetailField
-        label="Work mode"
-        value={workConditions.work_modes?.value.map(formatEnumValue).join(' · ') ?? null}
+        label={label('workMode')}
+        value={workConditions.work_modes?.value.map(fact).join(' · ') ?? null}
       >
         {isEditing && (
           <JobDetailSelection
@@ -514,7 +539,7 @@ export function PostingCardJobDetails({
       </JobDetailField>
 
       <JobDetailField
-        label="Primary address"
+        label={label('primaryAddress')}
         value={workConditions.primary_address?.value ?? null}
         isFullWidth
       >
@@ -545,7 +570,7 @@ export function PostingCardJobDetails({
       />
 
       <JobDetailField
-        label="Internship requirement"
+        label={label('internship')}
         value={internship}
       >
         {isEditing && (
@@ -559,7 +584,7 @@ export function PostingCardJobDetails({
         )}
       </JobDetailField>
       <JobDetailField
-        label="Eligibility"
+        label={label('eligibility')}
         value={classification.eligibility?.value ?? null}
         isFullWidth
       >

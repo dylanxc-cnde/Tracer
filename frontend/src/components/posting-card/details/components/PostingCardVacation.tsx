@@ -1,5 +1,6 @@
 import './PostingCardVacation.css'
 import type { Compensation } from '../../../../postings/types/postingDetails'
+import { useCardDetailCopy } from '../cardDetailCopy'
 
 type PostingCardVacationProps = {
   vacationDays: Compensation['vacation_days']
@@ -16,7 +17,9 @@ export function PostingCardVacation({
   isSavingCardChanges,
   onVacationDaysChange,
 }: PostingCardVacationProps) {
-  const displayedValue = isEditing ? draft : vacationDays?.value.toString() ?? ''
+  const { language, copy } = useCardDetailCopy()
+  const days = vacationDays?.value
+  const displayedValue = isEditing ? draft : days === undefined ? '' : new Intl.NumberFormat(language).format(days)
   const isEmpty = displayedValue.trim().length === 0
 
   return (
@@ -34,7 +37,7 @@ export function PostingCardVacation({
             className="posting-card-vacation__input"
             type="text"
             inputMode="numeric"
-            aria-label="Vacation days per year"
+            aria-label={copy('vacationDays')}
             value={draft}
             disabled={isSavingCardChanges}
             onChange={(event) => onVacationDaysChange(event.target.value)}
@@ -42,7 +45,7 @@ export function PostingCardVacation({
         )}
       </span>
 
-      {(isEditing || !isEmpty) && <span>days per year</span>}
+      {(isEditing || !isEmpty) && <span>{copy(!isEditing && days === 1 ? 'oneDayPerYear' : 'daysPerYear')}</span>}
     </div>
   )
 }

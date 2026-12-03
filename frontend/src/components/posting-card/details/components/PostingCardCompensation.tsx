@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import './PostingCardCompensation.css'
+import { languages, useFirstVisitLanguage } from '../../../../firstVisitLanguage'
 import type {
   CompensationEntry,
   CompensationPeriod,
@@ -8,7 +9,7 @@ import type {
 } from '../../../../postings/types/postingDetails'
 import { createCompensationEntryFields } from '../editor/PostingCardDraftCreator'
 import type { CompensationEntryFields } from '../editor/PostingCardDraft'
-import { formatEnumValue } from '../PostingCardFormatters'
+import { formatCardFact, formatCardPayAmount, formatEnumValue } from '../PostingCardFormatters'
 import { PostingCardAddFieldMenu } from './PostingCardAddFieldMenu'
 import { PostingCardDeleteConfirmation } from './PostingCardDeleteConfirmation'
 
@@ -33,6 +34,19 @@ const PAY_BASES: { key: PayBasis; label: string }[] = [
   { key: 'gross', label: 'Gross' },
   { key: 'net', label: 'Net' },
 ]
+
+const copy = {
+  entry: ['Salary entry', '薪酬条目', 'Gehaltsangabe', 'Élément de salaire'],
+  fromSource: ['From source', '来自招聘信息', 'Aus der Anzeige', 'Tiré de l’annonce'],
+  userEntered: ['User-entered', '手动录入', 'Manuell eingetragen', 'Saisi manuellement'],
+  minimum: ['Minimum', '最低金额', 'Mindestbetrag', 'Montant minimal'],
+  maximum: ['Maximum', '最高金额', 'Höchstbetrag', 'Montant maximal'],
+  currency: ['Currency', '币种', 'Währung', 'Devise'],
+  period: ['Period', '计薪周期', 'Zeitraum', 'Période'],
+  payBasis: ['Pay basis', '税前或税后', 'Brutto oder netto', 'Brut ou net'],
+  groups: ['Applicable groups', '适用人群', 'Gilt für', 'Groupes concernés'],
+  conditions: ['Payment conditions', '支付条件', 'Zahlungsbedingungen', 'Conditions de paiement'],
+} as const
 
 type PostingCardCompensationAddProps = {
   isSavingCardChanges: boolean
@@ -172,9 +186,12 @@ function CompensationField({
   onEntryChange,
   onDelete,
 }: CompensationFieldProps) {
+  const { language } = useFirstVisitLanguage()
+  const locale = languages.indexOf(language)
   const [pendingGroupId, setPendingGroupId] = useState<string | null>(null)
   const pendingGroup = entry.applicableGroups.find((group) => group.id === pendingGroupId)
   const label = `Salary entry ${index + 1}`
+  const amount = (value: number | null | undefined, draft: string) => isEditing || value == null ? draft : formatCardPayAmount(value, language)
 
   function handleAddGroup() {
     if (isSavingCardChanges) {
@@ -207,13 +224,13 @@ function CompensationField({
   }
 
   return (
-    <li className="posting-card-compensation__field" aria-label={label}>
+    <li className="posting-card-compensation__field" aria-label={`${copy.entry[locale]} ${index + 1}`}>
       <div className="posting-card-compensation__entry-heading">
         <strong>
           <CompensationChoice
             value={entry.compensationType}
             label={`${label} type`}
-            options={COMPENSATION_TYPES}
+            options={COMPENSATION_TYPES.map(({ key }) => ({ key, label: formatCardFact(key, language) }))}
             isEditing={isEditing}
             isDisabled={isSavingCardChanges}
             onChange={(value) =>
@@ -222,7 +239,7 @@ function CompensationField({
           />
         </strong>
         {!isEditing && entry.saved && <span className="posting-card-compensation__origin">
-          {entry.saved.origin === 'source' ? 'From source' : 'User-entered'}
+          {copy[entry.saved.origin === 'source' ? 'fromSource' : 'userEntered'][locale]}
         </span>}
         {isEditing && (
           <button
@@ -240,10 +257,10 @@ function CompensationField({
 
       <dl className="posting-card-compensation__values">
         <div>
-          <dt>Minimum</dt>
+          <dt>{copy.minimum[locale]}</dt>
           <dd>
             <CompensationText
-              value={entry.minimumAmount}
+              value={amount(entry.saved?.minimum_amount, entry.minimumAmount)}
               label={`${label} minimum amount`}
               isEditing={isEditing}
               isDisabled={isSavingCardChanges}
@@ -253,10 +270,10 @@ function CompensationField({
           </dd>
         </div>
         <div>
-          <dt>Maximum</dt>
+          <dt>{copy.maximum[locale]}</dt>
           <dd>
             <CompensationText
-              value={entry.maximumAmount}
+              value={amount(entry.saved?.maximum_amount, entry.maximumAmount)}
               label={`${label} maximum amount`}
               isEditing={isEditing}
               isDisabled={isSavingCardChanges}
@@ -266,7 +283,7 @@ function CompensationField({
           </dd>
         </div>
         <div>
-          <dt>Currency</dt>
+          <dt>{copy.currency[locale]}</dt>
           <dd>
             <CompensationText
               value={entry.currency}
@@ -278,12 +295,12 @@ function CompensationField({
           </dd>
         </div>
         <div>
-          <dt>Period</dt>
+          <dt>{copy.period[locale]}</dt>
           <dd>
             <CompensationChoice
               value={entry.period ?? ''}
               label={`${label} period`}
-              options={COMPENSATION_PERIODS}
+              options={language === 'en' ? COMPENSATION_PERIODS : COMPENSATION_PERIODS.map(({ key }) => ({ key, label: formatCardFact(key || 'unspecified', language) }))}
               isEditing={isEditing}
               isDisabled={isSavingCardChanges}
               onChange={(value) =>
@@ -293,12 +310,12 @@ function CompensationField({
           </dd>
         </div>
         <div>
-          <dt>Pay basis</dt>
+          <dt>{copy.payBasis[locale]}</dt>
           <dd>
             <CompensationChoice
               value={entry.payBasis}
               label={`${label} pay basis`}
-              options={PAY_BASES}
+              options={language === 'en' ? PAY_BASES : PAY_BASES.map(({ key }) => ({ key, label: formatCardFact(key, language) }))}
               isEditing={isEditing}
               isDisabled={isSavingCardChanges}
               onChange={(value) => onEntryChange({ ...entry, payBasis: value as PayBasis })}
@@ -308,7 +325,7 @@ function CompensationField({
       </dl>
 
       <div className="posting-card-compensation__groups-heading">
-        <span>Applicable groups</span>
+        <span>{copy.groups[locale]}</span>
         {isEditing && (
           <button
             className="posting-card-compensation__add-group button--primary"
@@ -361,7 +378,7 @@ function CompensationField({
       )}
 
       <div className="posting-card-compensation__conditions">
-        <span className="posting-card-compensation__label">Payment conditions</span>
+        <span className="posting-card-compensation__label">{copy.conditions[locale]}</span>
         <CompensationText
           value={entry.paymentConditions}
           label={`${label} payment conditions`}

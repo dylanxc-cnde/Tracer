@@ -3,6 +3,7 @@ import type { RefObject } from 'react'
 import { getMarketCardOrigin, MarketCardOriginWorkspaceError } from '../../../../market/observationCardOrigin'
 import type { MarketCardOrigin } from '../../../../market/observationCardOrigin'
 import './PostingCardMarketOriginAction.css'
+import { useCardDetailCopy } from '../cardDetailCopy'
 
 type ReadState = 'idle' | 'loading' | 'retrying' | 'failed' | 'unavailable' | 'workspace'
 
@@ -12,6 +13,7 @@ export function PostingCardMarketOriginAction({ cardKey, expectedWorkspaceFile, 
   request: RefObject<AbortController | null>
   onOpen: (origin: MarketCardOrigin, trigger: HTMLButtonElement) => void
 }) {
+  const { copy } = useCardDetailCopy()
   const [read, setRead] = useState<ReadState>('idle')
   const messageId = useId()
   const pending = read === 'loading' || read === 'retrying'
@@ -57,7 +59,7 @@ export function PostingCardMarketOriginAction({ cardKey, expectedWorkspaceFile, 
   return <>
     <button className="posting-card-market-origin__action" type="button" aria-disabled={pending}
       aria-describedby={message ? messageId : undefined} onClick={event => void handleRead(event.currentTarget)}>
-      {read === 'idle' || read === 'loading' ? 'Open Market observation' : 'Retry Market observation'}
+      {copy(read === 'idle' || read === 'loading' ? 'openMarketListing' : 'retryMarketListing')}
     </button>
     {message && <p className="posting-card-market-origin__status" id={messageId}
       role={read === 'failed' || read === 'workspace' ? 'alert' : 'status'}>{message}</p>}

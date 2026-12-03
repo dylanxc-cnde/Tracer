@@ -9,6 +9,7 @@ import {
 } from '../../../../postings/api/postings'
 import { postingSourceCheckLabels } from '../../../../postings/sourceCheckLabels'
 import type { PostingSourceCheck, PostingSourceCheckResult, PostingSourceObservation, RecordPostingSourceCheckRequest } from '../../../../postings/types/postingCard'
+import { useCardDetailCopy } from '../cardDetailCopy'
 
 type Recovery = { request: RecordPostingSourceCheckRequest; retryAllowed: boolean }
 type Feedback = { kind: 'success' | 'error' | 'workspace'; message: string }
@@ -28,6 +29,7 @@ export function PostingCardSourceChecks({
   onSourceUnavailable: () => void
   onSourceCheckObserved?: (observation: PostingSourceObservation) => void
 }) {
+  const { copy } = useCardDetailCopy()
   const [isOpen, setIsOpen] = useState(false)
   const [history, setHistory] = useState<PostingSourceCheck[] | null>(null)
   const [isReading, setIsReading] = useState(false)
@@ -156,7 +158,7 @@ export function PostingCardSourceChecks({
 
   return (
     <details className="posting-card-import-source__checks" ref={disclosure} open={isSourceOpen && isOpen} onToggle={handleToggle}>
-      <summary ref={summary}>Source checks</summary>
+      <summary ref={summary}>{copy('sourceChecks')}</summary>
       {isSourceOpen && isOpen && <div className="posting-card-import-source__check-history">
         <div role="status">
           {(isReading || (history === null && !readError)) && <p>Reading source checks…</p>}

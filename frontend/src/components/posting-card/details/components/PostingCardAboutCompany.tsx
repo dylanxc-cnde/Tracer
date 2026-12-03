@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useCardDetailCopy } from '../cardDetailCopy'
 import './PostingCardAboutCompany.css'
 import { PostingCardDeleteConfirmation } from './PostingCardDeleteConfirmation'
 import type { CompanyInfo } from '../../../../postings/types/postingDetails'
@@ -31,6 +32,7 @@ export function PostingCardAboutCompany({
   onIndustryDelete,
   onEmployeeRangeChange,
 }: PostingCardAboutCompanyProps) {
+  const { copy } = useCardDetailCopy()
   const [pendingDeleteIndustryId, setPendingDeleteIndustryId] = useState<string | null>(null)
   const pendingDeleteIndustry = industryTagsDraft.find(
     (industry) => industry.id === pendingDeleteIndustryId,
@@ -76,7 +78,7 @@ export function PostingCardAboutCompany({
 
       <div className="posting-card-about-company__tag-group">
         <div className="posting-card-about-company__industry-heading">
-          <strong>Industries</strong>
+          <strong>{copy('industries')}</strong>
 
           {isEditing && (
             <button
@@ -165,7 +167,7 @@ export function PostingCardAboutCompany({
       </div>
 
       <div className="posting-card-about-company__size">
-        <strong>Company size:</strong>
+        <strong>{copy('companySize')}</strong>
 
         <div className="posting-card-about-company__text">
           {isEditing ? (

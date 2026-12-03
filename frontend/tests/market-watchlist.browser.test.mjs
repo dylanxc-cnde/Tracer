@@ -103,7 +103,7 @@ async function openSourceChecks(page, opener) {
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('heading', { name: TITLE, exact: true })).toBeVisible()
   await dialog.getByText('Import source', { exact: true }).press('Enter')
-  await expect(dialog.getByText('Import receipt is unavailable.', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('No source available', { exact: true })).toBeVisible()
   await dialog.getByText('Source checks', { exact: true }).press('Enter')
   return dialog
 }

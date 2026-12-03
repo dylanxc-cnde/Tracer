@@ -4,12 +4,14 @@ import { formatDay } from '../../../../market/observations'
 import { getMarketCardHistory } from '../../../../market/observationCardHistory'
 import type { MarketCardHistory } from '../../../../market/observationCardHistory'
 import { useInformationHeight } from '../../../motion/useInformationHeight'
+import { useCardDetailCopy } from '../cardDetailCopy'
 import './PostingCardOriginalMarketObservation.css'
 
 type HistoryRead = { status: 'idle' | 'loading' | 'retrying' | 'failed' }
   | { status: 'ready'; history: MarketCardHistory | null }
 
 export function PostingCardOriginalMarketObservation({ cardKey, workspaceFile }: { cardKey: string; workspaceFile?: string }) {
+  const { copy } = useCardDetailCopy()
   const [read, setRead] = useState<HistoryRead>({ status: 'idle' })
   const [presentationOpen, setPresentationOpen] = useState(false)
   const disclosure = useRef<HTMLDetailsElement>(null)
@@ -74,7 +76,7 @@ export function PostingCardOriginalMarketObservation({ cardKey, workspaceFile }:
   const history = read.status === 'ready' ? read.history : undefined
   const evidence = history?.evidence
   return <details className="posting-card-market-history" ref={disclosure} onToggle={handleToggle}>
-    <summary ref={summary} onClick={handleSummaryClick}>Original Market observation</summary>
+    <summary ref={summary} onClick={handleSummaryClick}>{copy('originalMarketObservation')}</summary>
     <div className="information-height" ref={frameRef} inert={!presentationOpen}><div ref={contentRef}>
       {read.status !== 'idle' && <div className="posting-card-market-history__content">
         {(read.status === 'loading' || read.status === 'retrying') && <p role="status">Reading original Market observation…</p>}

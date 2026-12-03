@@ -84,7 +84,7 @@ async function openLibrary({ page, context, baseURL }, handleHistory) {
 
 async function revealImportSource(page, card, original = false) {
   const title = titles.get(card)
-  const opener = page.getByRole('button', { name: original ? `Show original: ${title}` : `View details: ${title} at Unknown company`, exact: true })
+  const opener = page.getByRole('button', { name: original ? `View first card version: ${title}` : `View details: ${title} at Unknown company`, exact: true })
   await opener.press('Enter')
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()

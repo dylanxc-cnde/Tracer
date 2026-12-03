@@ -1,9 +1,9 @@
 import './PostingCardPostingInfo.css'
-import { useFirstVisitLanguage } from '../../../../firstVisitLanguage'
 import { formatDate } from '../../../../presentation'
 import type { PostingIdentity } from '../../../../postings/types/postingDetails'
 import { getSafeHttpUrl } from '../PostingCardSanitizers'
 import type { PostingInfoDraft } from '../editor/PostingCardDraft'
+import { useCardDetailCopy } from '../cardDetailCopy'
 
 const PUBLISHED_DATE_PARTS = [
   { label: 'Year', placeholder: 'YYYY', length: 4 },
@@ -26,15 +26,15 @@ export function PostingCardPostingInfo({
   isSavingCardChanges,
   onTextChange,
 }: PostingCardPostingInfoProps) {
-  const { language } = useFirstVisitLanguage()
+  const { language, copy } = useCardDetailCopy()
   const postingUrl = identity.canonical_posting_url?.value ?? null
   const safePostingUrl = getSafeHttpUrl(postingUrl)
   const publishedParts = draft.publishedOn.split('-')
   const fields: { key: keyof PostingInfoDraft; label: string; value: string | null }[] = [
-    { key: 'canonicalPostingUrl', label: 'Posting URL', value: postingUrl },
-    { key: 'sourcePlatform', label: 'Source platform', value: identity.source_platform?.value ?? null },
-    { key: 'publishedOn', label: 'Published', value: identity.published_on ? formatDate(identity.published_on.value, language) : null },
-    { key: 'postingLanguage', label: 'Language', value: identity.posting_language?.value ?? null },
+    { key: 'canonicalPostingUrl', label: copy('postingUrl'), value: postingUrl },
+    { key: 'sourcePlatform', label: copy('sourcePlatform'), value: identity.source_platform?.value ?? null },
+    { key: 'publishedOn', label: copy('published'), value: identity.published_on ? formatDate(identity.published_on.value, language) : null },
+    { key: 'postingLanguage', label: copy('postingLanguage'), value: identity.posting_language?.value ?? null },
   ]
 
   function handlePublishedPartChange(index: number, value: string) {

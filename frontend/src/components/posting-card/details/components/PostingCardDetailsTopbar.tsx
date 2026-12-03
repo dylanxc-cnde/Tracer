@@ -1,4 +1,5 @@
 import type { RefCallback, RefObject } from 'react'
+import { useCardDetailCopy } from '../cardDetailCopy'
 
 type PostingCardDetailsTopbarProps = {
   displayedTitle: string
@@ -33,6 +34,8 @@ export function PostingCardDetailsTopbar({
   onSave,
   isReadOnly,
 }: PostingCardDetailsTopbarProps) {
+  const { copy, t } = useCardDetailCopy()
+  const editLabel = copy(isEditing ? 'cancelEditing' : 'edit')
   return (
     <div className="posting-card-details__topbar">
       <div className="posting-card-details__title-group">
@@ -40,7 +43,7 @@ export function PostingCardDetailsTopbar({
 
         {isPositionTitleVisible && (
           <details className="posting-card-details__position-title">
-            <summary>Position title</summary>
+            <summary>{copy('positionTitle')}</summary>
             <p>{positionTitle}</p>
           </details>
         )}
@@ -51,8 +54,8 @@ export function PostingCardDetailsTopbar({
           ref={editButton}
           className="posting-card-details__edit-toggle"
           type="button"
-          aria-label={isEditing ? 'Cancel editing' : 'Edit card'}
-          title={isEditing ? 'Cancel editing' : 'Edit card'}
+          aria-label={editLabel}
+          title={editLabel}
           disabled={isSavingCardChanges || isRecoveryLocked}
           onClick={isEditing ? onCancel : onEdit}
         >
@@ -68,7 +71,7 @@ export function PostingCardDetailsTopbar({
             disabled={isSavingCardChanges || isRecoveryLocked || !hasChanges}
             onClick={onSave}
           >
-            {isSavingCardChanges ? 'Saving...' : 'Save'}
+            {copy(isSavingCardChanges ? 'saving' : 'save')}
           </button>
         ) : (
           <button
@@ -76,7 +79,7 @@ export function PostingCardDetailsTopbar({
             type="button"
             onClick={onClose}
           >
-            Close
+            {t('close')}
           </button>
         )}
       </div>

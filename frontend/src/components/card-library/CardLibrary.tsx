@@ -98,8 +98,8 @@ export function CardLibrary({
                 type="button"
                 onClick={() => onShowOriginal(card)}
                 disabled={isDeleting}
-                aria-label={`${copy('showOriginal')}: ${secondaryLabel}`}
-                title={copy('showOriginal')}
+                aria-label={`${copy('firstVersion')}: ${secondaryLabel}`}
+                title={copy('firstVersion')}
                 aria-haspopup="dialog"
               >
                 <IconHistory aria-hidden="true" focusable="false" />

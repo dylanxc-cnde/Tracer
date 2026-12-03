@@ -2062,7 +2062,7 @@ for (const width of [1440, 900]) {
     await navigation.getByRole('button', { name: 'Card library', exact: true }).press('Enter')
     const dialog = page.getByRole('dialog')
     const viewActivity = dialog.getByRole('button', { name: 'View activity', exact: true })
-    await page.getByRole('button', { name: `Show original: ${JOB_TITLE}`, exact: true }).press('Enter')
+    await page.getByRole('button', { name: `View first card version: ${JOB_TITLE}`, exact: true }).press('Enter')
     await expect(dialog.getByRole('heading', { name: originalTitle, exact: true })).toBeVisible()
     await expect(viewActivity).toHaveCount(0)
     await page.keyboard.press('Escape')

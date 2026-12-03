@@ -1,6 +1,7 @@
 import './PostingCardSourceEvidence.css'
 import type { PostingSource } from '../../../../postings/types/postingDetails'
 import { getSafeHttpUrl } from '../PostingCardSanitizers'
+import { useCardDetailCopy } from '../cardDetailCopy'
 
 type PostingCardSourceEvidenceProps = {
   source: PostingSource
@@ -13,15 +14,16 @@ export function PostingCardSourceEvidence({
   source,
   areSourcesVisible,
   isModified,
-  summaryLabel = 'View source',
+  summaryLabel,
 }: PostingCardSourceEvidenceProps) {
+  const { copy } = useCardDetailCopy()
   if (!areSourcesVisible) {
     return null
   }
 
   const modificationNotice = isModified ? (
     <p className="posting-card-source-evidence__modification-notice">
-      Modified by user.
+      {copy('userModified')}
     </p>
   ) : null
 
@@ -29,7 +31,7 @@ export function PostingCardSourceEvidence({
     return (
       <>
         <p className="posting-card-source-evidence__unavailable">
-          No source available
+          {copy('noSource')}
         </p>
         {modificationNotice}
       </>
@@ -38,7 +40,7 @@ export function PostingCardSourceEvidence({
 
   return (
     <details className="posting-card-source-evidence">
-      <summary>{summaryLabel}</summary>
+      <summary>{summaryLabel ?? copy('viewSource')}</summary>
 
       {source.excerpts.length > 0 && (
         <ul className="posting-card-source-evidence__list">
@@ -52,7 +54,7 @@ export function PostingCardSourceEvidence({
 
       {source.source_urls.length > 0 && (
         <div className="posting-card-source-evidence__url">
-          <strong>Source URLs</strong>
+          <strong>{copy('sourceUrls')}</strong>
 
           <ul>
             {source.source_urls.map((sourceUrl, index) => {

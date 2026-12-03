@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { useCardDetailCopy } from '../cardDetailCopy'
 import './PostingCardRequirementSections.css'
 import type {
   Requirement,
@@ -215,6 +216,7 @@ export function PostingCardRequirementSections({
   onItemExampleToggle,
   onItemDelete,
 }: PostingCardRequirementSectionsProps) {
+  const { copy } = useCardDetailCopy()
   const containerRef = useRef<HTMLDivElement>(null)
 
   function handleDeleteSection(importance: RequirementImportance) {
@@ -223,12 +225,12 @@ export function PostingCardRequirementSections({
   }
 
   return (
-    <div ref={containerRef} tabIndex={-1} aria-label="Requirement sections">
+    <div ref={containerRef} tabIndex={-1} aria-label={copy('requirementSections')}>
       {isEditing && draft.length === 0 && <p className="posting-card-details__empty">—</p>}
       {REQUIREMENT_IMPORTANCES.map((option) => (
         <RequirementSection
           key={option.key}
-          title={option.label}
+          title={copy(option.key)}
           importance={option.key}
           requirements={groups.filter((group) => group.importance === option.key)}
           draft={draft.find((section) => section.importance === option.key)}

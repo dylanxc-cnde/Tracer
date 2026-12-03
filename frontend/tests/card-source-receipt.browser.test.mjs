@@ -82,7 +82,7 @@ async function openCard({ page, context, baseURL }, { receipt, failFirst = false
   await page.goto('/')
   const navigation = page.getByRole('navigation', { name: 'Main navigation' })
   await navigation.getByRole('button', { name: 'Card library', exact: true }).click()
-  const buttonName = original ? `Show original: ${TITLE}` : `View details: ${TITLE} at Unknown company`
+  const buttonName = original ? `View first card version: ${TITLE}` : `View details: ${TITLE} at Unknown company`
   await page.getByRole('button', { name: buttonName, exact: true }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('heading', { name: TITLE, exact: true })).toBeVisible()
@@ -131,8 +131,8 @@ test('Card import source retries a failed read and reports an unavailable receip
   const { summary, disclosure, calls, unexpected } = await openCard(
     { page, context, baseURL }, { source: TEXT_SOURCE, receipt: null, failFirst: true },
   )
-  const unavailable = disclosure.getByText('Import receipt is unavailable.', { exact: true })
-  const error = disclosure.getByText('Could not load the import receipt.', { exact: true })
+  const unavailable = disclosure.getByText('No source available', { exact: true })
+  const error = disclosure.getByText('Could not load the import source.', { exact: true })
   const retry = disclosure.getByRole('button', { name: 'Retry', exact: true })
   await summary.focus()
   await page.keyboard.press('Enter')
@@ -174,7 +174,7 @@ test('Card rechecks the import receipt when a quick close and reopen share one b
     element.open = false
     element.open = true
   })
-  await expect(disclosure.getByText('Import receipt is unavailable.', { exact: true })).toBeVisible()
+  await expect(disclosure.getByText('No source available', { exact: true })).toBeVisible()
   await expect(sourceLink).toHaveCount(0)
   expect(refreshed).toBe(1)
   expect(unexpected).toEqual([])
@@ -452,7 +452,7 @@ for (const width of [1440, 900]) {
 
     await summary.press('Enter')
     const retryReceipt = disclosure.getByRole('button', { name: 'Retry', exact: true })
-    await expect(disclosure.getByText('Could not load the import receipt.', { exact: true })).toBeVisible()
+    await expect(disclosure.getByText('Could not load the import source.', { exact: true })).toBeVisible()
     await expect(disclosure.getByRole('link', { name: copyLink })).toHaveCount(0)
     activeFile = ORIGINAL_FILE
     matchingImport = false
@@ -524,7 +524,7 @@ test('Original Card source keeps proof when the original saved version is opened
     } })
   })
   await summary.press('Enter')
-  await expect(disclosure.getByText('Could not load the import receipt.', { exact: true })).toBeVisible()
+  await expect(disclosure.getByText('Could not load the import source.', { exact: true })).toBeVisible()
   activeFile = ORIGINAL_FILE
   await disclosure.getByRole('button', { name: 'Retry', exact: true }).press('Enter')
   await expect(disclosure.getByRole('link', { name: SOURCE_URL, exact: true })).toBeVisible()

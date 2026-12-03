@@ -14,6 +14,7 @@ const A_ORIGINAL = 'Ursprüngliches Praktikum für Fahrgastzählungen und region
 const A_PATH = `${LIST_PATH}/${A_KEY}`
 const B_PATH = `${LIST_PATH}/${B_KEY}`
 const ORIGINAL_PATH = `${A_PATH}/original`
+const SOURCE_URL = 'https://stellenbeispiel.invalid/stellen/praktikum-nahverkehr?quelle=campus'
 
 function savedCard(cardKey, importKey, title) {
   const { details } = postingFixture(importKey, title, { kind: 'text', text: title, source_url: null })
@@ -57,31 +58,43 @@ async function openCardLibrary({ page, context, baseURL }, routes, initialPage =
   return { calls, unexpected }
 }
 
-for (const { width, locale, retry, failed, count, original, market, observe, related, nextLocale, nextObserved } of [
+for (const { width, locale, retry, failed, count, original, market, observe, related, nextLocale, nextObserved, labels } of [
   {
     width: 1440, locale: 'de', market: 'Arbeitsmarkt',
     retry: 'Gespeicherte Stellen erneut laden', failed: 'Gespeicherte Stellen konnten nicht geladen werden.',
-    count: '1 gespeicherte Stelle', original: 'Original anzeigen',
+    count: '1 gespeicherte Stelle', original: 'Erste Kartenversion anzeigen',
     observe: 'Beobachtete Stellen ansehen', related: 'Ähnliche gespeicherte Stellen',
     nextLocale: 'zh-CN', nextObserved: '浏览观察岗位',
+    labels: { details: 'Details ansehen', at: 'bei', close: 'Schließen', edit: 'Stellenkarte bearbeiten',
+      info: 'Angaben zur Anzeige', source: 'Quelle des Imports', application: 'Bewerbung', documents: 'Erforderliche Unterlagen',
+      vacation: '30 Tage pro Jahr', originalObservation: 'Ursprüngliche Arbeitsmarktbeobachtung', sourceChecks: 'Quellenprüfungen' },
   },
   {
     width: 900, locale: 'fr', market: 'Marché',
     retry: 'Recharger les offres enregistrées', failed: 'Impossible de charger les offres enregistrées.',
-    count: '1 offre enregistrée', original: 'Voir l’annonce originale',
+    count: '1 offre enregistrée', original: 'Voir la première version de la fiche',
     observe: 'Explorer les offres observées', related: 'Offres enregistrées similaires',
     nextLocale: 'en', nextObserved: 'Explore observed jobs',
+    labels: { details: 'Voir la fiche', at: 'chez', close: 'Fermer', edit: 'Modifier la fiche',
+      info: 'Informations sur l’annonce', source: 'Source de l’import', application: 'Candidature', documents: 'Pièces à fournir',
+      vacation: '30 jours par an', originalObservation: 'Observation initiale du marché', sourceChecks: 'Vérifications de la source' },
   },
 ]) {
-  test(`Job pages localize a library retry and Market navigation at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+  test(`Job pages localize saved card reading and Market navigation at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     const company = 'Fiktives Verkehrsunternehmen'
     const card = savedCard(A_KEY, A_IMPORT, A_CURRENT)
     card.posting.identity.company_name = { origin: 'source', value: company }
+    card.posting.compensation.vacation_days = { origin: 'source', value: 30 }
+    const initialCard = structuredClone(card)
+    initialCard.posting.identity.position_title.value = A_ORIGINAL
     let reads = 0
     const { unexpected } = await openCardLibrary({ page, context, baseURL }, {
       [`GET ${LIST_PATH}`]: route => ++reads === 1 ? route.fulfill({ status: 503 }) : route.fulfill({ json: [card] }),
-      [`GET ${ORIGINAL_PATH}`]: route => route.fulfill({ json: savedCard(A_KEY, A_IMPORT, A_ORIGINAL) }),
+      [`GET ${A_PATH}`]: route => route.fulfill({ json: card }),
+      [`GET ${A_PATH}/source-receipt`]: route => route.fulfill({ json: { kind: 'url', submitted_at: card.created_at, source_url: SOURCE_URL } }),
+      [`GET ${ORIGINAL_PATH}`]: route => route.fulfill({ json: initialCard }),
     })
     const language = page.locator('.app-shell__language')
     await language.selectOption(locale)
@@ -91,8 +104,35 @@ for (const { width, locale, retry, failed, count, original, market, observe, rel
     await expect(main.getByRole('status')).toHaveText(count)
     await expect(main.getByText(company, { exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('localized-library.png'), animations: 'disabled' })
+
+    const opener = main.getByRole('button', { name: `${labels.details}: ${A_CURRENT} ${labels.at} ${company}`, exact: true })
+    await opener.press('Enter')
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('heading', { name: A_CURRENT, exact: true })).toBeVisible()
+    await expect(dialog.locator('.posting-card-details__company')).toHaveText(company)
+    await expect(dialog.getByRole('button', { name: labels.close, exact: true })).toBeVisible()
+    const edit = dialog.getByRole('button', { name: labels.edit, exact: true })
+    await expect(edit).toBeVisible()
+    await expect(dialog.getByRole('button', { name: labels.info, exact: true })).toBeVisible()
+    await expect(dialog.getByRole('heading', { name: labels.application, exact: true })).toBeVisible()
+    await expect(dialog.getByRole('heading', { name: labels.documents, exact: true })).toBeVisible()
+    const vacation = dialog.locator('.posting-card-vacation')
+    await expect(vacation).toHaveText(labels.vacation, { useInnerText: true })
+    const sourceSummary = dialog.getByText(labels.source, { exact: true })
+    const source = sourceSummary.locator('..')
+    await sourceSummary.press('Enter')
+    await expect(source.getByRole('link', { name: SOURCE_URL, exact: true })).toHaveAttribute('href', SOURCE_URL)
+    await expect(source.getByText(labels.originalObservation, { exact: true })).toBeVisible()
+    await expect(source.getByText(labels.sourceChecks, { exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('localized-saved-card.png'), animations: 'disabled' })
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(opener).toBeFocused()
+
     await main.getByRole('button', { name: `${original}: ${A_CURRENT}`, exact: true }).press('Enter')
-    await expect(page.getByRole('dialog').getByRole('heading', { name: A_ORIGINAL, exact: true })).toBeVisible()
+    await expect(dialog.getByRole('heading', { name: A_ORIGINAL, exact: true })).toBeVisible()
+    await expect(vacation).toHaveText(labels.vacation, { useInnerText: true })
+    await expect(edit).toHaveCount(0)
     await page.keyboard.press('Escape')
     await page.locator('.app-shell__navigation').getByRole('button', { name: market, exact: true }).press('Enter')
     await expect(main.locator('summary').filter({ hasText: observe })).toBeVisible()
@@ -151,7 +191,7 @@ for (const width of [1440, 900]) {
     for (const [index, title] of expectedTitles.entries()) {
       const row = rows.nth(index)
       await expect(row.getByRole('button', { name: `View details: ${title} at ${company}`, exact: true })).toBeVisible()
-      await expect(row.getByRole('button', { name: `Show original: ${title}`, exact: true })).toBeVisible()
+      await expect(row.getByRole('button', { name: `View first card version: ${title}`, exact: true })).toBeVisible()
       await expect(row.getByText(locations[index], { exact: true })).toBeVisible()
     }
     const opener = rows.nth(3).getByRole('button', { name: `View details: ${titles[3]} at ${company}`, exact: true })
@@ -212,13 +252,13 @@ for (const width of [1440, 900]) {
     const distinctions = [`${berlin} · Card ID: ${A_KEY.slice(-8)}`, dresden, `${berlin} · Card ID: ${collocatedKey.slice(-8)}`]
     for (const [index, distinction] of distinctions.entries()) {
       const row = rows.nth(index)
-      for (const action of ['View details', 'Show original', 'Delete']) {
+      for (const action of ['View details', 'View first card version', 'Delete']) {
         const name = `${action}: ${A_CURRENT} at ${company} · ${distinction}`
         await expect(row.getByRole('button', { name, exact: true })).toBeVisible()
       }
     }
     await expect(rows.nth(3).getByRole('button', { name: `View details: ${B_CURRENT} at Unknown company`, exact: true })).toBeVisible()
-    await expect(rows.nth(3).getByRole('button', { name: `Show original: ${B_CURRENT}`, exact: true })).toBeVisible()
+    await expect(rows.nth(3).getByRole('button', { name: `View first card version: ${B_CURRENT}`, exact: true })).toBeVisible()
     const opener = saved.getByRole('button', { name: `View details: ${A_CURRENT} at ${company} · ${dresden}`, exact: true })
     await opener.press('Enter')
     const dialog = page.getByRole('dialog')
@@ -274,7 +314,7 @@ for (const { width, action, regionName, formName, field, cancel } of [
     const dialog = page.getByRole('dialog')
     const followUp = dialog.getByRole('button', { name: 'Plan follow-up', exact: true })
     const recordApplication = dialog.getByRole('button', { name: 'Record application', exact: true })
-    await page.getByRole('button', { name: `Show original: ${A_CURRENT}`, exact: true }).press('Enter')
+    await page.getByRole('button', { name: `View first card version: ${A_CURRENT}`, exact: true }).press('Enter')
     await expect(dialog.getByRole('heading', { name: A_ORIGINAL, exact: true })).toBeVisible()
     await expect(followUp).toHaveCount(0)
     await expect(recordApplication).toHaveCount(0)
@@ -363,7 +403,7 @@ test('Card library keeps saved Card actions unavailable after a Card save return
   await expect(dialog).toHaveCount(0)
   await expect(page.getByRole('region', { name: 'Saved jobs', exact: true })).toBeFocused()
   await expect(opener).toHaveCount(0)
-  await expect(page.getByRole('button', { name: `Show original: ${A_CURRENT}`, exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: `View first card version: ${A_CURRENT}`, exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: `View details: ${B_CURRENT} at Unknown company`, exact: true })).toBeVisible()
   expect(calls).toEqual([`GET ${LIST_PATH}`, `GET ${A_PATH}`, `PATCH ${A_PATH}`])
   expect(unexpected).toEqual([])
@@ -553,7 +593,7 @@ for (const { outcome, status } of [{ outcome: 'success', status: 200 }, { outcom
       },
     })
 
-    const showOriginalA = page.getByRole('button', { name: `Show original: ${A_CURRENT}`, exact: true })
+    const showOriginalA = page.getByRole('button', { name: `View first card version: ${A_CURRENT}`, exact: true })
     const openCurrentB = page.getByRole('button', { name: `View details: ${B_CURRENT} at Unknown company`, exact: true })
     const dialog = page.getByRole('dialog')
     const edit = dialog.getByRole('button', { name: 'Edit card', exact: true })
@@ -617,7 +657,7 @@ for (const { originalKey, status, label } of [
       [`DELETE ${deletePath}`]: route => route.fulfill({ status: 204, headers }),
     })
 
-    const showOriginal = page.getByRole('button', { name: `Show original: ${isOriginalA ? A_CURRENT : B_CURRENT}`, exact: true })
+    const showOriginal = page.getByRole('button', { name: `View first card version: ${isOriginalA ? A_CURRENT : B_CURRENT}`, exact: true })
     const deleteA = page.getByRole('button', { name: `Delete: ${A_CURRENT}`, exact: true })
     let lateResponse
     try {
@@ -639,7 +679,7 @@ for (const { originalKey, status, label } of [
     if (isOriginalA) {
       await expect(dialog).toHaveCount(0)
       await expect(page.getByRole('alert')).toHaveCount(0)
-      await expect(page.getByRole('button', { name: `Show original: ${A_CURRENT}`, exact: true })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: `View first card version: ${A_CURRENT}`, exact: true })).toHaveCount(0)
     } else {
       await expect(dialog.getByRole('heading', { name: B_CURRENT, exact: true })).toBeVisible()
       await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toHaveCount(0)
@@ -733,7 +773,7 @@ for (const outcome of ['committed', 'uncommitted']) {
     await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toBeEnabled()
     await dialog.getByRole('button', { name: 'Close', exact: true }).click()
     await expect(dialog).toHaveCount(0)
-    await page.getByRole('button', { name: `Show original: ${DRAFT_TITLE}`, exact: true }).click()
+    await page.getByRole('button', { name: `View first card version: ${DRAFT_TITLE}`, exact: true }).click()
     await expect(dialog.getByRole('heading', { name: A_ORIGINAL, exact: true })).toBeVisible()
     await expect(dialog.getByRole('button', { name: 'Edit card', exact: true })).toHaveCount(0)
     const expectedCalls = [`GET ${LIST_PATH}`, `GET ${A_PATH}`, `PATCH ${A_PATH}`, `GET ${A_PATH}`]

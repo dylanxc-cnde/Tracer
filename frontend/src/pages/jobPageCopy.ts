@@ -24,7 +24,7 @@ const messages = {
   cardId: ['Card ID', '岗位卡编号', 'Kartennummer', 'Identifiant de la fiche'],
   atCompany: ['at', '·', 'bei', 'chez'],
   viewDetails: ['View details', '查看详情', 'Details ansehen', 'Voir la fiche'],
-  showOriginal: ['Show original', '查看原文', 'Original anzeigen', 'Voir l’annonce originale'],
+  firstVersion: ['View first card version', '查看初版岗位卡', 'Erste Kartenversion anzeigen', 'Voir la première version de la fiche'],
   deleteJob: ['Delete', '删除', 'Löschen', 'Supprimer'],
   deleteCard: ['Delete card', '删除岗位卡', 'Stellenkarte löschen', 'Supprimer la fiche'],
   deleting: ['Deleting', '正在删除', 'Wird gelöscht', 'Suppression'],

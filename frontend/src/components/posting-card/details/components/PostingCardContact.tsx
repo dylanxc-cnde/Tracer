@@ -1,5 +1,6 @@
 import './PostingCardContact.css'
 import type { PostingContact } from '../../../../postings/types/postingDetails'
+import { useCardDetailCopy } from '../cardDetailCopy'
 
 type PostingCardContactProps = {
   contact: PostingContact | null
@@ -32,6 +33,7 @@ function ContactField({
   isSavingCardChanges,
   onChange,
 }: ContactFieldProps) {
+  const { language } = useCardDetailCopy()
   return (
     <div className="posting-card-contact__field">
       <dt>{label}</dt>
@@ -47,7 +49,7 @@ function ContactField({
               </span>
               <textarea
                 className="posting-card-contact__input"
-                aria-label={`Contact ${label.toLowerCase()}`}
+                aria-label={language === 'en' ? `Contact ${label.toLowerCase()}` : label}
                 value={draft}
                 disabled={isSavingCardChanges}
                 placeholder="—"
@@ -80,10 +82,11 @@ export function PostingCardContact({
   onEmailChange,
   onPhoneChange,
 }: PostingCardContactProps) {
+  const { copy } = useCardDetailCopy()
   return (
     <dl className="posting-card-contact">
       <ContactField
-        label="Name"
+        label={copy('contactName')}
         value={contact?.name ?? null}
         draft={nameDraft}
         isEditing={isEditing}
@@ -91,7 +94,7 @@ export function PostingCardContact({
         onChange={onNameChange}
       />
       <ContactField
-        label="Role"
+        label={copy('contactRole')}
         value={contact?.role ?? null}
         draft={roleDraft}
         isEditing={isEditing}
@@ -99,7 +102,7 @@ export function PostingCardContact({
         onChange={onRoleChange}
       />
       <ContactField
-        label="Email"
+        label={copy('contactEmail')}
         value={contact?.email ?? null}
         draft={emailDraft}
         isEditing={isEditing}
@@ -107,7 +110,7 @@ export function PostingCardContact({
         onChange={onEmailChange}
       />
       <ContactField
-        label="Phone"
+        label={copy('contactPhone')}
         value={contact?.phone ?? null}
         draft={phoneDraft}
         isEditing={isEditing}

@@ -8,6 +8,7 @@ import { PostingCardEditWorkspaceError } from '../../../../postings/cardEditWork
 import { PostingCardMatchEvidence } from './PostingCardMatchEvidence'
 import { PostingCardMatchHistory } from './PostingCardMatchHistory'
 import './PostingCardMatch.css'
+import { useCardDetailCopy } from '../cardDetailCopy'
 
 type ReviewDraft = { target: MatchTarget; group: MatchGroup; matchId: string; status: MatchStatus; reason: string; evidence: EvidenceReference[]; priority: RequirementImportance; confirmed: boolean }
 function evidenceOptions(record: MatchRecord, group: MatchGroup, target: MatchTarget): { ref: EvidenceReference; label: string }[] {
@@ -229,6 +230,7 @@ function MatchReview({ cardKey, workspaceFile, isReadOnly, showHistory, cardMiss
 }
 
 export function PostingCardMatch({ cardKey, workspaceFile, isReadOnly, showHistory, onCardMissing, onOpenInLibrary, initiallyOpen = false }: PostingCardMatchProps & { initiallyOpen?: boolean }) {
+  const { copy } = useCardDetailCopy()
   const [panel, setPanel] = useState<'closed' | 'review' | 'history'>(initiallyOpen ? 'review' : 'closed')
   const [cardMissing, setCardMissing] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -249,7 +251,7 @@ export function PostingCardMatch({ cardKey, workspaceFile, isReadOnly, showHisto
     {panel === 'closed' && <button type="button" ref={trigger} aria-disabled={cardMissing && !showHistory} onClick={() => {
       if (canOpenHistoryOnly) setPanel('history')
       else if (!cardMissing) setPanel('review')
-    }}>{canOpenHistoryOnly ? 'View match history' : isReadOnly ? 'View saved match' : 'Review match'}</button>}
+    }}>{copy(canOpenHistoryOnly ? 'matchHistory' : isReadOnly ? 'savedMatch' : 'reviewMatch')}</button>}
     {panel === 'review' && <MatchReview cardKey={cardKey} workspaceFile={workspaceFile} isReadOnly={isReadOnly} showHistory={showHistory} cardMissing={cardMissing}
       onCardMissing={isReadOnly || onCardMissing ? handleCardMissing : undefined} onOpenInLibrary={onOpenInLibrary} onClose={handleClosePanel} />}
     {panel === 'history' && <PostingCardMatchHistory cardKey={cardKey} workspaceFile={workspaceFile} onClose={handleClosePanel} />}

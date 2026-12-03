@@ -5,7 +5,7 @@ import type { PostingDetails } from '../../../../postings/types/postingDetails'
 import { PostingCardDeadline } from './PostingCardDeadline'
 import {
   formatCompensationEntry,
-  formatEnumValue,
+  formatCardFact,
   formatAddressPreview,
   formatWeeklyHours,
 } from '../PostingCardFormatters'
@@ -39,7 +39,7 @@ function createQuickFacts(posting: PostingDetails, language: Language, deadlineL
     facts.push({
       label: mode,
       value: posting.work_conditions.work_modes.value
-        .map(formatEnumValue)
+        .map((value) => formatCardFact(value, language))
         .join(' · '),
     })
   }
@@ -49,9 +49,7 @@ function createQuickFacts(posting: PostingDetails, language: Language, deadlineL
 
     facts.push({
       label: workload,
-      value: workloadType === 'either'
-        ? 'Full time / Part time'
-        : formatEnumValue(workloadType),
+      value: formatCardFact(workloadType, language),
     })
   }
 
@@ -59,7 +57,7 @@ function createQuickFacts(posting: PostingDetails, language: Language, deadlineL
     facts.push({
       label: type,
       value: posting.classification.role_families.value
-        .map(formatEnumValue)
+        .map((value) => formatCardFact(value, language))
         .join(' · '),
     })
   }
@@ -67,7 +65,7 @@ function createQuickFacts(posting: PostingDetails, language: Language, deadlineL
   if (posting.classification.contract_type !== null) {
     facts.push({
       label: contract,
-      value: formatEnumValue(posting.classification.contract_type.value),
+      value: formatCardFact(posting.classification.contract_type.value, language),
     })
   }
 
@@ -94,7 +92,7 @@ function createQuickFacts(posting: PostingDetails, language: Language, deadlineL
 
   const salaries = posting.compensation.entries
     .filter((entry) => entry.compensation_type === 'base_salary')
-    .map(formatCompensationEntry)
+    .map((entry) => formatCompensationEntry(entry, language))
     .filter((salary): salary is string => salary !== null)
 
   if (salaries.length > 0) {

@@ -1193,7 +1193,7 @@ test('a review saved against older inputs is marked stale and read-only until ex
 
 // ------------------------------------------------------------ PM_CARD_BOUNDARY
 
-test('a failed match review never blocks the Card: close, edit, save and Show original keep working', async ({ page, context, baseURL }) => {
+test('a failed match review never blocks the Card: close, edit, save and View first card version keep working', async ({ page, context, baseURL }) => {
   const NEW_TITLE = `${LONG_TITLE} – korrigiert`
   const patches = []
   const current = { ...CARD, revision: 0 }
@@ -1235,7 +1235,7 @@ test('a failed match review never blocks the Card: close, edit, save and Show or
   // The original stays reachable and read-only: no review entry and no match request.
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await page.getByRole('button', { name: `Show original: ${NEW_TITLE}` }).click()
+  await page.getByRole('button', { name: `View first card version: ${NEW_TITLE}` }).click()
   const original = page.getByRole('dialog')
   await expect(original.getByRole('heading', { name: LONG_TITLE, exact: true })).toBeVisible()
   await expect(original.getByRole('button', { name: 'Review match', exact: true })).toHaveCount(0)

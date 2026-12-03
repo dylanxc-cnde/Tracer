@@ -64,8 +64,7 @@ export function usePostingCardEditor(
   const displayedAlias = visiblePostingText(isEditing
     ? updateRequest.posting_alias
     : card.posting_alias)
-  const displayedTitle =
-    displayedAlias ?? positionTitle ?? 'Unknown Position'
+  const displayedTitle = displayedAlias ?? positionTitle
   const hasChanges = changedFields.length > 0 || hasEmptyRequirementDrafts(draft.requirements)
 
   function finishEditing(savedCard: PostingCard) {
