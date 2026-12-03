@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
@@ -1544,6 +1544,21 @@ class HomeStore:
             )
             recent_cards = sorted(cards, key=lambda card: (card.created_at, str(card.card_key)), reverse=True)[:5]
             recent_activity = sorted(activity, key=lambda event: (event.occurred_at, str(event.event_id)), reverse=True)[:10]
+            saved_jobs = []
+            task_ids = {task.task_id for task in tasks}
+            for card in cards:
+                fact = card.posting.application_instructions.application_deadline
+                deadline = fact.value if fact else None
+                task_id = uuid5(card.card_key, f"apply-by:{deadline}") if deadline else None
+                saved_jobs.append({
+                    "card_key": card.card_key, "title": card_titles[card.card_key], "deadline": deadline,
+                    "hourly_eur": any(
+                        entry.currency == "EUR" and entry.period == "hour" and entry.compensation_type == "base_salary"
+                        and (entry.minimum_amount is not None or entry.maximum_amount is not None)
+                        for entry in card.posting.compensation.entries
+                    ),
+                    "suggested_task_id": task_id if task_id not in task_ids else None,
+                })
             return {
                 "today": {"tasks": pending, "completed_count": len(completed), "completed_tasks": completed,
                           "events": tuple({"event": event, "card_missing": event.card_key is not None and event.card_key not in card_titles} for event in scheduled if day_start <= event.starts_at < day_end)},
@@ -1564,6 +1579,9 @@ class HomeStore:
                     "card_title": card_titles.get(record.card_key),
                 } for record in application_history),
                 "recent_jobs": tuple({"card": card, "application": application_by_card.get(card.card_key)} for card in recent_cards),
+                "saved_jobs": saved_jobs,
+                "brief_interviews": tuple({"event": event, "card_missing": event.card_key is not None and event.card_key not in card_titles}
+                                           for event in scheduled if event.kind == "interview" and day_start <= event.starts_at),
                 "recent_activity": tuple({"event": event, "card_missing": event.card_key is not None and event.card_key not in card_titles} for event in recent_activity),
                 "ai_usage": read_usage(connection),
             }

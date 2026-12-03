@@ -11,7 +11,7 @@
   min-width: 0;
   padding: 0 12px;
   border-radius: var(--radius-control);
-  color: var(--color-text-inverse-secondary);
+  color: var(--color-text-secondary);
   background: var(--color-topbar-search);
 }
 
@@ -24,12 +24,12 @@
   min-height: 36px;
   border: 0;
   padding: 6px 0;
-  color: var(--color-text-inverse);
+  color: var(--color-text-primary);
   background: transparent;
   font-size: var(--font-size-caption);
 }
 
-.global-search__field input::placeholder { color: var(--color-text-inverse-secondary); }
+.global-search__field input::placeholder { color: var(--color-text-secondary); }
 .global-search__field:focus-within { outline: 2px solid var(--color-information); outline-offset: 2px; }
 .global-search__field input:focus-visible { outline: none; }
 .global-search__clear {
@@ -38,7 +38,7 @@
   min-height: 28px;
   padding: 4px;
   border: 0;
-  color: var(--color-text-inverse);
+  color: var(--color-text-primary);
   background: transparent;
 }
 

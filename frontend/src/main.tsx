@@ -11,8 +11,10 @@ import './components/motion/motion.css'
 import App from './App.tsx'
 import { retainLegacyDecisionReceipts } from './market/pendingDecision'
 import { PostingImportSessionProvider } from './postings/context/PostingImportSessionProvider.tsx'
+import { applyAppearance, readAppearance } from './settings/appearance'
 
 retainLegacyDecisionReceipts()
+applyAppearance(readAppearance())
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

@@ -71,12 +71,15 @@ export type HomeActivityData = {
   }[]
 }
 export type EventView = { event: ScheduleEvent; card_missing: boolean }
+export type BriefJob = { card_key: string; title: string; deadline: string | null; hourly_eur: boolean; suggested_task_id: string | null }
 export type HomeOverview = {
   today: { tasks: Task[]; completed_count: number; completed_tasks: Task[]; events: EventView[] }
   upcoming: { events: EventView[]; tasks: Task[] }
   your_search: { active: number; awaiting_reply: number; interviews: number }
   applications: { record: ApplicationRecord; card_missing: boolean; card_title?: string | null }[]
   recent_jobs: { card: PostingCard; application: ApplicationRecord | null }[]
+  saved_jobs?: BriefJob[]
+  brief_interviews?: EventView[]
   recent_activity: { event: ActivityEvent; card_missing: boolean }[]
   ai_usage: {
     status: 'not_recorded'; tokens: null; estimated_cost_usd: null

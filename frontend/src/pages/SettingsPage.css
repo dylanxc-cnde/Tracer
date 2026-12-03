@@ -80,6 +80,27 @@
   outline-offset: -2px;
 }
 
+.settings-appearance {
+  display: grid;
+  gap: 8px;
+  max-width: 20rem;
+}
+
+.settings-appearance select {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+  color: var(--color-text-primary);
+  background: var(--color-surface-muted);
+  font-size: var(--font-size-ui);
+}
+
+.settings-appearance select:focus-visible {
+  outline: 2px solid var(--color-action-primary);
+  outline-offset: 2px;
+}
+
 @media (max-width: 720px) {
   .settings-page__header {
     padding: 16px 16px 0;

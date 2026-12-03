@@ -109,6 +109,10 @@ function overview(v: unknown): boolean {
     && list(v.applications, a => record(a) && application(a.record) && typeof a.card_missing === 'boolean'
       && (a.card_title === undefined || nullableText(a.card_title)))
     && list(v.recent_jobs, j => record(j) && card(j.card) && (j.application === null || application(j.application)))
+    && (v.saved_jobs === undefined || list(v.saved_jobs, j => record(j) && isUuid(j.card_key) && text(j.title)
+      && (j.deadline === null || isApplicationDate(j.deadline)) && typeof j.hourly_eur === 'boolean'
+      && (j.suggested_task_id === null || isUuid(j.suggested_task_id))))
+    && (v.brief_interviews === undefined || list(v.brief_interviews, eventView))
     && list(v.recent_activity, a => record(a) && activity(a.event) && typeof a.card_missing === 'boolean')
     && usage.status === 'not_recorded' && usage.tokens === null && usage.estimated_cost_usd === null
     && list(usage.providers, p => record(p) && text(p.provider_key) && text(p.display_name) && text(p.provider)

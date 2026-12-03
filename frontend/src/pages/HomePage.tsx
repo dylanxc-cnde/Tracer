@@ -14,27 +14,10 @@ import { bindPostingCardEditWorkspace } from '../postings/cardEditWorkspace'
 import { rememberProjectedPostingCards } from '../postings/currentPostingCards'
 import { getSettings } from '../settings/api/settings'
 import type { AppSettings } from '../settings/types/appSettings'
-import {
-  IconArrowRight,
-  IconBookmark,
-  IconBuilding,
-  IconBulb,
-  IconChevronRight,
-  IconDots,
-  IconRefresh,
-  IconSparkles,
-} from '@tabler/icons-react'
+import { useFirstVisitLanguage } from '../firstVisitLanguage'
+import { IconRefresh } from '@tabler/icons-react'
 
 type ActivityRequest = 'idle' | 'records' | 'manual'
-
-function formatHomeTime(time: Date): string {
-  return time.toLocaleTimeString('en-GB', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  })
-}
 
 function homeSummary(data: HomeOverview): string {
   const tasks = data.today.tasks.length
@@ -55,6 +38,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   onOpenWeeklyReview: (workspaceFile: string, trigger: HTMLButtonElement) => void
   onAddPosting: () => void
 }) {
+  const { t, language } = useFirstVisitLanguage()
   const workspaceFile = homeIntent?.workspaceFile ?? applicationHistoryReturn?.workspaceFile ?? overviewWorkspaceFile
   const confirmedWorkspace = useRef<string | null | undefined>(workspaceFile ?? (homeIntent || applicationHistoryReturn ? null : undefined))
   const [hasScrolledDiscover, setHasScrolledDiscover] = useState(false)
@@ -91,19 +75,12 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   const overviewRequestPending = useRef(true)
   const currentActivityRequest = useRef<ActivityRequest>('records')
   // Use the device's local time; no profile or server timezone is needed yet.
-  const [clockTimes, setClockTimes] = useState(() => {
-    const currentTime = new Date()
-    // Matching initial values keep the first render still.
-    return { currentTime, previousTime: currentTime }
-  })
+  const [currentTime, setCurrentTime] = useState(() => new Date())
 
   useEffect(() => {
     active.current = true
     // Read the clock again so delayed ticks do not accumulate drift.
-    const intervalId = window.setInterval(() => {
-      const currentTime = new Date()
-      setClockTimes((previous) => ({ currentTime, previousTime: previous.currentTime }))
-    }, 1_000)
+    const intervalId = window.setInterval(() => setCurrentTime(new Date()), 1_000)
     return () => {
       active.current = false
       readGeneration.current += 1
@@ -135,12 +112,9 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
     settingsRequest.current = null
     setSettingsLoadAttempt((attempt) => attempt + 1)
   }
-  const { currentTime, previousTime } = clockTimes
   const date = localDate(currentTime)
   const year = currentTime.getFullYear()
-  const displayDate = currentTime.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })
-  const time = formatHomeTime(currentTime)
-  const previousTimeText = formatHomeTime(previousTime)
+  const displayDate = currentTime.toLocaleDateString(language === 'en' ? 'en-GB' : language, { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })
 
   const refreshActivity = useCallback(async (year: number, manual = false) => {
     const generation = ++activityGeneration.current
@@ -252,11 +226,11 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
               <div className="home-page__intro-topline">
                 <time className="home-page__eyebrow" dateTime={date}>{displayDate}</time>
                 {workspaceFile && overview && <button className="home-page__record-action weekly-review-trigger" type="button" aria-haspopup="dialog"
-                  onClick={event => onOpenWeeklyReview(workspaceFile, event.currentTarget)}>Review the week</button>}
+                  onClick={event => onOpenWeeklyReview(workspaceFile, event.currentTarget)}>{t('reviewWeek')}</button>}
               </div>
               {(!firstVisit || displayName) && <HomeGreeting hour={currentTime.getHours()} displayName={displayName} />}
               {settingsError && <div className="home-page__settings-feedback"><p role="alert">{settingsError}</p><button className="home-page__settings-retry" type="button" onClick={handleRetrySettings} aria-label="Retry loading your display name">Retry</button></div>}
-              {overview && (!firstVisit || hasTodayRecords) && <p className="home-page__summary">{homeSummary(overview)}</p>}
+              {overview && !overview.saved_jobs?.length && (!firstVisit || hasTodayRecords) && <p className="home-page__summary">{homeSummary(overview)}</p>}
             </header>
             {firstVisit && <HomeIntroduction named={Boolean(displayName)} onAddPosting={onAddPosting} />}
             <div className="home-page__record-status" aria-busy={overviewLoading}>
@@ -279,98 +253,23 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
       <section
         className={firstVisit ? 'home-page__discover home-page__discover--compact' : 'home-page__discover'}
         aria-labelledby={firstVisit ? undefined : 'home-discover-title'}
-        aria-describedby={firstVisit ? undefined : 'home-preview-note'}
         data-scrolled={hasScrolledDiscover}
       >
-        {!firstVisit && <><p className="home-page__visually-hidden" id="home-preview-note">
-          Market brief shows dated saved observations. Recommended jobs and Ask Tracer are previews.
-        </p>
-        <header className="home-page__header">
+        {!firstVisit && <header className="home-page__header">
           <div className="home-page__section-heading">
-            <h2 className="home-page__discover-title" id="home-discover-title">Discover</h2>
-            <button className="home-page__preview-button home-page__icon-button" type="button" disabled aria-label="Discover options preview">
-              <IconDots aria-hidden="true" />
-            </button>
+            <h2 className="home-page__discover-title" id="home-discover-title">{t('discover')}</h2>
           </div>
-          <time className="home-page__date-time" dateTime={currentTime.toISOString()}>
-            <span>{displayDate}</span>
-            <span aria-hidden="true">·</span>
-            {/* Read the current time once, without the outgoing animation digits. */}
-            <span className="home-page__clock-readable">{time}</span>
-            <span className="home-page__clock" aria-hidden="true">
-              {time.split('').map((character, index) => {
-                if (character === ':') {
-                  return <span key={index}>:</span>
-                }
-
-                const previousCharacter = previousTimeText[index]
-                const hasChanged = character !== previousCharacter
-
-                // A changed key restarts the animation for this digit only.
-                return (
-                  <span className="home-page__clock-digit" key={`${index}-${character}`}>
-                    {hasChanged && (
-                      <span className="home-page__clock-digit-outgoing">
-                        {previousCharacter}
-                      </span>
-                    )}
-                    <span className={hasChanged ? 'home-page__clock-digit-incoming' : undefined}>
-                      {character}
-                    </span>
-                  </span>
-                )
-              })}
-            </span>
-          </time>
-        </header></>}
+        </header>}
 
         <div
           className="home-page__discover-content home-page__scroll-region"
           role="region"
-          aria-label="Discover updates"
+          aria-label={t('discover')}
           tabIndex={0}
           onScroll={(event) => setHasScrolledDiscover(event.currentTarget.scrollTop > 0)}
         >
           <HomeMarketBrief workspaceFile={workspaceFile} onOpenMarketBrief={onOpenMarketBrief} />
-
-          {!firstVisit && <section className="home-page__recommendations" aria-labelledby="home-recommendations-title">
-            <div className="home-page__section-heading">
-              <h3 className="home-page__recommendations-title" id="home-recommendations-title">Recommended jobs</h3>
-              <button className="home-page__preview-button home-page__text-action" type="button" disabled>
-                View all <IconArrowRight aria-hidden="true" />
-              </button>
-            </div>
-            <ul className="home-page__recommendation-list" aria-label="Recommended job placeholders">
-              {[0, 1, 2, 3, 4].map((slot) => (
-                <li className="home-page__recommendation-row" key={slot} aria-label="Recommended job placeholder">
-                  <span className="home-page__company-mark" aria-hidden="true"><IconBuilding /></span>
-                  <div className="home-page__row-copy" aria-hidden="true">
-                    <span className="home-page__placeholder-line home-page__placeholder-line--title" />
-                    <span className="home-page__placeholder-line home-page__placeholder-line--medium" />
-                    <span className="home-page__placeholder-line home-page__placeholder-line--short" />
-                  </div>
-                  <button className="home-page__preview-button home-page__icon-button home-page__bookmark" type="button" disabled aria-label="Save recommended job preview">
-                    <IconBookmark aria-hidden="true" />
-                  </button>
-                  <button className="home-page__preview-button home-page__ask-button" type="button" disabled>
-                    <IconSparkles aria-hidden="true" /> Ask Tracer
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>}
         </div>
-
-        {!firstVisit && <footer className="home-page__assistant-footer">
-          <button className="home-page__preview-button home-page__assistant" type="button" disabled>
-            <span className="home-page__assistant-icon" aria-hidden="true"><IconBulb /></span>
-            <span className="home-page__assistant-copy">
-              <span>Ask Tracer</span>
-              <span className="home-page__placeholder-line" aria-hidden="true" />
-            </span>
-            <IconChevronRight aria-hidden="true" />
-          </button>
-        </footer>}
       </section>
     </>
   )

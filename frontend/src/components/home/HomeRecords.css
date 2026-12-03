@@ -13,7 +13,7 @@
   padding: 0;
   border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-control);
-  color: var(--color-focus-surface);
+  color: var(--color-text-secondary);
   background: var(--color-surface);
   box-shadow: none;
 }
@@ -21,7 +21,7 @@
 .home-page__refresh svg { width: 18px; height: 18px; }
 .home-page__refresh:hover:not([aria-disabled='true']) { background: var(--color-action-soft); border-color: var(--color-action-primary); }
 .home-page__refresh[aria-disabled='true'] { opacity: 0.65; cursor: wait; }
-.home-page__refresh:focus-visible { outline: 2px solid var(--color-text-inverse); outline-offset: 2px; }
+.home-page__refresh:focus-visible { outline: 2px solid var(--color-action-primary); outline-offset: 2px; }
 .home-page__record-status:empty { display: none; }
 
 .home-page__records-entry { display: grid; grid-template-rows: 1fr; }

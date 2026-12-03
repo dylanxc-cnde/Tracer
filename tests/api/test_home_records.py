@@ -198,6 +198,7 @@ def test_empty_database_reads_return_empty_structures_without_creating_tables(
     assert overview["your_search"] == {"active": 0, "awaiting_reply": 0, "interviews": 0}
     assert overview["applications"] == []
     assert overview["recent_jobs"] == []
+    assert overview["saved_jobs"] == []
     assert overview["recent_activity"] == []
     assert overview["ai_usage"]["providers"] == []
     assert activity == {"events": [], "recording_started_at": None}
@@ -329,8 +330,9 @@ def test_task_dates_decide_today_and_upcoming_placement(client):
 def test_event_creation_and_adjustment_keep_upcoming_and_interview_counts_consistent(client):
     today_interview = post_event(client, "interview", "2030-06-10T09:00:00+00:00")
     later_interview = post_event(client, "interview", "2030-06-20T10:00:00+00:00")
+    far_interview = post_event(client, "interview", "2030-06-25T10:00:00+00:00")
     deadline = post_event(client, "deadline", "2030-06-12T12:00:00+00:00", title="Portal closes")
-    assert {r.status_code for r in (today_interview, later_interview, deadline)} == {201}
+    assert {r.status_code for r in (today_interview, later_interview, deadline, far_interview)} == {201}
     assert today_interview.json()["created_at"] is not None
     assert today_interview.json()["cancelled"] is False
     today_id = today_interview.json()["event_id"]
@@ -343,6 +345,9 @@ def test_event_creation_and_adjustment_keep_upcoming_and_interview_counts_consis
         today_id,
         later_id,
         deadline_id,
+    }
+    assert ids([item["event"] for item in overview["brief_interviews"]], "event_id") == {
+        today_id, later_id, far_interview.json()["event_id"],
     }
     # Only interviews inside the seven-day window count; the deadline never does.
     assert overview["your_search"]["interviews"] == 1
@@ -469,6 +474,13 @@ def test_overview_names_older_applications_from_current_cards(client, database_p
     for offset, title in enumerate(older_titles):
         details = make_posting_details().model_dump(mode="json")
         details["identity"]["position_title"]["value"] = title
+        if offset == 0:
+            details["application_instructions"]["application_deadline"] = {"value": "2030-06-12", "origin": "source"}
+            details["compensation"]["entries"] = [{
+                "compensation_type": "base_salary", "origin": "source", "currency": "EUR", "period": "hour",
+                "minimum_amount": 19, "maximum_amount": None, "pay_basis": "gross",
+                "applicable_groups": [], "payment_conditions": None,
+            }]
         card = PostingCard(
             import_key=uuid4(),
             posting=details,
@@ -479,6 +491,19 @@ def test_overview_names_older_applications_from_current_cards(client, database_p
 
     newer_keys = {save_card(client, f"Newer saved job {index}")["card_key"] for index in range(5)}
     first_key, second_key = (str(card.card_key) for card in older_cards)
+    jobs = {job["card_key"]: job for job in get_overview(client)["saved_jobs"]}
+    assert set(jobs) == newer_keys | {first_key, second_key}
+    assert jobs[first_key]["deadline"] == "2030-06-12"
+    assert jobs[first_key]["hourly_eur"] is True
+    assert jobs[second_key]["deadline"] is None
+    assert jobs[second_key]["hourly_eur"] is False
+    suggested_id = jobs[first_key]["suggested_task_id"]
+    assert suggested_id is not None
+    for _ in range(2):
+        assert post_task(client, older_titles[0], "2030-06-12", suggested_id).status_code == 201
+    overview = get_overview(client)
+    assert [task["task_id"] for task in overview["upcoming"]["tasks"]] == [suggested_id]
+    assert next(job for job in overview["saved_jobs"] if job["card_key"] == first_key)["suggested_task_id"] is None
     first = post_application(client, first_key)
     second = post_application(client, second_key, status="interviewing")
     assert first.status_code == second.status_code == 201

@@ -36,6 +36,10 @@ import type { ApplicationMaterialInputs } from './HomeApplicationMaterials'
 import { ApplicationMaterialVersionPicker } from './ApplicationMaterialVersionPicker'
 import { creationId, useRecordWrite } from './useRecordWrite'
 import type { HomeRecordsRefresh } from './useRecordWrite'
+import { BriefDeadlineList, HomeBrief } from './HomeBrief'
+import { useFirstVisitLanguage } from '../../firstVisitLanguage'
+import { briefDeadlines } from '../../home/briefDeadlines'
+import type { BriefJob } from '../../home/types/home'
 import './HomeRecords.css'
 
 function jobTitle(card: PostingCard): string {
@@ -504,6 +508,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   overviewWorkspaceFile?: string
 }) {
   const workspaceFile = homeIntent?.workspaceFile ?? applicationHistoryReturn?.workspaceFile ?? overviewWorkspaceFile
+  const { t } = useFirstVisitLanguage()
   const currentCards = useSyncExternalStore(subscribeCurrentPostingCards, readCurrentPostingCards)
   const [eventEditor, setEventEditor] = useState<EventEditor | null>(() =>
     homeIntent?.kind === 'follow-up' ? { kind: 'create', initialJob: homeIntent.card } : null)
@@ -804,6 +809,18 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
       {read?.error && <span role="alert">{read.error}</span>}
     </>
   }
+  function renderBriefJob(place: string, job: BriefJob) {
+    const sourceKey = `brief:${place}:${job.card_key}`
+    const read = linkedJobRead?.sourceKey === sourceKey ? linkedJobRead : null
+    return <><button type="button" className="home-brief__job" aria-haspopup="dialog" data-job-source={sourceKey}
+      value={job.card_key} onClick={event => void handleOpenLinkedJob(sourceKey, job.card_key, event.currentTarget)}>{job.title}</button>
+      {read?.error && <span role="alert">{t('briefOpenError')}</span>}</>
+  }
+  const briefJobs = (data.saved_jobs ?? []).filter(job => !isCurrentPostingCardMissing(job.card_key, workspaceFile))
+  const deadlines = briefDeadlines(briefJobs, today)
+  const interview = (data.brief_interviews ?? data.upcoming.events).find(({ event }) =>
+    event.kind === 'interview' && !event.cancelled && Date.parse(event.starts_at) >= Date.now())
+  const laterInterview = interview && !data.upcoming.events.some(({ event }) => event.event_id === interview.event.event_id) ? interview : undefined
   const upcoming = [
     ...data.upcoming.events.map(v => ({ key: v.event.event_id, date: v.event.starts_at, title: v.event.title, detail: `${v.event.kind}${v.card_missing ? ' · Job deleted' : ''}`, event: v.event, cardMissing: v.card_missing })),
     ...data.upcoming.tasks.map(t => ({ key: t.task_id, date: `${t.due_on}T00:00:00`, title: t.title, detail: 'Task due', event: null, cardMissing: false })),
@@ -844,10 +861,12 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   }, [data.applications, resizeHistory])
   useLayoutEffect(resizeRecentJobs, [currentCards, data.recent_jobs, resizeRecentJobs])
   return <>
+    {briefJobs.length > 0 && !homeIntent && !applicationHistoryReturn &&
+      <HomeBrief data={data} jobs={briefJobs} deadlines={deadlines} today={today} renderJob={renderBriefJob} refresh={refresh} interview={interview?.event} />}
     <div className="home-page__schedule-columns" ref={schedule}>
       <section className="home-page__today" aria-labelledby="home-today-title">
         <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-today-title">Today</h2><span className="home-page__count">{data.today.tasks.length} tasks</span></div>
-        <div className="home-page__featured-event" ref={todayCard}>
+        {(nextEvent || !briefJobs.length) && <div className="home-page__featured-event" ref={todayCard}>
           <div ref={todayCardContent}>
             {nextEvent ? <article className="home-page__featured-event-content" data-home-record={`event:${nextEvent.event.event_id}`}>
               <span className="home-page__eyebrow">Next up · {nextEvent.event.kind}</span><strong>{nextEvent.event.title}</strong>
@@ -859,7 +878,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
               <p className="home-page__empty">No more events scheduled today. Add one in Upcoming.</p>
             </div>}
           </div>
-        </div>
+        </div>}
         <TaskForm today={today} refresh={refresh} />
         <div className="information-height" ref={todayTasks}>
           <div ref={todayTaskContent}>
@@ -870,7 +889,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
         </div>
       </section>
       <section className="home-page__upcoming" aria-labelledby="home-upcoming-title">
-        <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-upcoming-title" ref={eventHeading} tabIndex={-1}>Upcoming</h2><span className="home-page__count">Next 14 days</span><button className="home-page__record-action" type="button" disabled={eventEditor !== null} onClick={() => setEventEditor({ kind: 'create', initialJob: null })}><IconPlus aria-hidden="true" />Add event</button></div>
+        <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-upcoming-title" ref={eventHeading} tabIndex={-1}>{t('upcoming')}</h2><span className="home-page__count">{t('scheduleWindow')}</span><button className="home-page__record-action" type="button" disabled={eventEditor !== null} onClick={() => setEventEditor({ kind: 'create', initialJob: null })}><IconPlus aria-hidden="true" />Add event</button></div>
         {eventEditor && <EventForm key={eventEditor.kind === 'create' ? 'new' : eventEditor.event.event_id}
           editor={eventEditor} refresh={refresh} close={closeEvent} unavailableJobKey={unavailableEventJobKey} workspaceFile={workspaceFile} />}
         {!eventEditor && changedStandaloneInterview && <div className="home-page__write-feedback" role="status">
@@ -881,7 +900,8 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
         </div>}
         <div className="information-height" ref={upcomingList}>
           <div ref={upcomingContent}>
-            {upcoming.length === 0 ? <p className="home-page__empty">No recorded deadlines or events in the next 14 days.</p> : <ul className="home-page__upcoming-list" aria-label="Upcoming records">{upcoming.map(item => <li className="home-page__upcoming-row home-page__record-upcoming" key={item.key} data-home-record={`${item.event ? 'event' : 'task'}:${item.key}`}>
+            {upcoming.length === 0 ? (deadlines.length === 0 && !laterInterview && <p className="home-page__empty">No recorded deadlines or events in the next 14 days.</p>) : <ul className="home-page__upcoming-list" aria-label="Upcoming records">{upcoming.map(item => <li className="home-page__upcoming-row home-page__record-upcoming" key={item.key} data-home-record={`${item.event ? 'event' : 'task'}:${item.key}`}
+              id={item.event?.kind === 'interview' ? `home-interview-${item.key}` : undefined} tabIndex={item.event?.kind === 'interview' ? -1 : undefined}>
               <div className="home-page__row-copy"><time dateTime={item.date}>{dateTime(item.date)}</time><strong>{item.title}</strong><span>{item.detail}</span></div>
               {item.event && <div className="home-page__record-actions">
                 <button className="home-page__record-action" type="button" disabled={eventEditor !== null} data-adjust-event={item.event.event_id}
@@ -889,6 +909,17 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
                 {renderLinkedJobAction(`upcoming:${item.event.event_id}`, item.event.card_key, item.event.title, item.cardMissing)}
               </div>}
             </li>)}</ul>}
+            {laterInterview && <div className="home-page__upcoming-row" id={`home-interview-${laterInterview.event.event_id}`} tabIndex={-1}>
+              <div className="home-page__row-copy"><span>{t('nextInterview')}</span><strong>{laterInterview.event.title}</strong>
+                <time dateTime={laterInterview.event.starts_at}>{dateTime(laterInterview.event.starts_at)}</time></div>
+              <button className="home-page__record-action" type="button" disabled={eventEditor !== null} data-adjust-event={laterInterview.event.event_id}
+                onClick={() => setEventEditor({ kind: 'adjust', event: laterInterview.event })}>{t('adjust')}</button>
+              {renderLinkedJobAction(`upcoming:${laterInterview.event.event_id}`, laterInterview.event.card_key, laterInterview.event.title, laterInterview.card_missing)}
+            </div>}
+            {deadlines.length > 0 && <section aria-labelledby="home-application-deadlines">
+              <h3 id="home-application-deadlines" tabIndex={-1}>{t('briefDeadlines')}</h3>
+              <BriefDeadlineList jobs={deadlines} today={today} renderJob={renderBriefJob} place="schedule" />
+            </section>}
           </div>
         </div>
       </section>
