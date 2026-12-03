@@ -166,8 +166,12 @@ class WeeklyReviewWeek(HomeModel):
     market: WeeklyReviewMarket
 
 
+def _valid_calendar_week(week_start: date, today: date) -> bool:
+    return week_start.weekday() == 0 and week_start <= today
+
+
 def accepts_week(week_start: date, today: date) -> bool:
-    return date.min < week_start <= min(today, date.max - timedelta(days=7)) and week_start.weekday() == 0
+    return _valid_calendar_week(week_start, today) and week_start <= date.max - timedelta(days=7)
 
 
 def _in_week(event: ScheduleEvent, week_start: date) -> bool:
@@ -273,7 +277,8 @@ def _interview_decisions(
 
 
 def _market_week(connection: sqlite3.Connection, week: date) -> WeeklyReviewMarket:
-    start = datetime.combine(week, time.min, _BERLIN)
+    # On the first supported day, Berlin midnight precedes the earliest representable UTC instant.
+    start = datetime.min.replace(tzinfo=UTC) if week == date.min else datetime.combine(week, time.min, _BERLIN)
     end = datetime.combine(week + timedelta(days=7), time.min, _BERLIN)
     handled, undated = read_handled_reviews(connection, start, end)
     decisions = MarketDecisionStore.captured_between(connection, start, end)
@@ -356,7 +361,7 @@ def _same_saved_operation(request: SaveWeeklyReview, review: WeeklyReview) -> bo
         and request.conditions == review.conditions
         and request.expected_tracking_revision + int(review.previous_conditions != review.conditions) == review.tracking_revision
         and review.applies_from == review.saved_at.astimezone(_BERLIN).date()
-        and accepts_week(review.week_start, review.applies_from)
+        and _valid_calendar_week(review.week_start, review.applies_from)
         and (feedback is None or _in_week(feedback.event, review.week_start))
     )
 

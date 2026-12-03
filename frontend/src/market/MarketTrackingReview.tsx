@@ -124,15 +124,29 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
   const canChoose = active && open && !error && !loading && !saving && settings !== null && latestFile !== null &&
     items !== undefined && verified?.observation === observation
 
-  function reviewIsMoving() {
+  function disclosureIsMoving(panel: HTMLDetailsElement, content: HTMLElement) {
+    // Some engines animate this pseudo-element without exposing it in getAnimations().
+    const visibleHeight = Number.parseFloat(getComputedStyle(panel, '::details-content').blockSize)
+    if (!Number.isFinite(visibleHeight)) return false
+    if (!panel.open) return visibleHeight > 1
+    const { marginBlockStart, marginBlockEnd } = getComputedStyle(content)
+    const settledHeight = content.getBoundingClientRect().height +
+      (Number.parseFloat(marginBlockStart) || 0) + (Number.parseFloat(marginBlockEnd) || 0)
+    return Math.abs(visibleHeight - settledHeight) > 1
+  }
+
+  function reviewIsMoving(button: HTMLButtonElement) {
     const frame = frameRef.current
     const panel = disclosure.current
     if (!frame || !panel) return false
+    const row = button.closest('[data-review-key]')
     const inProgress = (animation: Animation) => animation.playState !== 'idle' && animation.playState !== 'finished'
-    if (frame.getAnimations().some(inProgress)) return true
-    // Some engines animate the native disclosure without exposing its pseudo-element transition.
-    const visibleHeight = Number.parseFloat(getComputedStyle(panel, '::details-content').blockSize)
-    return Math.abs(visibleHeight - frame.offsetHeight) > 1
+    if (frame.getAnimations().some(inProgress) || row?.getAnimations().some(inProgress) || disclosureIsMoving(panel, frame)) return true
+    // An evidence disclosure can move its own actions and every following row.
+    return Array.from(panel.querySelectorAll<HTMLDetailsElement>('.market-tracking__field-comparison')).some(details => {
+      const content = details.querySelector<HTMLElement>(':scope > dl')
+      return !!content && disclosureIsMoving(details, content)
+    })
   }
 
   async function save(item: TrackingReviewItem, status: TrackingReviewStatus) {
@@ -227,14 +241,14 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
                   <button key={status} type="button" aria-disabled={!canChoose || status === item.status}
                     aria-label={distinction && `${choice.action}, ${distinction.label}`}
                     onPointerDown={event => {
-                      movingPointerTarget.current = reviewIsMoving() ? event.currentTarget : null
+                      movingPointerTarget.current = reviewIsMoving(event.currentTarget) ? event.currentTarget : null
                       if (movingPointerTarget.current) event.preventDefault()
                     }}
                     onClick={event => {
                       const startedWhileMoving = movingPointerTarget.current === event.currentTarget
                       movingPointerTarget.current = null
                       // While opening, review actions can cover the preceding position of another job's controls.
-                      if (event.detail > 0 && (startedWhileMoving || reviewIsMoving())) return
+                      if (event.detail > 0 && (startedWhileMoving || reviewIsMoving(event.currentTarget))) return
                       void save(item, status as TrackingReviewStatus)
                     }}>{choice.action}</button>)}
               </div>

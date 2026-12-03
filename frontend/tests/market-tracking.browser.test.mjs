@@ -348,40 +348,46 @@ async function sampleReviewDisclosure(page, summary, open) {
   return { before, after, first, frames }
 }
 
+async function openPointerReview({ page, context, baseURL }, changedFields) {
+  const workspace = '1'.repeat(64)
+  const headers = { 'Tracer-Card-Edit-Workspace-File': workspace, 'Access-Control-Expose-Headers': 'Tracer-Card-Edit-Workspace-File' }
+  const reviewPath = `${trackingPath}/review`
+  const changeRows = Array.from({ length: 9 }, (_, index) => ({
+    kind: 'changed', job: aJob(`race-${index}`, `Observed job ${index}`), changed_fields: changedFields,
+    prior_observation: baseline, previous_published_on: null,
+  }))
+  const tracked = { settings: settings(7, 'active'), latest, comparison: { ...comparison, changes: changeRows } }
+  const live = batch(latest, changeRows.map(change => change.job))
+  const items = changeRows.map(change => ({ snapshot: latest, change, status: 'pending', revision: 0 }))
+  const attempts = []
+  const { unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, { routes: {
+    [`GET ${observationsPath}`]: route => route.fulfill({ headers, json: live }),
+    [`GET ${trackingPath}`]: route => route.fulfill({ headers, json: tracked }),
+    [`GET ${reviewPath}`]: route => route.fulfill({ headers, json: { settings: tracked.settings, tracking: tracked, items } }),
+    [`PUT ${reviewPath}`]: (route, request) => {
+      const body = request.postDataJSON()
+      attempts.push(body)
+      const index = items.findIndex(item => item.change.job.source_posting_id === body.posting_id)
+      expect(index).toBeGreaterThanOrEqual(0)
+      items[index] = { ...items[index], status: body.status, revision: body.expected_revision + 1 }
+      return route.fulfill({ headers, json: items[index] })
+    },
+  } })
+  await page.goto('/')
+  const { panel } = await openTracking(page)
+  const review = panel.locator('.market-tracking__review')
+  const summary = review.locator(':scope > summary')
+  const queue = review.getByRole('list', { name: 'Changes to review', exact: true })
+  await summary.press('Enter')
+  await expect(queue.getByRole('article')).toHaveCount(items.length)
+  return { review, summary, queue, attempts, unexpected, diagnostics }
+}
+
 for (const width of [1440, 900]) {
   test(`R055-04 review opening cannot turn a comparison click into a status change at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
-    const workspace = '1'.repeat(64)
-    const headers = { 'Tracer-Card-Edit-Workspace-File': workspace, 'Access-Control-Expose-Headers': 'Tracer-Card-Edit-Workspace-File' }
-    const reviewPath = `${trackingPath}/review`
-    const changeRows = Array.from({ length: 9 }, (_, index) => ({
-      kind: 'changed', job: aJob(`race-${index}`, `Observed job ${index}`), changed_fields: ['employer'],
-      prior_observation: baseline, previous_published_on: null,
-    }))
-    const tracked = { settings: settings(7, 'active'), latest, comparison: { ...comparison, changes: changeRows } }
-    const live = batch(latest, changeRows.map(change => change.job))
-    const items = changeRows.map(change => ({ snapshot: latest, change, status: 'pending', revision: 0 }))
-    const attempts = []
-    const { unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, { routes: {
-      [`GET ${observationsPath}`]: route => route.fulfill({ headers, json: live }),
-      [`GET ${trackingPath}`]: route => route.fulfill({ headers, json: tracked }),
-      [`GET ${reviewPath}`]: route => route.fulfill({ headers, json: { settings: tracked.settings, tracking: tracked, items } }),
-      [`PUT ${reviewPath}`]: (route, request) => {
-        const body = request.postDataJSON()
-        attempts.push(body)
-        const index = items.findIndex(item => item.change.job.source_posting_id === body.posting_id)
-        expect(index).toBeGreaterThanOrEqual(0)
-        items[index] = { ...items[index], status: body.status, revision: body.expected_revision + 1 }
-        return route.fulfill({ headers, json: items[index] })
-      },
-    } })
-    await page.goto('/')
-    const { panel } = await openTracking(page)
-    const review = panel.locator('.market-tracking__review')
-    const summary = review.locator(':scope > summary')
-    const queue = review.getByRole('list', { name: 'Changes to review', exact: true })
-    await summary.press('Enter')
-    await expect(queue.getByRole('article')).toHaveCount(items.length)
+    const { review, summary, queue, attempts, unexpected, diagnostics } =
+      await openPointerReview({ page, context, baseURL }, ['employer'])
     await summary.press('Enter')
     await expect(queue).toBeHidden()
     await expect.poll(() => review.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0)
@@ -411,7 +417,7 @@ for (const width of [1440, 900]) {
       requestAnimationFrame(() => freezeExpansion(40))
     })
     await page.keyboard.press('Enter')
-    await expect(queue.getByRole('article')).toHaveCount(items.length)
+    await expect(queue.getByRole('article')).toHaveCount(9)
     await expect.poll(() => page.evaluate(() => window.reviewPointerProof.transition?.playState)).toBe('paused')
     const hit = await review.evaluate(element => {
       const { previous, transition } = window.reviewPointerProof
@@ -458,6 +464,67 @@ for (const width of [1440, 900]) {
     await secondRow.getByRole('button', { name: 'Mark handled', exact: true }).click()
     await expect(secondRow).toContainText('Review status · Handled')
     expect(attempts.map(body => [body.posting_id, body.status])).toEqual([['race-0', 'handled'], ['race-8', 'handled']])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+
+  test(`R055-04 opening changed fields in review cannot mark another row at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const { review, queue, attempts, unexpected, diagnostics } =
+      await openPointerReview({ page, context, baseURL }, ['title', 'role', 'region', 'work_mode', 'source_url'])
+    await expect.poll(() => review.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0)
+    const first = queue.getByRole('article', { name: 'Observed job 0', exact: true })
+    await review.evaluate(element => {
+      element.closest('main').style.overflowAnchor = 'none'
+      const rows = Array.from(element.querySelectorAll('li article'))
+      rows[0].scrollIntoView({ block: 'start' })
+      window.reviewNestedTargets = rows.map(row => ({
+        name: row.getAttribute('aria-label'), box: row.querySelector('summary').getBoundingClientRect().toJSON(),
+      }))
+    })
+    const cdp = await context.newCDPSession(page)
+    await cdp.send('Animation.enable')
+    await cdp.send('Animation.setPlaybackRate', { playbackRate: 0.06 })
+    try {
+      await first.getByText('Compare changed fields', { exact: true }).press('Enter')
+      const hit = await review.evaluate(async element => {
+        const main = element.closest('main').getBoundingClientRect()
+        const fieldDetails = element.querySelector('.market-tracking__field-comparison')
+        const content = fieldDetails.querySelector('dl')
+        for (let frame = 0; frame < 140; frame += 1) {
+          const visibleHeight = Number.parseFloat(getComputedStyle(fieldDetails, '::details-content').blockSize)
+          if (visibleHeight > 0 && content.getBoundingClientRect().height - visibleHeight > 4) {
+            for (const button of element.querySelectorAll('.market-tracking__review-status button')) {
+              if (button.textContent !== 'Mark handled') continue
+              const target = button.closest('article').getAttribute('aria-label')
+              const bounds = button.getBoundingClientRect()
+              for (const { name, box } of window.reviewNestedTargets) {
+                const left = Math.max(box.left, bounds.left, main.left)
+                const right = Math.min(box.right, bounds.right, main.right)
+                const top = Math.max(box.top, bounds.top, main.top, 0)
+                const bottom = Math.min(box.bottom, bounds.bottom, main.bottom, innerHeight)
+                if (target === name || right - left < 12 || bottom - top < 12) continue
+                const x = (left + right) / 2, y = (top + bottom) / 2
+                if (document.elementFromPoint(x, y)?.closest('button') === button) return { x, y, original: name, target, visibleHeight }
+              }
+            }
+          }
+          await new Promise(resolve => requestAnimationFrame(resolve))
+        }
+        return null
+      })
+      await writeFile(testInfo.outputPath('review-nested-pointer-hit.json'), JSON.stringify(hit, null, 2))
+      expect(hit).toMatchObject({ original: 'Observed job 1', target: 'Observed job 0' })
+      await page.mouse.click(hit.x, hit.y)
+    } finally {
+      await cdp.send('Animation.setPlaybackRate', { playbackRate: 1 })
+    }
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const second = queue.getByRole('article', { name: 'Observed job 1', exact: true })
+    await second.getByRole('button', { name: 'Mark handled', exact: true }).click()
+    await expect(second).toContainText('Review status · Handled')
+    await expect(first).toContainText('Review status · Pending')
+    expect(attempts.map(body => [body.posting_id, body.status])).toEqual([['race-1', 'handled']])
     expect(unexpected).toEqual([])
     expect(diagnostics).toEqual([])
   })

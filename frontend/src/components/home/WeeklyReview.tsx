@@ -340,7 +340,7 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
       </header>
       <form className="weekly-review__week" onSubmit={event => { event.preventDefault(); openWeek() }}>
         <label>Week starting Monday
-          <input type="date" required min="0001-01-08" max={todayWeek} value={weekInput} disabled={saving || Boolean(recovery)}
+          <input type="date" required min="0001-01-01" max={todayWeek} value={weekInput} disabled={saving || Boolean(recovery)}
             onChange={event => { setWeekInput(event.target.value); setWeekError('') }} />
         </label>
         <div className="weekly-review__actions">

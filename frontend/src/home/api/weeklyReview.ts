@@ -86,7 +86,7 @@ export function currentReviewWeek(now = new Date()) {
   return addReviewDays(day, -((new Date(day).getUTCDay() + 6) % 7))
 }
 export function isReviewWeek(value: unknown): value is string {
-  return isApplicationDate(value) && value >= '0001-01-08' && value <= '9999-12-24' && new Date(value).getUTCDay() === 1
+  return isApplicationDate(value) && value >= '0001-01-01' && value <= '9999-12-24' && new Date(value).getUTCDay() === 1
 }
 
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)

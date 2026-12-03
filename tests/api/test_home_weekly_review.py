@@ -109,7 +109,7 @@ def test_weekly_review_uses_berlin_civil_week_and_read_has_no_writes(tmp_path):
     database = tmp_path / "work.sqlite3"
     with open_workspace(database) as client:
         headers = proof(client)
-        for value in (None, "0001-01-01", "2024-10-27", "2024-2-05", "2024-02-31", "9999-12-06", "1729459200"):
+        for value in (None, "2024-10-27", "2024-2-05", "2024-02-31", "9999-12-06", "1729459200"):
             params = {} if value is None else {"week_start": value}
             assert_error(client.get(PATH, params=params, headers=headers), "home.invalid_request", 422)
         assert_error(client.get(PATH, params={"week_start": WEEK.isoformat()}), "home.invalid_request", 422)
@@ -139,6 +139,27 @@ def test_weekly_review_uses_berlin_civil_week_and_read_has_no_writes(tmp_path):
         request = make_request({"settings": {"revision": 1}, "latest": {"file_sha256": "a" * 64}})
         assert_error(save_review(client, headers, request), "home.weekly_review_tracking_required")
         assert database.read_bytes() == before
+
+
+def test_weekly_review_earliest_saved_monday_remains_readable_and_portable(tmp_path):
+    database = tmp_path / "original" / "tracer.sqlite3"
+    with open_workspace(database) as client:
+        headers = proof(client)
+        start_tracking(client, snapshot(FIRST))
+        tracking = check(client.get(TRACKING))
+        request = make_request(tracking, conditions=CONDITIONS)
+        review = check(save_review(client, headers, request, date.min))
+        assert review["week_start"] == "0001-01-01"
+        assert read_week(client, headers, date.min)["reviews"] == [review]
+        assert check(save_review(client, headers, request, date.min)) == review
+
+    archive = tmp_path / "earliest-week.tracer-workspace"
+    restored = tmp_path / "restored"
+    export_workspace(database, archive)
+    verify_workspace_archive(archive)
+    restore_workspace(archive, restored)
+    with open_workspace(restored / database.name) as client:
+        assert read_week(client, proof(client), date.min)["reviews"] == [review]
 
 
 def test_weekly_review_captures_reflection_and_exact_application_then_restores(tmp_path):
