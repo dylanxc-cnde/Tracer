@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { answerAppSettings } from './fixtures/app-settings.mjs'
+import { answerAppSettings, openStartPage } from './fixtures/app-settings.mjs'
 import { postingFixture } from './fixtures/posting.mjs'
 
 const API = 'http://127.0.0.1:8000'
@@ -52,9 +52,8 @@ async function openCardLibrary({ page, context, baseURL }, routes, initialPage =
     unexpected.push(`WebSocket ${socket.url()}`)
     socket.close()
   })
-  await page.goto('/')
-  const navigation = page.getByRole('navigation', { name: 'Main navigation' })
-  await navigation.getByRole('button', { name: initialPage, exact: true }).click()
+  if (initialPage === 'Home') await page.goto('/')
+  else await openStartPage(page, initialPage)
   return { calls, unexpected }
 }
 

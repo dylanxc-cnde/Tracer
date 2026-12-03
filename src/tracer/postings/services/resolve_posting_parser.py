@@ -1,9 +1,10 @@
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from os import getenv
 
-from openai import OpenAI
+from openai import OpenAI, OpenAIError
 
-from tracer.errors.settings_errors import PostingParserConfigurationError
+from tracer.errors.settings_errors import PostingParserConfigurationError, PostingParserKeyMissingError
 from tracer.settings.api_key_store import ApiKeyStore
 from tracer.settings.models import POSTING_PARSE_TASK, AIProvider
 from tracer.settings.settings_store import SettingsStore
@@ -51,7 +52,12 @@ class ResolvePostingParserService:
         if selection is None:
             # Only a genuinely absent selection opts into the existing environment
             # credential and the parser's built-in default model.
-            client = self._client_factory()
+            try:
+                client = self._client_factory()
+            except OpenAIError:
+                if not (getenv("OPENAI_API_KEY") or getenv("OPENAI_ADMIN_KEY")):
+                    raise PostingParserKeyMissingError("An OpenAI API key is required.") from None
+                raise
             parser = OpenAIPostingParser(client)
         else:
             provider = next(
@@ -69,9 +75,7 @@ class ResolvePostingParserService:
                     "Could not read the selected provider's API key."
                 ) from None
             if not isinstance(api_key, str) or not api_key.strip():
-                raise PostingParserConfigurationError(
-                    "The selected provider has no usable API key."
-                )
+                raise PostingParserKeyMissingError("The selected provider has no usable API key.")
             # Passing the selected secret explicitly prevents environment-key
             # fallback. This does not validate model availability or credentials.
             client = self._client_factory(api_key=api_key)

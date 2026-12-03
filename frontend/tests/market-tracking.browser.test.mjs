@@ -83,7 +83,7 @@ async function mockMarket({ page, context, baseURL }, options) {
     unexpected.push(`WebSocket ${socket.url()}`)
     socket.close()
   })
-  await answerAppSettings(context)
+  await answerAppSettings(context, { emptyHome: true })
   return { writes, reads, unexpected, diagnostics }
 }
 

@@ -63,7 +63,7 @@ for (const width of [1440, 900]) {
       }
     })
 
-    await answerAppSettings(context)
+    await answerAppSettings(context, { emptyHome: true })
     await page.goto('/')
     await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Market', exact: true }).press('Enter')
     const main = page.getByRole('main')

@@ -3,6 +3,7 @@ import { getObservedCardDraft } from '../../market/observedCardDraft'
 import type { ObservedPostingReference } from '../../market/observationNavigation'
 import {
   MissingPostingImportError,
+  PostingParseError,
   PostingCardCreationGoneError,
   PostingCardCreationReceiptNotFoundError,
   PostingCardCreationUncertainError,
@@ -16,7 +17,7 @@ import {
   readPostingCardCreationReceipt,
 } from '../api/postings'
 import type { CreatePostingCardRequest, PostingCard } from '../types/postingCard'
-import type { PostingImportSource } from '../types/postingImport'
+import type { PostingImportRequest, PostingImportSource } from '../types/postingImport'
 import type { PostingParseResult } from '../types/postingParse'
 import { correctPostingCompensation } from '../postingCompensationCorrection'
 import type { CompensationRangeDraft } from '../postingCompensationCorrection'
@@ -65,6 +66,7 @@ export function PostingImportSessionProvider({
   const [isAnalyzingPosting, setIsAnalyzingPosting] = useState(false)
   const [review, setReview] = useState<PostingImportReview | null>(null)
   const [importSessionError, setImportSessionError] = useState<string | null>(null)
+  const [postingParseProblem, setPostingParseProblem] = useState<PostingParseError['kind'] | null>(null)
   const [selectedPostingIndex, setSelectedPostingIndex] = useState<number | null>(null)
   const [compensationCorrections, setCompensationCorrections] = useState<PostingImportSession['compensationCorrections']>({})
   const [isCreatingCard, setIsCreatingCard] = useState(false)
@@ -114,6 +116,7 @@ export function PostingImportSessionProvider({
     importReceipt.current = null
     clearReview()
     setImportSessionError(null)
+    setPostingParseProblem(null)
   }
 
   function selectPostingSource(kind: PostingImportSource['kind']) {
@@ -184,14 +187,15 @@ export function PostingImportSessionProvider({
     }))
   }
 
-  async function analyzePosting() {
-    if (importActionPending.current || uncertainCardRequest.current || !importSource) return
+  async function analyzePosting(source = importSource) {
+    if (importActionPending.current || uncertainCardRequest.current || !source) return
 
     const submittedRevision = sourceRevision.current
     importActionPending.current = true
     setIsAnalyzingPosting(true)
     clearReview()
     setImportSessionError(null)
+    setPostingParseProblem(null)
     setCreatedCard(null)
 
     try {
@@ -200,7 +204,7 @@ export function PostingImportSessionProvider({
       if (!savedImport) {
         const pendingReceipt: PostingImportReceipt = { phase: 'creating', deletedImportKeys: new Set() }
         importReceipt.current = pendingReceipt
-        const postingImport = await createPostingImport(importSource)
+        const postingImport = await createPostingImport(source)
         if (submittedRevision !== sourceRevision.current) return
 
         const importKey = postingImport.import_key
@@ -220,15 +224,24 @@ export function PostingImportSessionProvider({
       if (importReceipt.current?.phase === 'creating' || caughtError instanceof MissingPostingImportError) {
         importReceipt.current = null
       }
-      if (caughtError instanceof Error) {
-        setImportSessionError(caughtError.message)
-      } else {
-        setImportSessionError('Something went wrong.')
-      }
+      if (caughtError instanceof PostingParseError) setPostingParseProblem(caughtError.kind)
+      else if (caughtError instanceof Error) setImportSessionError(caughtError.message)
+      else setPostingParseProblem('parseRetry')
     } finally {
       importActionPending.current = false
       setIsAnalyzingPosting(false)
     }
+  }
+
+  function retryPostingImport(request: PostingImportRequest) {
+    if (importActionPending.current || uncertainCardRequest.current) return false
+    const { source } = request
+    invalidateSourceReview()
+    setSourceKind(source.kind)
+    setSourceValues(values => source.kind === 'url' ? { ...values, url: source.url } : { ...values, text: source.text })
+    importReceipt.current = { phase: 'unparsed', importKey: request.import_key, workspaceId: null, workspaceFile: null }
+    void analyzePosting(source)
+    return true
   }
 
   async function storeObservedImport(url: string, revision: number, workspaceFile?: string) {
@@ -474,6 +487,8 @@ export function PostingImportSessionProvider({
     isAnalyzingPosting,
     parseResult: isRecoveryDraftHidden ? null : parseResult,
     importSessionError,
+    postingParseProblem,
+    retryPostingImport,
     selectedPostingIndex: isRecoveryDraftHidden ? null : selectedPostingIndex,
     compensationCorrections: isRecoveryDraftHidden ? {} : compensationCorrections,
     canCreateCard: (postingToSave !== null || isCardCreationUncertain) && !isCheckingCardRecovery && !isCreatingCard && createdCard === null,
@@ -495,7 +510,7 @@ export function PostingImportSessionProvider({
     isObservedReview: !isRecoveryDraftHidden && review?.observedSource != null,
     selectPostingCandidate,
     correctCandidateCompensation,
-    analyzePosting,
+    analyzePosting: () => analyzePosting(),
     createCardFromSelectedPosting,
     startNewImportAfterRecovery,
     deleteCreatedCard,

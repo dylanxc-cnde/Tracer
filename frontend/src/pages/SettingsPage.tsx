@@ -4,17 +4,22 @@ import { ApiSettings } from '../components/settings/api/ApiSettings'
 import { ProfileSettings } from '../components/settings/profile/ProfileSettings'
 import type { useProfileSettings } from '../settings/useProfileSettings'
 import './SettingsPage.css'
+import { useFirstVisitLanguage } from '../firstVisitLanguage'
 
 type SettingsSection = 'profile' | 'api'
 
-export function SettingsPage({ profile }: { profile: ReturnType<typeof useProfileSettings> }) {
-  const [currentSection, setCurrentSection] = useState<SettingsSection>('profile')
+export function SettingsPage({ profile, onReturnToPosting }: {
+  profile: ReturnType<typeof useProfileSettings>; onReturnToPosting?: () => void
+}) {
+  const { t } = useFirstVisitLanguage()
+  const [currentSection, setCurrentSection] = useState<SettingsSection>(onReturnToPosting ? 'api' : 'profile')
 
   return (
     <section className="settings-page">
       <header className="settings-page__header">
-        <h1 className="settings-page__title">Settings</h1>
-        <nav className="settings-page__navigation" aria-label="Settings sections">
+        <h1 className="settings-page__title">{t('settings')}</h1>
+        {onReturnToPosting && <button type="button" onClick={onReturnToPosting}>{t('return')}</button>}
+        <nav className="settings-page__navigation" aria-label={t('settingsSections')}>
           <button
             id="settings-profile-button"
             className="settings-page__navigation-button"
@@ -23,7 +28,7 @@ export function SettingsPage({ profile }: { profile: ReturnType<typeof useProfil
             onClick={() => setCurrentSection('profile')}
           >
             <IconUserCircle aria-hidden="true" focusable="false" />
-            <span>Profile</span>
+            <span>{t('profile')}</span>
           </button>
 
           <button

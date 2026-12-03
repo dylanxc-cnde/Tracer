@@ -100,6 +100,16 @@ class PostingImportRequestStore:
                 ),
             )
 
+    def mark_parse_result(self, request: PostingImportRequest, *, failed: bool) -> None:
+        if failed == request.parse_failed:
+            return
+        updated = request.model_copy(update={"parse_failed": failed})
+        with posting_transaction(self._database_path, self._workspace_file, write=True) as connection:
+            connection.execute(
+                "UPDATE posting_imports SET payload_json = ? WHERE import_key = ?",
+                (updated.model_dump_json(), str(updated.import_key)),
+            )
+
     def get(self, import_key: UUID) -> PostingImportRequest | None:
         """Get one stored posting import request.
 

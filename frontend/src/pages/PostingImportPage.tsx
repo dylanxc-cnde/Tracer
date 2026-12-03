@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useFirstVisitLanguage } from '../firstVisitLanguage'
 import type { ObservedPostingReference } from '../market/observationNavigation'
 import { PostingCandidateCard } from '../components/posting-import/PostingCandidateCard'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
@@ -27,11 +28,13 @@ function getParseFeedback(result: PostingParseResult) {
     || 'Add more detail to the source and analyze again.'
 }
 
-export function PostingImportPage({ marketSource, onDismissMarketSource, onBackToMarket }: {
+export function PostingImportPage({ marketSource, onDismissMarketSource, onBackToMarket, onOpenApiSettings }: {
   marketSource?: ObservedPostingReference
   onDismissMarketSource: () => void
   onBackToMarket?: () => void
+  onOpenApiSettings: () => void
 }) {
+  const { t, language } = useFirstVisitLanguage()
   const [openedCard, setOpenedCard] = useState<PostingCard | null>(null)
   const useLink = useRef<HTMLButtonElement>(null)
   const sourceInput = useRef<HTMLInputElement>(null)
@@ -50,6 +53,7 @@ export function PostingImportPage({ marketSource, onDismissMarketSource, onBackT
     isAnalyzingPosting,
     parseResult,
     importSessionError,
+    postingParseProblem,
     selectedPostingIndex,
     compensationCorrections,
     canCreateCard,
@@ -172,7 +176,7 @@ export function PostingImportPage({ marketSource, onDismissMarketSource, onBackT
 
   return (
     <>
-      <h1 className="page-title">Import posting</h1>
+      <h1 className="page-title">{t('import')}</h1>
 
       {(visibleMarketSource || onBackToMarket) && (
         <section className="market-source-handoff" aria-label={visibleMarketSource ? 'Market posting link' : 'Return to Market'}>
@@ -197,39 +201,45 @@ export function PostingImportPage({ marketSource, onDismissMarketSource, onBackT
         </section>
       )}
 
+      {postingParseProblem && !isCardCreationUncertain && <section className="posting-import-page__parse-problem">
+        <p role="alert">{t(postingParseProblem)}</p>
+        <button type="button" onClick={postingParseProblem === 'parseRetry' ? analyzePosting : onOpenApiSettings}>
+          {t(postingParseProblem === 'key' ? 'addKey' : postingParseProblem === 'configuration' ? 'openApi' : 'retry')}
+        </button>
+      </section>}
       {importSessionError && !isCardCreationUncertain && <p role="alert">{importSessionError}</p>}
 
       <fieldset className="posting-import-page__source-options" disabled={isCardCreationUncertain}>
-        <legend>Posting source</legend>
-        <label><input type="radio" name="posting-source" checked={sourceKind === 'text'} onChange={() => selectPostingSource('text')} /> Text</label>
-        <label><input type="radio" name="posting-source" checked={sourceKind === 'url'} onChange={() => selectPostingSource('url')} /> Link</label>
+        <legend>{t('source')}</legend>
+        <label><input type="radio" name="posting-source" checked={sourceKind === 'text'} onChange={() => selectPostingSource('text')} /> {t('text')}</label>
+        <label><input type="radio" name="posting-source" checked={sourceKind === 'url'} onChange={() => selectPostingSource('url')} /> {t('link')}</label>
       </fieldset>
 
       {sourceKind === 'text' ? <>
         <textarea
           ref={sourceText}
           className="posting-import-page__input"
-          aria-label="Posting text"
-          placeholder="Paste a job posting here"
+          aria-label={t('postingText')}
+          placeholder={t('pasteText')}
           value={sourceValue}
           disabled={isCardCreationUncertain}
           onChange={(event) => updatePostingSource(event.target.value)}
         />
-        <p className="posting-import-page__character-count">{sourceValue.length} characters</p>
+        <p className="posting-import-page__character-count">{new Intl.NumberFormat(language).format(sourceValue.length)} {t(new Intl.PluralRules(language).select(sourceValue.length) === 'one' ? 'countOne' : 'countMany')}</p>
       </> : <div className="posting-import-page__link">
-        <label htmlFor="posting-import-link">Posting link</label>
+        <label htmlFor="posting-import-link">{t('postingLink')}</label>
         <input
           ref={sourceInput}
           id="posting-import-link"
           type="url"
-          placeholder="Paste a job posting link"
+          placeholder={t('pasteLink')}
           value={sourceValue}
           disabled={isCardCreationUncertain}
           aria-invalid={invalidLink || undefined}
           aria-describedby={invalidLink ? 'posting-import-link-error' : undefined}
           onChange={(event) => updatePostingSource(event.target.value)}
         />
-        {invalidLink && <p id="posting-import-link-error">Enter an HTTP or HTTPS job posting link.</p>}
+        {invalidLink && <p id="posting-import-link-error">{t('invalidLink')}</p>}
       </div>}
 
       <button
@@ -238,7 +248,7 @@ export function PostingImportPage({ marketSource, onDismissMarketSource, onBackT
         onClick={analyzePosting}
         disabled={isReadingObserved || isAnalyzingPosting || isCreatingCard || isCardCreationUncertain || !canAnalyzePosting}
       >
-        {isAnalyzingPosting ? 'Analyzing...' : 'Analyze'}
+        {t(isAnalyzingPosting ? 'analyzing' : 'analyze')}
       </button>
 
       <div role="status">

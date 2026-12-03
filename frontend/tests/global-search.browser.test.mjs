@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { postingFixture } from './fixtures/posting.mjs'
-import { answerAppSettings } from './fixtures/app-settings.mjs'
+import { answerAppSettings, openStartPage } from './fixtures/app-settings.mjs'
 
 const API = 'http://127.0.0.1:8000'
 const TASK_ID = 'a0000000-0000-4000-8000-000000000001'
@@ -110,7 +110,7 @@ async function openSearch({ page, context, baseURL }, {
   })
   await answerAppSettings(context)
 
-  await page.goto('/')
+  await openStartPage(page, 'Import posting')
   const input = page.getByRole('combobox', { name: 'Search your workspace' })
   await input.focus()
   await expect(input).toBeFocused()

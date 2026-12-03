@@ -67,7 +67,7 @@ async function openWatchlist(
       socket.close()
     }
   })
-  await answerAppSettings(context)
+  await answerAppSettings(context, { emptyHome: true })
   await page.goto('/')
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
   await nav.getByRole('button', { name: 'Market', exact: true }).press('Enter')

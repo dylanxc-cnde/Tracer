@@ -309,7 +309,7 @@ async function openImport(
     unexpected.push(`${request.method()} ${request.url()}`)
     await route.abort('blockedbyclient')
   })
-  await answerAppSettings(context)
+  await answerAppSettings(context, { emptyHome: true })
   if (getWorkspace) {
     await context.route(`${API}/settings`, route => {
       if (route.request().method() !== 'GET') return route.fallback()
@@ -336,6 +336,7 @@ async function openImport(
   })
 
   await page.goto('/')
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Import posting', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Import posting' })).toBeVisible()
   return {
     input: page.getByPlaceholder('Paste a job posting here'),

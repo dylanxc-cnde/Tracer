@@ -2,7 +2,7 @@ import { createContext } from 'react'
 import type { ObservedPostingReference } from '../../market/observationNavigation'
 import type { CompensationCorrections, CompensationRangeDraft } from '../postingCompensationCorrection'
 import type { CreatePostingCardRequest, PostingCard } from '../types/postingCard'
-import type { PostingImportSource } from '../types/postingImport'
+import type { PostingImportRequest, PostingImportSource } from '../types/postingImport'
 import type { PostingParseResult } from '../types/postingParse'
 import type { RecoveryAction } from './cardCreationRecovery'
 
@@ -13,6 +13,8 @@ export type PostingImportSession = {
   isAnalyzingPosting: boolean
   parseResult: PostingParseResult | null
   importSessionError: string | null
+  postingParseProblem: 'key' | 'configuration' | 'parseRetry' | null
+  retryPostingImport: (request: PostingImportRequest) => boolean
   selectedPostingIndex: number | null
   compensationCorrections: Partial<Record<number, CompensationCorrections>>
   canCreateCard: boolean

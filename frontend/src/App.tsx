@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { IconClock, IconCompass, IconCopy, IconDownload, IconHistory, IconHome, IconSettings, IconUser } from '@tabler/icons-react'
 import './App.css'
+import { FirstVisitLanguage, languages, useFirstVisitLanguage, type Language } from './firstVisitLanguage'
 import { ActivityPage } from './pages/ActivityPage'
 import type { ActivityCardReturn } from './pages/ActivityPage'
 import { CardLibraryPage } from './pages/CardLibraryPage'
@@ -43,6 +44,7 @@ type AppLocation = {
   marketCardOrigin?: MarketCardOrigin
   marketSource?: ObservedPostingReference
   marketReturn?: MarketObservationReturn
+  importSettingsReturn?: AppLocation
 }
 
 function marketWorkspace(location: AppLocation) {
@@ -60,13 +62,29 @@ function marketReturnContext(location: AppLocation) {
 }
 
 function App() {
-  const [location, setLocation] = useState<AppLocation>({ page: 'posting-import' })
+  const [language, setLanguage] = useState<Language>(() => {
+    const saved = localStorage.getItem('tracer-language')
+    return languages.find(option => option === saved) ?? 'en'
+  })
+  useEffect(() => {
+    document.documentElement.lang = language
+    localStorage.setItem('tracer-language', language)
+  }, [language])
+  return <FirstVisitLanguage.Provider value={language}>
+    <AppShell setLanguage={setLanguage} />
+  </FirstVisitLanguage.Provider>
+}
+
+function AppShell({ setLanguage }: { setLanguage: (language: Language) => void }) {
+  const { t, language } = useFirstVisitLanguage()
+  const [location, setLocation] = useState<AppLocation>({ page: 'home' })
   const [homeActionAnchor, setHomeActionAnchor] = useState<HTMLDivElement | null>(null)
   const [weeklyReview, setWeeklyReview] = useState<{ workspaceFile: string; trigger: HTMLButtonElement; session: WeeklyReviewSession }>()
   const weeklySessions = useRef(new Map<string, WeeklyReviewSession>())
   const profile = useProfileSettings()
   const avatar = useSyncExternalStore(subscribeUserAvatar, readUserAvatar)
   const currentPage = location.page
+  const importSettingsReturn = location.importSettingsReturn
   const confirmHomeOverviewWorkspace = useCallback((workspaceFile: string) => {
     setLocation(current => current.page === 'home' && !homeWorkspace(current)
       ? { ...current, homeOverviewWorkspaceFile: workspaceFile }
@@ -205,13 +223,23 @@ function App() {
 
         <div className="app-shell__topbar-actions">
           <div ref={setHomeActionAnchor} className="app-shell__home-actions" />
-          <span className="app-shell__avatar" role="img" aria-label="Profile avatar">
+          <select className="app-shell__language" aria-label={t('language')} value={language}
+            onChange={event => {
+              const selected = languages.find(option => option === event.target.value)
+              if (selected) setLanguage(selected)
+            }}>
+            <option value="en" lang="en">English</option>
+            <option value="zh-CN" lang="zh-CN">简体中文</option>
+            <option value="de" lang="de">Deutsch</option>
+            <option value="fr" lang="fr">Français</option>
+          </select>
+          <span className="app-shell__avatar" role="img" aria-label={t('avatar')}>
             {avatar ? <bdi>{avatar}</bdi> : <IconUser aria-hidden="true" focusable="false" />}
           </span>
         </div>
       </header>
 
-      <nav className="app-shell__navigation" aria-label="Main navigation">
+      <nav className="app-shell__navigation" aria-label={t('navigation')}>
         <button
           className="app-shell__navigation-button"
           type="button"
@@ -219,7 +247,7 @@ function App() {
           aria-current={currentPage === 'home' ? 'page' : undefined}
         >
           <IconHome aria-hidden="true" focusable="false" />
-          <span className="app-shell__navigation-label">Home</span>
+          <span className="app-shell__navigation-label">{t('home')}</span>
         </button>
 
         <button
@@ -229,7 +257,7 @@ function App() {
           aria-current={currentPage === 'market' ? 'page' : undefined}
         >
           <IconCompass aria-hidden="true" focusable="false" />
-          <span className="app-shell__navigation-label">Market</span>
+          <span className="app-shell__navigation-label">{t('market')}</span>
         </button>
 
         <button
@@ -239,7 +267,7 @@ function App() {
           aria-current={currentPage === 'card-library' ? 'page' : undefined}
         >
           <IconCopy aria-hidden="true" focusable="false" />
-          <span className="app-shell__navigation-label">Card library</span>
+          <span className="app-shell__navigation-label">{t('library')}</span>
         </button>
 
         <button
@@ -249,7 +277,7 @@ function App() {
           aria-current={currentPage === 'posting-import' ? 'page' : undefined}
         >
           <IconDownload aria-hidden="true" focusable="false" />
-          <span className="app-shell__navigation-label">Import posting</span>
+          <span className="app-shell__navigation-label">{t('import')}</span>
         </button>
 
         <button
@@ -259,7 +287,7 @@ function App() {
           aria-current={currentPage === 'activity' ? 'page' : undefined}
         >
           <IconClock aria-hidden="true" focusable="false" />
-          <span className="app-shell__navigation-label">Activity</span>
+          <span className="app-shell__navigation-label">{t('activity')}</span>
         </button>
 
         <button
@@ -269,7 +297,7 @@ function App() {
           aria-current={currentPage === 'import-history' ? 'page' : undefined}
         >
           <IconHistory aria-hidden="true" focusable="false" />
-          <span className="app-shell__navigation-label">Import history</span>
+          <span className="app-shell__navigation-label">{t('history')}</span>
         </button>
 
         <button
@@ -279,18 +307,18 @@ function App() {
           aria-current={currentPage === 'settings' ? 'page' : undefined}
         >
           <IconSettings aria-hidden="true" focusable="false" />
-          <span className="app-shell__navigation-label">Settings</span>
+          <span className="app-shell__navigation-label">{t('settings')}</span>
         </button>
       </nav>
 
       {/* Recreate only the page container so its scroll position starts at the top. */}
       <main key={currentPage} className={`app-shell__content app-shell__content--${currentPage}`}>
-        {currentPage === 'home' && <Suspense fallback={<p role="status">Loading Home…</p>}>
+        {currentPage === 'home' && <Suspense fallback={<p role="status">{t('loadHome')}</p>}>
           <HomePage key={location.homeOverviewWorkspaceFile ? undefined : homeWorkspace(location)} homeIntent={location.homeIntent}
             refreshAnchor={homeActionAnchor} onViewApplicationActivity={handleOpenActivity}
             applicationHistoryReturn={location.applicationHistoryReturn} onOpenMarketBrief={handleOpenMarketBrief}
             overviewWorkspaceFile={location.homeOverviewWorkspaceFile} onConfirmOverviewWorkspace={confirmHomeOverviewWorkspace}
-            onOpenWeeklyReview={handleOpenWeeklyReview}
+            onOpenWeeklyReview={handleOpenWeeklyReview} onAddPosting={() => navigate('posting-import')}
             onBackToMarketObservation={location.marketReturn ? () => navigate('market') : undefined}
             onOpenMarketObservation={handleOpenMarketObservation} />
         </Suspense>}
@@ -302,8 +330,9 @@ function App() {
           onOpenMarketObservation={handleOpenMarketObservation}
           returnAction={location.activityCardReturn ? { label: 'Back to Activity', onReturn: handleReturnToActivity }
             : location.libraryCardReturn ? { label: 'Back to saved Card', onReturn: handleReturnToSavedCard } : undefined} />}
-        {currentPage === 'posting-import' && <Suspense fallback={<p role="status">Loading import…</p>}>
+        {currentPage === 'posting-import' && <Suspense fallback={<p role="status">{t('loadImport')}</p>}>
           <PostingImportPage marketSource={location.marketSource}
+            onOpenApiSettings={() => setLocation({ page: 'settings', importSettingsReturn: location })}
             onDismissMarketSource={handleDismissMarketSource} onBackToMarket={location.marketReturn ? () => navigate('market') : undefined} />
         </Suspense>}
         {currentPage === 'card-library' && (
@@ -323,8 +352,9 @@ function App() {
           onOpenOriginalApplication={handleOpenOriginalApplication}
           onOpenWeeklyReview={handleOpenWeeklyReview}
           onReturnToApplications={location.activityIntent?.kind === 'application' ? handleReturnToApplications : undefined} />}
-        {currentPage === 'import-history' && <ImportHistoryPage />}
-        {currentPage === 'settings' && <Suspense fallback={<p role="status">Loading settings…</p>}><SettingsPage profile={profile} /></Suspense>}
+        {currentPage === 'import-history' && <ImportHistoryPage onResume={() => navigate('posting-import')} />}
+        {currentPage === 'settings' && <Suspense fallback={<p role="status">{t('loadSettings')}</p>}><SettingsPage profile={profile}
+          onReturnToPosting={importSettingsReturn ? () => setLocation(importSettingsReturn) : undefined} /></Suspense>}
       </main>
       {weeklyReview && <WeeklyReview key={weeklyReview.workspaceFile} workspaceFile={weeklyReview.workspaceFile}
         session={weeklyReview.session}

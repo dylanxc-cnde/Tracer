@@ -5,6 +5,7 @@ import { expect, test } from '@playwright/test'
 // scenarios, in the same closed-mock browser suite.
 import { answerEmptyHome, answerPersonalReads as answerProfileReads } from './settings-management.browser.test.mjs'
 import './profile-matching.browser.test.mjs'
+import './home-first-visit.browser.test.mjs'
 import './home-records.browser.test.mjs'
 import './home-material-disclosure.browser.test.mjs'
 import './home-market-brief.browser.test.mjs'

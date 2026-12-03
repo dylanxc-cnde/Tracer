@@ -75,7 +75,7 @@ async function openLibrary({ page, context, baseURL }, handleHistory) {
     if (url.origin === baseURL.replace('http:', 'ws:') && url.pathname === '/') socket.connectToServer()
     else { unexpected.push(`WebSocket ${socket.url()}`); socket.close() }
   })
-  await answerAppSettings(context)
+  await answerAppSettings(context, { emptyHome: true })
   await page.goto('/')
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
   await nav.getByRole('button', { name: 'Card library', exact: true }).press('Enter')

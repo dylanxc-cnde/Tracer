@@ -57,6 +57,7 @@ class PostingImportRequest(_PostingImportModel):
     schema_version: int = Field(default=1, ge=1)
     submitted_at: datetime = Field(default_factory=_utc_now)
     source: PostingImportSource
+    parse_failed: bool = False
 
     @property
     def source_url(self) -> AnyHttpUrl | None:

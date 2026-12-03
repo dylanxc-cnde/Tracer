@@ -68,7 +68,7 @@ async function openCard({ page, context, baseURL }, { receipt, failFirst = false
     unexpected.push(`${request.method()} ${request.url()}`)
     await route.abort('blockedbyclient')
   })
-  await answerAppSettings(context)
+  await answerAppSettings(context, { emptyHome: true })
   await context.routeWebSocket('**/*', (socket) => {
     const url = new URL(socket.url())
     if (url.origin === baseURL.replace('http:', 'ws:') && url.pathname === '/') {

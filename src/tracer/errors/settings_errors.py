@@ -71,3 +71,7 @@ class PostingParserConfigurationError(TracerError):
     """Saved parsing settings or their credential cannot be used safely."""
 
     code = "settings.posting_parser_configuration_error"
+
+
+class PostingParserKeyMissingError(PostingParserConfigurationError):
+    code = "settings.posting_parser_key_missing"

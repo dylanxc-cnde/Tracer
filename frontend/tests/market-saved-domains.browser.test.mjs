@@ -70,9 +70,9 @@ async function enterMarket({ page, context, baseURL }, savedCards, overrides = {
     }
   })
 
-  await answerAppSettings(context)
+  await answerAppSettings(context, { emptyHome: true })
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: 'Import posting', exact: true })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Home', exact: true })).toHaveAttribute('aria-current', 'page')
   expect(calls).toEqual([])
   const market = page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Market', exact: true })
   await market.press('Enter')

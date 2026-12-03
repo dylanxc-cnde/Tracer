@@ -38,6 +38,15 @@ export class MissingPostingImportError extends Error {
     }
 }
 
+export class PostingParseError extends Error {
+    readonly kind: 'key' | 'configuration' | 'parseRetry'
+
+    constructor(kind: PostingParseError['kind']) {
+        super('Posting analysis failed.')
+        this.kind = kind
+    }
+}
+
 export class MissingPostingCardError extends Error {
   constructor() { super('This card is no longer available.') }
 }
@@ -205,20 +214,17 @@ export async function deletePostingImport(
 export async function parsePostingImport(
     importKey: string,
 ): Promise<PostingParseResult> {
-    const response = await fetch(`${API_BASE_URL}/posting/import/${importKey}/parse-results`,
-        {
-            method: 'POST',
-        }
-    )
+    const response = await fetch(`${API_BASE_URL}/posting/import/${importKey}/parse-results`, { method: 'POST' })
+        .catch(() => { throw new PostingParseError('parseRetry') })
 
     if (response.status === 404) throw new MissingPostingImportError()
 
     if (!response.ok) {
-        const errorBody = await response.text()
-
-        throw new Error(
-            `Failed to parse posting import (${response.status}): ${errorBody}`,
-        )
+        const body = await response.json().catch(() => null)
+        const code = body?.detail?.code
+        if (code === 'settings.posting_parser_key_missing') throw new PostingParseError('key')
+        if (code === 'settings.posting_parser_configuration_error') throw new PostingParseError('configuration')
+        throw new PostingParseError('parseRetry')
     }
 
     return (await response.json()) as PostingParseResult

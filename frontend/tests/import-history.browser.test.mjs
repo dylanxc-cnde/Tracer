@@ -86,7 +86,7 @@ async function openWorkspace({ page, context, baseURL }, { createGate, parseGate
     requests.unexpected.push(`${method} ${request.url()}`)
     await route.abort('blockedbyclient')
   })
-  await answerAppSettings(context)
+  await answerAppSettings(context, { emptyHome: true })
   await context.routeWebSocket('**/*', (socket) => {
     const url = new URL(socket.url())
     if (url.origin === baseURL.replace('http:', 'ws:') && url.pathname === '/') {
@@ -102,6 +102,7 @@ async function openWorkspace({ page, context, baseURL }, { createGate, parseGate
   const loadHistory = main.getByRole('button', { name: 'Load import history', exact: true })
   const historyA = main.getByRole('article').filter({ hasText: A.importKey })
   await page.goto('/')
+  await nav.getByRole('button', { name: 'Import posting', exact: true }).press('Enter')
   await expect(main.getByRole('heading', { name: 'Import posting' })).toBeVisible()
   return {
     main, requests, errors, historyA,

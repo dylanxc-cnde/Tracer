@@ -16,6 +16,7 @@ export type PostingImportRequest = {
   schema_version: number
   submitted_at: string
   source: PostingImportSource
+  parse_failed?: boolean
 }
 
 export type PostingImportReceipt = {

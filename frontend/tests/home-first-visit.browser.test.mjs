@@ -1,0 +1,60 @@
+import { expect, test } from '@playwright/test'
+import { answerAppSettings } from './fixtures/app-settings.mjs'
+
+const api = 'http://127.0.0.1:8000'
+const importKey = '80000000-0000-4000-8000-000000000001'
+const draft = 'Fiktive Stellenanzeige zur Auswertung von Fahrgastzahlen und zur Verkehrsplanung.'
+
+for (const width of [1440, 900]) {
+  test(`Home first visit shows a sample and preserves an unconfigured import at ${width}px`, async ({ page, context }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    await answerAppSettings(context, { emptyHome: true })
+    const actions = []
+    const importRequest = { import_key: importKey, schema_version: 1, submitted_at: '2026-12-03T17:00:00Z' }
+    await context.route(api + '/posting/import**', async route => {
+      const request = route.request()
+      const path = new URL(request.url()).pathname
+      actions.push([request.method(), path])
+      if (path.endsWith('/parse-results')) {
+        return route.fulfill({ status: 503, json: { detail: { code: 'settings.posting_parser_key_missing' } } })
+      }
+      if (request.method() === 'GET') {
+        return route.fulfill({ json: [{ ...importRequest, parse_failed: true, source: { kind: 'text', text: draft } }] })
+      }
+      return route.fulfill({ status: 201, json: { ...importRequest, source: request.postDataJSON() } })
+    })
+    await page.goto('/')
+    const nav = page.getByRole('navigation', { name: 'Main navigation' })
+    await expect(nav.getByRole('button', { name: 'Home', exact: true })).toHaveAttribute('aria-current', 'page')
+    const sample = page.getByRole('button', { name: 'Try a sample posting' })
+    await sample.press('Enter')
+    const posting = page.getByRole('dialog', { name: 'Sample posting' })
+    await expect(posting.getByText('Fictional example')).toBeVisible()
+    await expect(posting.getByText('€18 per hour')).toBeVisible()
+    await expect(posting.locator('blockquote[lang=de]')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(sample).toBeFocused()
+    expect(actions).toEqual([])
+
+    await page.getByRole('button', { name: 'Paste your own' }).click()
+    const source = page.getByRole('textbox', { name: 'Posting text' })
+    await source.fill(draft)
+    await page.getByRole('button', { name: 'Analyze' }).click()
+    await expect(page.getByRole('alert')).toHaveText('Add an OpenAI API key to analyze your posting.')
+    await page.getByRole('button', { name: 'Add API key' }).click()
+    await expect(page.getByRole('button', { name: 'API', exact: true })).toHaveAttribute('aria-current', 'page')
+    await page.getByRole('button', { name: 'Back to posting' }).click()
+    await expect(source).toHaveValue(draft)
+    await nav.getByRole('button', { name: 'Import history' }).click()
+    await page.getByRole('button', { name: 'Load import history' }).click()
+    await expect(page.getByText('Analysis unsuccessful')).toBeVisible()
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.getByRole('alert')).toHaveText('Add an OpenAI API key to analyze your posting.')
+    expect(actions.filter(([method]) => method === 'POST')).toEqual([
+      ['POST', '/posting/import'],
+      ['POST', '/posting/import/' + importKey + '/parse-results'],
+      ['POST', '/posting/import/' + importKey + '/parse-results'],
+    ])
+  })
+}

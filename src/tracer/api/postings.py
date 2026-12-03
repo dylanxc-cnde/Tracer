@@ -278,19 +278,22 @@ def create_postings_router(
             # Explicit parser injection remains authoritative and does not read
             # settings or credentials, even if the saved configuration is invalid.
             if posting_parser is not None:
-                return posting_parser.parse(request)
-            with resolve_posting_parser_service.resolve() as parser:
-                return parser.parse(request)
-        except PostingParserConfigurationError:
+                parsed = posting_parser.parse(request)
+            else:
+                with resolve_posting_parser_service.resolve() as parser:
+                    parsed = parser.parse(request)
+        except PostingParserConfigurationError as error:
+            posting_import_request_store.mark_parse_result(request, failed=True)
             raise HTTPException(
                 status_code=503,
                 detail={
-                    "code": PostingParserConfigurationError.code,
+                    "code": error.code,
                     "message": "Posting parsing settings or credentials are unavailable. Review Settings and try again.",
                     "context": {},
                 },
             ) from None
         except Exception:
+            posting_import_request_store.mark_parse_result(request, failed=True)
             # SDK errors can contain API keys, private posting text or response
             # bodies. Return a fixed message without logging or serializing them.
             raise HTTPException(
@@ -301,6 +304,9 @@ def create_postings_router(
                     "context": {},
                 },
             ) from None
+
+        posting_import_request_store.mark_parse_result(request, failed=not parsed.postings)
+        return parsed
 
     @router.post(
         "/card",

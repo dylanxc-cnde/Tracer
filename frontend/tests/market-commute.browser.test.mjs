@@ -70,7 +70,7 @@ async function openObservedMarket({ page, context, baseURL }, handlers = {}) {
     unexpected.push(`${request.method()} ${request.url()}`)
     return route.abort('blockedbyclient')
   })
-  await answerAppSettings(context)
+  await answerAppSettings(context, { emptyHome: true })
   await page.goto('/')
   await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Market', exact: true }).press('Enter')
   await page.getByText('Explore observed jobs', { exact: true }).press('Enter')

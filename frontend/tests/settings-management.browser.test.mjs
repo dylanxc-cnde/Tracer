@@ -1,5 +1,7 @@
 import { writeFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
+import { answerEmptyHome } from './fixtures/app-settings.mjs'
+export { answerEmptyHome } from './fixtures/app-settings.mjs'
 
 // Full provider/parsing maintenance journey, run through the discovered providers
 // entry file. Every request fails closed before navigation: no real backend,
@@ -27,31 +29,6 @@ export async function answerPersonalReads(context) {
     await route.fulfill({ json: null })
   })
   return reads
-}
-
-// Entering Home reads the shared records. Scenarios here only use Home as the page that shows
-// the display name (or as a visual reference), so they answer ONLY GET /home/overview and
-// GET /home/activity with an empty, valid projection. Writes still fall through to the closed
-// mock. The Home record behavior itself is covered by home-records.browser.test.mjs.
-export async function answerEmptyHome(context) {
-  await context.route((url) => url.origin === API_ORIGIN && (url.pathname === '/home/overview' || url.pathname === '/home/activity'), async (route) => {
-    const request = route.request()
-    if (request.method() !== 'GET') {
-      await route.fallback()
-      return
-    }
-    if (new URL(request.url()).pathname === '/home/overview') {
-      await route.fulfill({ json: {
-        today: { tasks: [], completed_tasks: [], completed_count: 0, events: [] },
-        upcoming: { events: [], tasks: [] },
-        your_search: { active: 0, awaiting_reply: 0, interviews: 0 },
-        applications: [], recent_jobs: [], recent_activity: [],
-        ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
-      } })
-    } else {
-      await route.fulfill({ json: { events: [], recording_started_at: null } })
-    }
-  })
 }
 
 async function installMocks({ context, baseURL, settings, handlers, unexpectedRequests }) {

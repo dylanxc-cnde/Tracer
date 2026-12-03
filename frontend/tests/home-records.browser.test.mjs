@@ -378,7 +378,7 @@ for (const viewport of VIEWPORTS) {
     const hero = today.locator('.home-page__featured-event')
     const overview = page.locator('.home-page__records-entry')
     const refresh = page.getByRole('button', { name: 'Refresh UI', exact: true })
-    const gradient = 'linear-gradient(115deg, rgb(61, 90, 133), rgb(66, 107, 152))'
+    const gradient = 'linear-gradient(115deg, rgb(62, 62, 62), rgb(73, 73, 73))'
     await expect(hero).toContainText(LONG_EVENT)
     await expect(hero).toHaveCSS('background-image', gradient)
     await expect(overview).not.toHaveAttribute('data-arriving', 'true')
@@ -3322,7 +3322,7 @@ test('HF-EVENT-ADJ adjusting an event validates first, then moves Today, Upcomin
   async function expectEmptyToday() {
     const hero = today.locator('.home-page__featured-event')
     await expect(hero).toHaveText('No more events scheduled today. Add one in Upcoming.')
-    await expect(hero).toHaveCSS('background-image', 'linear-gradient(115deg, rgb(61, 90, 133), rgb(66, 107, 152))')
+    await expect(hero).toHaveCSS('background-image', 'linear-gradient(115deg, rgb(62, 62, 62), rgb(73, 73, 73))')
     await expect(featured).toHaveCount(0)
     await expect(adjustEvent).toHaveCount(0)
   }

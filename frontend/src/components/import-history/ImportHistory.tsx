@@ -5,10 +5,11 @@ type ImportHistoryProps = {
     postingImports: PostingImportRequest[]
     deletingImportKey: string | null
     onDelete: (importKey: string) => void
+    onRetry: (request: PostingImportRequest) => void
 }
 
 export function ImportHistory(
-    {postingImports, deletingImportKey, onDelete,}: ImportHistoryProps
+    {postingImports, deletingImportKey, onDelete, onRetry}: ImportHistoryProps
 ) {
     return (
         <section className="import-history">
@@ -25,6 +26,7 @@ export function ImportHistory(
                         deletingImportKey === postingImport.import_key
                     }
                     onDelete={onDelete}
+                    onRetry={onRetry}
                 />
             ))}
         </section>

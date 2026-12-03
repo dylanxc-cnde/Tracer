@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { HomeGreeting } from '../components/home/HomeGreeting'
+import { HomeIntroduction } from '../components/home/HomeIntroduction'
 import { HomeRecordPresentation } from '../components/home/HomeRecordPresentation'
 import { HomeRecords } from '../components/home/HomeRecords'
 import { HomeActivity } from '../components/home/HomeActivity'
@@ -43,7 +44,7 @@ function homeSummary(data: HomeOverview): string {
 }
 
 export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity, applicationHistoryReturn, onOpenMarketBrief,
-  onBackToMarketObservation, onOpenMarketObservation, overviewWorkspaceFile, onConfirmOverviewWorkspace, onOpenWeeklyReview }: {
+  onBackToMarketObservation, onOpenMarketObservation, overviewWorkspaceFile, onConfirmOverviewWorkspace, onOpenWeeklyReview, onAddPosting }: {
   homeIntent?: HomeCardIntent; refreshAnchor: HTMLDivElement | null; onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
   applicationHistoryReturn?: HomeApplicationHistoryReturn
   onOpenMarketBrief: (fileSha256: string | null, workspaceFile?: string) => void
@@ -52,6 +53,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   overviewWorkspaceFile?: string
   onConfirmOverviewWorkspace: (workspaceFile: string) => void
   onOpenWeeklyReview: (workspaceFile: string, trigger: HTMLButtonElement) => void
+  onAddPosting: () => void
 }) {
   const workspaceFile = homeIntent?.workspaceFile ?? applicationHistoryReturn?.workspaceFile ?? overviewWorkspaceFile
   const confirmedWorkspace = useRef<string | null | undefined>(workspaceFile ?? (homeIntent || applicationHistoryReturn ? null : undefined))
@@ -219,6 +221,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   }, [applicationHistoryReturn, overview, overviewError, overviewLoading, waitingForSearchApplication])
 
   const homeLoading = overviewLoading || activityRequest === 'manual'
+  const firstVisit = overview?.recent_jobs.length === 0 && !displayName && !homeIntent && !applicationHistoryReturn && !overviewError
   function handleRefreshHome() {
     // A record check can be superseded once its overview has settled.
     if (overviewRequestPending.current || currentActivityRequest.current === 'manual') return false
@@ -239,9 +242,10 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
         <button ref={overviewRefreshButton} className="home-page__refresh" type="button" aria-label="Refresh UI" title="Refresh UI"
           aria-disabled={homeLoading} onClick={handleRefreshUi}><IconRefresh aria-hidden="true" focusable="false" /></button>
       </>, refreshAnchor)}
-      <section className="home-page__personal" aria-labelledby="home-greeting-title">
+      <section className="home-page__personal" aria-labelledby={firstVisit ? 'home-introduction-title' : 'home-greeting-title'}>
         <div className="home-page__overview home-page__scroll-region" role="region" aria-label="Personal overview" tabIndex={0}>
           <div className="home-page__first-screen">
+            {firstVisit && <HomeIntroduction onAddPosting={onAddPosting} />}
             <header className="home-page__intro">
               {onBackToMarketObservation && <button className="home-page__market-return" type="button"
                 onClick={onBackToMarketObservation}>Back to Market observation</button>}
@@ -250,9 +254,9 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
                 {workspaceFile && overview && <button className="home-page__record-action weekly-review-trigger" type="button" aria-haspopup="dialog"
                   onClick={event => onOpenWeeklyReview(workspaceFile, event.currentTarget)}>Review the week</button>}
               </div>
-              <HomeGreeting hour={currentTime.getHours()} displayName={displayName} />
+              {!firstVisit && <HomeGreeting hour={currentTime.getHours()} displayName={displayName} />}
               {settingsError && <div className="home-page__settings-feedback"><p role="alert">{settingsError}</p><button className="home-page__settings-retry" type="button" onClick={handleRetrySettings} aria-label="Retry loading your display name">Retry</button></div>}
-              {overview && <p className="home-page__summary">{homeSummary(overview)}</p>}
+              {overview && !firstVisit && <p className="home-page__summary">{homeSummary(overview)}</p>}
             </header>
             <div className="home-page__record-status" aria-busy={overviewLoading}>
               {overviewError && <div className="home-page__load-error"><p role="alert">{overviewError}</p>{overview && <p>Showing the last loaded records, not a confirmed current overview. Drafts remain here.</p>}<button ref={bindOverviewRetry} className="home-page__record-action" type="button" aria-disabled={homeLoading} onClick={handleRefreshHome}>Retry Home</button></div>}
@@ -271,7 +275,9 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
         </div>
       </section>
 
-      <section
+      {firstVisit ? <aside className="home-page__discover home-page__discover--compact">
+        <HomeMarketBrief workspaceFile={workspaceFile} onOpenMarketBrief={onOpenMarketBrief} />
+      </aside> : <section
         className="home-page__discover"
         aria-labelledby="home-discover-title"
         aria-describedby="home-preview-note"
@@ -366,7 +372,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
             <IconChevronRight aria-hidden="true" />
           </button>
         </footer>
-      </section>
+      </section>}
     </>
   )
 }

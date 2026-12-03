@@ -1,5 +1,5 @@
 import { expect, test as base } from '@playwright/test'
-import { answerAppSettings } from './fixtures/app-settings.mjs'
+import { answerAppSettings, openStartPage } from './fixtures/app-settings.mjs'
 import { postingFixture } from './fixtures/posting.mjs'
 
 const API = 'http://127.0.0.1:8000'
@@ -151,7 +151,7 @@ async function openWorkspace({ page, context, baseURL }, {
     unexpected.push(`WebSocket ${socket.url()}`)
     socket.close()
   })
-  await page.goto('/')
+  await openStartPage(page, 'Import posting')
   const navigation = page.getByRole('navigation', { name: 'Main navigation' })
   return { navigation, activityReads, cardListReads, cardReads, matchReads, unexpected }
 }

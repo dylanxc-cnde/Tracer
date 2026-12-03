@@ -95,7 +95,7 @@ async function openMarket({ page, context, baseURL }, handlers) {
     if (url.origin === baseURL.replace('http:', 'ws:') && url.pathname === '/') socket.connectToServer()
     else { unexpected.push(`WebSocket ${socket.url()}`); socket.close() }
   })
-  await answerAppSettings(context)
+  await answerAppSettings(context, { emptyHome: true })
   await page.goto('/')
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
   const marketNav = nav.getByRole('button', { name: 'Market', exact: true })

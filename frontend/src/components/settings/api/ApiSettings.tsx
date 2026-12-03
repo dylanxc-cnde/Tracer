@@ -1,3 +1,4 @@
+import { useFirstVisitLanguage } from '../../../firstVisitLanguage'
 import { useEffect, useRef, useState } from 'react'
 import { IconDotsVertical, IconPlus, IconRefresh } from '@tabler/icons-react'
 import { getSettings } from '../../../settings/api/settings'
@@ -80,6 +81,7 @@ function ProviderActions({ provider, disabled, onManage }: {
 }
 
 export function ApiSettings() {
+  const { t } = useFirstVisitLanguage()
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -191,10 +193,10 @@ export function ApiSettings() {
   return (
     <section className="api-settings" aria-labelledby="settings-providers-title">
       <header className="api-settings__header">
-        <h2 id="settings-providers-title" className="api-settings__section-title">Providers</h2>
+        <h2 id="settings-providers-title" className="api-settings__section-title">{t('providers')}</h2>
         <div className="api-settings__actions">
-          <button id="settings-refresh-providers" type="button" className="api-settings__refresh" aria-label="Refresh providers"
-            title="Refresh providers and parsing settings" disabled={busy} onClick={handleRefresh}>
+          <button id="settings-refresh-providers" type="button" className="api-settings__refresh" aria-label={t('refreshProviders')}
+            title={t('refreshApi')} disabled={busy} onClick={handleRefresh}>
             <IconRefresh size={20} aria-hidden="true" />
           </button>
           {/* Keep the modal's opener focusable for restoration. Native modality
@@ -207,16 +209,16 @@ export function ApiSettings() {
               setNotice(null)
               setModal({ kind: 'create' })
             }}>
-            <IconPlus size={18} aria-hidden="true" /> Add provider
+            <IconPlus size={18} aria-hidden="true" /> {t('addProvider')}
           </button>
         </div>
       </header>
       {error && <p className="api-settings__error" role="alert">{error}{providers !== null && ' Showing the last loaded list.'}</p>}
       {notice && <p className="api-settings__notice" role="status">{notice}</p>}
-      {isLoading && <p className="api-settings__notice" role="status">Loading providers…</p>}
+      {isLoading && <p className="api-settings__notice" role="status">{t('loadProviders')}</p>}
       <div className="api-settings__group" aria-busy={isLoading}>
         {providers?.length === 0 && !isLoading && (
-          <p className="api-settings__empty">No providers added yet. Add a provider to save its configuration and API key.</p>
+          <p className="api-settings__empty">{t('noProviders')}</p>
         )}
         {providers !== null && providers.length > 0 && (
           <ul className="api-settings__list" aria-label="Saved providers">

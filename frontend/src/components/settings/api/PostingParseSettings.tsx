@@ -1,3 +1,4 @@
+import { useFirstVisitLanguage } from '../../../firstVisitLanguage'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { clearPostingParseSettings, updatePostingParseSettings } from '../../../settings/api/settings'
@@ -14,6 +15,7 @@ type Props = {
 }
 
 export function PostingParseSettings({ providers, tasks, disabled, onBegin, onEnd, onSaved }: Props) {
+  const { t } = useFirstVisitLanguage()
   const selection = tasks.find((task) => task.task === 'posting_parse') ?? null
   const supported = providers.filter((provider) => provider.provider === 'openai')
   const supportedSelection = supported.some((provider) => provider.provider_key === selection?.provider_key)
@@ -114,9 +116,9 @@ export function PostingParseSettings({ providers, tasks, disabled, onBegin, onEn
   return (
     <section className="posting-parse-settings" aria-labelledby="posting-parse-title">
       <div className="posting-parse-settings__header">
-        <h2 id="posting-parse-title" className="api-settings__section-title">Posting parsing</h2>
+        <h2 id="posting-parse-title" className="api-settings__section-title">{t('parsing')}</h2>
         <button ref={editRef} type="button" disabled={blocked || isEditing} onClick={startDraft}
-          aria-expanded={isEditing} aria-controls={isEditing ? 'posting-parse-draft' : undefined}>Edit parsing settings</button>
+          aria-expanded={isEditing} aria-controls={isEditing ? 'posting-parse-draft' : undefined}>{t('editParsing')}</button>
       </div>
       <div className="posting-parse-settings__summary">
         <p className="posting-parse-settings__label">Current saved selection · next Analyze request</p>
@@ -127,7 +129,7 @@ export function PostingParseSettings({ providers, tasks, disabled, onBegin, onEn
         <p>{selection === null ? 'Environment credentials and model availability have not been checked.' : 'The saved key, model and account capabilities have not been verified.'} Saving does not contact the provider.</p>
         <p>Analyze sends the imported posting to OpenAI and may incur provider charges. Settings budgets do not limit these charges.</p>
         {selection !== null && !supportedSelection && <p role="alert" className="posting-parse-settings__error">The saved provider is not supported for posting parsing. Choose an OpenAI provider or clear the saved selection; parsing will not silently fall back.</p>}
-        {supported.length === 0 && <p>No OpenAI provider is available. Add an OpenAI provider above to configure parsing.</p>}
+        {supported.length === 0 && <p>{t('noOpenAI')}</p>}
         {notice && <p role="status">{notice}</p>}
       </div>
       {isEditing && <form id="posting-parse-draft" ref={formRef} className="posting-parse-settings__form" noValidate

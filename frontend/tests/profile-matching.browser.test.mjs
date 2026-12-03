@@ -287,7 +287,7 @@ for (const width of [1440, 900]) {
       },
     } })
     await page.goto('/')
-    await expect(page.getByRole('heading', { name: 'Import posting', exact: true })).toBeVisible()
+    await expect(mainNavigation(page).getByRole('button', { name: 'Home', exact: true })).toHaveAttribute('aria-current', 'page')
     const matchReads = () => calls.filter(call => call.startsWith('GET /matching/card/'))
     expect(matchReads()).toEqual([])
     await mainNavigation(page).getByRole('button', { name: 'Card library', exact: true }).press('Enter')

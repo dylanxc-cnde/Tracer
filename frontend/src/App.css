@@ -30,7 +30,7 @@
   grid-row: 1;
   display: grid;
   /* Equal side tracks center search against the entire window, not the page pane. */
-  grid-template-columns: minmax(9rem, 1fr) minmax(0, 38rem) minmax(9rem, 1fr);
+  grid-template-columns: minmax(12rem, 1fr) minmax(0, 38rem) minmax(12rem, 1fr);
   align-items: center;
   gap: 24px;
   min-width: 0;
@@ -1588,3 +1588,45 @@ button:disabled {
   outline: 2px solid var(--color-action-primary);
   outline-offset: 3px;
 }
+
+.home-introduction {
+  padding: clamp(24px, 5vw, 56px);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-muted);
+  border-radius: var(--radius-control);
+}
+
+.home-introduction h1, .home-sample h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.home-introduction p { max-width: 46ch; }
+
+.home-introduction > div, .home-sample dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.home-sample {
+  width: min(620px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  padding: clamp(18px, 4vw, 36px);
+  color: var(--color-text-primary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-dialog);
+}
+
+.home-sample::backdrop { background: var(--color-backdrop); }
+.home-sample header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
+.home-sample dl > div { flex: 1 1 180px; padding: 12px; background: var(--color-surface-muted); border: 1px solid var(--color-border-subtle); }
+.home-sample dd { margin: 0; font-weight: 600; }
+.home-sample blockquote { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.app-shell__language { color: inherit; background: var(--color-topbar-search); border: 1px solid var(--color-topbar-shortcut); border-radius: var(--radius-control); min-height: 36px; }
+
+.home-page__discover--compact { align-self: start; }
+
+.posting-import-page__parse-problem { margin-bottom: 20px; }

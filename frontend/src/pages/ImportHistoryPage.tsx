@@ -7,8 +7,8 @@ import {
 import { usePostingImportSession } from '../postings/context/usePostingImportSession'
 import type { PostingImportRequest } from '../postings/types/postingImport'
 
-export function ImportHistoryPage() {
-  const { syncPostingImportDeletion } = usePostingImportSession()
+export function ImportHistoryPage({ onResume }: { onResume: () => void }) {
+  const { retryPostingImport, syncPostingImportDeletion } = usePostingImportSession()
   const [postingImports, setPostingImports] = useState<PostingImportRequest[]>([])
   const [isLoadingImports, setIsLoadingImports] = useState(false)
   const [hasLoaded, setHasLoaded] = useState(false)
@@ -85,6 +85,7 @@ export function ImportHistoryPage() {
           postingImports={postingImports}
           deletingImportKey={deletingImportKey}
           onDelete={handleDeleteImport}
+          onRetry={request => { if (retryPostingImport(request)) onResume() }}
         />
       )}
     </>

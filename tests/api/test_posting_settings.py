@@ -280,9 +280,29 @@ def test_configured_but_missing_key_fails_without_provider_call(client, key_stor
     parse = client.post(f"/posting/import/{create_import(client)}/parse-results")
 
     assert parse.status_code == 503
-    assert parse.json()["detail"]["code"] == "settings.posting_parser_configuration_error"
+    assert parse.json()["detail"]["code"] == "settings.posting_parser_key_missing"
     assert "test_secret_key_A" not in parse.text
     assert openai_factory.clients == []
+
+
+
+def test_unconfigured_parse_is_retryable_on_the_same_import(client, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_ADMIN_KEY", raising=False)
+    import_key = create_import(client)
+    url = f"/posting/import/{import_key}/parse-results"
+
+    response = client.post(url)
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "settings.posting_parser_key_missing"
+    history = client.get("/posting/import").json()
+    assert [(row["import_key"], row["parse_failed"]) for row in history] == [(import_key, True)]
+
+    monkeypatch.setattr("tracer.api.postings.OpenAI", FakeOpenAIFactory())
+    assert client.post(url).status_code == 200
+    history = client.get("/posting/import").json()
+    assert [(row["import_key"], row["parse_failed"]) for row in history] == [(import_key, False)]
+    assert client.get("/posting/card").json() == []
 
 
 def test_key_store_read_failure_fails_without_provider_call(client, key_store, openai_factory):
