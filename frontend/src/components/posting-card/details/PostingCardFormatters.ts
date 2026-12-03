@@ -90,6 +90,12 @@ export function formatCompensationEntry(entry: CompensationEntry) {
   return `${entry.applicable_groups.join(', ')}: ${compensation}`
 }
 
+export function formatCompensationOrigin(origin: CompensationEntry['origin'] | undefined) {
+  if (origin === 'source') return 'From source'
+  if (origin === 'user_defined') return 'Entered or corrected by user'
+  return 'Origin unavailable'
+}
+
 export function formatRequirementItemRuleLabel(
   itemRule: Requirement['item_rule'],
 ) {

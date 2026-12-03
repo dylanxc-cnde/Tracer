@@ -349,6 +349,121 @@ async function sampleReviewDisclosure(page, summary, open) {
 }
 
 for (const width of [1440, 900]) {
+  test(`R055-04 review opening cannot turn a comparison click into a status change at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const workspace = '1'.repeat(64)
+    const headers = { 'Tracer-Card-Edit-Workspace-File': workspace, 'Access-Control-Expose-Headers': 'Tracer-Card-Edit-Workspace-File' }
+    const reviewPath = `${trackingPath}/review`
+    const changeRows = Array.from({ length: 9 }, (_, index) => ({
+      kind: 'changed', job: aJob(`race-${index}`, `Observed job ${index}`), changed_fields: ['employer'],
+      prior_observation: baseline, previous_published_on: null,
+    }))
+    const tracked = { settings: settings(7, 'active'), latest, comparison: { ...comparison, changes: changeRows } }
+    const live = batch(latest, changeRows.map(change => change.job))
+    const items = changeRows.map(change => ({ snapshot: latest, change, status: 'pending', revision: 0 }))
+    const attempts = []
+    const { unexpected, diagnostics } = await mockMarket({ page, context, baseURL }, { routes: {
+      [`GET ${observationsPath}`]: route => route.fulfill({ headers, json: live }),
+      [`GET ${trackingPath}`]: route => route.fulfill({ headers, json: tracked }),
+      [`GET ${reviewPath}`]: route => route.fulfill({ headers, json: { settings: tracked.settings, tracking: tracked, items } }),
+      [`PUT ${reviewPath}`]: (route, request) => {
+        const body = request.postDataJSON()
+        attempts.push(body)
+        const index = items.findIndex(item => item.change.job.source_posting_id === body.posting_id)
+        expect(index).toBeGreaterThanOrEqual(0)
+        items[index] = { ...items[index], status: body.status, revision: body.expected_revision + 1 }
+        return route.fulfill({ headers, json: items[index] })
+      },
+    } })
+    await page.goto('/')
+    const { panel } = await openTracking(page)
+    const review = panel.locator('.market-tracking__review')
+    const summary = review.locator(':scope > summary')
+    const queue = review.getByRole('list', { name: 'Changes to review', exact: true })
+    await summary.press('Enter')
+    await expect(queue.getByRole('article')).toHaveCount(items.length)
+    await summary.press('Enter')
+    await expect(queue).toBeHidden()
+    await expect.poll(() => review.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0)
+
+    await summary.evaluate(element => element.focus({ preventScroll: true }))
+    await review.evaluate(element => {
+      const tracking = element.closest('.market-tracking')
+      const main = element.closest('main')
+      element.scrollIntoView({ block: 'start' })
+      main.style.overflowAnchor = 'none'
+      const rowLabel = element => element.closest('article').getAttribute('aria-label')
+      const box = element => element.getBoundingClientRect().toJSON()
+      window.reviewPointerProof = {
+        previous: Array.from(tracking.querySelectorAll('ul[aria-label="Tracked job changes"] article summary'), summary =>
+          ({ label: rowLabel(summary), ...box(summary) })),
+      }
+      function freezeExpansion(framesLeft) {
+        const animation = element.querySelector('.information-height').getAnimations()[0]
+        if (!animation || !element.querySelector('.market-tracking__review-status button[aria-disabled="false"]')) {
+          if (framesLeft > 0) requestAnimationFrame(() => freezeExpansion(framesLeft - 1))
+          return
+        }
+        animation.pause()
+        animation.currentTime = animation.effect.getTiming().duration * 0.76
+        window.reviewPointerProof.transition = animation
+      }
+      requestAnimationFrame(() => freezeExpansion(40))
+    })
+    await page.keyboard.press('Enter')
+    await expect(queue.getByRole('article')).toHaveCount(items.length)
+    await expect.poll(() => page.evaluate(() => window.reviewPointerProof.transition?.playState)).toBe('paused')
+    const hit = await review.evaluate(element => {
+      const { previous, transition } = window.reviewPointerProof
+      const main = element.closest('main').getBoundingClientRect()
+      const targets = Array.from(element.querySelectorAll('.market-tracking__review-status button'))
+        .filter(button => button.textContent === 'Mark handled' && button.getAttribute('aria-disabled') === 'false')
+      const targetProof = []
+      for (const button of targets) {
+        const bounds = button.getBoundingClientRect().toJSON()
+        const label = button.closest('article').getAttribute('aria-label')
+        targetProof.push({ label, ...bounds })
+        for (const old of previous) {
+          const left = Math.max(old.left, bounds.left, main.left)
+          const right = Math.min(old.right, bounds.right, main.right)
+          const top = Math.max(old.top, bounds.top, main.top, 0)
+          const bottom = Math.min(old.bottom, bounds.bottom, main.bottom, innerHeight)
+          if (old.label === label || right - left < 4 || bottom - top < 4) continue
+          const x = (left + right) / 2
+          const y = (top + bottom) / 2
+          if (document.elementFromPoint(x, y)?.closest('button') === button) {
+            return { x, y, original: old.label, target: label, transition: transition?.playState }
+          }
+        }
+      }
+      return { previous, targetProof, transition: transition?.playState }
+    })
+    await writeFile(testInfo.outputPath('review-pointer-hit.json'), JSON.stringify(hit, null, 2))
+    expect(hit).toMatchObject({ x: expect.any(Number), y: expect.any(Number), transition: 'paused' })
+    await page.mouse.click(hit.x, hit.y)
+    await expect(queue.getByRole('article', { name: hit.target, exact: true })).toContainText('Review status · Pending')
+    expect(attempts).toEqual([])
+    await page.mouse.down()
+    await review.evaluate(() => window.reviewPointerProof.transition.finish())
+    await page.mouse.up()
+    const firstRow = queue.getByRole('article', { name: 'Observed job 0', exact: true })
+    await firstRow.getByRole('button', { name: 'Mark handled', exact: true }).click()
+    await expect(firstRow).toContainText('Review status · Handled')
+    expect(attempts.map(body => [body.posting_id, body.status])).toEqual([['race-0', 'handled']])
+
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await summary.press('Enter')
+    await summary.press('Enter')
+    const secondRow = queue.getByRole('article', { name: 'Observed job 8', exact: true })
+    await secondRow.getByRole('button', { name: 'Mark handled', exact: true }).click()
+    await expect(secondRow).toContainText('Review status · Handled')
+    expect(attempts.map(body => [body.posting_id, body.status])).toEqual([['race-0', 'handled'], ['race-8', 'handled']])
+    expect(unexpected).toEqual([])
+    expect(diagnostics).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
   test(`R055 review identifies same-title rows and keeps keyboard focus and disclosure motion at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     await page.emulateMedia({ reducedMotion: 'no-preference' })

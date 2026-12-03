@@ -39,11 +39,11 @@ _READ_REVIEW = (
 )
 _LINKED_INTERVIEWS = """
     SELECT i.event_id, i.application_id, a.card_key, a.request_json, a.payload_json,
-           e.request_json, e.payload_json, r.text, r.revision
+           e.request_json, e.payload_json, {reflection_fields}
     FROM home_application_interviews AS i
     JOIN home_events AS e ON e.event_id=i.event_id
     JOIN home_applications AS a ON a.application_id=i.application_id
-    JOIN home_interview_reflections AS r ON r.event_id=i.event_id
+    {reflection_join}
 """
 
 
@@ -62,9 +62,8 @@ class WeeklyReviewApplication(HomeModel):
     assessment: ApplicationAssessmentReference | None
 
 
-class WeeklyReviewFeedback(HomeModel):
+class WeeklyReviewInterview(HomeModel):
     event: ScheduleEvent
-    reflection: InterviewNote
     application: WeeklyReviewApplication
 
     @model_validator(mode="after")
@@ -73,10 +72,20 @@ class WeeklyReviewFeedback(HomeModel):
             self.event.kind != "interview"
             or self.event.application_id != self.application.application_id
             or self.event.card_key != self.application.card_key
-            or not has_visible_application_material_text(self.reflection.text)
         ):
-            raise ValueError("Weekly review feedback requires an exact linked interview and saved reflection")
+            raise ValueError("Weekly review requires an exact linked interview")
         return self
+
+
+class WeeklyReviewFeedback(WeeklyReviewInterview):
+    reflection: InterviewNote
+
+    @field_validator("reflection")
+    @classmethod
+    def visible_feedback(cls, value: InterviewNote) -> InterviewNote:
+        if not has_visible_application_material_text(value.text):
+            raise ValueError("Weekly review feedback requires a saved reflection")
+        return value
 
 
 class _WeeklyReviewNote(HomeModel):
@@ -150,13 +159,15 @@ class WeeklyReviewWeek(HomeModel):
     week_start: date
     week_revision: int = Field(strict=True, ge=0)
     interviews: tuple[WeeklyReviewFeedback, ...]
+    interviews_without_feedback: tuple[WeeklyReviewInterview, ...]
+    interview_decisions: dict[str, tuple[MarketDecision, ...]]
     reviews: tuple[WeeklyReview, ...]
     tracking: WeeklyReviewTracking | None
     market: WeeklyReviewMarket
 
 
 def accepts_week(week_start: date, today: date) -> bool:
-    return week_start.weekday() == 0 and week_start <= today
+    return date.min < week_start <= min(today, date.max - timedelta(days=7)) and week_start.weekday() == 0
 
 
 def _in_week(event: ScheduleEvent, week_start: date) -> bool:
@@ -185,27 +196,31 @@ def _review_application(
 
 def _linked_interviews(
     connection: sqlite3.Connection, *, event_id: UUID | None = None,
-) -> Iterator[tuple[ScheduleEvent, CreateEventRequest, InterviewNote, WeeklyReviewApplication]]:
+) -> Iterator[tuple[ScheduleEvent, CreateEventRequest, InterviewNote | None, WeeklyReviewApplication]]:
     if not all(HomeStore._exists(connection, table) for table in (
-        "home_application_interviews", "home_events", "home_applications", "home_interview_reflections",
+        "home_application_interviews", "home_events", "home_applications",
     )):
         return
-    rows = connection.execute(_LINKED_INTERVIEWS) if event_id is None else connection.execute(
-        f"{_LINKED_INTERVIEWS} WHERE i.event_id=?", (str(event_id),),
+    has_reflections = HomeStore._exists(connection, "home_interview_reflections")
+    query = _LINKED_INTERVIEWS.format(
+        reflection_fields="r.text, r.revision" if has_reflections else "NULL, NULL",
+        reflection_join="LEFT JOIN home_interview_reflections AS r ON r.event_id=i.event_id" if has_reflections else "",
     )
+    rows = connection.execute(query) if event_id is None else connection.execute(f"{query} WHERE i.event_id=?", (str(event_id),))
     for event_key, application_key, card_key, original, current, event_request, event_payload, text, revision in rows:
         application = _review_application(application_key, card_key, original, current)
         event, event_creation = HomeStore._verified_linked_interview(
             application.application_id, card_key, event_key, event_payload, event_request,
         )
-        yield event, event_creation, InterviewNote(text=text, revision=revision), application
+        reflection = InterviewNote(text=text, revision=revision) if revision is not None else None
+        yield event, event_creation, reflection, application
 
 
 def _feedback(
     connection: sqlite3.Connection, week_start: date, *, event_id: UUID | None = None,
 ) -> Iterator[WeeklyReviewFeedback]:
     for event, _, reflection, application in _linked_interviews(connection, event_id=event_id):
-        if _in_week(event, week_start) and has_visible_application_material_text(reflection.text):
+        if _in_week(event, week_start) and reflection is not None and has_visible_application_material_text(reflection.text):
             yield WeeklyReviewFeedback(event=event, reflection=reflection, application=application)
 
 
@@ -233,6 +248,30 @@ def _decision_with_current_task(connection: sqlite3.Connection, decision: Market
     return decision.model_copy(update={"task": task})
 
 
+def _interview_decisions(
+    connection: sqlite3.Connection, interviews: tuple[WeeklyReviewInterview, ...],
+) -> dict[str, tuple[MarketDecision, ...]]:
+    sessions_by_assessment: dict[tuple[UUID, UUID, int], dict[str, datetime]] = {}
+    for interview in interviews:
+        application = interview.application
+        if application.assessment is not None:
+            key = (application.card_key, application.assessment.match_id, application.assessment.revision)
+            session = f"{interview.event.event_id}:{interview.event.revision}"
+            sessions_by_assessment.setdefault(key, {})[session] = interview.event.starts_at.astimezone(UTC)
+    if not sessions_by_assessment:
+        return {}
+    end = max(starts for sessions in sessions_by_assessment.values() for starts in sessions.values())
+    decisions = MarketDecisionStore.for_assessments_before(connection, set(sessions_by_assessment), end)
+    by_session: dict[str, list[MarketDecision]] = {}
+    for decision in decisions:
+        chosen = getattr(decision, decision.chosen_side)
+        linked = _decision_with_current_task(connection, decision)
+        for session, starts in sessions_by_assessment[(chosen.card_key, chosen.match_id, chosen.revision)].items():
+            if decision.captured_at < starts:
+                by_session.setdefault(session, []).append(linked)
+    return {session: tuple(items) for session, items in by_session.items()}
+
+
 def _market_week(connection: sqlite3.Connection, week: date) -> WeeklyReviewMarket:
     start = datetime.combine(week, time.min, _BERLIN)
     end = datetime.combine(week + timedelta(days=7), time.min, _BERLIN)
@@ -256,14 +295,14 @@ def _market_week(connection: sqlite3.Connection, week: date) -> WeeklyReviewMark
         digest, posting_id = item.snapshot.file_sha256, item.change.job.source_posting_id
         recorded = observed_decisions.get((digest, posting_id), ())
         if recorded:
-            # The saved decision anchors a historical Card even if the Card link was later removed.
+            # Saved decisions keep historical Card references after the observation link changes.
             keys = tuple(dict.fromkeys(getattr(decision, decision.chosen_side).card_key for decision in recorded))
         else:
             if digest not in linked_cards_by_digest:
                 linked_cards_by_digest[digest] = MarketObservationStore.linked_cards(connection, digest)
             card_key = linked_cards_by_digest[digest].get(posting_id)
             keys = (card_key,) if card_key is not None else ()
-            recorded = card_decisions.get(card_key, ()) if card_key is not None else ()
+        recorded = (*recorded, *(decision for key in keys for decision in card_decisions.get(key, ())))
         cards.update(keys)
         handled_with_links.append((handled_at, item, keys, recorded))
 
@@ -403,12 +442,23 @@ class WeeklyReviewStore:
                 latest=MarketSnapshotRef.from_observation(stored_tracking.latest),
             ) if stored_tracking is not None else None
             reviews = _read_weeks(connection, week_start)
-            interviews = tuple(sorted(
-                _feedback(connection, week_start), key=lambda item: (item.event.starts_at, item.event.event_id),
-            ))
+            interviews = []
+            without_feedback = []
+            for event, _, reflection, application in sorted(
+                _linked_interviews(connection), key=lambda row: (row[0].starts_at, row[0].event_id),
+            ):
+                if not _in_week(event, week_start):
+                    continue
+                if reflection is not None and has_visible_application_material_text(reflection.text):
+                    interviews.append(WeeklyReviewFeedback(event=event, application=application, reflection=reflection))
+                else:
+                    without_feedback.append(WeeklyReviewInterview(event=event, application=application))
+            saved_feedback = tuple(review.feedback for review in reviews if review.feedback is not None)
             return WeeklyReviewWeek(
                 week_start=week_start, week_revision=reviews[0].revision if reviews else 0,
-                interviews=interviews, reviews=reviews, tracking=tracking, market=_market_week(connection, week_start),
+                interviews=tuple(interviews), interviews_without_feedback=tuple(without_feedback),
+                interview_decisions=_interview_decisions(connection, (*interviews, *without_feedback, *saved_feedback)),
+                reviews=reviews, tracking=tracking, market=_market_week(connection, week_start),
             )
 
     def save(self, week_start: date, request: SaveWeeklyReview) -> WeeklyReview:
@@ -486,6 +536,7 @@ def _verify_feedback_archive(
     current_event, creation, current_reflection, application = linked
     if (
         application != feedback.application
+        or current_reflection is None
         or current_event.created_at != feedback.event.created_at
         or current_event.revision < feedback.event.revision
         or (current_event.revision == feedback.event.revision and current_event != feedback.event)

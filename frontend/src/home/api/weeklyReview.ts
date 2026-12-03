@@ -14,11 +14,11 @@ export type WeeklyReviewApplication = {
   has_cv_text: boolean; has_cover_letter_text: boolean
   assessment: ApplicationAssessment | null
 }
-export type WeeklyReviewFeedback = {
+export type WeeklyReviewInterview = {
   event: ScheduleEvent & { kind: 'interview'; application_id: string; card_key: string; revision: number }
-  reflection: { text: string; revision: number }
   application: WeeklyReviewApplication
 }
+export type WeeklyReviewFeedback = WeeklyReviewInterview & { reflection: { text: string; revision: number } }
 export type WeeklyReviewReceipt = {
   operation_id: string
   week_start: string
@@ -36,6 +36,8 @@ export type WeeklyReviewRead = {
   week_start: string
   week_revision: number
   interviews: WeeklyReviewFeedback[]
+  interviews_without_feedback?: WeeklyReviewInterview[]
+  interview_decisions?: Record<string, MarketDecision[]>
   reviews: WeeklyReviewReceipt[]
   tracking: { settings: TrackingSettings; latest: TrackingSnapshot } | null
   market?: WeeklyReviewMarket
@@ -84,7 +86,7 @@ export function currentReviewWeek(now = new Date()) {
   return addReviewDays(day, -((new Date(day).getUTCDay() + 6) % 7))
 }
 export function isReviewWeek(value: unknown): value is string {
-  return isApplicationDate(value) && new Date(value).getUTCDay() === 1
+  return isApplicationDate(value) && value >= '0001-01-08' && value <= '9999-12-24' && new Date(value).getUTCDay() === 1
 }
 
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -118,15 +120,19 @@ function inReviewWeek(value: unknown, week: string) {
   const day = berlinReviewDay(new Date(value))
   return day >= week && day < addReviewDays(week, 7)
 }
-function feedback(v: unknown, week: string): v is WeeklyReviewFeedback {
-  if (!record(v) || !application(v.application) || !record(v.event) || !record(v.reflection)) return false
-  const { application: saved, event, reflection } = v
+function interview(v: unknown, week: string): v is WeeklyReviewInterview {
+  if (!record(v) || !application(v.application) || !record(v.event)) return false
+  const { application: saved, event } = v
   return inReviewWeek(event.starts_at, week) &&
     isUuid(event.event_id) && event.kind === 'interview' && text(event.title) && event.title.trim() !== '' &&
     instant(event.created_at) && (event.ends_at === null || instant(event.ends_at)) &&
     typeof event.cancelled === 'boolean' && count(event.revision) &&
-    event.application_id === saved.application_id && event.card_key === saved.card_key &&
-    text(reflection.text) && reflection.text.trim() !== '' && revision(reflection.revision)
+    event.application_id === saved.application_id && event.card_key === saved.card_key
+}
+function feedback(v: unknown, week: string): v is WeeklyReviewFeedback {
+  if (!record(v) || !record(v.reflection)) return false
+  const { reflection } = v
+  return interview(v, week) && text(reflection.text) && reflection.text.trim() !== '' && revision(reflection.revision)
 }
 
 function applications(v: unknown): v is WeeklyReviewApplication[] {
@@ -157,13 +163,35 @@ function receipt(v: unknown, week: string): v is WeeklyReviewReceipt {
     conditions(v.previous_conditions) && conditions(v.conditions) && revision(v.tracking_revision) &&
     snapshot(v.tracking_snapshot)
 }
+export function weeklyInterviewKey({ event }: WeeklyReviewInterview) {
+  return `${event.event_id}:${event.revision}`
+}
+function interviewDecisions(value: unknown, linked: WeeklyReviewInterview[]) {
+  if (!record(value)) return false
+  const interviews = new Map(linked.map(item => [weeklyInterviewKey(item), item]))
+  return Object.entries(value).every(([id, items]) => {
+    const original = interviews.get(id)
+    const assessment = original?.application.assessment
+    if (!assessment || !Array.isArray(items) || !items.length || !items.every(isMarketDecision)) return false
+    return new Set(items.map(item => item.decision_id)).size === items.length && items.every(item => {
+      const chosen = item[item.chosen_side]
+      return chosen.card_key === original.application.card_key && chosen.match_id === assessment.match_id &&
+        chosen.revision === assessment.revision && Date.parse(item.captured_at) <= Date.parse(original.event.starts_at)
+    })
+  })
+}
 function reviewRead(v: unknown, week: string): v is WeeklyReviewRead {
-  return record(v) && v.week_start === week && count(v.week_revision) &&
-    Array.isArray(v.interviews) && v.interviews.every(item => feedback(item, week)) &&
-    new Set(v.interviews.map(item => item.event.event_id)).size === v.interviews.length &&
-    Array.isArray(v.reviews) && v.reviews.every((item, index) => receipt(item, week) && item.revision === Number(v.week_revision) - index) &&
-    v.reviews.length === v.week_revision && new Set(v.reviews.map(item => item.operation_id)).size === v.reviews.length &&
-    (v.tracking === null || tracking(v.tracking)) && (v.market === undefined || marketActivity(v.market, week))
+  if (!record(v) || v.week_start !== week || !count(v.week_revision)) return false
+  const { interviews, interviews_without_feedback: withoutFeedback = [], reviews } = v
+  if (!Array.isArray(interviews) || !interviews.every(item => feedback(item, week)) ||
+    !Array.isArray(withoutFeedback) || !withoutFeedback.every(item => interview(item, week)) ||
+    !Array.isArray(reviews) || !reviews.every((item, index) => receipt(item, week) && item.revision === Number(v.week_revision) - index)) return false
+  const currentSessions = [...interviews, ...withoutFeedback]
+  const linked = [...currentSessions, ...reviews.flatMap(review => review.feedback ? [review.feedback] : [])]
+  return new Set(currentSessions.map(item => item.event.event_id)).size === currentSessions.length &&
+    reviews.length === v.week_revision && new Set(reviews.map(item => item.operation_id)).size === reviews.length &&
+    (v.tracking === null || tracking(v.tracking)) && (v.market === undefined || marketActivity(v.market, week)) &&
+    (v.interview_decisions === undefined || interviewDecisions(v.interview_decisions, linked))
 }
 
 export function confirmsWeeklyReview(received: WeeklyReviewReceipt, request: SaveWeeklyReview) {

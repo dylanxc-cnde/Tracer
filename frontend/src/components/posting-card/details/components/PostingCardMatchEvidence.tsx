@@ -1,4 +1,4 @@
-import { matchTargetLabel } from '../PostingCardFormatters'
+import { formatCompensationOrigin, matchTargetLabel } from '../PostingCardFormatters'
 import { importanceLabels, matchDimensionLabels, statusLabels } from '../../../../profile/types/profileMatch'
 import type { EvidenceReference, Judgment, MatchGroup, MatchRecord, MatchTarget } from '../../../../profile/types/profileMatch'
 
@@ -20,7 +20,7 @@ function preferenceFacts(record: MatchRecord, target: MatchTarget): string {
     case 'office': return w.work_modes?.value.join(', ') || 'Not stated'
     case 'hours': return [w.weekly_hours ? `${w.weekly_hours.minimum ?? '?'}–${w.weekly_hours.maximum ?? '?'} hours/week` : null, w.schedule?.value].filter(Boolean).join(' · ') || 'Not stated'
     case 'availability': return [w.start_on?.value, w.duration?.value].filter(Boolean).join(' · ') || 'Not stated'
-    case 'salary': return (p.compensation.entries ?? []).map(e => `${e.compensation_type}: ${e.minimum_amount ?? '?'}–${e.maximum_amount ?? '?'} ${e.currency ?? 'currency unknown'} / ${e.period ?? 'period unknown'} (${e.pay_basis}); ${e.applicable_groups.join(', ') || 'groups not stated'}; ${e.payment_conditions ?? 'conditions not stated'}`).join(' · ') || 'Not stated'
+    case 'salary': return (p.compensation.entries ?? []).map(e => `${e.compensation_type}: ${e.minimum_amount ?? '?'}–${e.maximum_amount ?? '?'} ${e.currency ?? 'currency unknown'} / ${e.period ?? 'period unknown'} (${e.pay_basis}); ${e.applicable_groups.join(', ') || 'groups not stated'}; ${e.payment_conditions ?? 'conditions not stated'} · ${formatCompensationOrigin(e.origin)}`).join(' · ') || 'Not stated'
     default: return 'No confirmed Goal constraint'
   }
 }
@@ -46,7 +46,7 @@ export function PostingCardMatchEvidence({ match, onEdit, editDisabled = false }
           const label = matchTargetLabel(group, target)
           return <div className="posting-match__target" key={target.target_id}>
             <div className="posting-match__heading"><strong>{label}{target.is_example ? ' (example)' : ''}</strong><span className={`posting-match__status posting-match__status--${judgment?.status ?? 'unknown'}`}>{statusLabels[judgment?.status ?? 'unknown']}</span></div>
-            {group.dimension === 'preference' && <p>Posting facts: {preferenceFacts(match, target)}</p>}
+            {group.dimension === 'preference' && <p>{group.label === 'salary' ? 'Saved compensation' : 'Posting facts'}: {preferenceFacts(match, target)}</p>}
             {!target.posting_available && <p>Posting information missing. This cannot be confirmed as satisfied or a gap.</p>}
             <p>{judgment?.confirmed_at ? 'User-confirmed judgment' : 'Not yet confirmed'}{judgment?.reason ? ` — ${judgment.reason}` : ''}</p>
             {judgment?.evidence.length ? <ul>{judgment.evidence.map(ref => <li key={`${ref.kind}:${ref.entry_id}`}>{basis(match, ref)}</li>)}</ul> : <p>No linked confirmed evidence.</p>}

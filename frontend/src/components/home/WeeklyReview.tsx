@@ -1,7 +1,9 @@
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { confirmsWeeklyReview, currentReviewWeek, getWeeklyReview, isReviewWeek, reviewTimeFormat, reviewInterviewTimeFormat, addReviewDays,
-  saveWeeklyReview, WeeklyReviewError } from '../../home/api/weeklyReview'
-import type { SaveWeeklyReview, WeeklyReviewFeedback, WeeklyReviewRead, WeeklyReviewReceipt } from '../../home/api/weeklyReview'
+  saveWeeklyReview, weeklyInterviewKey, WeeklyReviewError } from '../../home/api/weeklyReview'
+import type { SaveWeeklyReview, WeeklyReviewFeedback, WeeklyReviewInterview, WeeklyReviewRead, WeeklyReviewReceipt } from '../../home/api/weeklyReview'
+import { SavedDecisionDetails } from '../../market/MarketSavedDecisions'
+import type { MarketDecision } from '../../market/decisions'
 import type { TrackingConditions } from '../../market/marketTracking'
 import { formatDay, regions } from '../../market/observations'
 import { SearchResultViewer } from '../search/SearchResultViewer'
@@ -12,8 +14,9 @@ import { WeeklyMarketActivity } from './WeeklyMarketActivity'
 import type { WeeklyEvidenceRecord } from './WeeklyMarketActivity'
 import './WeeklyReview.css'
 
-type Draft = { note: string; feedbackKey: string; conditionEdits: Partial<TrackingConditions> }
-type OpenEvidence = (kind: 'application' | 'event', feedback: WeeklyReviewFeedback, trigger: HTMLButtonElement) => void
+type ConditionField = keyof TrackingConditions
+type Draft = { note: string; feedbackKey: string; conditionEdits: Partial<TrackingConditions>; conditionBases: Partial<TrackingConditions> }
+type OpenEvidence = (kind: 'application' | 'event', item: WeeklyReviewInterview, trigger: HTMLButtonElement) => void
 type Recovery = { request: SaveWeeklyReview; checked: boolean }
 export type WeeklyReviewSession = {
   week?: string
@@ -24,34 +27,51 @@ const noteLimit = 2_000
 const reviewFailure = 'Could not read the weekly review. Try again.'
 const saveFailure = 'Could not confirm the save. Read the saved week before retrying.'
 
-function feedbackKey({ event, reflection }: WeeklyReviewFeedback) {
-  return `${event.event_id}:${event.revision}:${reflection.revision}`
+function feedbackKey(feedback: WeeklyReviewFeedback) {
+  return `${weeklyInterviewKey(feedback)}:${feedback.reflection.revision}`
 }
 
 function conditionName({ region, role }: TrackingConditions) {
-  const place = region === 'unknown' ? 'Unknown region' : region ? regions[region] : 'All regions'
-  return `${role ?? 'All roles'} · ${place}`
+  return `${conditionValue('role', role)} · ${conditionValue('region', region)}`
+}
+
+function conditionValue(field: ConditionField, value: string | null) {
+  if (field === 'role') return value ?? 'All roles'
+  return value === 'unknown' ? 'Unknown region' : value ? regions[value as keyof typeof regions] : 'All regions'
+}
+
+function appointmentTime(event: WeeklyReviewInterview['event']) {
+  return reviewInterviewTimeFormat.format(new Date(event.starts_at))
+}
+
+function disambiguateSession(item: WeeklyReviewInterview, sessions: WeeklyReviewInterview[]) {
+  const { event } = item
+  return sessions.some(({ event: other }) => other.event_id !== event.event_id && other.title === event.title &&
+    appointmentTime(other) === appointmentTime(event) && other.cancelled === event.cancelled)
+    ? ` · Interview reference ${event.event_id}` : ''
 }
 
 function newDraft(): Draft {
-  return { note: '', feedbackKey: '', conditionEdits: {} }
+  return { note: '', feedbackKey: '', conditionEdits: {}, conditionBases: {} }
 }
 
-function InterviewEvidence({ item, workspaceFile, onOpen, openingDisabled }: {
-  item: WeeklyReviewFeedback; workspaceFile: string; onOpen: OpenEvidence; openingDisabled: boolean
+function InterviewEvidence({ item, decisions, distinction = '', workspaceFile, onOpen, openingDisabled }: {
+  item: WeeklyReviewInterview | WeeklyReviewFeedback; decisions: MarketDecision[]; distinction?: string
+  workspaceFile: string; onOpen: OpenEvidence; openingDisabled: boolean
 }) {
   const titleId = useId()
   const dateId = useId()
   const describedBy = `${titleId} ${dateId}`
-  const { event, reflection, application } = item
+  const { event, application } = item
+  const reflection = 'reflection' in item ? item.reflection : null
   return <article className="weekly-review__evidence" aria-labelledby={titleId} aria-describedby={dateId}>
     <h4 id={titleId}>{event.title}</h4>
-    <p><time id={dateId} dateTime={event.starts_at}>{reviewInterviewTimeFormat.format(new Date(event.starts_at))}</time>
-      {event.cancelled && ' · Cancelled'} · Applied <time dateTime={application.applied_on}>{formatDay(application.applied_on)}</time></p>
-    <details>
+    <p id={dateId}><time dateTime={event.starts_at}>{appointmentTime(event)}</time>
+      {event.cancelled && ' · Cancelled'}{distinction} · Applied <time dateTime={application.applied_on}>{formatDay(application.applied_on)}</time></p>
+    {reflection ? <details>
       <summary>Read interview feedback</summary>
       <p className="weekly-review__text">{reflection.text}</p>
-    </details>
+    </details> : <p>No feedback saved for this interview.</p>}
     <div className="weekly-review__actions">
       <button type="button" aria-haspopup="dialog" aria-describedby={describedBy} disabled={openingDisabled}
         onClick={event => onOpen('event', item, event.currentTarget)}>
@@ -64,11 +84,20 @@ function InterviewEvidence({ item, workspaceFile, onOpen, openingDisabled }: {
     </div>
     {(application.cv_version || application.cover_letter_version) &&
       <RecordedApplicationMaterials record={application} titleId={titleId} workspaceFile={workspaceFile} />}
+    {decisions.length > 0 && <div className="weekly-review__interview-decisions">
+      <h5>Decisions using this application’s evaluation before the interview</h5>
+      {decisions.map(decision => <details key={decision.decision_id}>
+        <summary>{decision.action === 'follow_up' ? 'Follow up' : 'Decide later'} · {decision.source.kind === 'observation' ? 'Observed posting' : 'Saved card'} ·{' '}
+          <time dateTime={decision.captured_at}>{reviewTimeFormat.format(new Date(decision.captured_at))}</time></summary>
+        <SavedDecisionDetails saved={decision} workspace={workspaceFile} />
+      </details>)}
+    </div>}
   </article>
 }
 
-function SavedReview({ review, workspaceFile, onOpen, latest, openingDisabled }: {
-  review: WeeklyReviewReceipt; workspaceFile: string; onOpen: OpenEvidence; latest: boolean; openingDisabled: boolean
+function SavedReview({ review, decisions, workspaceFile, onOpen, latest, openingDisabled }: {
+  review: WeeklyReviewReceipt; decisions: MarketDecision[]; workspaceFile: string
+  onOpen: OpenEvidence; latest: boolean; openingDisabled: boolean
 }) {
   const { saved_at: savedAt, applies_from: applied, tracking_snapshot: snapshot, feedback } = review
   return <details open={latest} className="weekly-review__saved">
@@ -77,7 +106,7 @@ function SavedReview({ review, workspaceFile, onOpen, latest, openingDisabled }:
     <p>Observation conditions · {conditionName(review.previous_conditions)} → {conditionName(review.conditions)}</p>
     <p>Applied <time dateTime={applied}>{formatDay(applied)}</time> for future observations.
       Based on the batch observed <time dateTime={snapshot.observed_on}>{formatDay(snapshot.observed_on)}</time>.</p>
-    {feedback && <InterviewEvidence item={feedback} workspaceFile={workspaceFile} onOpen={onOpen} openingDisabled={openingDisabled} />}
+    {feedback && <InterviewEvidence item={feedback} decisions={decisions} workspaceFile={workspaceFile} onOpen={onOpen} openingDisabled={openingDisabled} />}
   </details>
 }
 
@@ -111,8 +140,15 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
   const { dialog, close } = useModalSurface(title)
   const pickedFeedback = data?.interviews.find(item => feedbackKey(item) === draft?.feedbackKey)
   const feedbackChanged = Boolean(draft?.feedbackKey && !pickedFeedback)
+  const interviews = [...(data?.interviews ?? []), ...(data?.interviews_without_feedback ?? [])]
+    .sort((a, b) => Date.parse(a.event.starts_at) - Date.parse(b.event.starts_at) || a.event.event_id.localeCompare(b.event.event_id))
   const currentConditions = data?.tracking?.settings.conditions
   const nextConditions = currentConditions && { ...currentConditions, ...draft?.conditionEdits }
+  const conditionConflicts = (['region', 'role'] as const).filter(field => {
+    const edit = draft?.conditionEdits[field]
+    return currentConditions && draft && edit !== undefined &&
+      draft.conditionBases[field] !== currentConditions[field] && edit !== currentConditions[field]
+  })
   const todayWeek = currentReviewWeek()
   const feedbackChangedId = useId()
   const feedbackLabelId = useId()
@@ -192,12 +228,18 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
     setNoteError('')
   }
 
-  function editCondition<Field extends keyof TrackingConditions>(field: Field, value: TrackingConditions[Field]) {
+  function editCondition<Field extends ConditionField>(field: Field, value: TrackingConditions[Field], confirmed = false) {
     if (!draft || !currentConditions) return
     const conditionEdits = { ...draft.conditionEdits }
-    if (value === currentConditions[field]) delete conditionEdits[field]
-    else conditionEdits[field] = value
-    updateDraft({ ...draft, conditionEdits })
+    const conditionBases = { ...draft.conditionBases }
+    if (value === currentConditions[field]) {
+      delete conditionEdits[field]
+      delete conditionBases[field]
+    } else {
+      if (conditionEdits[field] === undefined || confirmed) conditionBases[field] = currentConditions[field]
+      conditionEdits[field] = value
+    }
+    updateDraft({ ...draft, conditionEdits, conditionBases })
   }
 
   function openWeek() {
@@ -227,7 +269,7 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
       noteField.current?.focus()
       return
     }
-    if (!recovery && feedbackChanged) return
+    if (!recovery && (feedbackChanged || conditionConflicts.length > 0)) return
     const requestBody = recovery?.request ?? {
       operation_id: crypto.randomUUID(),
       expected_week_revision: data.week_revision,
@@ -275,7 +317,7 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
     opener.current = trigger
     setEvidence(record)
   }
-  function openEvidence(kind: 'event' | 'application', feedback: WeeklyReviewFeedback, trigger: HTMLButtonElement) {
+  function openEvidence(kind: 'event' | 'application', feedback: WeeklyReviewInterview, trigger: HTMLButtonElement) {
     openRecord({
       target: { kind, id: kind === 'event' ? feedback.event.event_id : feedback.application.application_id },
       expectedCard: feedback.application.card_key,
@@ -298,7 +340,7 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
       </header>
       <form className="weekly-review__week" onSubmit={event => { event.preventDefault(); openWeek() }}>
         <label>Week starting Monday
-          <input type="date" required max={todayWeek} value={weekInput} disabled={saving || Boolean(recovery)}
+          <input type="date" required min="0001-01-08" max={todayWeek} value={weekInput} disabled={saving || Boolean(recovery)}
             onChange={event => { setWeekInput(event.target.value); setWeekError('') }} />
         </label>
         <div className="weekly-review__actions">
@@ -321,6 +363,7 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
           <h3 ref={statusHeading} tabIndex={-1}>Saved reviews</h3>
           {data.reviews.length === 0 && <p>No review saved for this week.</p>}
           {data.reviews.map((review, index) => <SavedReview key={review.operation_id} review={review} latest={index === 0}
+            decisions={review.feedback ? data.interview_decisions?.[weeklyInterviewKey(review.feedback)] ?? [] : []}
             workspaceFile={workspaceFile} onOpen={openEvidence} openingDisabled={saving} />)}
           {data.tracking && !editing && <button type="button" disabled={reading || !!error} onClick={() => {
             setDraft(newDraft())
@@ -329,8 +372,9 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
         </section>
         <section className="weekly-review__section" aria-label="Interview feedback for this week">
           <h3>Interview feedback</h3>
-          {!data.interviews.length && <p>No saved interview feedback for this week.</p>}
-          {data.interviews.map(item => <InterviewEvidence key={feedbackKey(item)} item={item} workspaceFile={workspaceFile}
+          {!interviews.length && <p>No linked interviews for this week.</p>}
+          {interviews.map(item => <InterviewEvidence key={item.event.event_id} item={item} workspaceFile={workspaceFile}
+            distinction={disambiguateSession(item, interviews)} decisions={data.interview_decisions?.[weeklyInterviewKey(item)] ?? []}
             onOpen={openEvidence} openingDisabled={saving} />)}
         </section>
         {data.market && <WeeklyMarketActivity market={data.market} workspaceFile={workspaceFile}
@@ -356,7 +400,7 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
                   {feedbackChanged && <option value="unavailable" disabled>Previously selected feedback changed</option>}
                   <option value="">No interview feedback</option>
                   {data.interviews.map(item => <option key={feedbackKey(item)} value={feedbackKey(item)}>
-                    {item.event.title} · {reviewInterviewTimeFormat.format(new Date(item.event.starts_at))}
+                    {item.event.title} · {appointmentTime(item.event)}{item.event.cancelled && ' · Cancelled'}{disambiguateSession(item, data.interviews)}
                   </option>)}
                 </select>
               </label>
@@ -375,9 +419,20 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
                     onChange={event => editCondition('role', event.target.value || null)} />
                 </label>
               </div>
+              {currentConditions && conditionConflicts.map(field => {
+                const label = field === 'role' ? 'role' : 'region'
+                return <div key={field} className="weekly-review__evidence" aria-label={`Resolve next-week ${label}`}>
+                  <p role="alert">The saved {label} changed to {conditionValue(field, currentConditions[field])} while you were editing.
+                    Your draft says {conditionValue(field, nextConditions[field])}.</p>
+                  <div className="weekly-review__actions">
+                    <button type="button" onClick={() => editCondition(field, currentConditions[field], true)}>Use saved {label}</button>
+                    <button type="button" onClick={() => editCondition(field, nextConditions[field], true)}>Keep my {label}</button>
+                  </div>
+                </div>
+              })}
             </fieldset>
             <button type="submit" className="weekly-review__primary"
-              disabled={reading || saving || !!error || (recovery ? !recovery.checked : feedbackChanged)}>
+              disabled={reading || saving || !!error || (recovery ? !recovery.checked : feedbackChanged || conditionConflicts.length > 0)}>
               {recovery ? 'Retry same save' : 'Save review and apply conditions'}
             </button>
           </form>}

@@ -1,5 +1,6 @@
 import sqlite3
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from .models import MarketTrackingReviewItem
 from .store import MarketObservationStore, _review_item, _table_exists
@@ -7,6 +8,7 @@ from .store import MarketObservationStore, _review_item, _table_exists
 
 _TABLE = "market_observation_handling"
 _READ = "SELECT file_sha256, posting_id, revision, handled_at FROM market_observation_handling"
+_BERLIN = ZoneInfo("Europe/Berlin")
 
 
 def record_handled_review(connection: sqlite3.Connection, item: MarketTrackingReviewItem) -> None:
@@ -40,11 +42,13 @@ def _handled_item(
 ) -> tuple[datetime, MarketTrackingReviewItem]:
     try:
         handled_at = datetime.fromisoformat(value)
-    except (TypeError, ValueError):
+        handled_on = handled_at.astimezone(_BERLIN).date() if handled_at.tzinfo == UTC else None
+    except (OverflowError, TypeError, ValueError):
         raise sqlite3.DataError("Invalid Market handling date") from None
     if (
-        handled_at.tzinfo != UTC or handled_at.isoformat() != value
-        or item is None or type(revision) is not int or not 0 < revision <= item.revision
+        handled_on is None or handled_at.isoformat() != value
+        or item is None or handled_on < item.snapshot.observed_on
+        or type(revision) is not int or not 0 < revision <= item.revision
         or (revision == item.revision and item.status != "handled")
     ):
         raise sqlite3.DataError("Market handling receipt contradicts the stored review")
@@ -111,5 +115,25 @@ def verify_market_handling_archive(connection: sqlite3.Connection, tables: set[s
         (item.snapshot.file_sha256, item.change.job.source_posting_id): item
         for item in MarketObservationStore.read_tracking_review(connection, None)
     }
-    for digest, posting, revision, handled_at in connection.execute(_READ):
-        _handled_item(items.get((digest, posting)), revision, handled_at)
+    handled_keys = set()
+    previous = None
+    for digest, posting, revision, handled_at in connection.execute(_READ + " ORDER BY file_sha256, posting_id, revision"):
+        key = (digest, posting)
+        _handled_item(items.get(key), revision, handled_at)
+        if previous == (digest, posting, revision - 1):
+            raise sqlite3.DataError("Consecutive Market handling revisions require an intervening status change")
+        previous = (digest, posting, revision)
+        handled_keys.add(key)
+
+    if "market_observation_tracked_postings" in tables:
+        retained = MarketObservationStore.get_tracked_postings(
+            connection, tuple(sorted({posting for _, posting in handled_keys})),
+        )
+        for digest, posting in handled_keys:
+            evidence = retained.get(posting)
+            if (
+                evidence is not None and evidence.snapshot.file_sha256 == digest
+                and evidence.job.model_dump(exclude={"card_key"})
+                != items[(digest, posting)].change.job.model_dump(exclude={"card_key", "period"})
+            ):
+                raise sqlite3.DataError("Market handling receipt contradicts retained posting evidence")

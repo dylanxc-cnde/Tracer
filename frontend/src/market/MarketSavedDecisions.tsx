@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { formatCompensationEntry, formatEnumValue, visiblePostingText } from '../components/posting-card/details/PostingCardFormatters'
+import { formatCompensationEntry, formatCompensationOrigin, formatEnumValue, visiblePostingText } from '../components/posting-card/details/PostingCardFormatters'
 import { PostingCardMatchEvidence } from '../components/posting-card/details/components/PostingCardMatchEvidence'
 import { PostingCardSourceEvidence } from '../components/posting-card/details/components/PostingCardSourceEvidence'
 import { SearchResultViewer } from '../components/search/SearchResultViewer'
@@ -30,22 +30,30 @@ function matchBasis(inputs: MatchInputs) {
   return `Profile ${inputs.profile_revision} · Goal ${inputs.goal_revision} · Rules ${inputs.rule_revision}`
 }
 
-function snapshotSource(sources: (PostingSource | undefined)[], canonicalUrl?: string): PostingSource {
+function snapshotSource(sources: (PostingSource | undefined)[], excluded?: PostingSource): PostingSource {
+  const excerpts = new Set(excluded?.excerpts)
+  const urls = new Set(excluded?.source_urls)
   return {
-    excerpts: [...new Set(sources.flatMap(source => source?.excerpts ?? []).filter(visiblePostingText))],
+    excerpts: [...new Set(sources.flatMap(source => source?.excerpts ?? [])
+      .filter(excerpt => visiblePostingText(excerpt) && !excerpts.has(excerpt)))],
     source_urls: [...new Set(sources.flatMap(source => source?.source_urls ?? [])
-      .filter(url => webUrl(url) && url !== canonicalUrl))],
+      .filter(url => webUrl(url) && !urls.has(url)))],
   }
 }
 
 function SavedPostingEvidence({ evaluation }: { evaluation: MatchRecord }) {
-  const { identity, role_content, work_conditions, requirements, compensation } = evaluation.posting_snapshot
+  const {
+    identity, company, classification, role_content, work_conditions,
+    requirements, compensation, application_instructions, contact,
+  } = evaluation.posting_snapshot
   const postingLink = identity?.canonical_posting_url
   const canonicalUrl = postingLink && webUrl(postingLink.value) ? postingLink.value : undefined
+  const paySource = snapshotSource([compensation.source])
+  const excludedUrls = canonicalUrl ? [...paySource.source_urls, canonicalUrl] : paySource.source_urls
   const postingSource = snapshotSource([
     identity?.source, role_content?.source, work_conditions.source, requirements.source,
-  ], canonicalUrl)
-  const paySource = snapshotSource([compensation.source])
+    company?.source, classification?.source, application_instructions?.source, contact?.source,
+  ], { excerpts: paySource.excerpts, source_urls: excludedUrls })
   return <>
     {canonicalUrl && <p><a href={canonicalUrl} target="_blank" rel="noreferrer">
       {postingLink?.origin === 'source' ? 'Open original job posting' : 'Open saved job link'}
@@ -57,9 +65,11 @@ function SavedPostingEvidence({ evaluation }: { evaluation: MatchRecord }) {
       {compensation.entries.map((entry, index) => <li key={index}>
         {formatEnumValue(entry.compensation_type)} · {formatCompensationEntry(entry) ?? 'Amount not stated'}
         {entry.payment_conditions && ` · ${entry.payment_conditions}`}
-        {' · '}{entry.origin === 'source' ? 'From source' : entry.origin === 'user_defined' ? 'Entered by user' : 'Origin unavailable'}
+        {' · '}{formatCompensationOrigin(entry.origin)}
       </li>)}
     </ul> : <p>No compensation was recorded.</p>}
+    {compensation.entries.some(entry => entry.origin === 'user_defined') && paySource.source_urls.length > 0 &&
+      <p>Compensation sources preserve the original evidence for this job.</p>}
     <PostingCardSourceEvidence source={paySource} areSourcesVisible isModified={false}
       summaryLabel="Compensation excerpts and attachments" />
   </>
@@ -145,7 +155,7 @@ export function SavedDecisionDetails({ saved, workspace }: { saved: MarketDecisi
   const [openTask, setOpenTask] = useState(false)
   const taskTrigger = useRef<HTMLButtonElement>(null)
   const { source } = saved
-  const sourceLinks = source.source_urls.filter(url => url !== source.publisher_url)
+  const sourceLinks = source.source_urls.filter((url, index) => index === 0 || url !== source.publisher_url)
   return <div className="market-decisions__detail posting-match">
     <dl>
       <div><dt>Decision</dt><dd>{decisionLabels[saved.action]} · {matchLabel(saved[saved.chosen_side])}</dd></div>
@@ -163,11 +173,12 @@ export function SavedDecisionDetails({ saved, workspace }: { saved: MarketDecisi
       : source.publisher ?? 'Saved Card source'}
       {' · '}{source.observed_on ? <>Observed <SavedDay day={source.observed_on} /></> : 'Observation date unavailable'}
       {' · '}{source.published_on ? <>Published <SavedDay day={source.published_on} /></> : 'Publication date unavailable'}</p>
-    {sourceLinks.length > 0 && <ul className="market-decisions__links">
+    {source.kind === 'observation' && sourceLinks.length > 0 && <ul className="market-decisions__links">
       {sourceLinks.map((url, index) => <li key={url}><a href={url} target="_blank" rel="noreferrer">
         {index === 0 ? 'Open original posting' : `Open source record ${index}`}
       </a></li>)}
     </ul>}
+    {source.kind === 'card' && source.source_urls.length > 0 && <p>Open the job’s saved evaluation below to review its original posting and compensation evidence.</p>}
     {!source.source_urls.length && !source.publisher_url && <p>Source link unavailable.</p>}
     <SavedMatch match={saved.reference} side="Reference job" workspace={workspace} />
     <SavedMatch match={saved.related} side="Compared job" workspace={workspace} />

@@ -301,7 +301,7 @@ test('weekly review retains the draft across stale feedback and retries one scop
   expect(unexpected).toEqual([])
 })
 
-async function openWeeklyDraft(browser, width, interviews = []) {
+async function openWeeklyDraft(browser, width, interviews = [], withoutFeedback = []) {
   const { page } = browser
   const workspaceFile = 'a'.repeat(64)
   const weekStart = '2026-10-19'
@@ -321,6 +321,7 @@ async function openWeeklyDraft(browser, width, interviews = []) {
       const week = new URL(request.url()).searchParams.get('week_start')
       return route.fulfill({ headers: workspaceReceipt(workspaceFile), json: {
         week_start: week, week_revision: reviews.length, interviews: week === weekStart ? interviews : [],
+        interviews_without_feedback: week === weekStart ? withoutFeedback : [],
         reviews, tracking: { settings, latest },
       } })
     },
@@ -352,6 +353,7 @@ async function openWeeklyDraft(browser, width, interviews = []) {
   await expect(openWeek).toBeEnabled()
   await openWeek.press('Enter')
   await expect(dialog.locator(`time[datetime="${weekStart}"]`)).toBeVisible()
+  await expect(dialog.getByRole('textbox', { name: 'Review note', exact: true })).toBeVisible()
   return {
     ...workspace, open, dialog, attempts,
     changeTracking: next => { settings = { ...settings, conditions: next, revision: settings.revision + 1 } },
@@ -364,7 +366,7 @@ async function openWeeklyDraft(browser, width, interviews = []) {
 }
 
 for (const width of [1440, 900]) {
-  test(`R056-22 reopening a weekly draft keeps newer untouched tracking conditions at ${width}×1000`, async ({ page, context, baseURL }) => {
+  test(`R057-21 requires an explicit choice after a same-field tracking edit at ${width}×1000`, async ({ page, context, baseURL }) => {
     const { open, dialog, note, region, role, save, close, nav, attempts, changeTracking, unexpected, diagnostics } =
       await openWeeklyDraft({ page, context, baseURL }, width)
     await expect(region).toHaveValue('DE-BE')
@@ -395,14 +397,32 @@ for (const width of [1440, 900]) {
     await open.press('Enter')
     await expect(region).toHaveValue('DE-BB')
     await expect(role).toHaveValue('Signal maintenance')
+    await expect(dialog.getByRole('alert')).toHaveText(/saved region changed to Niedersachsen.*draft says Brandenburg/s)
+    await expect(save).toBeDisabled()
+    expect(attempts).toHaveLength(1)
+    await dialog.getByRole('button', { name: 'Keep my region', exact: true }).press('Enter')
+    await expect(save).toBeEnabled()
     await save.press('Enter')
     await expect(saved.getByText('Keep this explicit location change.', { exact: true })).toBeVisible()
     expect(attempts[1]).toMatchObject({ expected_tracking_revision: 3, conditions: { region: 'DE-BB', role: 'Signal maintenance' } })
+
+    await dialog.getByRole('button', { name: 'Write another review', exact: true }).press('Enter')
+    await note.fill('Preserve the more recent role.')
+    await role.fill('Data reporting')
+    changeTracking({ region: 'DE-BB', role: 'Track safety' })
+    await dialog.getByRole('button', { name: 'Refresh weekly review', exact: true }).press('Enter')
+    await expect(dialog.getByRole('alert')).toHaveText(/saved role changed to Track safety.*draft says Data reporting/s)
+    await expect(save).toBeDisabled()
+    await dialog.getByRole('button', { name: 'Use saved role', exact: true }).press('Enter')
+    await expect(role).toHaveValue('Track safety')
+    await save.press('Enter')
+    await expect(saved.getByText('Preserve the more recent role.', { exact: true })).toBeVisible()
+    expect(attempts[2]).toMatchObject({ expected_tracking_revision: 5, conditions: { region: 'DE-BB', role: 'Track safety' } })
     expect(unexpected).toEqual([])
     expect(diagnostics).toEqual([])
   })
 
-  test(`R056-23 weekly interview feedback distinguishes both Berlin fall-back sessions at ${width}×1000`, async ({ page, context, baseURL }) => {
+  test(`R056-23 weekly review distinguishes Berlin fall-back, cancelled and unreviewed sessions at ${width}×1000`, async ({ page, context, baseURL }) => {
     const applicationProof = { application_id: APPLICATION_ID, card_key: CARD_KEY, applied_on: '2026-10-15',
       cv_version: null, cover_letter_version: null, has_cv_text: false, has_cover_letter_text: false, assessment: null }
     const interviews = ['2026-10-25T00:30:00Z', '2026-10-25T01:30:00Z'].map((startsAt, index) => ({
@@ -410,15 +430,28 @@ for (const width of [1440, 900]) {
       reflection: { text: `Feedback for the ${index ? 'second' : 'first'} session.`, revision: 1 },
       application: applicationProof,
     }))
-    const { dialog, note, save, attempts, unexpected, diagnostics } = await openWeeklyDraft({ page, context, baseURL }, width, interviews)
+    interviews.push({ ...interviews[1], event: { ...interviews[1].event,
+      event_id: 'a0000000-0000-4000-8000-000000000062', revision: 1, cancelled: true },
+    reflection: { text: 'Feedback from the cancelled session.', revision: 1 } })
+    const withoutFeedback = { event: interview(FIRST, 'a0000000-0000-4000-8000-000000000063', '2026-10-25T09:00:00Z').event,
+      application: applicationProof }
+    const { dialog, note, save, attempts, unexpected, diagnostics } = await openWeeklyDraft(
+      { page, context, baseURL }, width, interviews, [withoutFeedback],
+    )
     const options = dialog.getByRole('combobox', { name: 'Interview feedback (optional)' })
     const labels = await options.getByRole('option').allTextContents()
     expect(labels[1]).toMatch(/02:30.*GMT\+2/)
     expect(labels[2]).toMatch(/02:30.*GMT\+1/)
+    expect(labels[2]).not.toMatch(/Cancelled/)
+    expect(labels[3]).toMatch(/02:30.*GMT\+1.*Cancelled/)
     const cards = dialog.getByRole('region', { name: 'Interview feedback for this week' }).getByRole('article')
     await expect(cards.nth(0).locator('time').first()).toHaveText(/02:30.*GMT\+2/)
     await expect(cards.nth(1).getByRole('button', { name: 'Open saved interview', exact: true }))
       .toHaveAccessibleDescription(/02:30.*GMT\+1/)
+    await expect(cards.nth(2).getByRole('button', { name: 'Open saved interview', exact: true }))
+      .toHaveAccessibleDescription(/02:30.*GMT\+1.*Cancelled/)
+    await expect(cards.nth(3).getByText('No feedback saved for this interview.')).toBeVisible()
+    await expect(cards.nth(3).getByRole('button', { name: 'Open original application', exact: true })).toBeVisible()
     await options.selectOption(`${interviews[1].event.event_id}:0:1`)
     await note.fill('Keep the later of the two interview sessions.')
     await save.press('Enter')

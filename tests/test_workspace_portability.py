@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from tests.api.factories import make_posting_details
 from tests.api.test_home_application_assessments import application_request, evaluate, save_card
 from tests.api.test_home_weekly_review import make_request, open_workspace, proof, save_review
-from tests.api.test_market_tracking import FIRST, SECOND, accept, posting, snapshot, start_tracking
+from tests.api.test_market_tracking import FIRST, REVIEW, SECOND, THIRD, accept, posting, snapshot, start_tracking
 from tests.test_workspace_material_integrity import write_archive_with_current_checksum
 from tracer.api.app import create_app
 from tracer.settings.api_key_store import ApiKeyStore
@@ -757,6 +757,65 @@ def test_portable_history_refuses_two_observation_dates_for_the_same_file(tmp_pa
         assert connection.execute("PRAGMA integrity_check(1)").fetchone() == ("ok",)
 
     assert_rejected_portable_receipt(tmp_path, source, "conflicting Market observation dates")
+
+
+@pytest.mark.parametrize("defect", ["pre-observation-date", "consecutive-handled-revisions", "posting-evidence"])
+def test_portable_history_rejects_damaged_handling_receipt(tmp_path, defect):
+    source = tmp_path / "source.sqlite3"
+    with open_workspace(source) as client:
+        _, tracking = start_tracking(client, snapshot(FIRST))
+        headers = proof(client)
+        accepted = accept(client, snapshot(SECOND, *(
+            posting(key, region="DE-BE", published_on="2024-02-05")
+            for key in ("historical", "legacy")
+        )))
+        key = {"file_sha256": accepted["file_sha256"], "posting_id": "historical"}
+        for revision, status in enumerate(("handled", "later", "handled")):
+            changed = client.put(REVIEW, headers=headers, json={
+                **key, "status": status, "expected_revision": revision,
+                "expected_tracking_revision": tracking["settings"]["revision"],
+            })
+            assert changed.status_code == 200, changed.text
+        accept(client, snapshot(THIRD))
+
+    with closing(sqlite3.connect(source)) as connection, connection:
+        connection.execute(
+            "UPDATE market_observation_tracking_review SET status='handled', revision=1 WHERE posting_id='legacy'"
+        )
+    valid = tmp_path / "valid-handling.tracer-workspace"
+    exported = command(tmp_path, "export", "--database", source, "--output", valid)
+    assert exported.returncode == 0, exported.stderr
+    verified = command(tmp_path, "verify", "--archive", valid)
+    assert verified.returncode == 0, verified.stderr
+    restored = tmp_path / "restored"
+    result = command(tmp_path, "restore", "--archive", valid, "--destination", restored)
+    assert result.returncode == 0, result.stderr
+    with closing(sqlite3.connect(restored / "tracer.sqlite3")) as connection:
+        assert connection.execute(
+            "SELECT posting_id, revision FROM market_observation_handling ORDER BY revision"
+        ).fetchall() == [("historical", 1), ("historical", 3)]
+        assert connection.execute(
+            "SELECT status, revision FROM market_observation_tracking_review WHERE posting_id='legacy'"
+        ).fetchone() == ("handled", 1)
+    with closing(sqlite3.connect(source)) as connection, connection:
+        if defect == "pre-observation-date":
+            connection.execute(
+                "UPDATE market_observation_handling SET handled_at='2024-02-11T22:59:59+00:00' "
+                "WHERE posting_id='historical' AND revision=1"
+            )
+        elif defect == "consecutive-handled-revisions":
+            connection.execute(
+                "UPDATE market_observation_handling SET revision=2 WHERE posting_id='historical' AND revision=1"
+            )
+        else:
+            connection.execute(
+                "UPDATE market_observation_tracking_review SET change_json = "
+                "json_set(change_json, '$.job.source_url', 'https://example.test/jobs/another') "
+                "WHERE posting_id='historical'"
+            )
+        assert connection.execute("PRAGMA integrity_check(1)").fetchone() == ("ok",)
+
+    assert_rejected_portable_receipt(tmp_path, source, "Market change reviews")
 
 
 @pytest.mark.parametrize(

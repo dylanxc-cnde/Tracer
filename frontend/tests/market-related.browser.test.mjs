@@ -566,7 +566,11 @@ for (const width of [1440, 900]) {
     await expect(history.locator(`time[datetime="${date}"]`)).toHaveCount(2)
     await expect(history.locator('time[datetime="2026-11-24"]')).toBeVisible()
     if (delayed) await expect(history.locator('time[datetime="2026-11-29"]')).toBeVisible()
-    await expect(history.getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', originalSource)
+    if (delayed) {
+      await expect(history.getByRole('link', { name: 'Open original posting', exact: true })).toHaveAttribute('href', originalSource)
+    } else {
+      await expect(history.getByText('Open the job’s saved evaluation below to review its original posting and compensation evidence.')).toBeVisible()
+    }
     await history.getByText(/^Reference job · .* · Review 2, saved revision 3/).press('Enter')
     await history.getByText(/^Compared job · .* · Review 2, saved revision 3/).press('Enter')
     await expect(history.getByText(/Saved Goal: Kommunale Verkehrsdatenanalyse/)).toHaveCount(2)
@@ -1209,16 +1213,17 @@ for (const width of [1440, 900]) {
       const receipt = 'Tracer-Card-Edit-Workspace-File'
       const expected = 'tracer-expected-card-edit-workspace-file'
       const timestamp = '2026-12-02T10:30:00Z'
-      function evaluations(card, name, amount) {
+      function evaluations(card, name, amount, origin) {
         const saved = savedMatch(card, { reason: `At decision: keep ${name} evidence` })
         const original = saved.match.posting_snapshot
         original.identity.canonical_posting_url = { value: `https://${name}.example.test/original`, origin: 'source' }
         original.identity.source.excerpts = [`Original posting text for ${name}`]
+        original.identity.source.source_urls = [`https://${name}.example.test/pay.pdf`]
         original.compensation.source = {
           excerpts: [`Original pay terms for ${name}`], source_urls: [`https://${name}.example.test/pay.pdf`],
         }
         original.compensation.entries = [{
-          origin: 'source', compensation_type: 'base_salary', minimum_amount: amount, maximum_amount: amount,
+          origin, compensation_type: 'base_salary', minimum_amount: amount, maximum_amount: amount,
           currency: 'EUR', period: 'hour', pay_basis: 'gross', applicable_groups: [], payment_conditions: null,
         }]
         const latest = structuredClone(saved)
@@ -1233,8 +1238,8 @@ for (const width of [1440, 900]) {
         latest.match.posting_snapshot.compensation.source.source_urls = [`https://${name}.example.test/replacement-pay.pdf`]
         return [latest, { ...saved, current_inputs: latest.current_inputs, stale: true, stale_reasons: ['goal'] }]
       }
-      const referenceHistory = evaluations(cards.reference, 'reference', 17)
-      const relatedHistory = evaluations(cards.near, 'compared', 22)
+      const referenceHistory = evaluations(cards.reference, 'reference', 19, 'user_defined')
+      const relatedHistory = evaluations(cards.near, 'compared', 22, 'source')
       if (width === 900) {
         relatedHistory[0].stale = true
         relatedHistory[0].stale_reasons = ['goal']
@@ -1250,7 +1255,7 @@ for (const width of [1440, 900]) {
         chosen_side: 'reference', action: 'follow_up', reason: 'Check the source after the Goal changed.',
         revisit_on: '2026-12-09', captured_at: timestamp,
         basis: { profile_revision: 2, goal_revision: 1, rule_revision: 'rules-1' },
-        source: { kind: 'card', source_urls: ['https://reference.example.test/original'],
+        source: { kind: 'card', source_urls: ['https://reference.example.test/pay.pdf', 'https://reference.example.test/original'],
           published_on: null, observed_on: null, publisher: null, publisher_url: null, file_sha256: null, posting_id: null },
         task: { task_id: id, title: 'Check sources', due_on: '2026-12-09', created_at: timestamp, completed_at: null },
       }
@@ -1282,6 +1287,7 @@ for (const width of [1440, 900]) {
       const history = main.locator('.market-decisions__history')
       await history.getByText('Saved decisions', { exact: true }).press('Enter')
       await history.locator('.market-decisions__list > li > details > summary').press('Enter')
+      await expect(history.getByRole('link', { name: 'Open original posting', exact: true })).toHaveCount(0)
       const reference = history.locator('.market-decisions__match').filter({ hasText: /^Reference job/ })
       const related = history.locator('.market-decisions__match').filter({ hasText: /^Compared job/ })
       await reference.locator(':scope > summary').press('Enter')
@@ -1289,7 +1295,10 @@ for (const width of [1440, 900]) {
       await expect(reference.getByText('Original posting text for reference')).toHaveCount(0)
       await reference.getByRole('button', { name: 'Retry saved evaluation' }).press('Enter')
       await related.locator(':scope > summary').press('Enter')
-      for (const [job, name, amount] of [[reference, 'reference', 17], [related, 'compared', 22]]) {
+      for (const [job, name, amount, origin] of [
+        [reference, 'reference', 19, 'Entered or corrected by user'],
+        [related, 'compared', 22, 'From source'],
+      ]) {
         const saved = job.getByRole('region', { name: 'Evaluation at the decision' })
         const latest = job.getByRole('region', { name: 'Latest saved evaluation' })
         await expect(saved).toContainText('Goal 1')
@@ -1303,7 +1312,8 @@ for (const width of [1440, 900]) {
         await expect(saved.getByRole('link', { name: 'Open original job posting' })).toHaveAttribute('href', `https://${name}.example.test/original`)
         await saved.getByText('Posting excerpts and sources', { exact: true }).press('Enter')
         await expect(saved.locator('blockquote').filter({ hasText: `Original posting text for ${name}` })).toBeVisible()
-        await expect(saved.getByText(`${amount} EUR per hour gross`, { exact: false })).toBeVisible()
+        await expect(saved.getByText(`${amount} EUR per hour gross · ${origin}`, { exact: false })).toBeVisible()
+        await expect(saved.getByRole('link', { name: `https://${name}.example.test/pay.pdf` })).toHaveCount(0)
         await saved.getByText('Compensation excerpts and attachments', { exact: true }).press('Enter')
         await expect(saved.getByRole('link', { name: `https://${name}.example.test/pay.pdf` })).toBeVisible()
         await expect(saved.locator('blockquote').filter({ hasText: `Original pay terms for ${name}` })).toBeVisible()
@@ -1318,4 +1328,133 @@ for (const width of [1440, 900]) {
       expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
       await page.screenshot({ path: testInfo.outputPath('r056-decision-evidence.png'), animations: 'disabled' })
     })
+}
+for (const width of [1440, 900]) {
+  for (const legacy of [false, true]) {
+    const scenario = legacy ? 'retains the pre-upgrade decision receipt after deferring the check' : 'keeps an unsent draft while checking another tab’s decision'
+    test(`Market ${scenario} at ${width}×1000`, async ({ page, context, baseURL }) => {
+      const workspace = 'c'.repeat(64)
+      const receiptHeader = 'Tracer-Card-Edit-Workspace-File'
+      const requestHeader = 'tracer-expected-card-edit-workspace-file'
+      const decisionsPath = '/market/decisions'
+      const firstReason = 'Ask the transit team about the original assignment.'
+      const draftReason = 'Wait until the second employer posts its schedule.'
+      const firstDate = '2026-12-04'
+      const draftDate = '2026-12-08'
+      const posts = []
+      const reads = []
+      let saved
+      const scoped = (route, json, status = 200) => {
+        if (route.request().url().includes(decisionsPath)) {
+          expect(route.request().headers()[requestHeader]).toBe(workspace)
+        }
+        return route.fulfill({ status, json, headers: {
+          [receiptHeader]: workspace, 'Access-Control-Expose-Headers': receiptHeader,
+        } })
+      }
+      await page.setViewportSize({ width, height: 1000 })
+      const { unexpected } = await openMarket({ page, context, baseURL }, {
+        [LIST]: route => scoped(route, [cards.reference, cards.near]),
+        [matchPath(cards.reference)]: route => scoped(route, savedMatch(cards.reference, { reason: 'Reference role evidence' })),
+        [matchPath(cards.near)]: route => scoped(route, savedMatch(cards.near, { reason: 'Compared role evidence' })),
+        [`POST ${decisionsPath}`]: async route => {
+          expect(route.request().headers()[requestHeader]).toBe(workspace)
+          const body = route.request().postDataJSON()
+          posts.push(body)
+          saved = {
+            ...body, captured_at: '2026-12-02T10:30:00Z',
+            reference: { ...body.reference, version: 2, title: REFERENCE, company: null },
+            related: { ...body.related, version: 2, title: NEAR, company: null },
+            basis: { profile_revision: 2, goal_revision: 1, rule_revision: 'rules-1' },
+            source: { kind: 'card', source_urls: [], published_on: null, observed_on: null, publisher: null,
+              publisher_url: null, file_sha256: null, posting_id: null },
+            task: { task_id: body.decision_id, title: 'Ask about the original assignment', due_on: body.revisit_on,
+              created_at: '2026-12-02T10:30:00Z', completed_at: null },
+          }
+          await context.route(`${API}${decisionsPath}/${body.decision_id}`, detailRoute => {
+            reads.push(body.decision_id)
+            return scoped(detailRoute, saved)
+          })
+          return route.abort('failed')
+        },
+        [decisionsPath]: route => scoped(route, { items: saved ? [saved] : [] }),
+      })
+
+      async function openPair(tab, navigate) {
+        if (navigate) {
+          await tab.setViewportSize({ width, height: 1000 })
+          await tab.goto('/')
+          await tab.getByRole('navigation', { name: 'Main navigation' })
+            .getByRole('button', { name: 'Market', exact: true }).press('Enter')
+        }
+        const main = tab.getByRole('main')
+        await main.getByRole('combobox', { name: 'Reference saved job', exact: true }).selectOption(cards.reference.card_key)
+        await compareRow(main, NEAR).press('Enter')
+        const comparison = comparisonIn(main)
+        await expect(comparison.getByText(SAME_INPUTS)).toBeVisible()
+        return { comparison, form: comparison.getByRole('form', { name: 'Comparison decision', exact: true }) }
+      }
+
+      async function enterDraft({ comparison, form }, choice, action, reason, date) {
+        await comparison.getByText('Save a comparison decision', { exact: true }).press('Enter')
+        await form.getByRole('radio', { name: choice }).check()
+        await form.getByRole('combobox', { name: 'Decision', exact: true }).selectOption(action)
+        await form.getByLabel('Reason', { exact: true }).fill(reason)
+        await form.getByLabel('Revisit date', { exact: true }).fill(date)
+      }
+
+      const submit = form => form.getByRole('button', { name: 'Confirm decision and create task', exact: true })
+      const check = form => form.getByRole('button', { name: 'Check saved decision', exact: true })
+      const first = await openPair(page, false)
+      const secondTab = await context.newPage()
+      const second = await openPair(secondTab, true)
+      await enterDraft(first, /Reference job/, 'follow_up', firstReason, firstDate)
+      await enterDraft(second, /Compared job/, 'later', draftReason, draftDate)
+      await submit(first.form).click()
+      await expect(first.form.getByRole('alert')).toContainText('Save outcome unknown.')
+      await expect(second.form.getByLabel('Reason', { exact: true })).toHaveValue(draftReason)
+      expect(posts).toHaveLength(1)
+
+      if (legacy) {
+        const pair = [cards.reference.card_key, cards.near.card_key].sort().join(':')
+        const key = `tracer:pending-market-decision:v1:${workspace}:${pair}`
+        await page.evaluate(storageKey => {
+          const oldReceipt = localStorage.getItem(storageKey)
+          if (!oldReceipt) throw new Error('Confirmation request was not retained')
+          sessionStorage.setItem(storageKey, oldReceipt)
+          localStorage.removeItem(storageKey)
+        }, key)
+        const upgraded = await openPair(page, true)
+        await expect(check(upgraded.form)).toBeVisible()
+        await page.close()
+        const reopenedTab = await context.newPage()
+        const reopened = await openPair(reopenedTab, true)
+        await expect(check(reopened.form)).toBeVisible()
+        await expect(reopened.form.getByLabel('Reason', { exact: true })).toHaveValue(firstReason)
+        await reopenedTab.close()
+      }
+
+      await submit(second.form).click()
+      await expect(check(second.form)).toBeVisible()
+      const earlier = second.form.getByRole('region', { name: 'Earlier confirmation', exact: true })
+      await expect(earlier).toContainText(firstReason)
+      await expect(second.form.getByLabel('Reason', { exact: true })).toHaveValue(draftReason)
+      await second.form.getByRole('button', { name: 'Back to your draft', exact: true }).press('Enter')
+      await expect(earlier).toHaveCount(0)
+      await expect(second.form.getByLabel('Reason', { exact: true })).toBeFocused()
+      await submit(second.form).click()
+      await expect(earlier).toContainText(firstReason)
+      await check(second.form).press('Enter')
+      await expect(second.comparison.getByText('Decision and one Home task saved.')).toBeVisible()
+      await second.comparison.getByRole('button', { name: 'Resume your draft', exact: true }).press('Enter')
+      await expect(second.form.getByRole('radio', { name: /Compared job/ })).toBeChecked()
+      await expect(second.form.getByRole('combobox', { name: 'Decision', exact: true })).toHaveValue('later')
+      await expect(second.form.getByLabel('Reason', { exact: true })).toHaveValue(draftReason)
+      await expect(second.form.getByLabel('Revisit date', { exact: true })).toHaveValue(draftDate)
+      expect(posts).toHaveLength(1)
+      expect(reads).toEqual([posts[0].decision_id])
+      expect(saved.task.task_id).toBe(posts[0].decision_id)
+      expect(unexpected).toEqual([])
+    })
+  }
 }

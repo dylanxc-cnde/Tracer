@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -259,6 +260,34 @@ class MarketDecisionStore:
             _SELECT + " WHERE captured_at>=? AND captured_at<? ORDER BY captured_at DESC, decision_id",
             (start.astimezone(UTC).isoformat(), end.astimezone(UTC).isoformat()),
         )
+        return tuple(_read_receipt(row)[1] for row in rows)
+
+    @staticmethod
+    def for_assessments_before(
+        connection: sqlite3.Connection, assessments: set[tuple[UUID, UUID, int]], end: datetime,
+    ) -> tuple[MarketDecision, ...]:
+        if not assessments or not _has_decisions(connection):
+            return ()
+        selected = json.dumps([(str(card), str(match), revision) for card, match, revision in assessments])
+        rows = connection.execute(f"""
+            WITH chosen_decisions AS (
+                SELECT decision_id, captured_at, request_json, payload_json,
+                    CASE json_extract(request_json, '$.chosen_side')
+                        WHEN 'reference' THEN json_extract(request_json, '$.reference')
+                        WHEN 'related' THEN json_extract(request_json, '$.related')
+                    END AS chosen
+                FROM {_TABLE}
+                WHERE captured_at<?
+            )
+            SELECT decision_id, captured_at, request_json, payload_json FROM chosen_decisions
+            WHERE EXISTS (
+                SELECT 1 FROM json_each(?) AS assessment
+                WHERE json_extract(chosen, '$.card_key')=json_extract(assessment.value, '$[0]')
+                    AND json_extract(chosen, '$.match_id')=json_extract(assessment.value, '$[1]')
+                    AND json_extract(chosen, '$.revision')=json_extract(assessment.value, '$[2]')
+            )
+            ORDER BY captured_at DESC, decision_id
+            """, (end.astimezone(UTC).isoformat(), selected))
         return tuple(_read_receipt(row)[1] for row in rows)
 
     def save(self, request: SaveMarketDecision) -> MarketDecision:

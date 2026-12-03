@@ -2,10 +2,10 @@ import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from shutil import copy2
 from threading import Barrier
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -109,12 +109,13 @@ def test_weekly_review_uses_berlin_civil_week_and_read_has_no_writes(tmp_path):
     database = tmp_path / "work.sqlite3"
     with open_workspace(database) as client:
         headers = proof(client)
-        for value in (None, "2024-10-27", "2024-2-05", "2024-02-31", "9999-12-06", "1729459200"):
+        for value in (None, "0001-01-01", "2024-10-27", "2024-2-05", "2024-02-31", "9999-12-06", "1729459200"):
             params = {} if value is None else {"week_start": value}
             assert_error(client.get(PATH, params=params, headers=headers), "home.invalid_request", 422)
         assert_error(client.get(PATH, params={"week_start": WEEK.isoformat()}), "home.invalid_request", 422)
         assert read_week(client, headers) == {
             "week_start": WEEK.isoformat(), "week_revision": 0, "interviews": [], "reviews": [], "tracking": None,
+            "interview_decisions": {}, "interviews_without_feedback": [],
             "market": {"handled": [], "decisions": [], "undated_handled_count": 0},
         }
         original = application(client, applied_on=date(2024, 10, 25))
@@ -133,6 +134,7 @@ def test_weekly_review_uses_berlin_civil_week_and_read_has_no_writes(tmp_path):
         assert {item["event"]["event_id"] for item in view["interviews"]}.isdisjoint(
             event["event_id"] for event in (excluded, after, blank)
         )
+        assert [item["event"] for item in view["interviews_without_feedback"]] == [blank]
         assert all(item["application"]["card_key"] == original["card_key"] for item in view["interviews"])
         request = make_request({"settings": {"revision": 1}, "latest": {"file_sha256": "a" * 64}})
         assert_error(save_review(client, headers, request), "home.weekly_review_tracking_required")
@@ -257,10 +259,32 @@ def test_weekly_review_follows_handled_job_to_decision_task_and_exact_applicatio
             "observed_posting": observed, "posting": draft["draft"]["postings"][0]["details"],
         }), 201)
         comparison = prepare(client, card)
-        decision = check(client.post(DECISIONS, headers=headers, json={
-            **comparison, "observation": observed, "chosen_side": "reference",
-            "reason": "Follow transit research evidence.", "revisit_on": (week + timedelta(days=8)).isoformat(),
-        }), 201)
+        with patch("tracer.market.decisions.datetime", wraps=datetime) as decision_clock:
+            decision_clock.now.return_value = datetime.combine(week, time(12), BERLIN).astimezone(UTC)
+            decision = check(client.post(DECISIONS, headers=headers, json={
+                **comparison, "observation": observed, "chosen_side": "reference",
+                "reason": "Follow transit research evidence.", "revisit_on": (week + timedelta(days=8)).isoformat(),
+            }), 201)
+            decision_clock.now.return_value += timedelta(seconds=1)
+            card_decision = check(client.post(DECISIONS, headers=headers, json={
+                **comparison, "decision_id": str(uuid4()), "chosen_side": "reference",
+                "reason": "Keep the independent Card decision.", "revisit_on": (week + timedelta(days=8)).isoformat(),
+            }), 201)
+        prior_monday = week - timedelta(days=7)
+        with patch("tracer.market.decisions.datetime", wraps=datetime) as decision_clock:
+            decision_clock.now.return_value = datetime.combine(prior_monday, time.min, BERLIN).astimezone(UTC)
+            prior = check(client.post(DECISIONS, headers=headers, json={
+                **comparison, "decision_id": str(uuid4()), "observation": observed, "chosen_side": "reference",
+                "reason": "Review the evidence from the previous week.", "revisit_on": week.isoformat(),
+            }), 201)
+        with patch("tracer.market.decisions.datetime", wraps=datetime) as decision_clock:
+            decision_clock.now.return_value = datetime.combine(
+                week + timedelta(days=7), time.min, BERLIN,
+            ).astimezone(UTC)
+            check(client.post(DECISIONS, headers=headers, json={
+                **comparison, "decision_id": str(uuid4()), "chosen_side": "reference",
+                "reason": "Decision on next Berlin Monday.", "revisit_on": (week + timedelta(days=8)).isoformat(),
+            }), 201)
         original = check(client.post("/home/applications", json={
             "application_id": str(uuid4()), "card_key": card["card_key"], "applied_on": today.isoformat(),
             "cv_version": "Exact CV", "cv_text": "Unshared synthetic text",
@@ -288,19 +312,26 @@ def test_weekly_review_follows_handled_job_to_decision_task_and_exact_applicatio
         selected, = data["handled"]
         assert selected["item"] == handled
         assert datetime.fromisoformat(selected["handled_at"]).astimezone(BERLIN).date() == today
-        assert selected["decision_ids"] == [decision["decision_id"]]
+        assert selected["decision_ids"] == [decision["decision_id"], card_decision["decision_id"]]
         assert selected["applications"] == [{
             "application_id": original["application_id"], "card_key": card["card_key"],
             "applied_on": original["applied_on"], "cv_version": "Exact CV",
             "cover_letter_version": None, "assessment": original["assessment"],
             "has_cv_text": True, "has_cover_letter_text": False,
         }]
-        assert data["decisions"] == [{"decision": {**decision, "task": task}, "applications": selected["applications"]}]
+        assert data["decisions"] == [
+            {"decision": card_decision, "applications": selected["applications"]},
+            {"decision": {**decision, "task": task}, "applications": selected["applications"]},
+        ]
         assert data["undated_handled_count"] == 0
-        assert read_week(client, headers, week - timedelta(days=7))["market"] == {
-            "handled": [], "decisions": [], "undated_handled_count": 0,
+        assert read_week(client, headers, prior_monday)["market"] == {
+            "handled": [], "decisions": [{"decision": prior, "applications": selected["applications"]}],
+            "undated_handled_count": 0,
         }
         assert [value["event"] for value in selected_week["interviews"]] == [first, second]
+        assert selected_week["interview_decisions"] == {
+            f"{first['event_id']}:0": [prior], f"{second['event_id']}:0": [prior],
+        }
         assert "Unshared synthetic text" not in json.dumps(selected_week)
         review = check(save_review(client, headers, make_request(
             selected_week["tracking"], event_id=second["event_id"], expected_event_revision=0,
@@ -318,6 +349,7 @@ def test_weekly_review_follows_handled_job_to_decision_task_and_exact_applicatio
         assert client.get(PATH, headers=headers, params={"week_start": week.isoformat()}).status_code == 409
         view = read_week(client, proof(client), week)
         assert view["market"] == data
+        assert view["interview_decisions"] == selected_week["interview_decisions"]
         assert view["reviews"] == [review]
 
 

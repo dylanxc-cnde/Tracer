@@ -18,6 +18,7 @@ type Controls = { workspaceFile: string; openingDisabled: boolean; onOpenRecord:
 
 const changeLabels = { new: 'New posting', changed: 'Changed posting', reposted: 'Reposted job' }
 const decisionLabels = { follow_up: 'Follow up', later: 'Decide later' }
+const decisionSources = { observation: 'Observed posting', card: 'Saved card' }
 
 function Day({ date }: { date: string }) {
   return <time dateTime={date}>{formatDay(date)}</time>
@@ -81,7 +82,7 @@ export function WeeklyMarketActivity({ market, workspaceFile, openingDisabled, o
             {decisionIds.map(id => {
               const decision = decisionById.get(id)
               return decision && <button key={id} type="button" disabled={openingDisabled} onClick={() => decisionHeadings.current.get(id)?.focus()}>
-                Go to decision · {decisionLabels[decision.action]} · {matchLabel(decision[decision.chosen_side])}
+                Go to decision · {decisionLabels[decision.action]} · {matchLabel(decision[decision.chosen_side])} · {decisionSources[decision.source.kind]}
               </button>
             })}
             {applications.length > 0 && <ul className="weekly-review__market-list" aria-label="Applications for this saved job">
@@ -106,6 +107,7 @@ export function WeeklyMarketActivity({ market, workspaceFile, openingDisabled, o
               else decisionHeadings.current.delete(id)
             }}>{decisionLabels[decision.action]} · {matchLabel(chosen)}</h5>
             <p>Decided <SavedTime instant={decision.captured_at} /></p>
+            <p>Source · {decisionSources[source.kind]}</p>
             <p className="weekly-review__text"><strong>Reason</strong> · {decision.reason}</p>
             <p>Evaluation {chosen.version}, revision {chosen.revision} · Compared with {matchLabel(other)}, evaluation {other.version}, revision {other.revision}
               {' · '}Profile {decision.basis.profile_revision} · Goal {decision.basis.goal_revision}</p>

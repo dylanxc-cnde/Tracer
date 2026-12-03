@@ -48,6 +48,7 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
   const summary = useRef<HTMLElement>(null)
   const list = useRef<HTMLUListElement>(null)
   const returnFocus = useRef<ReviewFocus | null>(null)
+  const movingPointerTarget = useRef<HTMLButtonElement | null>(null)
   const settings = tracking?.settings ?? null
   const latestFile = tracking?.latest?.file_sha256 ?? null
   const items = verified && sameReviewTrackingSettings(verified.tracking.settings, settings) &&
@@ -122,6 +123,18 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
 
   const canChoose = active && open && !error && !loading && !saving && settings !== null && latestFile !== null &&
     items !== undefined && verified?.observation === observation
+
+  function reviewIsMoving() {
+    const frame = frameRef.current
+    const panel = disclosure.current
+    if (!frame || !panel) return false
+    const inProgress = (animation: Animation) => animation.playState !== 'idle' && animation.playState !== 'finished'
+    if (frame.getAnimations().some(inProgress)) return true
+    // Some engines animate the native disclosure without exposing its pseudo-element transition.
+    const visibleHeight = Number.parseFloat(getComputedStyle(panel, '::details-content').blockSize)
+    return Math.abs(visibleHeight - frame.offsetHeight) > 1
+  }
+
   async function save(item: TrackingReviewItem, status: TrackingReviewStatus) {
     if (!canChoose || !settings || !latestFile || item.status === status || readRequest.current || writeRequest.current) return
     const request = new AbortController()
@@ -213,7 +226,17 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
                 {Object.entries(reviewChoices).map(([status, choice]) =>
                   <button key={status} type="button" aria-disabled={!canChoose || status === item.status}
                     aria-label={distinction && `${choice.action}, ${distinction.label}`}
-                    onClick={() => void save(item, status as TrackingReviewStatus)}>{choice.action}</button>)}
+                    onPointerDown={event => {
+                      movingPointerTarget.current = reviewIsMoving() ? event.currentTarget : null
+                      if (movingPointerTarget.current) event.preventDefault()
+                    }}
+                    onClick={event => {
+                      const startedWhileMoving = movingPointerTarget.current === event.currentTarget
+                      movingPointerTarget.current = null
+                      // While opening, review actions can cover the preceding position of another job's controls.
+                      if (event.detail > 0 && (startedWhileMoving || reviewIsMoving())) return
+                      void save(item, status as TrackingReviewStatus)
+                    }}>{choice.action}</button>)}
               </div>
             </div>
           </ChangeRow>

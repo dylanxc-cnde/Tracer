@@ -9,7 +9,10 @@ import '@fontsource/inter/700-italic.css'
 import './index.css'
 import './components/motion/motion.css'
 import App from './App.tsx'
+import { retainLegacyDecisionReceipts } from './market/pendingDecision'
 import { PostingImportSessionProvider } from './postings/context/PostingImportSessionProvider.tsx'
+
+retainLegacyDecisionReceipts()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
