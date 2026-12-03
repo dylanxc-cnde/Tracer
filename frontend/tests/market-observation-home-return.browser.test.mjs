@@ -107,7 +107,6 @@ async function openMarket({ page, context, baseURL }, state) {
   })
   await answerAppSettings(context)
   await openStartPage(page, 'Market')
-  const nav = page.getByRole('navigation', { name: 'Main navigation' })
   const explorer = page.locator('.market-evidence')
   const summary = explorer.getByText('Explore observed jobs', { exact: true })
   await summary.press('Enter')

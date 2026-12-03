@@ -655,9 +655,8 @@ test('HF-EMPTY a new user sees short explanations and entry points, unrecorded h
   await installHome({ context, baseURL, state })
   await openHome(page, VIEWPORTS[0])
 
-  const summary = page.locator('.home-page__summary')
-  await expect(summary).toBeVisible()
-  await expect(summary).not.toHaveText(/\d/)
+  await expect(page.getByRole('button', { name: 'Try a sample posting' })).toBeVisible()
+  await expect(page.locator('.home-page__summary')).toHaveCount(0)
   await expect(taskForm(page).getByRole('button', { name: 'Add task', exact: true })).toBeVisible()
   await expect(region(page, 'Today').getByText(/No pending tasks for today/)).toBeVisible()
   await expect(completedSummary(page)).toHaveText('0 completed today')
@@ -999,6 +998,7 @@ test('HF-TASK-DONE completing a task updates every area once, even after a lost 
   const completeCalls = () => count(state, 'POST /home/tasks/:id/complete')
   await expect(completedSummary(page)).toHaveText('0 completed today')
   await expect(heatCell(page, dateOf(0), '0 recorded workspace operations')).toHaveCount(1)
+  await expect(page.getByRole('button', { name: 'Try a sample posting' })).toBeVisible()
   await expect(page.locator('.home-page__summary')).toHaveText(/\b2\b.*tasks/i)
 
   // The first response is lost although the server applied it: no resend, the refresh adopts it.
@@ -4241,10 +4241,11 @@ async function captureHomeEvidence({ page, context, baseURL }, testInfo, viewpor
   await expect(page.getByText(/No pending tasks for today/)).toBeVisible()
   await expect(page.locator('.home-page__records-entry')).not.toHaveAttribute('data-arriving', 'true')
   await capture('empty', [
-    ['Summary', page.locator('.home-page__summary')],
+    ['Sample posting', page.getByRole('button', { name: 'Try a sample posting' })],
+    ['Paste a posting', page.getByRole('button', { name: 'Paste your own' })],
     ['Today empty text', region(page, 'Today').getByText(/No pending tasks for today/)],
-    ['Your search heading', heading(page, 'Your search')],
   ], { firstScreen: true })
+  await capture('empty-search', [['Your search heading', heading(page, 'Your search')]])
 
   const geometryFile = testInfo.outputPath(`home-${label}-geometry.json`)
   await writeFile(geometryFile, JSON.stringify(geometry, null, 2), 'utf8')
@@ -4666,10 +4667,12 @@ for (const viewport of VIEWPORTS) {
     const refresh = page.getByRole('button', { name: 'Refresh UI', exact: true })
     await expect(refresh).toHaveAttribute('aria-disabled', 'false')
     const probe = await page.evaluateHandle(() => {
+      const records = document.querySelector('.home-page__records-entry')
       const upcoming = document.querySelector('.home-page__upcoming')
       const recent = document.querySelector('.home-page__recent-jobs')
       const activity = document.querySelector('.home-page__activity-scroll')
       const measure = () => ({
+        recordsTop: records.getBoundingClientRect().top,
         upcoming: upcoming.getBoundingClientRect().height,
         recentTop: recent.getBoundingClientRect().top,
         activityTop: activity.getBoundingClientRect().top,
@@ -4710,7 +4713,9 @@ for (const viewport of VIEWPORTS) {
       const middle = await probe.evaluate(motionProbe => motionProbe.sample(0.5))
       const end = await probe.evaluate(motionProbe => motionProbe.sample(1))
       const gap = frame => frame.activityTop - frame.recentTop
-      expect(end.activityTop - before.activityTop).toBeGreaterThan(10)
+      // The first saved job dismisses onboarding above the records being measured.
+      const activityOffset = frame => frame.activityTop - frame.recordsTop
+      expect(activityOffset(end) - activityOffset(before)).toBeGreaterThan(10)
       if (motion === 'reduce') {
         expect(count).toBe(0)
         expect(beginning).toEqual(end)

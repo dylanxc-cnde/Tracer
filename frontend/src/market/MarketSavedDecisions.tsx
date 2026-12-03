@@ -205,7 +205,12 @@ export function SavedDecisionDetails({ saved, workspace }: { saved: MarketDecisi
     {openTask && <SearchResultViewer target={{ kind: 'task', id: saved.task.task_id }} expectedWorkspaceFile={workspace}
       closeLabel="Back to saved decision" onClose={() => {
         setOpenTask(false)
-        taskTrigger.current?.focus({ preventScroll: true })
+        const trigger = taskTrigger.current
+        if (!trigger) return
+        trigger.focus({ preventScroll: true })
+        if (document.activeElement === trigger) {
+          trigger.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+        }
       }} />}
   </div>
 }

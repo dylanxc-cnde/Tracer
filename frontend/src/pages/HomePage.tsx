@@ -222,6 +222,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
 
   const homeLoading = overviewLoading || activityRequest === 'manual'
   const firstVisit = overview?.recent_jobs.length === 0 && !homeIntent && !applicationHistoryReturn && !overviewError
+  const hasTodayRecords = overview && (overview.today.tasks.length > 0 || overview.today.events.length > 0 || overview.your_search.active > 0)
   function handleRefreshHome() {
     // A record check can be superseded once its overview has settled.
     if (overviewRequestPending.current || currentActivityRequest.current === 'manual') return false
@@ -255,7 +256,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
               </div>
               {(!firstVisit || displayName) && <HomeGreeting hour={currentTime.getHours()} displayName={displayName} />}
               {settingsError && <div className="home-page__settings-feedback"><p role="alert">{settingsError}</p><button className="home-page__settings-retry" type="button" onClick={handleRetrySettings} aria-label="Retry loading your display name">Retry</button></div>}
-              {overview && !firstVisit && <p className="home-page__summary">{homeSummary(overview)}</p>}
+              {overview && (!firstVisit || hasTodayRecords) && <p className="home-page__summary">{homeSummary(overview)}</p>}
             </header>
             {firstVisit && <HomeIntroduction named={Boolean(displayName)} onAddPosting={onAddPosting} />}
             <div className="home-page__record-status" aria-busy={overviewLoading}>
