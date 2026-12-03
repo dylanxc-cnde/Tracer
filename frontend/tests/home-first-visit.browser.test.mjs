@@ -11,12 +11,14 @@ for (const width of [1440, 900]) {
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     await answerAppSettings(context, { emptyHome: true })
     const actions = []
+    let postingNotFound = false
     const importRequest = { import_key: importKey, schema_version: 1, submitted_at: '2026-12-03T17:00:00Z' }
     await context.route(api + '/posting/import**', async route => {
       const request = route.request()
       const path = new URL(request.url()).pathname
       actions.push([request.method(), path])
       if (path.endsWith('/parse-results')) {
+        if (postingNotFound) return route.fulfill({ json: { status: 'not_found', postings: [], refinement_reason: null, refinement_suggestions: [] } })
         return route.fulfill({ status: 503, json: { detail: { code: 'settings.posting_parser_key_missing' } } })
       }
       if (request.method() === 'GET') {
@@ -51,8 +53,16 @@ for (const width of [1440, 900]) {
     await expect(page.getByText('Analysis unsuccessful')).toBeVisible()
     await page.getByRole('button', { name: 'Try again' }).click()
     await expect(page.getByRole('alert')).toHaveText('Add an OpenAI API key to analyze your posting.')
+    postingNotFound = true
+    const analyze = page.getByRole('button', { name: 'Analyze' })
+    await analyze.click()
+    await expect(page.getByText('No job posting found.', { exact: false })).toBeVisible()
+    await analyze.click()
+    await expect.poll(() => actions.filter(([method]) => method === 'POST')).toHaveLength(5)
     expect(actions.filter(([method]) => method === 'POST')).toEqual([
       ['POST', '/posting/import'],
+      ['POST', '/posting/import/' + importKey + '/parse-results'],
+      ['POST', '/posting/import/' + importKey + '/parse-results'],
       ['POST', '/posting/import/' + importKey + '/parse-results'],
       ['POST', '/posting/import/' + importKey + '/parse-results'],
     ])

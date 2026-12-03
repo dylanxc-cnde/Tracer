@@ -1,5 +1,5 @@
 import { expect, test as base } from '@playwright/test'
-import { answerAppSettings } from './fixtures/app-settings.mjs'
+import { answerAppSettings, openStartPage } from './fixtures/app-settings.mjs'
 import { postingFixture } from './fixtures/posting.mjs'
 
 const API = 'http://127.0.0.1:8000'
@@ -115,10 +115,10 @@ async function openWorkspace({ page, context, baseURL }, { initialSessions = [],
     else { unexpected.push(`WebSocket ${socket.url()}`); socket.close() }
   })
   await answerAppSettings(context)
-  await page.goto('/')
+  if (initialPage === 'Home') await page.goto('/')
+  else await openStartPage(page, initialPage)
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
   const home = nav.getByRole('button', { name: 'Home', exact: true })
-  await nav.getByRole('button', { name: initialPage, exact: true }).press('Enter')
   const history = page.getByRole('region', { name: 'Your search', exact: true })
     .locator('details').filter({ has: page.getByText('Recorded applications (2)', { exact: true }) })
   const row = history.getByRole('listitem').filter({ has: page.getByText(JOB, { exact: true }) })

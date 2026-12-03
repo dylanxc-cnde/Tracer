@@ -221,7 +221,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   }, [applicationHistoryReturn, overview, overviewError, overviewLoading, waitingForSearchApplication])
 
   const homeLoading = overviewLoading || activityRequest === 'manual'
-  const firstVisit = overview?.recent_jobs.length === 0 && !displayName && !homeIntent && !applicationHistoryReturn && !overviewError
+  const firstVisit = overview?.recent_jobs.length === 0 && !homeIntent && !applicationHistoryReturn && !overviewError
   function handleRefreshHome() {
     // A record check can be superseded once its overview has settled.
     if (overviewRequestPending.current || currentActivityRequest.current === 'manual') return false
@@ -242,10 +242,9 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
         <button ref={overviewRefreshButton} className="home-page__refresh" type="button" aria-label="Refresh UI" title="Refresh UI"
           aria-disabled={homeLoading} onClick={handleRefreshUi}><IconRefresh aria-hidden="true" focusable="false" /></button>
       </>, refreshAnchor)}
-      <section className="home-page__personal" aria-labelledby={firstVisit ? 'home-introduction-title' : 'home-greeting-title'}>
+      <section className="home-page__personal" aria-labelledby={firstVisit && !displayName ? 'home-introduction-title' : 'home-greeting-title'}>
         <div className="home-page__overview home-page__scroll-region" role="region" aria-label="Personal overview" tabIndex={0}>
           <div className="home-page__first-screen">
-            {firstVisit && <HomeIntroduction onAddPosting={onAddPosting} />}
             <header className="home-page__intro">
               {onBackToMarketObservation && <button className="home-page__market-return" type="button"
                 onClick={onBackToMarketObservation}>Back to Market observation</button>}
@@ -254,10 +253,11 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
                 {workspaceFile && overview && <button className="home-page__record-action weekly-review-trigger" type="button" aria-haspopup="dialog"
                   onClick={event => onOpenWeeklyReview(workspaceFile, event.currentTarget)}>Review the week</button>}
               </div>
-              {!firstVisit && <HomeGreeting hour={currentTime.getHours()} displayName={displayName} />}
+              {(!firstVisit || displayName) && <HomeGreeting hour={currentTime.getHours()} displayName={displayName} />}
               {settingsError && <div className="home-page__settings-feedback"><p role="alert">{settingsError}</p><button className="home-page__settings-retry" type="button" onClick={handleRetrySettings} aria-label="Retry loading your display name">Retry</button></div>}
               {overview && !firstVisit && <p className="home-page__summary">{homeSummary(overview)}</p>}
             </header>
+            {firstVisit && <HomeIntroduction named={Boolean(displayName)} onAddPosting={onAddPosting} />}
             <div className="home-page__record-status" aria-busy={overviewLoading}>
               {overviewError && <div className="home-page__load-error"><p role="alert">{overviewError}</p>{overview && <p>Showing the last loaded records, not a confirmed current overview. Drafts remain here.</p>}<button ref={bindOverviewRetry} className="home-page__record-action" type="button" aria-disabled={homeLoading} onClick={handleRefreshHome}>Retry Home</button></div>}
               {overviewLoading && !overview && <p role="status">Loading Home…</p>}
@@ -275,15 +275,13 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
         </div>
       </section>
 
-      {firstVisit ? <aside className="home-page__discover home-page__discover--compact">
-        <HomeMarketBrief workspaceFile={workspaceFile} onOpenMarketBrief={onOpenMarketBrief} />
-      </aside> : <section
-        className="home-page__discover"
-        aria-labelledby="home-discover-title"
-        aria-describedby="home-preview-note"
+      <section
+        className={firstVisit ? 'home-page__discover home-page__discover--compact' : 'home-page__discover'}
+        aria-labelledby={firstVisit ? undefined : 'home-discover-title'}
+        aria-describedby={firstVisit ? undefined : 'home-preview-note'}
         data-scrolled={hasScrolledDiscover}
       >
-        <p className="home-page__visually-hidden" id="home-preview-note">
+        {!firstVisit && <><p className="home-page__visually-hidden" id="home-preview-note">
           Market brief shows dated saved observations. Recommended jobs and Ask Tracer are previews.
         </p>
         <header className="home-page__header">
@@ -323,7 +321,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
               })}
             </span>
           </time>
-        </header>
+        </header></>}
 
         <div
           className="home-page__discover-content home-page__scroll-region"
@@ -334,7 +332,7 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
         >
           <HomeMarketBrief workspaceFile={workspaceFile} onOpenMarketBrief={onOpenMarketBrief} />
 
-          <section className="home-page__recommendations" aria-labelledby="home-recommendations-title">
+          {!firstVisit && <section className="home-page__recommendations" aria-labelledby="home-recommendations-title">
             <div className="home-page__section-heading">
               <h3 className="home-page__recommendations-title" id="home-recommendations-title">Recommended jobs</h3>
               <button className="home-page__preview-button home-page__text-action" type="button" disabled>
@@ -359,10 +357,10 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
                 </li>
               ))}
             </ul>
-          </section>
+          </section>}
         </div>
 
-        <footer className="home-page__assistant-footer">
+        {!firstVisit && <footer className="home-page__assistant-footer">
           <button className="home-page__preview-button home-page__assistant" type="button" disabled>
             <span className="home-page__assistant-icon" aria-hidden="true"><IconBulb /></span>
             <span className="home-page__assistant-copy">
@@ -371,8 +369,8 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
             </span>
             <IconChevronRight aria-hidden="true" />
           </button>
-        </footer>
-      </section>}
+        </footer>}
+      </section>
     </>
   )
 }

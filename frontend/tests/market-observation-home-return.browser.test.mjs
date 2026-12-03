@@ -1,5 +1,5 @@
 import { expect, test as base } from '@playwright/test'
-import { answerAppSettings } from './fixtures/app-settings.mjs'
+import { answerAppSettings, openStartPage } from './fixtures/app-settings.mjs'
 import { postingFixture } from './fixtures/posting.mjs'
 
 const test = base.extend({ timezoneId: 'Europe/Berlin', locale: 'en-GB' })
@@ -106,9 +106,8 @@ async function openMarket({ page, context, baseURL }, state) {
     else { unexpected.push(`WebSocket ${socket.url()}`); socket.close() }
   })
   await answerAppSettings(context)
-  await page.goto('/')
+  await openStartPage(page, 'Market')
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
-  await nav.getByRole('button', { name: 'Market', exact: true }).press('Enter')
   const explorer = page.locator('.market-evidence')
   const summary = explorer.getByText('Explore observed jobs', { exact: true })
   await summary.press('Enter')

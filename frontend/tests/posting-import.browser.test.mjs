@@ -1132,6 +1132,9 @@ for (const { width, observed, replacesWorkspace, inFlight, settingsUnavailable, 
       page.waitForResponse(response => response.url() === `${API}/settings` && response.ok()),
       page.reload(),
     ])
+    const nav = page.getByRole('navigation', { name: 'Main navigation' })
+    await expect(nav.getByRole('button', { name: 'Home', exact: true })).toHaveAttribute('aria-current', 'page')
+    await nav.getByRole('button', { name: 'Import posting', exact: true }).click()
     await expect(analyze).toBeVisible()
     await expect(retry).toHaveCount(0)
     expect(cards).toHaveLength(2)

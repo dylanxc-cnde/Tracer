@@ -217,7 +217,7 @@ export function PostingImportSessionProvider({
       const result = await parsePostingImport(savedImport.importKey)
       if (submittedRevision !== sourceRevision.current) return
 
-      importReceipt.current = { ...savedImport, phase: 'parsed' }
+      importReceipt.current = { ...savedImport, phase: result.postings.length ? 'parsed' : 'unparsed' }
       setReview({ importKey: savedImport.importKey, observedSource: null, result, sourceRevision: submittedRevision })
     } catch (caughtError: unknown) {
       if (submittedRevision !== sourceRevision.current) return

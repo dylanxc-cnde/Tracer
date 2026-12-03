@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { answerAppSettings } from './fixtures/app-settings.mjs'
+import { answerAppSettings, openStartPage } from './fixtures/app-settings.mjs'
 import { postingFixture } from './fixtures/posting.mjs'
 
 const api = 'http://127.0.0.1:8000'
@@ -91,7 +91,7 @@ async function mockCardOrigin({ page, context, baseURL }) {
     else { unexpected.push(`WebSocket ${socket.url()}`); socket.close() }
   })
   await answerAppSettings(context)
-  await page.goto('/')
+  await openStartPage(page, 'Import posting')
   return { nav: page.getByRole('navigation', { name: 'Main navigation' }), scopes, unexpected, diagnostics }
 }
 

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { answerAppSettings } from './fixtures/app-settings.mjs'
+import { answerAppSettings, openStartPage } from './fixtures/app-settings.mjs'
 import { postingFixture } from './fixtures/posting.mjs'
 
 const api = 'http://127.0.0.1:8000'
@@ -147,9 +147,10 @@ async function openSavedAction({ page, context, baseURL }, {
     else { unexpected.push(`WebSocket ${socket.url()}`); socket.close() }
   })
   await answerAppSettings(context)
-  await page.goto('/')
+  const initialPage = { home: 'Home', search: 'Home', library: 'Card library', watchlist: 'Market', activity: 'Activity' }[entry]
+  if (initialPage === 'Home') await page.goto('/')
+  else await openStartPage(page, initialPage)
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
-  await nav.getByRole('button', { name: { home: 'Home', search: 'Home', library: 'Card library', watchlist: 'Market', activity: 'Activity' }[entry], exact: true }).press('Enter')
   let linkedJob
   if (entry === 'watchlist') {
     await prepareExplorer?.(marketExplorer(page))

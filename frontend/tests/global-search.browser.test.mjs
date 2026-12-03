@@ -122,10 +122,10 @@ test('Legacy Search keeps readable results but requires the workspace before ope
     results: [RESULTS[1]], legacySearch: true,
   })
   await input.fill('gespräch')
-  await expect(page.getByRole('option')).toContainText(EVENT_TITLE)
+  await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toContainText(EVENT_TITLE)
   await input.press('Enter')
   await expect(page.getByRole('alert')).toContainText('original workspace')
-  await expect(page.getByRole('option')).toContainText(EVENT_TITLE)
+  await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toContainText(EVENT_TITLE)
   await expect(page.getByRole('dialog')).toHaveCount(0)
   expect(searches).toEqual(['gespräch'])
   expect(recordReads).toEqual([])
@@ -171,7 +171,7 @@ test('Workspace search clears a dismissed query from the keyboard without restar
   await page.clock.install()
   const { input, searches, recordReads, unexpected } = await openSearch({ page, context, baseURL })
   await page.keyboard.type('tarif')
-  await expect(page.getByRole('option')).toHaveCount(2)
+  await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toHaveCount(2)
 
   await page.keyboard.press('Escape')
   await expect(input).toHaveAttribute('aria-expanded', 'false')
@@ -295,7 +295,7 @@ test('Workspace search reveals only new or changed results when more results arr
 })
 
 async function openEventResult(page) {
-  await expect(page.getByRole('option')).toHaveCount(2)
+  await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toHaveCount(2)
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
 }
@@ -563,7 +563,7 @@ for (const width of [1440, 900]) {
       await expect(linked).toBeFocused()
       await page.keyboard.press('Enter')
     } else {
-      await expect(page.getByRole('option')).toHaveCount(1)
+      await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toHaveCount(1)
       await page.keyboard.press('Enter')
     }
     const cardTitle = page.getByRole('heading', { name: JOB_TITLE, exact: true })
@@ -665,7 +665,7 @@ test('NS-15 Search reopens the exact saved interview preparation on demand', asy
     },
   })
   await input.fill('gespräch')
-  await expect(page.getByRole('option')).toHaveCount(1)
+  await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toHaveCount(1)
   await input.press('Enter')
   const record = page.getByRole('dialog', { name: 'Search record', exact: true })
   const view = record.getByRole('button', { name: 'View saved preparation', exact: true })
@@ -723,7 +723,7 @@ test('NS-15 saved preparation moves following controls through intermediate heig
     },
   })
   await input.fill('gespräch')
-  await expect(page.getByRole('option')).toHaveCount(1)
+  await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toHaveCount(1)
   await input.press('Enter')
   const record = page.getByRole('dialog', { name: 'Search record', exact: true })
   await expect(record.getByRole('button', { name: 'View saved preparation', exact: true })).toBeVisible()
@@ -797,8 +797,8 @@ for (const width of [1440, 900]) {
     })
 
     await input.fill('gespräch')
-    await expect(page.getByRole('option')).toHaveCount(1)
-    await expect(page.getByRole('option')).not.toContainText('Rückfragen für die nächste Runde')
+    await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toHaveCount(1)
+    await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).not.toContainText('Rückfragen für die nächste Runde')
     await input.press('Enter')
     const record = page.getByRole('dialog', { name: 'Search record', exact: true })
     await expect(record.getByRole('heading', { name: EVENT_TITLE, exact: true })).toBeVisible()
@@ -882,7 +882,7 @@ for (const width of [1440, 900]) {
       readMatch: route => route.fulfill({ status: 404, json: { detail: 'match.card_not_found' } }),
     })
     await input.fill('gespräch')
-    await expect(page.getByRole('option')).toHaveCount(1)
+    await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toHaveCount(1)
     await input.press('Enter')
     const record = page.getByRole('dialog', { name: 'Search record', exact: true })
     const interviewHeading = record.getByRole('heading', { name: EVENT_TITLE, exact: true })
@@ -1346,7 +1346,7 @@ for (const width of [1440, 900]) {
       },
     })
     await input.fill('gespräch')
-    await expect(page.getByRole('option')).toHaveCount(1)
+    await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toHaveCount(1)
     await input.press('Enter')
     const record = page.getByRole('dialog', { name: 'Search record', exact: true })
     expect(reads).toEqual([])

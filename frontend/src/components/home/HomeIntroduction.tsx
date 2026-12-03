@@ -33,11 +33,12 @@ function SamplePosting({ onClose }: { onClose: () => void }) {
   </dialog>
 }
 
-export function HomeIntroduction({ onAddPosting }: { onAddPosting: () => void }) {
+export function HomeIntroduction({ named, onAddPosting }: { named: boolean; onAddPosting: () => void }) {
   const { t } = useFirstVisitLanguage()
   const [sampleOpen, setSampleOpen] = useState(false)
+  const Heading = named ? 'h2' : 'h1'
   return <section className="home-introduction" aria-labelledby="home-introduction-title">
-    <h1 id="home-introduction-title">{t('intro')}</h1>
+    <Heading id="home-introduction-title">{t('intro')}</Heading>
     <p>{t('introDetail')}</p>
     <div>
       <button type="button" className="button--primary" aria-haspopup="dialog" onClick={() => setSampleOpen(true)}>{t('sample')}</button>

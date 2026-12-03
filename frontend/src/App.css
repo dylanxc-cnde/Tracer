@@ -1596,7 +1596,7 @@ button:disabled {
   border-radius: var(--radius-control);
 }
 
-.home-introduction h1, .home-sample h2 {
+.home-introduction :is(h1, h2), .home-sample h2 {
   margin: 0;
   overflow-wrap: anywhere;
 }

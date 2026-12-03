@@ -961,6 +961,7 @@ test('the saved display name reaches Home and re-entering Settings restores it',
   await page.goto('/')
   await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Home', exact: true }).click()
   await expect(page.getByRole('heading', { level: 1 })).toContainText('Ada Lovelace')
+  await expect(page.getByRole('button', { name: 'Try a sample posting' })).toBeEnabled()
 
   await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Settings', exact: true }).click()
   await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Profile', exact: true }).click()

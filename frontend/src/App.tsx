@@ -16,6 +16,7 @@ import type { MarketObservationReturn, ObservedPostingReference } from './market
 import type { MarketCardOrigin } from './market/observationCardOrigin'
 import { postingCardEditWorkspace } from './postings/cardEditWorkspace'
 import type { PostingCard } from './postings/types/postingCard'
+import { readPendingCardCreation } from './postings/context/pendingCardCreation'
 import { getInitialSettings, readUserAvatar, subscribeUserAvatar } from './settings/api/settings'
 import { useProfileSettings } from './settings/useProfileSettings'
 
@@ -77,7 +78,7 @@ function App() {
 
 function AppShell({ setLanguage }: { setLanguage: (language: Language) => void }) {
   const { t, language } = useFirstVisitLanguage()
-  const [location, setLocation] = useState<AppLocation>({ page: 'home' })
+  const [location, setLocation] = useState<AppLocation>(() => ({ page: readPendingCardCreation() ? 'posting-import' : 'home' }))
   const [homeActionAnchor, setHomeActionAnchor] = useState<HTMLDivElement | null>(null)
   const [weeklyReview, setWeeklyReview] = useState<{ workspaceFile: string; trigger: HTMLButtonElement; session: WeeklyReviewSession }>()
   const weeklySessions = useRef(new Map<string, WeeklyReviewSession>())
