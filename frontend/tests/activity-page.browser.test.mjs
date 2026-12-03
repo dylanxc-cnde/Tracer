@@ -285,9 +285,9 @@ for (const width of [1440, 900]) {
   test(`R053-31 Activity verifies a legacy original application before opening it at ${width}×1000`, async ({ page, context, baseURL }) => {
     const fixture = await openVerifiedApplicationActivity({ page, context, baseURL, width, legacyFirstRead: true })
     const { main, row, applicationId, originalFile, overviewScopes, assessmentReads, activityScopes, copiedTitle } = fixture
-    const direct = row.getByRole('button', { name: 'Open recorded application', exact: true })
+    const direct = row.getByRole('button', { name: 'Open application', exact: true })
     const transition = main.getByRole('listitem').filter({ hasText: 'Application status changed · Interviewing' })
-    const fromTransition = transition.getByRole('button', { name: 'Open recorded application', exact: true })
+    const fromTransition = transition.getByRole('button', { name: 'Open application', exact: true })
     const assessment = row.getByRole('button', { name: 'View attached assessment', exact: true })
     const refresh = main.getByRole('button', { name: 'Refresh activity', exact: true })
 
@@ -297,7 +297,7 @@ for (const width of [1440, 900]) {
     await expect(transition).toBeVisible()
     await expect(fromTransition).toHaveCount(0)
     await expect(assessment).toHaveCount(0)
-    await expect(main.getByRole('status')).toHaveText('Refresh activity to verify the workspace before opening a recorded application or its assessment.')
+    await expect(main.getByRole('status')).toHaveText('Refresh activity to open this application or its assessment.')
     expect(overviewScopes).toEqual([])
     expect(assessmentReads).toEqual([])
 
@@ -337,7 +337,7 @@ for (const width of [1440, 900]) {
 for (const width of [1440, 900]) {
   test(`R052 direct Activity opens the original workspace application at ${width}×1000`, async ({ page, context, baseURL }) => {
     const fixture = await openVerifiedApplicationActivity({ page, context, baseURL, width })
-    await expectVerifiedApplicationReturn(fixture, fixture.row.getByRole('button', { name: 'Open recorded application', exact: true }))
+    await expectVerifiedApplicationReturn(fixture, fixture.row.getByRole('button', { name: 'Open application', exact: true }))
     expect(fixture.assessmentReads).toEqual([])
   })
 
@@ -537,7 +537,7 @@ for (const width of [1440, 900]) {
     await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
     const main = page.getByRole('main')
     const targetRow = main.getByRole('listitem').filter({ hasText: cv })
-    const directAction = (container) => container.getByRole('button', { name: 'Open recorded application', exact: true })
+    const directAction = (container) => container.getByRole('button', { name: 'Open application', exact: true })
     await expect(directAction(main)).toHaveCount(2)
     await expect(targetRow.getByText('Job deleted', { exact: true })).toBeVisible()
     await expect(targetRow.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
@@ -600,7 +600,7 @@ test('Activity reveals the original application after it leaves the prior status
 
   await navigation.getByRole('button', { name: 'Home', exact: true }).press('Enter')
   const main = page.getByRole('main')
-  await main.getByText('Recorded applications (1)', { exact: true }).click()
+  await main.getByText('Applications (1)', { exact: true }).click()
   const status = main.getByRole('combobox', { name: 'Application status', exact: true })
   await status.selectOption('applied')
   const original = main.locator(`[data-home-record="application:${applicationId}"]`)
@@ -721,7 +721,7 @@ test('R052-01 Activity waits for an initial workspace receipt before opening an 
   const open = page.getByRole('button', { name: /^Open saved interview:/ })
   await expect(page.getByText('Event recorded', { exact: true })).toBeVisible()
   await expect(open).toHaveCount(0)
-  await expect(page.getByRole('status')).toContainText('Refresh activity to verify the original workspace')
+  await expect(page.getByRole('status')).toContainText('Refresh activity to open this interview')
   expect(reads).toEqual([])
   await page.getByRole('button', { name: 'Refresh activity', exact: true }).press('Enter')
   await open.press('Enter')
@@ -857,7 +857,7 @@ for (const width of [1440, 900]) {
     const main = page.getByRole('main')
     await expect(main.getByText('Event recorded', { exact: true })).toBeVisible()
     const recordedRow = main.getByRole('listitem').filter({ hasText: 'Event recorded' })
-    await expect(recordedRow).toContainText(`Recorded interview: ${title} · 2 Jan 2027, 10:00 · Scheduled`)
+    await expect(recordedRow).toContainText(`Original interview: ${title} · 2 Jan 2027, 10:00 · Scheduled`)
     await expect(recordedRow).toContainText(`Current interview: ${title} · 6 Jan 2027, 14:00 · Cancelled`)
     const recordedAction = recordedRow.getByRole('button', { name: `Open saved interview: ${title} · 6 Jan 2027, 14:00`, exact: true })
     await recordedRow.getByRole('button', { name: 'Open job', exact: true }).focus()
@@ -954,8 +954,8 @@ test('NS-06 Activity reopens the exact application from a recent status change',
   const row = main.getByRole('listitem').filter({ hasText: 'Application status changed · Withdrawn' })
   await expect(row.getByText('Job deleted', { exact: true })).toBeVisible()
   await expect(row.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
-  const open = row.getByRole('button', { name: 'Open recorded application', exact: true })
-  await expect(main.getByRole('button', { name: 'Open recorded application', exact: true })).toHaveCount(1)
+  const open = row.getByRole('button', { name: 'Open application', exact: true })
+  await expect(main.getByRole('button', { name: 'Open application', exact: true })).toHaveCount(1)
   expect(activityReads.slice(0, 2)).toEqual([RANGE, WINTER_WEEK])
   await open.press('Enter')
   const original = main.locator(`[data-home-record="application:${applicationId}"]`)
@@ -2479,6 +2479,56 @@ for (const width of [1440, 900]) {
     await expect(exact).toBeFocused()
     expect(reads).toEqual([`/search/records/event/${sessions[1][0]}`])
     expect(cardReads).toEqual([])
+    expect(unexpected).toEqual([])
+  })
+}
+
+for (const width of [1440, 900]) {
+  test(`P0-3 Activity localizes controls, recovery and saved rows without changing job titles at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const event = operation(4, 'application_status_changed', '2026-12-31T23:15:00.000Z', CARD_KEY)
+    const { navigation, activityReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+      readActivity: (route, query, attempt) => {
+        if (attempt === 1) return route.fulfill({ status: 503, json: { detail: 'Synthetic unavailable' } })
+        return route.fulfill({ json: {
+          events: query.from === WINTER_WEEK.from ? [] : [event], recording_started_at: event.occurred_at,
+          linked_jobs: [{ card_key: CARD_KEY, card_title: JOB_TITLE, card_missing: false }],
+          application_statuses: [{ event_id: event.event_id, status: 'offer' }],
+        } })
+      },
+    })
+    await navigation.getByRole('button', { name: 'Activity', exact: true }).press('Enter')
+    const main = page.getByRole('main')
+    const language = page.getByRole('combobox', { name: /language|界面语言|sprache|langue/i })
+    const alert = main.getByRole('alert')
+    for (const [locale, heading, period, failure] of [
+      ['en', 'Activity', 'Time range', 'Activity could not be loaded. Please retry.'],
+      ['zh-CN', '求职记录', '时间范围', '暂时无法加载求职记录，请重试。'],
+      ['de', 'Aktivitäten', 'Zeitraum', 'Aktivitäten konnten nicht geladen werden. Versuche es erneut.'],
+      ['fr', 'Activité', 'Période', 'Impossible de charger les activités. Réessayez.'],
+    ]) {
+      await language.selectOption(locale)
+      await expect(main.getByRole('heading', { name: heading, exact: true })).toBeVisible()
+      await expect(main.getByRole('combobox', { name: period, exact: true })).toHaveValue('30')
+      await expect(alert).toHaveText(failure)
+    }
+    expect(activityReads).toHaveLength(1)
+    await main.getByRole('button', { name: 'Réessayer les activités', exact: true }).press('Enter')
+    await expect(main.getByText('Statut de la candidature modifié · Offre reçue', { exact: true })).toBeVisible()
+    await expect(main.getByRole('heading', { name: 'vendredi 1 janvier 2027', exact: true })).toBeVisible()
+    await expect(main.getByText(JOB_TITLE, { exact: false })).toBeVisible()
+    await expect(main.getByRole('button', { name: 'Ouvrir l’offre', exact: true })).toBeVisible()
+
+    await language.selectOption('de')
+    await expect(main.getByText('Bewerbungsstatus geändert · Angebot', { exact: true })).toBeVisible()
+    await expect(main.getByText(JOB_TITLE, { exact: false })).toBeVisible()
+    expect(activityReads).toHaveLength(2)
+    await main.getByRole('combobox', { name: 'Zeitraum', exact: true }).selectOption('7')
+    await expect(main.getByText('Keine Aktivitäten in den letzten 7 Tagen erfasst.', { exact: true })).toBeVisible()
+    await language.selectOption('zh-CN')
+    await expect(main.getByText('最近 7 天没有求职记录。', { exact: true })).toBeVisible()
+    await expect(main.getByRole('checkbox', { name: '仅显示申请记录', exact: true })).toBeVisible()
+    expect(activityReads).toHaveLength(3)
     expect(unexpected).toEqual([])
   })
 }

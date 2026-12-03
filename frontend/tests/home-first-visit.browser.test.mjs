@@ -67,3 +67,32 @@ for (const width of [1440, 900]) {
     ])
   })
 }
+
+for (const width of [1440, 900]) {
+  test(`Navigation and page headings use the selected language at ${width}px`, async ({ page, context }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    await context.route(api + '/**', route => route.fulfill({ json: [] }))
+    await answerAppSettings(context, { emptyHome: true })
+    await page.goto('/')
+    const language = page.locator('.app-shell__language')
+    const expected = [
+      ['en', 'Market', 'Card library', 'Activity', 'Settings', 'User information'],
+      ['zh-CN', '就业市场', '岗位卡库', '求职记录', '设置', '个人信息'],
+      ['de', 'Arbeitsmarkt', 'Stellenkarten', 'Aktivitäten', 'Einstellungen', 'Persönliche Angaben'],
+      ['fr', 'Marché', 'Fiches de poste', 'Activité', 'Paramètres', 'Informations personnelles'],
+    ]
+    for (const [locale, market, library, activity, settings, profile] of expected) {
+      await language.selectOption(locale)
+      await expect(page.locator('html')).toHaveAttribute('lang', locale)
+      await page.evaluate(() => document.fonts.ready)
+      expect(await page.locator('.app-shell__navigation-button').evaluateAll(buttons =>
+        buttons.every(button => button.scrollWidth <= button.clientWidth + 1))).toBe(true)
+      for (const title of [market, library, activity, settings]) {
+        await page.locator('.app-shell__navigation').getByRole('button', { name: title, exact: true }).press('Enter')
+        await expect(page.getByRole('main').getByRole('heading', { name: title, level: 1, exact: true })).toBeVisible()
+      }
+      await expect(page.getByRole('heading', { name: profile, level: 2, exact: true })).toBeVisible()
+    }
+  })
+}

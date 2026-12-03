@@ -114,7 +114,7 @@ async function openHome({ page, context, baseURL }, readObservation, workspaceFi
   const navigation = page.getByRole('navigation', { name: 'Main navigation' })
   await navigation.getByRole('button', { name: workspaceFile ? 'Activity' : 'Home', exact: true }).press('Enter')
   if (workspaceFile) {
-    await page.getByRole('main').getByRole('button', { name: 'Open recorded application', exact: true }).press('Enter')
+    await page.getByRole('main').getByRole('button', { name: 'Open application', exact: true }).press('Enter')
     const original = page.locator(`[data-home-record="application:${applicationId}"]`)
     await expect(original.getByRole('button', { name: 'View application activity', exact: true })).toBeFocused()
   }

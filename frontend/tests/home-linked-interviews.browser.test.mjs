@@ -120,14 +120,14 @@ async function openWorkspace({ page, context, baseURL }, { initialSessions = [],
   const nav = page.getByRole('navigation', { name: 'Main navigation' })
   const home = nav.getByRole('button', { name: 'Home', exact: true })
   const history = page.getByRole('region', { name: 'Your search', exact: true })
-    .locator('details').filter({ has: page.getByText('Recorded applications (2)', { exact: true }) })
+    .locator('details').filter({ has: page.getByText('Applications (2)', { exact: true }) })
   const row = history.getByRole('listitem').filter({ has: page.getByText(JOB, { exact: true }) })
   const interviewReads = () => calls.filter(key => key === `GET ${INTERVIEWS}`)
   return { nav, home, history, row, calls, writes, unexpected, diagnostics, interviewReads }
 }
 
 async function openInterviewSessions(history, row) {
-  await history.getByText('Recorded applications (2)', { exact: true }).press('Enter')
+  await history.getByText('Applications (2)', { exact: true }).press('Enter')
   await expect(row.getByText(JOB, { exact: true })).toBeVisible()
   await row.getByText('Interview sessions', { exact: true }).press('Enter')
 }
@@ -614,7 +614,7 @@ for (const width of [1440, 900]) {
         [`PUT ${reflect}`]: writeNote('reflection'),
       },
     })
-    await page.getByRole('button', { name: 'Open recorded application', exact: true }).press('Enter')
+    await page.getByRole('button', { name: 'Open application', exact: true }).press('Enter')
     await expect(row.getByRole('button', { name: 'View application activity', exact: true })).toBeFocused()
     expect(reads).toEqual([])
     const interviews = row.locator('details.application-interviews')
@@ -732,7 +732,7 @@ test('Home schedules independent application-linked interview sessions and prepa
   const { nav, home, history, row, calls, writes, unexpected, diagnostics, interviewReads } = await openWorkspace({ page, context, baseURL }, {
     maySchedule: true, lostCreateTitle: SECOND,
   })
-  await expect(history.getByText('Recorded applications (2)', { exact: true })).toBeVisible()
+  await expect(history.getByText('Applications (2)', { exact: true })).toBeVisible()
   expect(interviewReads()).toEqual([])
   await openInterviewSessions(history, row)
   await expect.poll(() => interviewReads()).toEqual([`GET ${INTERVIEWS}`])
@@ -858,7 +858,7 @@ for (const width of [1440, 900]) {
       },
     }
     const { row, calls, unexpected } = await openWorkspace({ page, context, baseURL }, { workspaceFile: originalFile, initialPage: 'Activity', extraRoutes })
-    await page.getByRole('button', { name: 'Open recorded application', exact: true }).press('Enter')
+    await page.getByRole('button', { name: 'Open application', exact: true }).press('Enter')
     const interviews = row.locator('details.application-interviews')
     await interviews.getByText('Interview sessions', { exact: true }).press('Enter')
     await expect(interviews.getByText('No interview sessions recorded.', { exact: true })).toBeVisible()

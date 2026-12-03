@@ -300,7 +300,7 @@ for (const width of [1440, 900]) {
     })
     await page.goto('/')
     await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Home', exact: true }).press('Enter')
-    await page.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+    await page.getByText('Applications (1)', { exact: true }).press('Enter')
     const trigger = page.getByRole('button', { name: 'View material versions', exact: true })
     const container = page.locator('.home-application-materials').filter({ has: trigger })
     const panel = page.getByRole('region', { name: 'Saved material versions', exact: true })

@@ -3,6 +3,7 @@ import { formatCompensationEntry, formatCompensationOrigin, formatEnumValue, vis
 import { PostingCardMatchEvidence } from '../components/posting-card/details/components/PostingCardMatchEvidence'
 import { PostingCardSourceEvidence } from '../components/posting-card/details/components/PostingCardSourceEvidence'
 import { SearchResultViewer } from '../components/search/SearchResultViewer'
+import { useJobPageCopy } from '../pages/jobPageCopy'
 import { PostingCardEditWorkspaceError } from '../postings/cardEditWorkspace'
 import { sameCompensationEntry } from '../postings/postingCardFieldComparisons'
 import type { CompensationEntry, PostingSource } from '../postings/types/postingDetails'
@@ -216,6 +217,7 @@ export function SavedDecisionDetails({ saved, workspace }: { saved: MarketDecisi
 }
 
 export function MarketSavedDecisions({ workspace }: { workspace: string }) {
+  const { copy } = useJobPageCopy()
   const [decisions, setDecisions] = useState<MarketDecision[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -245,7 +247,7 @@ export function MarketSavedDecisions({ workspace }: { workspace: string }) {
   return <details className="market-decisions__history" onToggle={event => {
     if (event.target === event.currentTarget && event.currentTarget.open) void load()
   }}>
-    <summary>Saved decisions</summary>
+    <summary>{copy('savedDecisions')}</summary>
     {loading && <p role="status">Reading saved decisions…</p>}
     {error && <p role="alert" className="market-page__error">{error}</p>}
     {decisions?.length === 0 && <p>No saved decisions.</p>}

@@ -5,7 +5,8 @@ import { PostingCardDetails } from '../posting-card/details/PostingCardDetails'
 import { visiblePostingText } from '../posting-card/details/PostingCardFormatters'
 import { applicationMaterialsMatchRecord, materialVersion, prepareApplicationMaterials } from '../../home/applicationMaterials'
 import type { ApplicationMaterialDraft } from '../../home/applicationMaterials'
-import { applicationStatusLabels, isApplicationStatus } from '../../home/applicationStatuses'
+import { applicationStatusLabels, formatApplicationStatus, isApplicationStatus } from '../../home/applicationStatuses'
+import type { Language } from '../../firstVisitLanguage'
 import { assessmentFitsApplicationDate, sameApplicationAssessment } from '../../home/api/applicationAssessment'
 import {
   changeApplication, changeApplicationInWorkspace, completeTask, createApplication, createTask,
@@ -37,7 +38,7 @@ import { ApplicationMaterialVersionPicker } from './ApplicationMaterialVersionPi
 import { creationId, useRecordWrite } from './useRecordWrite'
 import type { HomeRecordsRefresh } from './useRecordWrite'
 import { BriefDeadlineList, HomeBrief } from './HomeBrief'
-import { useFirstVisitLanguage } from '../../firstVisitLanguage'
+import { useHomeRecordsCopy } from './homeRecordsCopy'
 import { briefDeadlines } from '../../home/briefDeadlines'
 import { formatDate, formatDateTime } from '../../presentation'
 import type { BriefJob } from '../../home/types/home'
@@ -47,6 +48,7 @@ function jobTitle(card: PostingCard): string {
   return visiblePostingText(card.posting_alias) ?? visiblePostingText(card.posting.identity.position_title?.value) ?? 'Untitled job'
 }
 function TaskForm({ today, refresh }: { today: string; refresh: HomeRecordsRefresh }) {
+  const { t, language, copy } = useHomeRecordsCopy()
   const [title, setTitle] = useState('')
   const [due, setDue] = useState('')
   const input = useRef<HTMLInputElement>(null)
@@ -68,16 +70,16 @@ function TaskForm({ today, refresh }: { today: string; refresh: HomeRecordsRefre
       focusAfterSave.current = true
     }, matches: data => [...data.today.tasks, ...data.today.completed_tasks, ...data.upcoming.tasks].some(t => t.task_id === body.task_id) })
   }
-  return <form className="home-page__record-form home-page__task-form" aria-label="Add task" onSubmit={e => { e.preventDefault(); submit() }}>
-    <label>Task title<input ref={input} value={title} maxLength={200} required disabled={write.locked} onChange={e => setTitle(e.target.value)} placeholder="Your next step" /></label>
-    <label>Due date <span className="home-page__optional">(optional)</span><input type="date" value={due} disabled={write.locked} onChange={e => setDue(e.target.value)} aria-description={`Today is ${today}`} /></label>
-    <button className="home-page__record-primary" disabled={write.pending || (write.uncertain && !write.checked)}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Add task'}</button>
+  return <form className="home-page__record-form home-page__task-form" aria-label={t('addTask')} onSubmit={e => { e.preventDefault(); submit() }}>
+    <label>{copy('taskTitle')}<input ref={input} value={title} maxLength={200} required disabled={write.locked} onChange={e => setTitle(e.target.value)} placeholder={copy('nextTask')} /></label>
+    <label>{copy('dueDate')} <span className="home-page__optional">{copy('optional')}</span><input type="date" value={due} disabled={write.locked} onChange={e => setDue(e.target.value)} aria-description={copy('todayIs', formatDate(today, language))} /></label>
+    <button className="home-page__record-primary" disabled={write.pending || (write.uncertain && !write.checked)}>{write.pending ? copy('saving') : write.uncertain ? copy('retrySave') : t('addTask')}</button>
     <WriteFeedback write={write} />
   </form>
 }
 
 function TaskRow({ task, today, refresh }: { task: Task; today: string; refresh: HomeRecordsRefresh }) {
-  const { t, language } = useFirstVisitLanguage()
+  const { t, language, copy } = useHomeRecordsCopy()
   const write = useRecordWrite(refresh)
   const overdue = task.due_on !== null && task.due_on < today
   return <li className="home-page__task-row" data-home-record={`task:${task.task_id}`}>
@@ -88,7 +90,7 @@ function TaskRow({ task, today, refresh }: { task: Task; today: string; refresh:
     <button className="home-page__record-action" type="button" disabled={write.pending || (write.uncertain && !write.checked)} onClick={() => void write.run({
       send: () => completeTask(task.task_id), saved: () => {},
       matches: data => data.today.completed_tasks.some(t => t.task_id === task.task_id),
-    })} aria-label={`Complete ${task.title}`}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Complete'}</button>
+    })} aria-label={copy('completeTask', task.title)}>{write.pending ? copy('saving') : write.uncertain ? copy('retrySave') : copy('complete')}</button>
   </li>
 }
 
@@ -103,6 +105,12 @@ function foldMaterialVersion(value: string) {
 }
 
 const applicationHistoryRanges = [30, 90] as const
+const applicationStatuses = Object.keys(applicationStatusLabels).filter(isApplicationStatus)
+
+function statusInRow(status: ApplicationStatus, language: Language) {
+  const label = formatApplicationStatus(status, language)
+  return language === 'en' ? label.toLowerCase() : label
+}
 
 function applicationHistoryStart(today: string, range: ApplicationHistoryDateRange) {
   if (range === 'all') return null
@@ -315,7 +323,7 @@ function ApplicationRow({ record, title, saved, refresh, linkedJobAction, interv
   onStatusConfirmed: (receipt: ApplicationStatusReceipt) => void
   workspaceFile?: string
 }) {
-  const { language } = useFirstVisitLanguage()
+  const { language } = useHomeRecordsCopy()
   const [draft, setDraft] = useState<{ initial: ApplicationStatus; status: ApplicationStatus; updatedAt: string } | null>(null)
   const [needsStatusReload, setNeedsStatusReload] = useState(false)
   const [reloadingStatus, setReloadingStatus] = useState(false)
@@ -460,7 +468,7 @@ function ApplicationRow({ record, title, saved, refresh, linkedJobAction, interv
     <div className="home-page__application-row-summary">
       <span className="home-page__application-row-copy">
         <strong ref={titleTarget} className="home-page__application-row-title" id={titleId} tabIndex={-1}>{title}</strong>
-        {' · '}{savedStatus} · <time dateTime={record.applied_on}>{formatDate(record.applied_on, language)}</time>
+        {' · '}{statusInRow(savedStatus, language)} · <time dateTime={record.applied_on}>{formatDate(record.applied_on, language)}</time>
         {cvVersion && <small className="home-page__application-material">CV version: {cvVersion}</small>}
         {coverLetterVersion && <small className="home-page__application-material">Cover letter version: {coverLetterVersion}</small>}
       </span>
@@ -476,7 +484,7 @@ function ApplicationRow({ record, title, saved, refresh, linkedJobAction, interv
       aria-label="Change application status" aria-describedby={titleId} onSubmit={handleSubmit}>
       <label>Status<select autoFocus value={draft.status} disabled={write.locked || reloadingStatus}
         onChange={event => setDraft({ ...draft, status: event.target.value as ApplicationStatus })}>
-        {Object.entries(applicationStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        {applicationStatuses.map(status => <option key={status} value={status}>{formatApplicationStatus(status, language)}</option>)}
       </select></label>
       {statusReloadNotice && <p role={statusReloadNotice.error ? 'alert' : 'status'}>{statusReloadNotice.text}</p>}
       <div className="home-page__record-actions">
@@ -508,7 +516,8 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   overviewWorkspaceFile?: string
 }) {
   const workspaceFile = homeIntent?.workspaceFile ?? applicationHistoryReturn?.workspaceFile ?? overviewWorkspaceFile
-  const { t, language } = useFirstVisitLanguage()
+  const { t, language, copy } = useHomeRecordsCopy()
+  const count = new Intl.NumberFormat(language)
   const taskCount = data.today.tasks.length
   const taskNoun = new Intl.PluralRules(language).select(taskCount) === 'one' ? t('taskOne') : t('taskMany')
   const currentCards = useSyncExternalStore(subscribeCurrentPostingCards, readCurrentPostingCards)
@@ -803,10 +812,10 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
     const read = linkedJobRead?.sourceKey === sourceKey && linkedJobRead.cardKey === cardKey ? linkedJobRead : null
     const opening = read !== null && !read.error
     return <>
-      <button type="button" className="home-page__record-action" aria-label={`View linked job: ${title}`}
+      <button type="button" className="home-page__record-action" aria-label={`${copy('linkedJob')}: ${title}`}
         aria-haspopup="dialog" aria-disabled={opening} value={cardKey} data-job-source={sourceKey}
         onClick={(e) => { if (!opening) void handleOpenLinkedJob(sourceKey, cardKey, e.currentTarget) }}>
-        {opening ? 'Opening…' : 'View linked job'}
+        {opening ? copy('opening') : copy('linkedJob')}
       </button>
       {read?.error && <span role="alert">{read.error}</span>}
     </>
@@ -824,8 +833,8 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
     event.kind === 'interview' && !event.cancelled && Date.parse(event.starts_at) >= Date.now())
   const laterInterview = interview && !data.upcoming.events.some(({ event }) => event.event_id === interview.event.event_id) ? interview : undefined
   const upcoming = [
-    ...data.upcoming.events.map(v => ({ key: v.event.event_id, date: v.event.starts_at, title: v.event.title, detail: `${v.event.kind}${v.card_missing ? ' · Job deleted' : ''}`, event: v.event, cardMissing: v.card_missing })),
-    ...data.upcoming.tasks.map(t => ({ key: t.task_id, date: `${t.due_on}T00:00:00`, title: t.title, detail: 'Task due', event: null, cardMissing: false })),
+    ...data.upcoming.events.map(v => ({ key: v.event.event_id, date: v.event.starts_at, title: v.event.title, detail: `${copy(v.event.kind)}${v.card_missing ? ` · ${copy('deletedJob')}` : ''}`, event: v.event, cardMissing: v.card_missing })),
+    ...data.upcoming.tasks.map(t => ({ key: t.task_id, date: `${t.due_on}T00:00:00`, title: t.title, detail: copy('taskDue'), event: null, cardMissing: false })),
   ].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
   const nextEvent = data.today.events.find(v => new Date(v.event.ends_at ?? v.event.starts_at).getTime() >= Date.now())
   const { frameRef: todayCard, contentRef: todayCardContent, animateHeight: resizeTodayCard } = useInformationHeight(false)
@@ -867,31 +876,31 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
       <HomeBrief data={data} jobs={briefJobs} deadlines={deadlines} today={today} renderJob={renderBriefJob} refresh={refresh} interview={interview?.event} />}
     <div className="home-page__schedule-columns" ref={schedule}>
       <section className="home-page__today" aria-labelledby="home-today-title">
-        <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-today-title">{t('today')}</h2><span className="home-page__count">{new Intl.NumberFormat(language).format(taskCount)} {taskNoun}</span></div>
+        <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-today-title">{t('today')}</h2><span className="home-page__count">{count.format(taskCount)} {taskNoun}</span></div>
         {(nextEvent || !briefJobs.length) && <div className="home-page__featured-event" ref={todayCard}>
           <div ref={todayCardContent}>
             {nextEvent ? <article className="home-page__featured-event-content" data-home-record={`event:${nextEvent.event.event_id}`}>
-              <span className="home-page__eyebrow">Next up · {nextEvent.event.kind}</span><strong>{nextEvent.event.title}</strong>
-              <span>{formatDateTime(nextEvent.event.starts_at, language)}{nextEvent.card_missing ? ' · Job deleted' : ''}</span>
+              <span className="home-page__eyebrow">{copy('nextUp')} · {copy(nextEvent.event.kind)}</span><strong>{nextEvent.event.title}</strong>
+              <span>{formatDateTime(nextEvent.event.starts_at, language)}{nextEvent.card_missing ? ` · ${copy('deletedJob')}` : ''}</span>
               <button className="home-page__record-action" type="button" disabled={eventEditor !== null} data-adjust-event={nextEvent.event.event_id}
-                onClick={() => setEventEditor({ kind: 'adjust', event: nextEvent.event, fromToday: true })}>Adjust event</button>
+                onClick={() => setEventEditor({ kind: 'adjust', event: nextEvent.event, fromToday: true })}>{copy('adjustEvent')}</button>
               {renderLinkedJobAction(`today:${nextEvent.event.event_id}`, nextEvent.event.card_key, nextEvent.event.title, nextEvent.card_missing)}
             </article> : <div className="home-page__featured-event-content home-page__featured-event--empty">
-              <p className="home-page__empty">No more events scheduled today. Add one in Upcoming.</p>
+              <p className="home-page__empty">{copy('noEventsToday')}</p>
             </div>}
           </div>
         </div>}
         <TaskForm today={today} refresh={refresh} />
         <div className="information-height" ref={todayTasks}>
           <div ref={todayTaskContent}>
-            <ul className="home-page__task-list home-page__stable-list" aria-label="Today's tasks">{data.today.tasks.map(t => <TaskRow key={t.task_id} task={t} today={today} refresh={refresh} />)}</ul>
-            {data.today.tasks.length === 0 && <p className="home-page__empty">No pending tasks for today. Add your next step above.</p>}
-            <details className="home-page__completed"><summary>{data.today.completed_count} completed today</summary><ul>{data.today.completed_tasks.map(t => <li key={t.task_id} data-home-record={`task:${t.task_id}`}>{t.title}</li>)}</ul></details>
+            <ul className="home-page__task-list home-page__stable-list" aria-label={copy('todayTasks')}>{data.today.tasks.map(t => <TaskRow key={t.task_id} task={t} today={today} refresh={refresh} />)}</ul>
+            {data.today.tasks.length === 0 && <p className="home-page__empty">{copy('noTasksToday')}</p>}
+            <details className="home-page__completed"><summary>{copy('completedToday', count.format(data.today.completed_count))}</summary><ul>{data.today.completed_tasks.map(t => <li key={t.task_id} data-home-record={`task:${t.task_id}`}>{t.title}</li>)}</ul></details>
           </div>
         </div>
       </section>
       <section className="home-page__upcoming" aria-labelledby="home-upcoming-title">
-        <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-upcoming-title" ref={eventHeading} tabIndex={-1}>{t('upcoming')}</h2><span className="home-page__count">{t('scheduleWindow')}</span><button className="home-page__record-action" type="button" disabled={eventEditor !== null} onClick={() => setEventEditor({ kind: 'create', initialJob: null })}><IconPlus aria-hidden="true" />Add event</button></div>
+        <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-upcoming-title" ref={eventHeading} tabIndex={-1}>{t('upcoming')}</h2><span className="home-page__count">{t('scheduleWindow')}</span><button className="home-page__record-action" type="button" disabled={eventEditor !== null} onClick={() => setEventEditor({ kind: 'create', initialJob: null })}><IconPlus aria-hidden="true" />{copy('addEvent')}</button></div>
         {eventEditor && <EventForm key={eventEditor.kind === 'create' ? 'new' : eventEditor.event.event_id}
           editor={eventEditor} refresh={refresh} close={closeEvent} unavailableJobKey={unavailableEventJobKey} workspaceFile={workspaceFile} />}
         {!eventEditor && changedStandaloneInterview && <div className="home-page__write-feedback" role="status">
@@ -902,12 +911,12 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
         </div>}
         <div className="information-height" ref={upcomingList}>
           <div ref={upcomingContent}>
-            {upcoming.length === 0 ? (deadlines.length === 0 && !laterInterview && <p className="home-page__empty">{t('emptySchedule')}</p>) : <ul className="home-page__upcoming-list" aria-label="Upcoming records">{upcoming.map(item => <li className="home-page__upcoming-row home-page__record-upcoming" key={item.key} data-home-record={`${item.event ? 'event' : 'task'}:${item.key}`}
+            {upcoming.length === 0 ? (deadlines.length === 0 && !laterInterview && <p className="home-page__empty">{t('emptySchedule')}</p>) : <ul className="home-page__upcoming-list" aria-label={copy('upcomingList')}>{upcoming.map(item => <li className="home-page__upcoming-row home-page__record-upcoming" key={item.key} data-home-record={`${item.event ? 'event' : 'task'}:${item.key}`}
               id={item.event?.kind === 'interview' ? `home-interview-${item.key}` : undefined} tabIndex={item.event?.kind === 'interview' ? -1 : undefined}>
               <div className="home-page__row-copy"><time dateTime={item.event ? item.date : item.date.slice(0, 10)}>{formatDateTime(item.event ? item.date : item.date.slice(0, 10), language)}</time><strong>{item.title}</strong><span>{item.detail}</span></div>
               {item.event && <div className="home-page__record-actions">
                 <button className="home-page__record-action" type="button" disabled={eventEditor !== null} data-adjust-event={item.event.event_id}
-                  onClick={() => { if (item.event) setEventEditor({ kind: 'adjust', event: item.event }) }}>Adjust</button>
+                  onClick={() => { if (item.event) setEventEditor({ kind: 'adjust', event: item.event }) }}>{t('adjust')}</button>
                 {renderLinkedJobAction(`upcoming:${item.event.event_id}`, item.event.card_key, item.event.title, item.cardMissing)}
               </div>}
             </li>)}</ul>}
@@ -927,8 +936,8 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
       </section>
     </div>
     <section className="home-page__search" aria-labelledby="home-search-title">
-      <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-search-title" ref={applicationHeading} tabIndex={-1}>Your search</h2><button className="home-page__record-action" type="button" disabled={applicationEditor !== null} onClick={() => void openApplication('')}>Record application</button></div>
-      <dl className="home-page__metrics"><div className="home-page__metric"><span className="home-page__metric-icon home-page__metric-icon--applications" aria-hidden="true"><IconFileText /></span><dt>Active applications</dt><dd>{data.your_search.active}</dd></div><div className="home-page__metric"><span className="home-page__metric-icon" aria-hidden="true"><IconMail /></span><dt>Awaiting reply</dt><dd>{data.your_search.awaiting_reply}</dd></div><div className="home-page__metric"><span className="home-page__metric-icon" aria-hidden="true"><IconCalendarEvent /></span><dt>Interviews in next 7 days</dt><dd>{data.your_search.interviews}</dd></div></dl>
+      <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-search-title" ref={applicationHeading} tabIndex={-1}>{copy('yourSearch')}</h2><button className="home-page__record-action" type="button" disabled={applicationEditor !== null} onClick={() => void openApplication('')}>{copy('recordApplication')}</button></div>
+      <dl className="home-page__metrics"><div className="home-page__metric"><span className="home-page__metric-icon home-page__metric-icon--applications" aria-hidden="true"><IconFileText /></span><dt>{copy('activeApplications')}</dt><dd>{count.format(data.your_search.active)}</dd></div><div className="home-page__metric"><span className="home-page__metric-icon" aria-hidden="true"><IconMail /></span><dt>{copy('awaitingReply')}</dt><dd>{count.format(data.your_search.awaiting_reply)}</dd></div><div className="home-page__metric"><span className="home-page__metric-icon" aria-hidden="true"><IconCalendarEvent /></span><dt>{copy('weekInterviews')}</dt><dd>{count.format(data.your_search.interviews)}</dd></div></dl>
       {alreadyRecorded && !applicationEditor && <div role="status">
         <p>An application is already recorded for this job.</p><p className="home-page__selected-job">{jobTitle(alreadyRecorded)}</p>
       </div>}
@@ -949,24 +958,24 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
         The original application is no longer available in Home.
       </p>}
       {hasApplications && <details className="home-page__application-history" ref={applicationHistory}>
-        <summary ref={applicationHistorySummary} onClick={handleApplicationHistorySummary}>Recorded applications ({data.applications.length})</summary>
-        <div className="home-page__record-form home-page__application-filter" role="search" aria-label="Filter recorded applications">
-          <label>Application date range
+        <summary ref={applicationHistorySummary} onClick={handleApplicationHistorySummary}>{copy('applications')} ({count.format(data.applications.length)})</summary>
+        <div className="home-page__record-form home-page__application-filter" role="search" aria-label={copy('filterApplications')}>
+          <label>{copy('dateRange')}
             <select ref={applicationDateRangeInput} value={applicationDateRange} onChange={event => {
               const value = event.target.value
               handleApplicationDateRange(applicationHistoryRanges.find(days => String(days) === value) ?? 'all')
             }}>
-              <option value="all">All dates</option>
-              {applicationHistoryRanges.map(days => <option key={days} value={days}>Last {days} days</option>)}
+              <option value="all">{copy('allDates')}</option>
+              {applicationHistoryRanges.map(days => <option key={days} value={days}>{copy('lastDays', count.format(days))}</option>)}
             </select>
           </label>
-          <label>Application status
+          <label>{copy('applicationStatus')}
             <select ref={applicationStatusInput} value={applicationStatusFilter} onChange={event => {
               const value = event.target.value
               handleApplicationStatusFilter(isApplicationStatus(value) ? value : 'all')
             }}>
-              <option value="all">All statuses</option>
-              {Object.entries(applicationStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              <option value="all">{copy('allStatuses')}</option>
+              {applicationStatuses.map(status => <option key={status} value={status}>{formatApplicationStatus(status, language)}</option>)}
             </select>
           </label>
           {showApplicationVersionFilter && <label>Filter by CV or cover letter version
@@ -984,7 +993,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
         const card = confirmedTitle ? undefined : handedOffCard ??
           data.recent_jobs.find(j => j.card.card_key === record.card_key)?.card ?? jobs?.find(j => j.card_key === record.card_key)
         const title = card_missing ? null : confirmedTitle ?? (card ? jobTitle(card) : null)
-        const rowTitle = card_missing ? 'Job deleted' : title ?? 'Saved job'
+        const rowTitle = card_missing ? copy('deletedJob') : title ?? 'Saved job'
         const saved = savedApplicationStatus(record)
         return <ApplicationRow key={record.application_id} record={record} title={rowTitle} saved={saved} refresh={refresh}
           workspaceFile={workspaceFile}
@@ -1008,14 +1017,14 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
       })}</ul></details>}
       </div></div>
     </section>
-    <section className="home-page__recent-jobs" aria-labelledby="home-recent-jobs-title"><div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-recent-jobs-title">Recent jobs</h2><span className="home-page__count">Latest saved jobs</span></div>
+    <section className="home-page__recent-jobs" aria-labelledby="home-recent-jobs-title"><div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-recent-jobs-title">{copy('recentJobs')}</h2><span className="home-page__count">{copy('latestJobs')}</span></div>
       <div className="information-height" ref={recentJobs}><div ref={recentJobsContent}>
-      {availableRecentJobs.length === 0 ? <p className="home-page__empty">No saved jobs yet. Use Import posting to review and save your first job.</p> : <ul className="home-page__recent-list" aria-label="Recent saved jobs">{availableRecentJobs.map(({ card, application }) => <li className="home-page__recent-row home-page__record-job" key={card.card_key} data-home-record={`card:${card.card_key}`}><span className="home-page__company-mark" aria-hidden="true"><IconBuilding /></span><div className="home-page__row-copy"><button type="button" className="home-page__job-title" onClick={(event) => {
+      {availableRecentJobs.length === 0 ? <p className="home-page__empty">{copy('noRecentJobs')}</p> : <ul className="home-page__recent-list" aria-label={copy('recentList')}>{availableRecentJobs.map(({ card, application }) => <li className="home-page__recent-row home-page__record-job" key={card.card_key} data-home-record={`card:${card.card_key}`}><span className="home-page__company-mark" aria-hidden="true"><IconBuilding /></span><div className="home-page__row-copy"><button type="button" className="home-page__job-title" onClick={(event) => {
         pendingLinkedJob.current?.controller.abort()
         pendingLinkedJob.current = null
         setLinkedJobRead(null)
         setOpenedJob({ card, opener: { trigger: event.currentTarget } })
-      }}>{jobTitle(card)}</button><span>{card.posting.identity.company_name?.value || 'Company not specified'}</span><span>{application ? `Application: ${savedApplicationStatus(application).status}` : 'Saved · No application recorded'}</span></div>{!application && <button className="home-page__record-action" type="button" disabled={applicationEditor !== null} onClick={() => void openApplication(card.card_key)}>Record application</button>}</li>)}</ul>}
+      }}>{jobTitle(card)}</button><span>{card.posting.identity.company_name?.value || copy('companyUnknown')}</span><span>{application ? copy('application', statusInRow(savedApplicationStatus(application).status, language)) : copy('noApplication')}</span></div>{!application && <button className="home-page__record-action" type="button" disabled={applicationEditor !== null} onClick={() => void openApplication(card.card_key)}>{copy('recordApplication')}</button>}</li>)}</ul>}
       </div></div>
     </section>
     {openedJob && <PostingCardDetails card={openedJob.card} isReadOnly

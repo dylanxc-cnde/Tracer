@@ -3,6 +3,7 @@ import { IconChevronRight } from '@tabler/icons-react'
 import type { PostingCard } from '../postings/types/postingCard'
 import { savedJobCompany, savedJobDistinctions, savedJobTitle } from './marketJobs'
 import type { MarketJobRead, SavedCardRoleDomains } from './marketJobs'
+import { useJobPageCopy } from './jobPageCopy'
 import './MarketRoleDomains.css'
 
 const missingLabel = 'Saved Cards without recorded domains'
@@ -38,6 +39,7 @@ type RoleDomainsProps = {
 }
 
 export function MarketRoleDomains({ cards, detailRead, missingJobNotice, onOpenJob, onDismiss }: RoleDomainsProps) {
+  const { copy } = useJobPageCopy()
   const { rows, withoutDomains } = useMemo(() => summarizeRoleDomains(cards), [cards])
   const [expandedGroup, setExpandedGroup] = useState<GroupKey | null>(null)
   const chart = useRef<HTMLDetailsElement>(null)
@@ -112,7 +114,7 @@ export function MarketRoleDomains({ cards, detailRead, missingJobNotice, onOpenJ
         collapseChart()
       }
     }}>
-      <summary onClick={() => { if (chart.current?.open) collapseChart() }}>Role domains in saved jobs</summary>
+      <summary onClick={() => { if (chart.current?.open) collapseChart() }}>{copy('roleDomains')}</summary>
       <div className="market-role-domains__body">
         {missingJobNotice && <p className="market-page__error" role="alert">{missingJobNotice}</p>}
         {total === 0 ? <p>No saved Cards to compare.</p> : <>

@@ -496,9 +496,7 @@ test('Profile and Goal are cancelled, skipped and confirmed separately with thei
   // Nothing was ever saved: each region explains its purpose and offers the start action.
   // Unfilled information is unknown and never presented as a gap.
   await expect(profile).toContainText('No background or skills added yet.')
-  await expect(profile).toContainText('Unfilled information stays unknown.')
   await expect(goal).toContainText('No preferences added yet.')
-  await expect(goal).toContainText('Unfilled information stays unknown.')
   await expect(profile.getByRole('textbox')).toHaveCount(0)
   await expect(profile.getByRole('button', { name: SAVE_PROFILE, exact: true })).toHaveCount(0)
   expect(puts.profile).toHaveLength(0)

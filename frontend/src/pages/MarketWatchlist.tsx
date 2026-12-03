@@ -6,6 +6,7 @@ import { postingSourceCheckLabels } from '../postings/sourceCheckLabels'
 import type { PostingCard, PostingSourceObservation, PostingWatchChange, WatchedPostingCard, WatchedPostingCardIdentity } from '../postings/types/postingCard'
 import { jobIdentityDistinctions, savedJobCompany, savedJobIdentity, savedJobTitle } from './marketJobs'
 import type { MarketJobRead } from './marketJobs'
+import { useJobPageCopy } from './jobPageCopy'
 import './MarketWatchlist.css'
 
 type Recovery = { change: PostingWatchChange; status: 'check' | 'retry' | 'changed' }
@@ -75,6 +76,7 @@ function watchJobPresentation(row: WatchedPostingCard | undefined, cachedCard: P
 }
 
 export function MarketWatchlist({ ref, cards, detailRead, onOpenJob, onDismiss }: WatchlistProps) {
+  const { copy } = useJobPageCopy()
   const [isOpen, setIsOpen] = useState(false)
   const [watched, setWatched] = useState<WatchedPostingCard[] | null>(null)
   const [selection, setSelection] = useState('')
@@ -297,7 +299,7 @@ export function MarketWatchlist({ ref, cards, detailRead, onOpenJob, onDismiss }
 
   return (
     <details className="market-watchlist" onToggle={handleToggle}>
-      <summary ref={summary}>Watchlist</summary>
+      <summary ref={summary}>{copy('watchlist')}</summary>
       {isOpen && <div className="market-watchlist__body">
         <div role="status">
           {(isReading || (watched === null && !readError)) && <p>Loading watchlist…</p>}

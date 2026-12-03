@@ -183,6 +183,7 @@ for (const width of [1440, 900]) {
       savedIdentityCard(SPARE_KEY, DRESDEN_ADDRESS, { alias: otherAlias })] })
     const picker = section.getByRole('combobox', { name: 'Saved job to watch', exact: true })
     const caption = section.locator('.market-page__reference-title')
+    await expect(picker).toBeEnabled()
     await picker.press('Home')
     await page.keyboard.press('ArrowDown')
     await expect(picker).toHaveValue(KEY)

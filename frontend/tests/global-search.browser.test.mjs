@@ -1012,7 +1012,7 @@ for (const width of [1440, 900]) {
     const task = main.getByRole('textbox', { name: 'Task title', exact: true })
     if (!tablet) {
       await homeButton.press('Enter')
-      await main.getByText('Recorded applications (2)', { exact: true }).press('Enter')
+      await main.getByText('Applications (2)', { exact: true }).press('Enter')
       await main.getByRole('combobox', { name: 'Application date range', exact: true }).selectOption('30')
       await expect(target).toBeHidden()
       await task.fill('Ungespeicherte Erinnerung (DEMO)')
@@ -1132,7 +1132,7 @@ for (const width of [1440, 900]) {
       })
       await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Home', exact: true }).press('Enter')
       const main = page.getByRole('main')
-      await main.getByText('Recorded applications (2)', { exact: true }).press('Enter')
+      await main.getByText('Applications (2)', { exact: true }).press('Enter')
       const target = main.locator(`[data-home-record="application:${applicationId}"]`)
       const other = main.locator(`[data-home-record="application:${otherId}"]`)
       const editing = editTarget ? target : other

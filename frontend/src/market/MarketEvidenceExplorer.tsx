@@ -12,6 +12,7 @@ import type { TrackingConditions } from './marketTracking'
 import type { MarketRelinkCandidate } from './marketCardRelinkApi'
 import type { MarketCardOrigin } from './observationCardOrigin'
 import type { MarketJobRead } from '../pages/marketJobs'
+import { useJobPageCopy } from '../pages/jobPageCopy'
 import './MarketEvidenceExplorer.css'
 
 const ObservationMap = lazy(() => import('./MarketObservationMap').then(module => ({ default: module.MarketObservationMap })))
@@ -84,6 +85,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   cardRead: MarketJobRead | null
   missingCardKeys: ReadonlySet<string>
 }) {
+  const { copy } = useJobPageCopy()
   const [observation, setObservation] = useState<MarketObservation | null>(returnTo?.observation ?? null)
   const [hasRead, setHasRead] = useState(Boolean(returnTo && !returnTo.recheckBeforeFocus))
   const [observationWorkspaceFile, setObservationWorkspaceFile] = useState(returnTo?.workspaceFile ?? (returnTo ? workspaceFile : undefined))
@@ -409,7 +411,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   }}>
     <summary ref={summary} onClick={event => {
       if (event.currentTarget.closest('details')?.open) onDismissCard()
-    }}>Explore observed jobs</summary>
+    }}>{copy('observedJobs')}</summary>
     <div className="market-evidence__content">
       <form className="market-evidence__import" onSubmit={event => {
         event.preventDefault()

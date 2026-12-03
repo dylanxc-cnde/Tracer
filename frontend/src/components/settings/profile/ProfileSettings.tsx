@@ -1,12 +1,13 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, type FormEvent } from 'react'
 import type { useProfileSettings } from '../../../settings/useProfileSettings'
 import { CandidateWorkspace } from '../../profile/CandidateWorkspace'
+import { useFirstVisitLanguage } from '../../../firstVisitLanguage'
 import './ProfileSettings.css'
 
 const userFields = [
-  { name: 'display_name', label: 'Display name', autoComplete: 'nickname', help: 'Used in your greeting. Leave blank to clear it.' },
-  { name: 'surname', label: 'Surname', autoComplete: 'family-name', help: 'Your profile avatar uses the first visible character of your surname.' },
-  { name: 'avatar_character', label: 'Avatar character', autoComplete: 'off', help: 'Choose one character, such as 王 or É. Leave blank to use your surname.' },
+  { name: 'display_name', autoComplete: 'nickname' },
+  { name: 'surname', autoComplete: 'family-name' },
+  { name: 'avatar_character', autoComplete: 'off' },
 ] as const
 
 const feedbackText = {
@@ -17,6 +18,7 @@ const feedbackText = {
 } as const
 
 export function ProfileSettings({ profile }: { profile: ReturnType<typeof useProfileSettings> }) {
+  const { t } = useFirstVisitLanguage()
   const { user: userSettings, draft, draftAttribution, work, error, readRequired, reviewedFields, hasChanges, feedback } = profile
   const form = useRef<HTMLFormElement>(null)
   const status = useRef<HTMLParagraphElement>(null)
@@ -60,25 +62,26 @@ export function ProfileSettings({ profile }: { profile: ReturnType<typeof usePro
     <div className="profile-settings">
       <section aria-labelledby="settings-user-information-title">
         <h2 id="settings-user-information-title" className="profile-settings__section-title">
-          User information
+          {t('userInformation')}
         </h2>
         <div className="profile-settings__group" aria-busy={isLoading || working}>
           {isLoading ? (
-            <p className="profile-settings__message" role="status">Loading your settings…</p>
+            <p className="profile-settings__message" role="status">{t('loadingProfile')}</p>
           ) : userSettings === null ? (
             <div className="profile-settings__load-error">
               <p className="profile-settings__error" role="alert">{error}</p>
-              <button type="button" onClick={() => void profile.load()}>Try again</button>
+              <button type="button" onClick={() => void profile.load()}>{t('retry')}</button>
             </div>
           ) : (
             <form ref={form} onSubmit={handleSave}>
-              {userFields.map(({ name, label, autoComplete, help }) => {
+              {userFields.map(({ name, autoComplete }) => {
+                const label = t(name)
                 const inputId = `settings-${name.replaceAll('_', '-')}`
                 return (
                   <div className="profile-settings__field" key={name}>
                     <div>
                       <label htmlFor={inputId}>{label}</label>
-                      <p id={`${inputId}-help`}>{help}</p>
+                      <p id={`${inputId}-help`}>{t(`${name}_help`)}</p>
                       {reviewedFields.includes(name) && <p id={`${inputId}-saved`} className="profile-settings__saved-value">
                         Saved {label.toLowerCase()}{': '}<bdi>{userSettings[name] ?? 'Not set'}</bdi>
                       </p>}
@@ -104,9 +107,9 @@ export function ProfileSettings({ profile }: { profile: ReturnType<typeof usePro
               </div>}
               <div className="profile-settings__footer">
                 <p className="profile-settings__status" role="status" ref={status} tabIndex={-1}>
-                  {work === 'save' ? 'Saving…' : work === 'read' ? 'Reading saved profile…'
+                  {work === 'save' ? t('profileSaving') : work === 'read' ? 'Reading saved profile…'
                     : readRequired ? 'Saved profile needs confirmation.'
-                      : feedback ? feedbackText[feedback] : hasChanges ? 'Unsaved changes' : 'No unsaved changes.'}
+                      : feedback === 'saved' ? t('profileSaved') : feedback ? feedbackText[feedback] : hasChanges ? t('profileDirty') : t('profileIdle')}
                 </p>
                 <div className="profile-settings__actions">
                   <button type="button" onClick={event => void handleCancel(event.currentTarget)}
@@ -114,7 +117,7 @@ export function ProfileSettings({ profile }: { profile: ReturnType<typeof usePro
                     Cancel
                   </button>
                   <button type="submit" className="button--primary" disabled={working || readRequired || !hasChanges}>
-                    Save changes
+                    {t('saveProfile')}
                   </button>
                 </div>
               </div>

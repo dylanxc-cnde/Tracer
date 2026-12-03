@@ -694,7 +694,7 @@ test('HF-SEEDED many records with long German text render from server facts with
   await expect(page.locator('details.home-page__completed li')).toHaveText('Erledigte Aufgabe (DEMO)')
 
   // Upcoming: today's event, the deadline in two days and the task due in five; cancelled event absent.
-  await expect(page.getByRole('list', { name: 'Upcoming records' }).getByRole('listitem'))
+  await expect(page.getByRole('list', { name: 'Upcoming events and tasks' }).getByRole('listitem'))
     .toContainText([LONG_EVENT, 'Bewerbungsfrist Stadtwerke (DEMO)', 'Portfolio-Link prüfen (DEMO)'])
   await expect(page.getByText('Abgesagter Termin (DEMO)')).toHaveCount(0)
 
@@ -707,10 +707,10 @@ test('HF-SEEDED many records with long German text render from server facts with
   await expect(jobs.nth(0)).toContainText(LONG_TITLE)
   await expect(jobs.nth(0)).toContainText('Application: applied')
   await expect(jobs.nth(0).getByRole('button', { name: 'Record application' })).toHaveCount(0)
-  await expect(jobs.nth(1)).toContainText('Saved · No application recorded')
+  await expect(jobs.nth(1)).toContainText('Saved · No application')
   await expect(jobs.nth(1).getByRole('button', { name: 'Record application' })).toBeVisible()
   await page.locator('details.home-page__application-history > summary').click()
-  await expect(page.locator('details.home-page__application-history > summary')).toHaveText('Recorded applications (2)')
+  await expect(page.locator('details.home-page__application-history > summary')).toHaveText('Applications (2)')
   await expect(page.locator('details.home-page__application-history li')).toContainText(['Job deleted · interviewing', `${LONG_TITLE} · applied`])
 
   await expect(region(page, 'Recent activity').getByRole('listitem'))
@@ -734,6 +734,31 @@ test('HF-SEEDED many records with long German text render from server facts with
   }
   expect(state.unexpected, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
+
+for (const viewport of VIEWPORTS) {
+  test(`Home tasks and applications follow the selected language at ${viewport.width}px`, async ({ page, context, baseURL }) => {
+    const state = makeState(seededRecords())
+    await installHome({ context, baseURL, state })
+    await openHome(page, viewport)
+    await page.getByText('Applications (2)', { exact: true }).press('Enter')
+    for (const [locale, addTask, taskTitle, search, applications, status, recent] of [
+      ['en', 'Add task', 'Task title', 'Your search', 'Applications', 'Applied', 'Recent jobs'],
+      ['zh-CN', '添加任务', '任务名称', '求职进度', '申请', '已投递', '近期岗位'],
+      ['de', 'Aufgabe hinzufügen', 'Aufgabentitel', 'Deine Stellensuche', 'Bewerbungen', 'Beworben', 'Neueste Stellen'],
+      ['fr', 'Ajouter la tâche', 'Intitulé de la tâche', 'Votre recherche', 'Candidatures', 'Envoyée', 'Offres récentes'],
+    ]) {
+      await page.locator('.app-shell__language').selectOption(locale)
+      await expect(page.getByRole('form', { name: addTask }).getByLabel(taskTitle)).toBeVisible()
+      const history = region(page, search)
+      await expect(history.getByText(`${applications} (2)`, { exact: true })).toBeVisible()
+      await expect(history.getByRole('search').locator('option[value="applied"]')).toHaveText(status)
+      const date = new Intl.DateTimeFormat(locale === 'en' ? 'en-GB' : locale, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(dateOf(-1)))
+      await expect(history.getByRole('listitem').filter({ hasText: LONG_TITLE }).locator('time')).toHaveText(date)
+      await expect(region(page, recent).getByRole('button', { name: LONG_TITLE, exact: true })).toBeVisible()
+    }
+    expect(state.writes).toEqual([])
+  })
+}
 
 // ------------------------------------------------------------------------ tasks
 
@@ -1064,7 +1089,7 @@ for (const viewport of VIEWPORTS) {
     await openHome(page, viewport)
 
     const history = region(page, 'Your search').locator('details.home-page__application-history')
-    await history.getByText('Recorded applications (6)', { exact: true }).press('Enter')
+    await history.getByText('Applications (6)', { exact: true }).press('Enter')
     const filter = history.getByRole('textbox', { name: 'Filter by CV or cover letter version', exact: true })
     const dateFilter = history.getByRole('combobox', { name: 'Application date range', exact: true })
     const statusFilter = history.getByRole('combobox', { name: 'Application status', exact: true })
@@ -1230,7 +1255,7 @@ for (const viewport of VIEWPORTS) {
     } })
     await openHome(page, viewport)
     const history = region(page, 'Your search').locator('details.home-page__application-history')
-    await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+    await history.getByText('Applications (1)', { exact: true }).press('Enter')
     const statusFilter = history.getByRole('combobox', { name: 'Application status', exact: true })
     const row = history.getByRole('listitem')
     const draft = row.getByRole('form', { name: 'Change application status', exact: true })
@@ -1310,7 +1335,7 @@ test('Home keeps the newer application status when an older save receipt arrives
   } })
   await openHome(page, VIEWPORTS[0])
   const history = region(page, 'Your search').locator('details.home-page__application-history')
-  await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+  await history.getByText('Applications (1)', { exact: true }).press('Enter')
   const statusFilter = history.getByRole('combobox', { name: 'Application status', exact: true })
   const materialFilter = history.getByRole('textbox', { name: 'Filter by CV or cover letter version', exact: true })
   const row = history.getByRole('listitem')
@@ -1371,7 +1396,7 @@ test.describe('Home application filters in Europe/Berlin', () => {
     await installHome({ context, baseURL, state })
     await openHome(page, VIEWPORTS[0])
     const history = region(page, 'Your search').locator('details.home-page__application-history')
-    await history.getByText('Recorded applications (2)', { exact: true }).press('Enter')
+    await history.getByText('Applications (2)', { exact: true }).press('Enter')
     const dateFilter = history.getByRole('combobox', { name: 'Application date range', exact: true })
     await expect(history.getByRole('textbox', { name: 'Filter by CV or cover letter version', exact: true })).toHaveCount(0)
     await expect(dateFilter).toHaveValue('all')
@@ -1494,7 +1519,7 @@ for (const viewport of VIEWPORTS) {
     await expect(form).toHaveCount(0)
 
     const history = search.locator('details.home-page__application-history')
-    await history.getByText('Recorded applications (2)', { exact: true }).press('Enter')
+    await history.getByText('Applications (2)', { exact: true }).press('Enter')
     const records = history.getByRole('listitem')
     const savedRecord = records.filter({ hasText: LONG_TITLE })
     const olderRecord = records.filter({ hasText: oldTitle })
@@ -1597,7 +1622,7 @@ test('Home refresh replaces a Market application draft when another client recor
   })
   await form.getByLabel('Application date', { exact: true }).fill(dateOf(-2))
   const history = search.locator('details.home-page__application-history')
-  await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+  await history.getByText('Applications (1)', { exact: true }).press('Enter')
   const filter = history.getByRole('textbox', { name: 'Filter by CV or cover letter version', exact: true })
   const dateFilter = history.getByRole('combobox', { name: 'Application date range', exact: true })
   await dateFilter.selectOption('30')
@@ -1654,7 +1679,7 @@ test('Home verifies its own Market application after losing the save response', 
   await expect(metric(page, 'Active applications')).toHaveText('1')
   await expect(search.getByText('An application is already recorded for this job.', { exact: true })).toHaveCount(0)
   const history = search.locator('details.home-page__application-history')
-  await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+  await history.getByText('Applications (1)', { exact: true }).press('Enter')
   await expect(history.getByRole('listitem')).toContainText(`CV version: ${cvVersion}`)
   expect(state.writes).toHaveLength(1)
   expect(postingReads()).toEqual(expectedReads)
@@ -1727,7 +1752,7 @@ for (const { field, label, wrongVersion } of [
     await retry.press('Enter')
     await expect(form).toHaveCount(0)
     const history = search.locator('details.home-page__application-history')
-    await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+    await history.getByText('Applications (1)', { exact: true }).press('Enter')
     await expect(history.getByRole('listitem')).toContainText(`CV version: ${cvVersion}`)
     await expect(history.getByRole('listitem')).toContainText(`Cover letter version: ${coverLetterVersion}`)
     await expect(history.getByRole('listitem')).not.toContainText(wrongVersion)
@@ -1751,8 +1776,8 @@ test('HF-APP-REC an application is recorded only by an explicit submit and every
 
   // Saving a job is not applying: two saved Cards, no application, no POST.
   await expect(jobs).toHaveCount(2)
-  await expect(jobs.nth(0)).toContainText('Saved · No application recorded')
-  await expect(jobs.nth(1)).toContainText('Saved · No application recorded')
+  await expect(jobs.nth(0)).toContainText('Saved · No application')
+  await expect(jobs.nth(1)).toContainText('Saved · No application')
   await expect(metric(page, 'Active applications')).toHaveText('0')
   await expect(page.locator('details.home-page__application-history')).toHaveCount(0)
   expect(posts()).toHaveLength(0)
@@ -1796,7 +1821,7 @@ test('HF-APP-REC an application is recorded only by an explicit submit and every
   await expect(jobs.nth(0).getByRole('button', { name: 'Record application' })).toHaveCount(0)
   await expect(jobs.nth(1).getByRole('button', { name: 'Record application' })).toBeVisible()
   await page.locator('details.home-page__application-history > summary').click()
-  await expect(page.locator('details.home-page__application-history > summary')).toHaveText('Recorded applications (1)')
+  await expect(page.locator('details.home-page__application-history > summary')).toHaveText('Applications (1)')
   await expect(page.locator('details.home-page__application-history li')).toContainText(`${LONG_TITLE} · applied`)
   await expect(region(page, 'Recent activity').getByRole('listitem')).toHaveText([/Application recorded/])
   await expect(page.locator('.home-page__summary')).toHaveText(/\b1\b active application\b/)
@@ -1863,7 +1888,7 @@ for (const viewport of VIEWPORTS) {
     const starts = draft.getByLabel('Starts (local time)', { exact: true })
     const upcomingHeading = heading(page, 'Upcoming')
     const history = region(page, 'Your search').locator('details.home-page__application-history')
-    await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+    await history.getByText('Applications (1)', { exact: true }).press('Enter')
     const fromApplication = history.getByRole('button', { name: `View linked job: ${LONG_TITLE}`, exact: true })
     const dialog = page.getByRole('dialog')
     const plan = dialog.getByRole('button', { name: 'Plan follow-up', exact: true })
@@ -2060,7 +2085,7 @@ for (const viewport of VIEWPORTS) {
     await expect(recent.getByRole('listitem')).toHaveCount(5)
     await expect(recent).not.toContainText(currentTitle)
     const history = region(page, 'Your search').locator('details.home-page__application-history')
-    await history.getByText('Recorded applications (3)', { exact: true }).press('Enter')
+    await history.getByText('Applications (3)', { exact: true }).press('Enter')
     const targetRow = history.getByRole('listitem').filter({ has: page.getByText(`CV version: ${version}`, { exact: true }) })
     const open = targetRow.getByRole('button', { name: 'View application activity', exact: true })
     const duplicateOpen = history.getByRole('listitem').filter({ has: page.getByText(`CV version: ${duplicateVersion}`, { exact: true }) })
@@ -2093,7 +2118,7 @@ for (const viewport of VIEWPORTS) {
     const range = main.getByRole('combobox', { name: 'Time range', exact: true })
     const scope = main.getByText(/^Activity for /)
     const rows = main.getByRole('listitem')
-    const back = main.getByRole('button', { name: 'Back to recorded applications', exact: true })
+    const back = main.getByRole('button', { name: 'Back to applications', exact: true })
     try {
       await open.press('Enter')
       await expect(heading).toBeFocused()
@@ -2193,7 +2218,7 @@ for (const viewport of VIEWPORTS) {
     for (const query of annualActivityReads.slice(annualBeforeBack)) expect(query).toEqual(annualActivityReads[0])
     expect(activityReads).toHaveLength(activityBeforeBack)
     if (tablet) {
-      const summary = history.getByText('Recorded applications (2)', { exact: true })
+      const summary = history.getByText('Applications (2)', { exact: true })
       await expect(summary).toBeFocused()
       await expect(summary).toBeInViewport()
       await expect(open).toHaveCount(0)
@@ -2281,7 +2306,7 @@ test('Home application Activity waits for a verified title when older Home omitt
   } })
   await openHome(page, VIEWPORTS[0])
   const history = region(page, 'Your search').locator('details.home-page__application-history')
-  await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+  await history.getByText('Applications (1)', { exact: true }).press('Enter')
   const row = history.getByRole('listitem')
   await expect(row.getByText('Saved job', { exact: true })).toBeVisible()
   const open = row.getByRole('button', { name: 'View application activity', exact: true })
@@ -2365,7 +2390,7 @@ for (const viewport of VIEWPORTS) {
     } })
     await openHome(page, viewport)
     const history = region(page, 'Your search').locator('details.home-page__application-history')
-    const summary = history.getByText('Recorded applications (2)', { exact: true })
+    const summary = history.getByText('Applications (2)', { exact: true })
     const row = history.getByRole('listitem').filter({ hasText: LONG_TITLE })
     const missingRow = history.getByRole('listitem').filter({ hasText: 'Job deleted · withdrawn' })
     const opener = row.getByRole('button', { name: `View linked job: ${LONG_TITLE}`, exact: true })
@@ -2716,7 +2741,7 @@ async function verifiedApplicationStatusEditor({ page, context, baseURL, viewpor
   await mainNavigation(page).getByRole('button', { name: 'Activity', exact: true }).press('Enter')
   const main = page.getByRole('main')
   const recorded = main.getByRole('listitem').filter({ hasText: 'Application recorded · Applied' })
-  await recorded.getByRole('button', { name: 'Open recorded application', exact: true }).press('Enter')
+  await recorded.getByRole('button', { name: 'Open application', exact: true }).press('Enter')
   const row = main.locator(`[data-home-record="application:${application.application_id}"]`)
   const viewActivity = row.getByRole('button', { name: 'View application activity', exact: true })
   await expect(viewActivity).toBeFocused()
@@ -2790,7 +2815,7 @@ for (const viewport of VIEWPORTS) {
     await viewActivity.press('Enter')
     const resultingActivity = main.getByRole('listitem').filter({ hasText: 'Application status changed · Interviewing' })
     await expect(resultingActivity).toHaveCount(1)
-    await resultingActivity.getByRole('button', { name: 'Open recorded application', exact: true }).press('Enter')
+    await resultingActivity.getByRole('button', { name: 'Open application', exact: true }).press('Enter')
     await expect(viewActivity).toBeFocused()
     await expect(row).toContainText(`${LONG_TITLE} · interviewing`)
     await expect(row.getByText('CV version: Original CV (DEMO)', { exact: true })).toBeVisible()
@@ -3169,7 +3194,7 @@ for (const viewport of VIEWPORTS) {
     }
     expect(state.writes).toEqual([{ key: 'POST /home/events', path: '/home/events', body: savedEvent }])
 
-    const upcomingRows = upcoming.getByRole('list', { name: 'Upcoming records', exact: true }).getByRole('listitem')
+    const upcomingRows = upcoming.getByRole('list', { name: 'Upcoming events and tasks', exact: true }).getByRole('listitem')
     const opener = upcomingRows.filter({ hasText: LONG_EVENT }).getByRole('button', { name: `View linked job: ${LONG_EVENT}`, exact: true })
     await expect(opener).toBeVisible()
     const reads = count(state, 'GET /home/overview')
@@ -3317,7 +3342,7 @@ test('HF-EVENT-ADJ adjusting an event validates first, then moves Today, Upcomin
   await openHome(page, VIEWPORTS[0])
   const posts = () => bodiesOf(state, 'POST /home/events')
   const patches = () => bodiesOf(state, 'PATCH /home/events/:id')
-  const upcoming = page.getByRole('list', { name: 'Upcoming records' }).getByRole('listitem')
+  const upcoming = page.getByRole('list', { name: 'Upcoming events and tasks' }).getByRole('listitem')
   const today = region(page, 'Today')
   const featured = today.getByRole('article')
   const adjustEvent = today.getByRole('button', { name: 'Adjust event', exact: true })
@@ -3538,7 +3563,7 @@ for (const viewport of VIEWPORTS) {
     await page.goto('/')
     await mainNavigation(page).getByRole('button', { name: 'Activity', exact: true }).press('Enter')
     const main = page.getByRole('main')
-    await main.getByRole('button', { name: 'Open recorded application', exact: true }).press('Enter')
+    await main.getByRole('button', { name: 'Open application', exact: true }).press('Enter')
     const applicationRow = main.locator(`[data-home-record="application:${applicationId}"]`)
     const viewActivity = applicationRow.getByRole('button', { name: 'View application activity', exact: true })
     await expect(viewActivity).toBeFocused()
@@ -4073,7 +4098,7 @@ test('Home attaches an explicitly chosen saved assessment and reads only that re
     cv_version: 'Lebenslauf für Energieversorgung, Fassung 3', assessment: reference,
   }])
   expect(count(state, 'GET /home/applications/:id/assessment')).toBe(0)
-  await search.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+  await search.getByText('Applications (1)', { exact: true }).press('Enter')
   const open = search.getByRole('button', { name: 'View attached assessment', exact: true })
   await open.press('Enter')
   const recorded = search.getByRole('region', { name: 'Assessment attached to this application', exact: true })
@@ -4363,7 +4388,7 @@ test('R042-02 Home keeps an attached later assessment visible while changing the
     application_id: expect.stringMatching(UUID_PATTERN), card_key: card.card_key, applied_on: '2026-08-22',
     cv_version: cvName, cover_letter_version: letterName, assessment: reference,
   }])
-  await search.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+  await search.getByText('Applications (1)', { exact: true }).press('Enter')
   await search.getByRole('button', { name: 'View attached assessment', exact: true }).press('Enter')
   await expect(region(page, 'Assessment attached to this application')).toContainText('Review 1, saved revision 2')
   expect(state.unexpected).toEqual([])
@@ -4446,7 +4471,7 @@ test('R035-03 Home reads an exact legacy assessment with unavailable and empty e
   await expect(form).toHaveCount(0)
   expect(bodiesOf(state, 'POST /home/applications')[0].assessment).toEqual({ match_id: legacy.match_id, revision: legacy.revision })
   expect(count(state, 'GET /home/applications/:id/assessment')).toBe(0)
-  await search.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+  await search.getByText('Applications (1)', { exact: true }).press('Enter')
   const open = search.getByRole('button', { name: 'View attached assessment', exact: true })
   await open.press('Enter')
   const recorded = region(page, 'Assessment attached to this application')
@@ -4553,7 +4578,7 @@ test('NS14 Home records and reads exact optional material text from one applicat
   expect(recorded).not.toHaveProperty('cv_text')
   expect(recorded).not.toHaveProperty('cover_letter_text')
 
-  await search.getByText('Recorded applications (2)', { exact: true }).press('Enter')
+  await search.getByText('Applications (2)', { exact: true }).press('Enter')
   const open = search.getByRole('button', { name: 'View material versions', exact: true })
   await expect(open).toHaveCount(1)
   await open.press('Enter')
@@ -5020,7 +5045,7 @@ for (const viewport of VIEWPORTS) {
         application_id: expect.stringMatching(UUID_PATTERN), card_key: berlin.card_key, applied_on: dateOf(0),
         cv_version: savedCV.cv_version, cv_text: body,
       })
-      await search.getByText('Recorded applications (3)', { exact: true }).press('Enter')
+      await search.getByText('Applications (3)', { exact: true }).press('Enter')
       await search.getByRole('listitem').filter({ hasText: LONG_TITLE }).getByRole('button', { name: 'View material versions', exact: true }).press('Enter')
       await expect(region(page, 'Saved material versions').locator('pre')).toHaveText(body, { useInnerText: false })
       expect(readIDs.at(-1)).toBe(sent.application_id)
@@ -5152,7 +5177,7 @@ for (const viewport of VIEWPORTS) {
       application_id: expect.stringMatching(UUID_PATTERN), card_key: berlin.card_key, applied_on: dateOf(0),
       cv_version: values[1][0], cover_letter_version: values[1][1], cv_text: values[1][2], cover_letter_text: values[1][3],
     })
-    await search.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+    await search.getByText('Applications (1)', { exact: true }).press('Enter')
     await search.getByRole('button', { name: 'View material versions', exact: true }).press('Enter')
     const recorded = region(page, 'Saved material versions')
     await expect(recorded.locator('pre')).toHaveCount(2)
@@ -5643,7 +5668,7 @@ for (const viewport of VIEWPORTS) {
     const status = history.getByRole('combobox', { name: 'Application status', exact: true })
     const open = history.getByRole('listitem').filter({ hasText: `CV version: ${savedVersion}` })
       .getByRole('button', { name: 'View application activity', exact: true })
-    const summary = history.getByText('Recorded applications (2)', { exact: true })
+    const summary = history.getByText('Applications (2)', { exact: true })
     if (await history.getAttribute('open') === null) await summary.press('Enter')
     await version.fill('Berlin rail')
     await date.selectOption('30')
@@ -5664,13 +5689,13 @@ for (const viewport of VIEWPORTS) {
     const activityRows = main.getByRole('listitem')
     await expect(activityRows).toHaveCount(1)
     await expect(activityRows).toContainText(`CV version: ${savedVersion}`)
-    await expect(activityRows.getByRole('button', { name: 'Open recorded application', exact: true })).toBeVisible()
+    await expect(activityRows.getByRole('button', { name: 'Open application', exact: true })).toBeVisible()
     expect(activityScopes).toEqual([file, file])
 
     const beforeBackOverview = overviewScopes.length
     const beforeBackAnnual = annualScopes.length
     useCopy = true
-    await main.getByRole('button', { name: 'Back to recorded applications', exact: true }).press('Enter')
+    await main.getByRole('button', { name: 'Back to applications', exact: true }).press('Enter')
     const retryHome = main.getByRole('button', { name: 'Retry Home', exact: true })
     await expect(retryHome).toBeFocused()
     await expect(history).toHaveCount(0)
@@ -5687,7 +5712,7 @@ for (const viewport of VIEWPORTS) {
     await expect.poll(() => new Set(annualScopes.slice(beforeBackAnnual))).toEqual(new Set([file]))
     if (viewport.width === 900) {
       await open.press('Enter')
-      const direct = activityRows.getByRole('button', { name: 'Open recorded application', exact: true })
+      const direct = activityRows.getByRole('button', { name: 'Open application', exact: true })
       await expect(direct).toBeVisible()
       const beforeDirectOverview = overviewScopes.length
       useCopy = true
@@ -5724,7 +5749,7 @@ for (const viewport of VIEWPORTS) {
     if (viewport.width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     await openHome(page, viewport)
     const history = region(page, 'Your search').locator('details.home-page__application-history')
-    await history.getByText('Recorded applications (1)', { exact: true }).press('Enter')
+    await history.getByText('Applications (1)', { exact: true }).press('Enter')
     const view = history.getByRole('button', { name: `View linked job: ${SMALL_TITLE}`, exact: true })
     await view.press('Enter')
     const dialog = page.getByRole('dialog')
@@ -5767,7 +5792,7 @@ for (const viewport of VIEWPORTS) {
     await expect(byKey(picker, old)).not.toContainText(newestAddress)
     const recent = page.getByRole('list', { name: 'Recent saved jobs', exact: true })
     await expect(recent.getByRole('listitem')).toHaveCount(1)
-    await expect(recent.getByRole('listitem')).toContainText('No application recorded')
+    await expect(recent.getByRole('listitem')).toContainText('No application')
     await form.getByRole('button', { name: 'Remove link', exact: true }).press('Enter')
     await form.getByRole('button', { name: 'Hide saved jobs', exact: true }).press('Enter')
     await form.getByRole('button', { name: 'Link saved job', exact: true }).press('Enter')

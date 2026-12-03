@@ -172,7 +172,7 @@
 }
 
 .app-shell__navigation-label {
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 button {

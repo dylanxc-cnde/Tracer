@@ -21,11 +21,13 @@ import type {
 } from '../postings/types/postingCard'
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
 import type { MarketCardOrigin } from '../market/observationCardOrigin'
+import { useJobPageCopy } from './jobPageCopy'
 import './CardLibraryPage.css'
 
 type DetailRequest = { cardKey: string; controller?: AbortController }
 type HandoffStatus = 'retry' | 'missing' | 'continue' | PostingCardEditWorkspaceError['issue']
 type RefreshChange = { workspaceFile: string | null; card: PostingCard | null }
+const libraryReadFailed = Symbol('saved jobs read failed')
 
 export type CardLibraryReturn = { cardKey: string; workspaceFile: string | null; confirmedCards?: PostingCard[] }
 
@@ -59,13 +61,14 @@ type CardLibraryPageProps = {
 export function CardLibraryPage({
   matchReviewCardKey, matchReviewWorkspaceFile, marketReturn, onPlanFollowUp, onRecordApplication, onViewActivity, onOpenMarketObservation,
 }: CardLibraryPageProps) {
+  const { language, t, copy } = useJobPageCopy()
   const { syncPostingCardDeletion, syncPostingCardUpdate } =
     usePostingImportSession()
   const [cards, setCards] = useState<PostingCard[]>([])
   const [isLoadingCards, setIsLoadingCards] = useState(true)
   const [hasLoadedCards, setHasLoadedCards] = useState(false)
   const [deletingCardKeys, setDeletingCardKeys] = useState<ReadonlySet<string>>(() => new Set())
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | typeof libraryReadFailed | null>(null)
   const [openedCard, setOpenedCard] = useState<PostingCard | null>(null)
   const [isShowingOriginal, setIsShowingOriginal] = useState(false)
   const [openMatchInitially, setOpenMatchInitially] = useState(false)
@@ -121,9 +124,7 @@ export function CardLibraryPage({
         }
       } catch (caughtError: unknown) {
         if (isActive && !(matchReviewWorkspaceFile && caughtError instanceof PostingCardEditWorkspaceError)) {
-          setError(caughtError instanceof Error
-            ? libraryError(caughtError)
-            : 'Something went wrong while loading cards.')
+          setError(caughtError instanceof PostingCardEditWorkspaceError ? libraryError(caughtError) : libraryReadFailed)
         }
       } finally {
         if (isActive) {
@@ -183,11 +184,7 @@ export function CardLibraryPage({
     } catch (caughtError: unknown) {
       if (pendingRefresh.current !== confirmedCards) return
       if (caughtError instanceof PostingCardEditWorkspaceError) currentLibraryFile.current = null
-      if (caughtError instanceof Error) {
-        setError(libraryError(caughtError))
-      } else {
-        setError('Something went wrong while loading cards.')
-      }
+      setError(caughtError instanceof PostingCardEditWorkspaceError ? libraryError(caughtError) : libraryReadFailed)
     } finally {
       if (pendingRefresh.current === confirmedCards) {
         pendingRefresh.current = null
@@ -424,13 +421,14 @@ export function CardLibraryPage({
 
   const hasOpenedSavedCard = openedCard !== null && !matchCardMissing && cards.some((card) => card.card_key === openedCard.card_key)
   const returnMessage = marketReturn ? marketReturnMessage(handoffStatus) : null
-  let libraryStatus = 'Saved jobs in your workspace'
+  let libraryStatus: string = copy('savedJobs')
   if (isLoadingCards) {
-    libraryStatus = 'Refreshing…'
+    libraryStatus = copy(hasLoadedCards ? 'refreshing' : 'loadingJobs')
   } else if (openingCardKey !== null) {
-    libraryStatus = 'Opening saved card…'
+    libraryStatus = copy('openingCard')
   } else if (hasLoadedCards) {
-    libraryStatus = `${cards.length} saved ${cards.length === 1 ? 'job' : 'jobs'}`
+    const quantity = new Intl.NumberFormat(language).format(cards.length)
+    libraryStatus = copy(new Intl.PluralRules(language).select(cards.length) === 'one' ? 'savedOne' : 'savedMany').replace('{n}', quantity)
   }
 
   return (
@@ -439,7 +437,7 @@ export function CardLibraryPage({
         <section className="card-library-page__browser" aria-labelledby="card-library-title">
           <header className="card-library-page__header">
             <div>
-              <h1 id="card-library-title" className="page-title">Card library</h1>
+              <h1 id="card-library-title" className="page-title">{t('library')}</h1>
               <p className="card-library-page__count" role="status">
                 {libraryStatus}
               </p>
@@ -449,8 +447,8 @@ export function CardLibraryPage({
               type="button"
               onClick={handleLoadCards}
               disabled={isLoadingCards}
-              aria-label="Refresh card library"
-              title="Refresh card library"
+              aria-label={copy(error === libraryReadFailed ? 'retryJobs' : 'refreshLibrary')}
+              title={copy(error === libraryReadFailed ? 'retryJobs' : 'refreshLibrary')}
             >
               <IconRefresh aria-hidden="true" focusable="false" />
             </button>
@@ -460,11 +458,11 @@ export function CardLibraryPage({
             ref={listRegion}
             className="card-library-page__list-region"
             role="region"
-            aria-label="Saved jobs"
+            aria-label={copy('savedJobs')}
             tabIndex={-1}
             aria-busy={isLoadingCards}
           >
-            {error && <p role="alert">{error}</p>}
+            {error && <p role="alert">{error === libraryReadFailed ? copy('jobsReadFailed') : error}</p>}
             {marketReturn && handoffStatus && <div className="card-library-page__handoff">
               {returnMessage && <p role="alert">{returnMessage}</p>}
               {handoffStatus !== 'missing' && <button ref={returnAction} type="button" aria-disabled={openingCardKey !== null}
@@ -486,15 +484,11 @@ export function CardLibraryPage({
               }}>{handoffStatus === 'continue' ? 'Open match review' : 'Retry opening match'}</button>
             </>}
 
-            {cards.length === 0 && !isLoadingCards && (
+            {cards.length === 0 && !isLoadingCards && hasLoadedCards && !error && (
               <div className="card-library-page__empty">
                 <IconCopy aria-hidden="true" focusable="false" />
-                <h2>{hasLoadedCards ? 'No saved jobs yet' : 'Your saved jobs'}</h2>
-                <p>
-                  {hasLoadedCards
-                    ? 'Jobs you save from an import will appear here.'
-                    : 'Use the refresh arrow to load your card library.'}
-                </p>
+                <h2>{copy('emptyLibrary')}</h2>
+                <p>{copy('savedFromImport')}</p>
               </div>
             )}
             {cards.length > 0 && (

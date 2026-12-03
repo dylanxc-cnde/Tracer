@@ -17,6 +17,7 @@ import type { MarketMatchComparisonHandle } from './MarketMatchComparison'
 import { MarketObservationComparisonControls } from './MarketObservationComparisonControls'
 import { MarketWatchlist } from './MarketWatchlist'
 import type { MarketWatchlistHandle } from './MarketWatchlist'
+import { useJobPageCopy } from './jobPageCopy'
 import './MarketPage.css'
 
 type SavedJobs = (
@@ -62,6 +63,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   onOpenMarketObservation: (origin: MarketCardOrigin) => void
   returnAction?: { label: string; onReturn: () => void }
 }) {
+  const { t, copy } = useJobPageCopy()
   const [savedJobs, setSavedJobs] = useState<SavedJobs>({ status: 'loading', workspaceFile: observationWorkspaceFile })
   const savedJobsWorkspaceFile = savedJobs.workspaceFile
   const verifiedMarketWorkspace = useRef(observationWorkspaceFile)
@@ -342,15 +344,15 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
 
   let resultStatus: string | undefined
   if (savedJobs.status === 'ready') {
-    if (cards.length === 0) resultStatus = 'No saved jobs yet.'
-    else if (!referenceDomains) resultStatus = 'Choose a reference saved job to see related saved jobs.'
-    else if (referenceDomains.size === 0) resultStatus = 'This saved job has no recorded role domains.'
-    else if (relatedJobs.length === 0) resultStatus = 'No other saved jobs share a role domain.'
+    if (cards.length === 0) resultStatus = copy('relatedEmpty')
+    else if (!referenceDomains) resultStatus = copy('chooseReference')
+    else if (referenceDomains.size === 0) resultStatus = copy('noDomains')
+    else if (relatedJobs.length === 0) resultStatus = copy('noRelated')
   }
 
   return (
     <div className="market-page">
-      <h1 className="page-title">Market</h1>
+      <h1 className="page-title">{t('market')}</h1>
       {returnAction && <div className="market-page__return">
         <button className="market-page__action" type="button" onClick={returnAction.onReturn}>{returnAction.label}</button>
       </div>}
@@ -375,19 +377,19 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         onDismiss={() => dismissDetails('watchlist')}
       />
       <section aria-labelledby="market-related-jobs-title">
-        <h2 id="market-related-jobs-title" tabIndex={-1} ref={heading}>Related saved jobs</h2>
-        <p className="market-page__description">Compare role domains recorded in your saved Cards.</p>
-        {savedJobs.status === 'loading' && <p role="status">Loading saved jobs…</p>}
+        <h2 id="market-related-jobs-title" tabIndex={-1} ref={heading}>{copy('relatedJobs')}</h2>
+        <p className="market-page__description">{copy('compareDomains')}</p>
+        {savedJobs.status === 'loading' && <p role="status">{copy('loadingJobs')}</p>}
         {savedJobs.status === 'failed' && <>
           <p className="market-page__error" role="alert">{savedJobs.workspace
             ? 'Could not verify the original workspace. Reopen it and retry loading saved jobs.'
-            : 'Could not load saved jobs.'}</p>
-          <button className="market-page__action" type="button" onClick={handleRetryList}>Retry loading saved jobs</button>
+            : copy('jobsReadFailed')}</p>
+          <button className="market-page__action" type="button" onClick={handleRetryList}>{copy('retryJobs')}</button>
         </>}
         {cards.length > 0 && <label className="market-page__reference market-page__reference--related">
-          Reference saved job
+          {copy('referenceJob')}
           <select ref={referenceSelect} value={referenceKey} onChange={(event) => handleReferenceChange(event.target.value)}>
-            <option value="">Choose a saved job</option>
+            <option value="">{copy('chooseSavedJob')}</option>
             {cards.map((card) => <option key={card.card_key} value={card.card_key}>
               {[savedJobTitle(card), optionDistinctions.get(card.card_key), savedJobCompany(card)].filter(Boolean).join(' · ')}
             </option>)}
@@ -415,22 +417,22 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
                 <p className="market-page__company">{savedJobCompany(card)}</p>
                 {distinction && <p id={`market-related-context-${card.card_key}`} className="market-page__job-distinction">{distinction}</p>}
                 <dl className="market-page__reason">
-                  <dt>Shared role domains</dt>
+                  <dt>{copy('sharedDomains')}</dt>
                   <dd>{sharedDomains.join(' · ')}</dd>
                 </dl>
               </div>
               <button
                 className="market-page__action"
                 type="button"
-                aria-label={distinction ? `View saved job: ${title} · ${distinction}` : `View saved job: ${title}`}
+                aria-label={`${copy('viewSaved')}: ${title}${distinction ? ` · ${distinction}` : ''}`}
                 aria-haspopup="dialog"
                 aria-disabled={isOpening}
                 onClick={(event) => void handleOpenJob(card.card_key, event.currentTarget, 'related')}
-              >{isOpening ? 'Opening…' : 'View saved job'}</button>
+              >{copy(isOpening ? 'openingCard' : 'viewSaved')}</button>
               <button className="market-page__action" type="button" aria-expanded={comparedKey === card.card_key}
                 aria-controls={comparedKey === card.card_key ? 'market-match-comparison' : undefined}
                 aria-describedby={`market-related-${card.card_key}${distinction ? ` market-related-context-${card.card_key}` : ''}`}
-                onClick={event => handleCompareJob(card, event.currentTarget)}>Compare saved matches</button>
+                onClick={event => handleCompareJob(card, event.currentTarget)}>{copy('compareMatches')}</button>
               {status?.status === 'failed' && <p className="market-page__error" role="alert">{status.message}</p>}
             </li>
           })}

@@ -1,7 +1,8 @@
 import { IconBuilding, IconChevronRight, IconHistory, IconTrash } from '@tabler/icons-react'
+import { useJobPageCopy } from '../../pages/jobPageCopy'
 import { jobIdentityDistinctions, savedJobIdentity } from '../../postings/savedJobIdentity'
 import type { PostingCard } from '../../postings/types/postingCard'
-import { formatAddressPreview, formatEnumValue, visiblePostingText } from '../posting-card/details/PostingCardFormatters'
+import { formatAddressPreview, visiblePostingText } from '../posting-card/details/PostingCardFormatters'
 
 type CardLibraryProps = {
   cards: PostingCard[]
@@ -20,11 +21,13 @@ export function CardLibrary({
   onOpen,
   onShowOriginal,
 }: CardLibraryProps) {
+  const { copy } = useJobPageCopy()
   const rows = cards.map(card => {
     const identity = savedJobIdentity(card)
-    const title = visiblePostingText(identity.title) ?? 'Unknown position'
+    const title = visiblePostingText(card.posting_alias) ?? visiblePostingText(card.posting.identity.position_title?.value) ?? copy('unknownPosition')
     return {
       card, ...identity, title,
+      company: card.posting.identity.company_name?.value ?? copy('unknownCompany'),
       titleKey: title.normalize('NFC').trim().replace(/\s+/g, ' '),
       address: identity.address?.trim().replace(/\s+/g, ' ') ?? null,
     }
@@ -39,7 +42,7 @@ export function CardLibrary({
   const cardIds = new Map<string, string>()
   const distinctions = jobIdentityDistinctions(rows, cardKey => {
     const suffix = cardKey.slice(-8)
-    const label = `Card ID: ${shortIdCounts.get(suffix) === 1 ? suffix : cardKey}`
+    const label = `${copy('cardId')}: ${shortIdCounts.get(suffix) === 1 ? suffix : cardKey}`
     cardIds.set(cardKey, label)
     return label
   })
@@ -48,14 +51,14 @@ export function CardLibrary({
       {rows.map(({ card, cardKey, title, company, titleKey }) => {
         const posting = card.posting
         const distinction = distinctions.get(cardKey)
-        const detailsLabel = [`${title} at ${company}`, distinction].filter(Boolean).join(' · ')
+        const detailsLabel = [`${title} ${copy('atCompany')} ${company}`, distinction].filter(Boolean).join(' · ')
         const secondaryLabel = titleCounts.get(titleKey) === 1 ? title : detailsLabel
         const cardId = cardIds.get(cardKey)
-        const location = formatAddressPreview(posting.work_conditions.primary_address?.value ?? null) ?? 'Unknown location'
+        const location = formatAddressPreview(posting.work_conditions.primary_address?.value ?? null) ?? copy('unknownLocation')
         const workModes = posting.work_conditions.work_modes?.value ?? []
         const workMode = workModes.length > 0
-          ? workModes.map(formatEnumValue).join(' · ')
-          : 'Work mode not specified'
+          ? workModes.map(copy).join(' · ')
+          : copy('unknownMode')
         const isDeleting = deletingCardKeys.has(card.card_key)
         const isOpening = openingCardKey === card.card_key
 
@@ -71,7 +74,7 @@ export function CardLibrary({
               disabled={isDeleting}
               aria-disabled={isOpening}
               data-card-key={cardKey}
-              aria-label={`View details: ${detailsLabel}`}
+              aria-label={`${copy('viewDetails')}: ${detailsLabel}`}
               aria-haspopup="dialog"
             >
               <span className="card-library__company-mark" aria-hidden="true">
@@ -95,8 +98,8 @@ export function CardLibrary({
                 type="button"
                 onClick={() => onShowOriginal(card)}
                 disabled={isDeleting}
-                aria-label={`Show original: ${secondaryLabel}`}
-                title="Show original"
+                aria-label={`${copy('showOriginal')}: ${secondaryLabel}`}
+                title={copy('showOriginal')}
                 aria-haspopup="dialog"
               >
                 <IconHistory aria-hidden="true" focusable="false" />
@@ -106,8 +109,8 @@ export function CardLibrary({
                 type="button"
                 onClick={() => onDelete(card, secondaryLabel)}
                 disabled={isDeleting}
-                aria-label={`${isDeleting ? 'Deleting' : 'Delete'}: ${secondaryLabel}`}
-                title={isDeleting ? 'Deleting…' : 'Delete card'}
+                aria-label={`${copy(isDeleting ? 'deleting' : 'deleteJob')}: ${secondaryLabel}`}
+                title={isDeleting ? `${copy('deleting')}…` : copy('deleteCard')}
               >
                 <IconTrash aria-hidden="true" focusable="false" />
               </button>

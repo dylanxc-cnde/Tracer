@@ -1759,7 +1759,7 @@ for (const width of [1440, 900]) {
       await related.getByRole('button', { name: 'Retry loading saved jobs', exact: true }).press('Enter')
     }
     await expect(related.getByRole('combobox', { name: 'Reference saved job', exact: true })).toHaveValue(CARD_KEY)
-    await expect(related.getByRole('status')).toContainText('This saved job has no recorded role domains.')
+    await expect(related.getByRole('status')).toContainText('This saved job has no work areas listed.')
     const otherChoice = related.getByRole('combobox', { name: 'Other saved job', exact: true })
     await expect(otherChoice.locator(`option[value="${CARD_KEY}"]`)).toHaveCount(0)
     const compare = related.getByRole('button', { name: 'Compare selected jobs', exact: true })

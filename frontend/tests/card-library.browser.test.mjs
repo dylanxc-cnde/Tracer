@@ -57,6 +57,54 @@ async function openCardLibrary({ page, context, baseURL }, routes, initialPage =
   return { calls, unexpected }
 }
 
+for (const { width, locale, retry, failed, count, original, market, observe, related, nextLocale, nextObserved } of [
+  {
+    width: 1440, locale: 'de', market: 'Arbeitsmarkt',
+    retry: 'Gespeicherte Stellen erneut laden', failed: 'Gespeicherte Stellen konnten nicht geladen werden.',
+    count: '1 gespeicherte Stelle', original: 'Original anzeigen',
+    observe: 'Beobachtete Stellen ansehen', related: 'Ähnliche gespeicherte Stellen',
+    nextLocale: 'zh-CN', nextObserved: '浏览观察岗位',
+  },
+  {
+    width: 900, locale: 'fr', market: 'Marché',
+    retry: 'Recharger les offres enregistrées', failed: 'Impossible de charger les offres enregistrées.',
+    count: '1 offre enregistrée', original: 'Voir l’annonce originale',
+    observe: 'Explorer les offres observées', related: 'Offres enregistrées similaires',
+    nextLocale: 'en', nextObserved: 'Explore observed jobs',
+  },
+]) {
+  test(`Job pages localize a library retry and Market navigation at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    const company = 'Fiktives Verkehrsunternehmen'
+    const card = savedCard(A_KEY, A_IMPORT, A_CURRENT)
+    card.posting.identity.company_name = { origin: 'source', value: company }
+    let reads = 0
+    const { unexpected } = await openCardLibrary({ page, context, baseURL }, {
+      [`GET ${LIST_PATH}`]: route => ++reads === 1 ? route.fulfill({ status: 503 }) : route.fulfill({ json: [card] }),
+      [`GET ${ORIGINAL_PATH}`]: route => route.fulfill({ json: savedCard(A_KEY, A_IMPORT, A_ORIGINAL) }),
+    })
+    const language = page.locator('.app-shell__language')
+    await language.selectOption(locale)
+    const main = page.getByRole('main')
+    await expect(main.getByRole('alert')).toHaveText(failed)
+    await main.getByRole('button', { name: retry, exact: true }).press('Enter')
+    await expect(main.getByRole('status')).toHaveText(count)
+    await expect(main.getByText(company, { exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('localized-library.png'), animations: 'disabled' })
+    await main.getByRole('button', { name: `${original}: ${A_CURRENT}`, exact: true }).press('Enter')
+    await expect(page.getByRole('dialog').getByRole('heading', { name: A_ORIGINAL, exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await page.locator('.app-shell__navigation').getByRole('button', { name: market, exact: true }).press('Enter')
+    await expect(main.locator('summary').filter({ hasText: observe })).toBeVisible()
+    await expect(main.getByRole('heading', { name: related, exact: true })).toBeVisible()
+    await expect(main.locator('option').filter({ hasText: A_CURRENT })).toHaveCount(1)
+    await page.screenshot({ path: testInfo.outputPath('localized-market.png'), animations: 'disabled' })
+    await language.selectOption(nextLocale)
+    await expect(main.locator('summary').filter({ hasText: nextObserved })).toBeVisible()
+    expect(unexpected).toEqual([])
+  })
+}
+
 for (const width of [1440, 900]) {
   test(`R009-01 Card library uses visible saved titles at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })

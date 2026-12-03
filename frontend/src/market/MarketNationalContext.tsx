@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { useInformationHeight } from '../components/motion/useInformationHeight'
+import { useJobPageCopy } from '../pages/jobPageCopy'
 import { formatDay, isObservationDay, webUrl } from './observations'
 import './MarketNationalContext.css'
 
@@ -84,6 +85,7 @@ function NationalStock({ snapshot }: { snapshot: Snapshot }) {
 }
 
 export function MarketNationalContext() {
+  const { copy } = useJobPageCopy()
   const [load, setLoad] = useState<LoadState>({ status: 'idle' })
   const [snapshot, setSnapshot] = useState(() => acceptedSnapshot)
   const { frameRef, contentRef, animateHeight } = useInformationHeight()
@@ -121,7 +123,7 @@ export function MarketNationalContext() {
   return <details className="market-national-context information-details" onToggle={event => {
     if (event.currentTarget.open && load.status === 'idle') void handleLoad(false)
   }}>
-    <summary ref={summary}>German labour market context</summary>
+    <summary ref={summary}>{copy('nationalContext')}</summary>
     <div className="information-height" ref={frameRef}><div ref={contentRef}>
       <div className="market-national-context__body information-reveal">
         {loading && <p role="status">{snapshot ? 'Refreshing national snapshot…' : 'Loading national snapshot…'}</p>}

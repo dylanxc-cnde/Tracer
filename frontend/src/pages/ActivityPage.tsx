@@ -3,8 +3,8 @@ import { RecordedApplicationAssessment } from '../components/home/HomeApplicatio
 import { PostingCardDetails } from '../components/posting-card/details/PostingCardDetails'
 import { visiblePostingText } from '../components/posting-card/details/PostingCardFormatters'
 import { SearchResultViewer } from '../components/search/SearchResultViewer'
-import { activityLabels } from '../home/activityLabels'
-import { applicationStatusLabels } from '../home/applicationStatuses'
+import { useFirstVisitLanguage } from '../firstVisitLanguage'
+import { formatApplicationStatus } from '../home/applicationStatuses'
 import { getHomeActivityInWindow, localDate } from '../home/api/home'
 import type { ActivityApplicationStatus, ActivityEvent, ActivityIntent, ActivityLinkedJob, HomeActivityData } from '../home/types/home'
 import type { MarketCardOrigin } from '../market/observationCardOrigin'
@@ -12,12 +12,11 @@ import { getPostingCard, MissingPostingCardError, PostingCardEditWorkspaceError 
 import { postingCardEditWorkspace } from '../postings/cardEditWorkspace'
 import { rememberMissingPostingCard } from '../postings/currentPostingCards'
 import type { PostingCard } from '../postings/types/postingCard'
+import { formatDateTime } from '../presentation'
+import { activityMessage, type ActivityMessage } from './activityMessages'
 import './ActivityPage.css'
 
 const activityRanges = [7, 30, 90] as const
-const interviewScheduleFormat = new Intl.DateTimeFormat('en-GB', {
-  dateStyle: 'medium', timeStyle: 'short',
-})
 type ActivityRange = typeof activityRanges[number]
 
 export type ActivityCardReturn = {
@@ -27,13 +26,13 @@ export type ActivityCardReturn = {
 
 type MarketReturnStatus = 'finding' | 'opening' | 'continue' | 'retry' | 'legacy' | 'gone' | PostingCardEditWorkspaceError['issue']
 
-function marketReturnNotice(status: MarketReturnStatus | null) {
+function marketReturnNotice(status: MarketReturnStatus | null): ActivityMessage | null {
   switch (status) {
-    case 'retry': return 'Could not open the original saved job. Try again.'
-    case 'legacy': return 'Could not verify the original workspace. Open the job from Activity.'
-    case 'gone': return 'This saved job or its original activity row is no longer available.'
-    case 'workspace-changed': return 'The local workspace changed. Reopen the original workspace and try again.'
-    case 'workspace-unverified': return 'Could not verify the original workspace. Try again.'
+    case 'retry': return 'returnRetry'
+    case 'legacy': return 'returnLegacy'
+    case 'gone': return 'returnGone'
+    case 'workspace-changed': return 'workspaceChanged'
+    case 'workspace-unverified': return 'workspaceUnverified'
     default: return null
   }
 }
@@ -85,7 +84,7 @@ function groupActivity(rows: ActivityRow[]) {
   return [...days.values()]
 }
 
-type ActivityScope = { cardKey: string; title: string | null; missing: boolean; unnamedLabel: 'Saved job' | 'Untitled job' }
+type ActivityScope = { cardKey: string; title: string | null; missing: boolean; unnamedLabel: 'savedJob' | 'untitledJob' }
 
 function updateScope(scope: ActivityScope | undefined, jobs?: ActivityLinkedJob[]) {
   const job = scope && jobs?.find(item => item.card_key === scope.cardKey)
@@ -94,7 +93,7 @@ function updateScope(scope: ActivityScope | undefined, jobs?: ActivityLinkedJob[
     ...scope,
     title: job.card_missing ? scope.title : job.card_title,
     missing: job.card_missing,
-    unnamedLabel: job.card_missing ? scope.unnamedLabel : 'Untitled job',
+    unnamedLabel: job.card_missing ? scope.unnamedLabel : 'untitledJob',
   }
 }
 
@@ -107,19 +106,22 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
   onOpenMarketObservation: (origin: MarketCardOrigin, returnTo: ActivityCardReturn) => void
   onOpenWeeklyReview: (workspaceFile: string, trigger: HTMLButtonElement) => void
 }) {
+  const { t, language } = useFirstVisitLanguage()
+  const m = (message: ActivityMessage) => activityMessage(language, message)
+  const locale = language === 'en' ? 'en-GB' : language
   const applicationWorkspaceFile = initialIntent?.kind === 'application' ? initialIntent.returnTo.workspaceFile : undefined
   const [handedOffJob, setHandedOffJob] = useState<ActivityScope | undefined>(() => {
     if (!initialIntent) return undefined
     if (initialIntent.kind === 'application') {
       const { cardKey, title, missing } = initialIntent
-      return { cardKey, title: marketReturn ? null : title, missing: !marketReturn && missing, unnamedLabel: 'Saved job' }
+      return { cardKey, title: marketReturn ? null : title, missing: !marketReturn && missing, unnamedLabel: 'savedJob' }
     }
     const card = initialIntent.card
     return {
       cardKey: card.card_key,
       title: marketReturn ? null : visiblePostingText(card.posting_alias) ?? visiblePostingText(card.posting.identity.position_title?.value),
       missing: false,
-      unnamedLabel: 'Untitled job',
+      unnamedLabel:  'untitledJob',
     }
   })
   const [scopeCleared, setScopeCleared] = useState(marketReturn?.scopeCleared ?? false)
@@ -129,8 +131,8 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
   const [applicationsOnly, setApplicationsOnly] = useState(marketReturn?.applicationsOnly ?? initialIntent?.kind === 'application')
   const [returnStatus, setReturnStatus] = useState<MarketReturnStatus | null>(marketReturn ? 'finding' : null)
   const [isLoading, setIsLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [cardRead, setCardRead] = useState<{ row: ActivityRow; error: string | null } | null>(null)
+  const [error, setError] = useState<ActivityMessage | null>(null)
+  const [cardRead, setCardRead] = useState<{ row: ActivityRow; error: ActivityMessage | null } | null>(null)
   const [openedCard, setOpenedCard] = useState<{
     card: PostingCard; rowKey: string; canPlanFollowUp: boolean; returnedFromMarket: boolean
   } | null>(null)
@@ -207,7 +209,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
         })
       } catch (caught) {
         if (!request.signal.aborted) setError(applicationWorkspaceFile && caught instanceof PostingCardEditWorkspaceError
-          ? marketReturnNotice(caught.issue) : 'Activity could not be loaded. Please retry.')
+          ? marketReturnNotice(caught.issue) : 'loadFailed')
       } finally {
         if (!request.signal.aborted) setIsLoading(false)
       }
@@ -345,10 +347,10 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
         setReturnStatus(missing ? 'gone' : caught instanceof PostingCardEditWorkspaceError ? caught.issue : 'retry')
       } else {
         setCardRead({ row, error: missing
-          ? 'This saved job is no longer available. Its activity remains here.'
+          ? 'jobUnavailable'
           : caught instanceof PostingCardEditWorkspaceError
-            ? 'Could not verify the original workspace. Reopen it and try this job again.'
-            : 'Could not open the saved job. Try again.' })
+            ? 'jobWorkspaceUnverified'
+            : 'jobReadFailed' })
       }
     } finally {
       if (cardRequest.current === request) cardRequest.current = null
@@ -377,52 +379,53 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
       <header className="activity-page__header">
         <div className="activity-page__title-actions">
           <h1 ref={heading} tabIndex={-1} id="activity-page-title" className="page-title"
-            aria-describedby={scopedJob ? 'activity-job-scope' : undefined}>Activity</h1>
-          {onReturnToApplications && <button type="button" onClick={onReturnToApplications}>Back to recorded applications</button>}
+            aria-describedby={scopedJob ? 'activity-job-scope' : undefined}>{t('activity')}</h1>
+          {onReturnToApplications && <button type="button" onClick={onReturnToApplications}>{m('back')}</button>}
           {workspaceFile && <button type="button" aria-haspopup="dialog"
-            onClick={event => onOpenWeeklyReview(workspaceFile, event.currentTarget)}>Review the week</button>}
+            onClick={event => onOpenWeeklyReview(workspaceFile, event.currentTarget)}>{m('weekly')}</button>}
         </div>
         <div className="activity-page__controls">
-          <label>Time range
+          <label>{m('range')}
             <select value={requestedWindow.days} onChange={event => handleRangeChange(event.target.value)}>
-              {activityRanges.map(days => <option key={days} value={days}>Last {days} days</option>)}
+              {activityRanges.map(days => <option key={days} value={days}>{m('lastDays').replace('{days}', String(days))}</option>)}
             </select>
           </label>
           <button ref={refreshButton} type="button" aria-disabled={isLoading} onClick={handleRefresh}>
-            {error ? 'Retry activity' : 'Refresh activity'}
+            {error ? t('retryActivity') : m('refresh')}
           </button>
         </div>
       </header>
       {scopedJob && <div className="activity-page__scope">
         <p id="activity-job-scope">
-          Activity for <strong>{maskedScope ? 'the selected job' : scopedJob.title ?? (scopedJob.missing ? 'a deleted job' : scopedJob.unnamedLabel)}</strong>
-          {!maskedScope && scopedJob.missing && scopedJob.title && ' · Job deleted'}
+          {m('scope')} <strong>{maskedScope ? m('selectedJob') : scopedJob.title ?? m(scopedJob.missing ? 'deletedJob' : scopedJob.unnamedLabel)}</strong>
+          {!maskedScope && scopedJob.missing && scopedJob.title && ` · ${m('jobDeleted')}`}
         </p>
-        <button type="button" onClick={handleClearScope}>{applicationsOnly ? 'Clear job filter' : 'View all activity'}</button>
+        <button type="button" onClick={handleClearScope}>{m(applicationsOnly ? 'clearFilter' : 'viewAll')}</button>
       </div>}
       <label className="activity-page__application-filter">
         <input type="checkbox" checked={applicationsOnly} onChange={event => handleApplicationFilter(event.target.checked)} />
-        Application activity only
+        {m('applicationsOnly')}
       </label>
-      {isLoading && <p role="status">Loading activity…</p>}
-      {error && <p role="alert">{error}{rows && ' Showing the last loaded activity.'}</p>}
+      {isLoading && <p role="status">{m('loading')}</p>}
+      {error && <p role="alert">{m(error)}{rows && ` ${m('lastLoaded')}`}</p>}
       {!isLoading && interviewProofNeeded && <p role="status">
-        Refresh activity to verify the original workspace before opening a saved interview.
+        {m('verifyInterview')}
       </p>}
       {!isLoading && applicationProofNeeded && <p role="status">
-        Refresh activity to verify the workspace before opening a recorded application or its assessment.
+        {m('verifyApplication')}
       </p>}
       {(returnNotice || canRetryReturn || returnStatus === 'continue') && <div className="activity-page__market-return">
-        {returnNotice && <p role="alert">{returnNotice}</p>}
+        {returnNotice && <p role="alert">{m(returnNotice)}</p>}
         {(canRetryReturn || returnStatus === 'continue') && <button ref={retryReturnButton} type="button"
-          onClick={() => handleReturnJob(true)}>{canRetryReturn ? 'Retry saved job' : 'Open original saved job'}</button>}
+          onClick={() => handleReturnJob(true)}>{m(canRetryReturn ? 'retryJob' : 'openOriginalJob')}</button>}
       </div>}
       {rows?.length === 0 && <p>
-        No {applicationsOnly ? 'application activity' : 'activity'} recorded{scopedJob ? ' for this job' : ''} in the last {requestedWindow.days} days.
+        {m(applicationsOnly ? (scopedJob ? 'emptyScopedApplications' : 'emptyApplications') : (scopedJob ? 'emptyScoped' : 'empty'))
+          .replace('{days}', String(requestedWindow.days))}
       </p>}
       {rows && groupActivity(rows).map(day => {
         const date = new Date(day[0].event.occurred_at)
-        const dateLabel = date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+        const dateLabel = date.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
         return <section className="activity-page__day" key={localDate(date)} aria-label={dateLabel}>
           <h2>{dateLabel}</h2>
           <ul>
@@ -439,10 +442,10 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                 ? `event_recorded:${origin.event_id}`
                 : `event_adjusted:${origin.event_id}:${origin.adjusted_revision}`)
               const interview = cardKey && event.kind === originKind && event.subject_key === originSubject ? origin : undefined
-              const scheduledAt = interview?.starts_at ? interviewScheduleFormat.format(new Date(interview.starts_at)) : null
+              const scheduledAt = interview?.starts_at ? formatDateTime(interview.starts_at, language) : null
               const recordedAt = interview?.recorded_starts_at
-                ? interviewScheduleFormat.format(new Date(interview.recorded_starts_at)) : null
-              const currentInterviewStatus = interview?.cancelled === undefined ? null : interview.cancelled ? 'Cancelled' : 'Scheduled'
+                ? formatDateTime(interview.recorded_starts_at, language) : null
+              const currentInterviewStatus = interview?.cancelled === undefined ? null : interview.cancelled ? 'cancelled' : 'scheduled'
               const applicationId = activityApplicationId(event, application)
               const assessment = materials?.assessment
               const cvVersion = visiblePostingText(materials?.cv_version)
@@ -450,44 +453,44 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
               const job = event.card_key ? linkedJobs.get(event.card_key) : undefined
               const missing = (event.card_key && missingMatchCards.has(event.card_key)) ||
                 (job?.card_missing ?? (handedOffJob?.cardKey === event.card_key && handedOffJob.missing))
-              const jobLabel = missing ? 'Job deleted'
-                : job && cardKey !== maskedReturnCardKey ? `Current job: ${job.card_title ?? 'Untitled job'}` : null
+              const jobLabel = missing ? m('jobDeleted')
+                : job && cardKey !== maskedReturnCardKey ? `${m('currentJob')} ${job.card_title ?? m('untitledJob')}` : null
               const jobLabelId = jobLabel ? `activity-job-${row.index}` : undefined
               const entryId = `activity-entry-${row.index}`
               const interviewStatusId = currentInterviewStatus && scheduledAt ? `${entryId}-interview-status` : undefined
               return <li key={row.key}>
-                <time dateTime={event.occurred_at}>{new Date(event.occurred_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</time>
+                <time dateTime={event.occurred_at}>{new Date(event.occurred_at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time>
                 <div className="activity-page__entry">
-                  <span id={entryId}>{activityLabels[event.kind]}{application && ` · ${applicationStatusLabels[application.status]}`}</span>
+                  <span id={entryId}>{m(event.kind)}{application && ` · ${formatApplicationStatus(application.status, language)}`}</span>
                   {jobLabel && <small id={jobLabelId}>{jobLabel}</small>}
                   {interview?.recorded_title && recordedAt && <small>
-                    Recorded interview: {interview.recorded_title} · <time dateTime={interview.recorded_starts_at}>{recordedAt}</time>
-                    {interview.recorded_cancelled ? ' · Cancelled' : ' · Scheduled'}
+                    {m('recordedInterview')} {interview.recorded_title} · <time dateTime={interview.recorded_starts_at}>{recordedAt}</time>
+                    {` · ${m(interview.recorded_cancelled ? 'cancelled' : 'scheduled')}`}
                   </small>}
                   {interview?.title && scheduledAt && <>
                     <small>
-                      {originKind === 'event_adjusted' || recordedAt ? 'Current interview' : 'Interview'}: {interview.title} · <time dateTime={interview.starts_at}>{scheduledAt}</time>
-                      {currentInterviewStatus && ` · ${currentInterviewStatus}`}
+                      {m(originKind === 'event_adjusted' || recordedAt ? 'currentInterview' : 'interview')} {interview.title} · <time dateTime={interview.starts_at}>{scheduledAt}</time>
+                      {currentInterviewStatus && ` · ${m(currentInterviewStatus)}`}
                     </small>
                     {interviewStatusId && currentInterviewStatus && <span id={interviewStatusId} hidden>
-                      {`Current interview is ${currentInterviewStatus.toLowerCase()}.`}
+                      {m(currentInterviewStatus === 'cancelled' ? 'currentCancelled' : 'currentScheduled')}
                     </span>}
                   </>}
-                  {cvVersion && <small>CV version: {cvVersion}</small>}
-                  {coverLetterVersion && <small>Cover letter version: {coverLetterVersion}</small>}
+                  {cvVersion && <small>{m('cv')} {cvVersion}</small>}
+                  {coverLetterVersion && <small>{m('letter')} {coverLetterVersion}</small>}
                 </div>
                 {event.card_key && !missing && <button type="button" aria-disabled={isLoading || read?.error === null}
                   data-activity-row-key={row.key} data-activity-card-key={event.card_key}
                   aria-describedby={jobLabelId} aria-haspopup="dialog" onClick={e => void handleOpenJob(row, e.currentTarget)}>
-                  {read?.error === null ? 'Opening job…' : 'Open job'}
+                  {m(read?.error === null ? 'openingJob' : 'openJob')}
                 </button>}
                 {applicationId && cardKey && workspaceFile && <button type="button" aria-describedby={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
                   onClick={() => onOpenOriginalApplication(applicationId, cardKey, workspaceFile)}>
-                  Open recorded application
+                  {m('openApplication')}
                 </button>}
                 {interview && cardKey && workspaceFile &&
                   <button type="button" className="activity-page__interview-action" aria-haspopup="dialog"
-                    aria-label={interview.title && scheduledAt ? `Open saved interview: ${interview.title} · ${scheduledAt}` : undefined}
+                    aria-label={interview.title && scheduledAt ? `${m('openInterview')}: ${interview.title} · ${scheduledAt}` : undefined}
                     aria-describedby={[entryId, jobLabelId, interviewStatusId].filter(Boolean).join(' ')}
                     onClick={e => {
                       cancelCardRead()
@@ -496,14 +499,14 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                         eventId: interview.event_id, applicationId: interview.application_id, cardKey,
                         workspaceFile,
                       })
-                    }}>Open saved interview</button>}
+                    }}>{m('openInterview')}</button>}
                 {applicationId && assessment && cardKey && workspaceFile && <div className="activity-page__assessment">
                   <RecordedApplicationAssessment key={`${workspaceFile}:${applicationId}:${assessment.match_id}:${assessment.revision}`}
                     applicationId={applicationId} cardKey={cardKey} appliedOn={materials?.applied_on} assessment={assessment}
                     titleId={jobLabelId ? `${entryId} ${jobLabelId}` : entryId} workspaceFile={workspaceFile}
                     onOpenApplication={() => onOpenOriginalApplication(applicationId, cardKey, workspaceFile)} />
                 </div>}
-                {read?.error && <p role="alert">{read.error}</p>}
+                {read?.error && <p role="alert">{m(read.error)}</p>}
               </li>
             })}
           </ul>
@@ -523,7 +526,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
       {openedInterview && <SearchResultViewer target={{ kind: 'event', id: openedInterview.eventId }}
         expectedCard={openedInterview.cardKey} expectedInterviewApplication={openedInterview.applicationId}
         expectedWorkspaceFile={openedInterview.workspaceFile}
-        closeLabel="Close interview" onClose={() => {
+        closeLabel={m('closeInterview')} onClose={() => {
           setOpenedInterview(null)
           restoreOpenerFocus()
         }}

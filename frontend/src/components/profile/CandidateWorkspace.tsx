@@ -3,6 +3,7 @@ import { getCandidateProfile, getJobSearchGoal, PersonalApiError, saveCandidateP
 import { constraintKinds, evidenceKinds, importanceLabels } from '../../profile/types/profileMatch'
 import type { CandidateProfile, ConstraintKind, EvidenceKind, JobSearchGoal } from '../../profile/types/profileMatch'
 import type { RequirementImportance } from '../../postings/types/postingDetails'
+import { useFirstVisitLanguage } from '../../firstVisitLanguage'
 import './CandidateWorkspace.css'
 
 type Document = CandidateProfile | JobSearchGoal | null
@@ -18,6 +19,7 @@ function entries(document: Document): Entry[] {
 }
 
 function PersonalDocumentEditor({ kind }: { kind: 'profile' | 'goal' }) {
+  const { t } = useFirstVisitLanguage()
   const title = kind === 'profile' ? 'Background and skills' : 'Job preferences'
   const [saved, setSaved] = useState<Document>(null)
   const [draft, setDraft] = useState<Entry[]>([])
@@ -104,9 +106,9 @@ function PersonalDocumentEditor({ kind }: { kind: 'profile' | 'goal' }) {
   const hasContent = savedEntries.length > 0 || Boolean(savedObjective)
 
   return <section className="candidate-workspace__section" aria-labelledby={`${kind}-title`} aria-busy={busy}>
-    <div className="candidate-workspace__heading"><h2 id={`${kind}-title`}>{title}</h2>
+    <div className="candidate-workspace__heading"><h2 id={`${kind}-title`}>{t(kind === 'profile' ? 'backgroundSkills' : 'jobPreferences')}</h2>
       {loaded && !editing && <button type="button" ref={editTrigger} disabled={busy} onClick={() => { if (inFlight.current) return; setEditing(true); setMessage('') }}>
-        {hasContent ? 'Edit' : kind === 'profile' ? 'Add background and skills' : 'Set job preferences'}
+        {t(hasContent ? 'editProfileFact' : kind === 'profile' ? 'addBackground' : 'setJobPreferences')}
       </button>}</div>
     {error && <p className="candidate-workspace__error" role="alert">{error}</p>}
     {error && loaded && !needsRead && editing && <p>Your draft is still here. Check the entries, then confirm and save again.</p>}
@@ -133,7 +135,7 @@ function PersonalDocumentEditor({ kind }: { kind: 'profile' | 'goal' }) {
           <strong>{entry.label}</strong>
           {entry.description && <p>{entry.description}</p>}
         </li>)}
-      </ul> : <p>{kind === 'profile' ? 'No background or skills added yet. Add qualifications, languages or experience when you are ready.' : 'No preferences added yet. You can add locations, work arrangements or hours that suit you.'} Unfilled information stays unknown.</p>}
+      </ul> : <p>{t(kind === 'profile' ? 'noBackground' : 'noJobPreferences')}</p>}
       <button className="candidate-workspace__secondary" type="button" disabled={busy} onClick={() => void read()}>Refresh saved {kind === 'profile' ? 'background and skills' : 'job preferences'}</button>
     </div>}
     {loaded && editing && <form onSubmit={save}>
