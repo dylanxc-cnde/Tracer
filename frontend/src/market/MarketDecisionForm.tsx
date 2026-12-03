@@ -6,7 +6,9 @@ import { createDecision, DecisionError, getDecision, matchesDecisionRequest } fr
 import type { CreateDecision, DecisionAction, DecisionObservationRef, DecisionSide, MarketDecision } from './decisions'
 import { SavedDecisionDetails } from './MarketSavedDecisions'
 import { formatDay } from './observations'
-import { clearPendingDecision, readPendingDecision, reservePendingDecision } from './pendingDecision'
+import {
+  clearPendingDecision, isLegacyDecisionOnlyInThisTab, readPendingDecision, reservePendingDecision, retryKeepingLegacyDecision,
+} from './pendingDecision'
 import type { DecisionPair, PendingDecision } from './pendingDecision'
 
 type ComparedMatches = Record<DecisionSide, MatchRecord>
@@ -37,12 +39,14 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
   const [revisit, setRevisit] = useState(restored?.request.revisit_on ?? '')
   const [saved, setSaved] = useState<{ receipt: MarketDecision; keepDraft?: boolean } | null>(null)
   const [attempt, setAttempt] = useState<Attempt | null>(restored ? { ...restored, state: 'check' } : null)
+  const [onlyInThisTab, setOnlyInThisTab] = useState(() => isLegacyDecisionOnlyInThisTab(workspace, pair))
   const [feedback, setFeedback] = useState<string | null>(null)
   const [needsReviews, setNeedsReviews] = useState(false)
   const [busy, setBusy] = useState(false)
   const fieldId = useId()
   const active = useRef<AbortController>(null)
   const reasonInput = useRef<HTMLTextAreaElement>(null)
+  const recoveryButton = useRef<HTMLButtonElement>(null)
 
   useEffect(() => () => active.current?.abort(), [])
 
@@ -77,6 +81,7 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
       if (receipt) {
         await clearPendingDecision(workspace, pair, request.decision_id)
         if (controller.signal.aborted) return
+        setOnlyInThisTab(isLegacyDecisionOnlyInThisTab(workspace, pair))
         setSaved({ receipt, keepDraft: recovering?.keepDraft })
         setAttempt(null)
       } else {
@@ -196,8 +201,18 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
       </section>}
       {busy && <p role="status">{attempt ? 'Checking your confirmation…' : 'Saving decision…'}</p>}
       {feedback && <p role="alert" className="market-page__error">{feedback}</p>}
+      {onlyInThisTab && <>
+        <p role="alert" className="market-page__error">
+          An earlier confirmation is only in this tab. Check the saved decision or retry saving its recovery details before closing this tab.
+        </p>
+        <button type="button" className="market-page__action" disabled={busy} onClick={() => {
+          const kept = retryKeepingLegacyDecision(workspace, pair)
+          setOnlyInThisTab(!kept)
+          if (kept) (recoveryButton.current ?? reasonInput.current)?.focus()
+        }}>Retry saving recovery details</button>
+      </>}
       {attempt?.state === 'check' && !earlier && !feedback && !busy && <p role="status">Check this earlier confirmation before saving.</p>}
-      {attempt && <button type="button" className="market-page__action" disabled={busy}
+      {attempt && <button type="button" className="market-page__action" ref={recoveryButton} disabled={busy}
         onClick={() => void confirm(attempt)}>
         {attempt.state === 'check' ? 'Check saved decision' : 'Retry same save'}
       </button>}

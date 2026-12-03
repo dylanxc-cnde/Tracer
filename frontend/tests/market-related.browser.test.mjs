@@ -1216,7 +1216,8 @@ for (const width of [1440, 900]) {
       function evaluations(card, name, amount, origin) {
         const saved = savedMatch(card, { reason: `At decision: keep ${name} evidence` })
         const original = saved.match.posting_snapshot
-        original.identity.canonical_posting_url = { value: `https://${name}.example.test/original`, origin: 'source' }
+        original.identity.canonical_posting_url = name === 'reference' ? null
+          : { value: `https://${name}.example.test/original`, origin: 'source' }
         original.identity.source.excerpts = [`Original posting text for ${name}`]
         original.identity.source.source_urls = [`https://${name}.example.test/pay.pdf`]
         original.compensation.source = {
@@ -1234,12 +1235,26 @@ for (const width of [1440, 900]) {
         latest.match.inputs = latest.current_inputs
         latest.match.goal_snapshot = { ...latest.match.goal_snapshot, revision: 2, objective: `New Goal for ${name}` }
         latest.match.judgments[0].reason = `Current: revise ${name} evidence`
-        latest.match.posting_snapshot.identity.canonical_posting_url.value = `https://${name}.example.test/replacement`
+        latest.match.posting_snapshot.identity.canonical_posting_url = {
+          value: `https://${name}.example.test/replacement`, origin: 'user_defined',
+        }
         latest.match.posting_snapshot.compensation.source.source_urls = [`https://${name}.example.test/replacement-pay.pdf`]
         return [latest, { ...saved, current_inputs: latest.current_inputs, stale: true, stale_reasons: ['goal'] }]
       }
       const referenceHistory = evaluations(cards.reference, 'reference', 19, 'user_defined')
       const relatedHistory = evaluations(cards.near, 'compared', 22, 'source')
+      referenceHistory[0].card_evidence = {
+        card_key: cards.reference.card_key, import_url: 'https://reference.example.test/original',
+        compensation_entries: referenceHistory[0].match.posting_snapshot.compensation.entries.map(entry => ({
+          ...entry, minimum_amount: 26, maximum_amount: 26,
+        })),
+      }
+      referenceHistory[0].stale = true
+      referenceHistory[0].stale_reasons = ['posting']
+      relatedHistory[0].card_evidence = {
+        card_key: cards.near.card_key, import_url: 'https://compared.example.test/imported-alternative',
+        compensation_entries: relatedHistory[0].match.posting_snapshot.compensation.entries,
+      }
       if (width === 900) {
         relatedHistory[0].stale = true
         relatedHistory[0].stale_reasons = ['goal']
@@ -1267,6 +1282,7 @@ for (const width of [1440, 900]) {
       function historyRead(route, history, file = workspace) {
         expect(route.request().headers()[expected]).toBe(workspace)
         expect(new URL(route.request().url()).searchParams.get('include_revisions')).toBe('true')
+        expect(new URL(route.request().url()).searchParams.get('include_card_evidence')).toBe('true')
         return verified(route, history, file)
       }
       const { main, unexpected } = await openMarket({ page, context, baseURL }, {
@@ -1310,6 +1326,13 @@ for (const width of [1440, 900]) {
         await expect(saved.getByText(`At decision: keep ${name} evidence`, { exact: false })).toBeVisible()
         await expect(latest.getByText(`Current: revise ${name} evidence`, { exact: false })).toBeVisible()
         await expect(saved.getByRole('link', { name: 'Open original job posting' })).toHaveAttribute('href', `https://${name}.example.test/original`)
+        if (name === 'reference') {
+          await expect(latest.getByRole('heading', { name: 'Current Card compensation' })).toBeVisible()
+          await expect(latest.getByText('26 EUR per hour gross · Entered or corrected by user', { exact: false })).toBeVisible()
+          await expect(saved.getByText('26 EUR per hour gross', { exact: false })).toHaveCount(0)
+        } else {
+          await expect(latest.getByRole('heading', { name: 'Current Card compensation' })).toHaveCount(0)
+        }
         await saved.getByText('Posting excerpts and sources', { exact: true }).press('Enter')
         await expect(saved.locator('blockquote').filter({ hasText: `Original posting text for ${name}` })).toBeVisible()
         await expect(saved.getByText(`${amount} EUR per hour gross · ${origin}`, { exact: false })).toBeVisible()
@@ -1454,6 +1477,107 @@ for (const width of [1440, 900]) {
       expect(posts).toHaveLength(1)
       expect(reads).toEqual([posts[0].decision_id])
       expect(saved.task.task_id).toBe(posts[0].decision_id)
+      expect(unexpected).toEqual([])
+    })
+  }
+}
+
+for (const width of [1440, 900]) {
+  for (const persistent of [false, true]) {
+    test(`R058 keeps a legacy receipt through ${persistent ? 'continued' : 'one'} storage failure at ${width}×1000`, async ({ page, context, baseURL }) => {
+      const workspace = 'c'.repeat(64)
+      const decisionsPath = '/market/decisions'
+      const receiptHeader = 'Tracer-Card-Edit-Workspace-File'
+      const decisionId = 'b0000000-0000-4000-8000-000000000081'
+      const ref = ({ card_key, match_id, revision }) => ({ card_key, match_id, revision })
+      const referenceMatch = savedMatch(cards.reference, { reason: 'Reference role evidence' })
+      const relatedMatch = savedMatch(cards.near, { reason: 'Compared role evidence' })
+      const original = {
+        decision_id: decisionId, reference: ref(referenceMatch.match), related: ref(relatedMatch.match),
+        chosen_side: 'reference', action: 'follow_up', reason: 'Ask the first employer about the schedule.', revisit_on: '2026-12-07',
+      }
+      const date = '2026-12-02T10:30:00Z'
+      const saved = {
+        ...original, captured_at: date,
+        reference: { ...original.reference, version: 2, title: REFERENCE, company: null },
+        related: { ...original.related, version: 2, title: NEAR, company: null },
+        basis: { profile_revision: 2, goal_revision: 1, rule_revision: 'rules-1' },
+        source: { kind: 'card', source_urls: [], published_on: null, observed_on: null, publisher: null,
+          publisher_url: null, file_sha256: null, posting_id: null },
+        task: { task_id: decisionId, title: 'Ask about the schedule', due_on: original.revisit_on, created_at: date, completed_at: null },
+      }
+      const pair = [cards.reference.card_key, cards.near.card_key].sort().join(':')
+      const key = `tracer:pending-market-decision:v1:${workspace}:${pair}`
+      const retained = `${key}:receipt:${decisionId}`
+      await page.setViewportSize({ width, height: 1000 })
+      await page.addInitScript(({ key, retained, original, persistent }) => {
+        sessionStorage.setItem(key, JSON.stringify({ request: original }))
+        const set = Storage.prototype.setItem
+        window.failLegacyStorage = true
+        window.legacyStorageFailures = 0
+        Storage.prototype.setItem = function (name, value) {
+          if (this === localStorage && name === retained && window.failLegacyStorage) {
+            window.legacyStorageFailures += 1
+            if (!persistent) window.failLegacyStorage = false
+            throw new DOMException('Synthetic storage write refused', 'QuotaExceededError')
+          }
+          return set.call(this, name, value)
+        }
+      }, { key, retained, original, persistent })
+      const scoped = (route, json) => route.fulfill({ json, headers: {
+        [receiptHeader]: workspace, 'Access-Control-Expose-Headers': receiptHeader,
+      } })
+      const { calls, unexpected } = await openMarket({ page, context, baseURL }, {
+        [LIST]: route => scoped(route, [cards.reference, cards.near]),
+        [matchPath(cards.reference)]: route => scoped(route, referenceMatch),
+        [matchPath(cards.near)]: route => scoped(route, relatedMatch),
+        [`${decisionsPath}/${decisionId}`]: route => {
+          expect(route.request().headers()['tracer-expected-card-edit-workspace-file']).toBe(workspace)
+          return scoped(route, saved)
+        },
+      })
+
+      async function openComparison(tab) {
+        const main = tab.getByRole('main')
+        await main.getByRole('combobox', { name: 'Reference saved job', exact: true }).selectOption(cards.reference.card_key)
+        await compareRow(main, NEAR).press('Enter')
+        const comparison = comparisonIn(main)
+        await expect(comparison.getByText(SAME_INPUTS)).toBeVisible()
+        return comparison
+      }
+      const check = comparison => comparison.getByRole('button', { name: 'Check saved decision', exact: true })
+      const upgraded = await openComparison(page)
+      await expect(check(upgraded)).toBeVisible()
+      expect(await page.evaluate(() => window.legacyStorageFailures)).toBe(persistent ? 2 : 1)
+
+      if (persistent) {
+        const warning = upgraded.getByRole('alert').filter({ hasText: 'An earlier confirmation is only in this tab.' })
+        const retry = upgraded.getByRole('button', { name: 'Retry saving recovery details', exact: true })
+        await expect(warning).toBeVisible()
+        await retry.press('Enter')
+        await expect(warning).toBeVisible()
+        expect(await page.evaluate(storageKey => Boolean(sessionStorage.getItem(storageKey)), key)).toBe(true)
+        await page.evaluate(() => { window.failLegacyStorage = false })
+        await retry.press('Enter')
+        await expect(warning).toHaveCount(0)
+        await expect(check(upgraded)).toBeFocused()
+      }
+      expect(await page.evaluate(storageKey => JSON.parse(localStorage.getItem(storageKey)).request, retained)).toEqual(original)
+      expect(calls.filter(path => path.includes(decisionsPath))).toEqual([])
+      await page.close()
+
+      const reopenedTab = await context.newPage()
+      await reopenedTab.setViewportSize({ width, height: 1000 })
+      await reopenedTab.goto('/')
+      await reopenedTab.getByRole('navigation', { name: 'Main navigation' })
+        .getByRole('button', { name: 'Market', exact: true }).press('Enter')
+      const reopened = await openComparison(reopenedTab)
+      await expect(check(reopened)).toBeVisible()
+      await expect(reopened.getByLabel('Reason', { exact: true })).toHaveValue(original.reason)
+      await expect(reopened.getByRole('button', { name: 'Confirm decision and create task', exact: true })).toBeDisabled()
+      await check(reopened).press('Enter')
+      await expect(reopened.getByText('Decision and one Home task saved.')).toBeVisible()
+      expect(calls.filter(path => path.includes(decisionsPath))).toEqual([`${decisionsPath}/${decisionId}`])
       expect(unexpected).toEqual([])
     })
   }

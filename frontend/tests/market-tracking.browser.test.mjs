@@ -348,12 +348,13 @@ async function sampleReviewDisclosure(page, summary, open) {
   return { before, after, first, frames }
 }
 
-async function openPointerReview({ page, context, baseURL }, changedFields) {
+async function openPointerReview({ page, context, baseURL }, changedFields, withObservationSource = false) {
   const workspace = '1'.repeat(64)
   const headers = { 'Tracer-Card-Edit-Workspace-File': workspace, 'Access-Control-Expose-Headers': 'Tracer-Card-Edit-Workspace-File' }
   const reviewPath = `${trackingPath}/review`
   const changeRows = Array.from({ length: 9 }, (_, index) => ({
-    kind: 'changed', job: aJob(`race-${index}`, `Observed job ${index}`), changed_fields: changedFields,
+    kind: 'changed', job: aJob(`race-${index}`, `Observed job ${index}`,
+      withObservationSource ? { source_record_url: `${source}/records/race-${index}` } : {}), changed_fields: changedFields,
     prior_observation: baseline, previous_published_on: null,
   }))
   const tracked = { settings: settings(7, 'active'), latest, comparison: { ...comparison, changes: changeRows } }
@@ -528,6 +529,133 @@ for (const width of [1440, 900]) {
     expect(unexpected).toEqual([])
     expect(diagnostics).toEqual([])
   })
+}
+
+for (const width of [1440, 900]) {
+  for (const expanded of ['outer', 'nested']) {
+    test(`R058 ${expanded} review motion does not open another job's source at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+      await page.setViewportSize({ width, height: 1000 })
+      const { review, summary, queue, attempts, unexpected, diagnostics } = await openPointerReview(
+        { page, context, baseURL }, expanded === 'outer' ? ['employer'] : ['title', 'role', 'region', 'work_mode', 'source_url'], true,
+      )
+      const visits = []
+      await context.route(`${source}/**`, route => {
+        visits.push(route.request().url())
+        return route.fulfill({ body: 'Synthetic source evidence' })
+      })
+      if (expanded === 'outer') {
+        await summary.press('Enter')
+        await expect(queue).toBeHidden()
+      }
+      await expect.poll(() => review.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0)
+      await review.evaluate((element, expanded) => {
+        const main = element.closest('main')
+        main.style.overflowAnchor = 'none'
+        const scope = expanded === 'outer'
+          ? element.closest('.market-tracking').querySelector('ul[aria-label="Tracked job changes"]') : element
+        if (expanded === 'outer') {
+          element.querySelector('summary').focus({ preventScroll: true })
+          scope.querySelectorAll('article')[2].scrollIntoView({ block: 'start' })
+        } else element.querySelector('li article').scrollIntoView({ block: 'start' })
+        const targetSelector = expanded === 'outer'
+          ? 'article .market-tracking__field-comparison > summary, article .market-evidence__actions > a'
+          : 'article .market-tracking__field-comparison > summary'
+        window.reviewSourceTargets = [...scope.querySelectorAll(targetSelector)].map(summary => ({
+          original: summary.closest('article').getAttribute('aria-label'), box: summary.getBoundingClientRect().toJSON(),
+        }))
+      }, expanded)
+      const cdp = await context.newCDPSession(page)
+      await cdp.send('Animation.enable')
+      await cdp.send('Animation.setPlaybackRate', { playbackRate: 0.06 })
+      try {
+        if (expanded === 'outer') await page.keyboard.press('Enter')
+        else await queue.getByRole('article').first().getByText('Compare changed fields', { exact: true }).press('Enter')
+        const hit = await review.evaluate(async (element, expanded) => {
+          const disclosure = expanded === 'outer' ? element : element.querySelector('.market-tracking__field-comparison')
+          const content = disclosure.querySelector(expanded === 'outer' ? '.information-height' : 'dl')
+          const summary = disclosure.querySelector(':scope > summary')
+          const viewport = element.closest('main').getBoundingClientRect()
+          for (let frame = 0; frame < 180; frame += 1) {
+            const visibleHeight = Number.parseFloat(getComputedStyle(disclosure, '::details-content').blockSize)
+            if (visibleHeight > 0 && (content.getBoundingClientRect().height - visibleHeight > 4 ||
+              (expanded === 'outer' && content.getAnimations().length > 0))) {
+              for (const link of element.querySelectorAll('article a[href]')) {
+                const target = link.closest('article').getAttribute('aria-label')
+                const bounds = link.getBoundingClientRect()
+                for (const { original, box } of window.reviewSourceTargets) {
+                  const left = Math.max(box.left, bounds.left, viewport.left)
+                  const right = Math.min(box.right, bounds.right, viewport.right)
+                  const top = Math.max(box.top, bounds.top, viewport.top, 0)
+                  const bottom = Math.min(box.bottom, bounds.bottom, viewport.bottom, innerHeight,
+                    summary.getBoundingClientRect().bottom + visibleHeight - 4)
+                  if (target === original || right - left < 12 || bottom - top < 4) continue
+                  const x = (left + right) / 2, y = (top + bottom) / 2
+                  if (document.elementFromPoint(x, y)?.closest('a') !== link) continue
+                  const animations = element.getAnimations({ subtree: true }).filter(animation => animation.playState === 'running')
+                  for (const animation of animations) animation.pause()
+                  await new Promise(resolve => requestAnimationFrame(resolve))
+                  if (document.elementFromPoint(x, y)?.closest('a') === link) {
+                    window.reviewSourceAnimations = animations
+                    return { x, y, original, target, href: link.href, visibleHeight }
+                  }
+                  for (const animation of animations) animation.play()
+                }
+              }
+            }
+            await new Promise(resolve => requestAnimationFrame(resolve))
+          }
+          return {
+            previous: window.reviewSourceTargets,
+            current: [...element.querySelectorAll('article .market-evidence__actions > a[href]')].map(link => ({
+              target: link.closest('article').getAttribute('aria-label'), box: link.getBoundingClientRect().toJSON(),
+            })),
+          }
+        }, expanded)
+        await writeFile(testInfo.outputPath('review-source-pointer-hit.json'), JSON.stringify(hit, null, 2))
+        expect(hit).toMatchObject({ x: expect.any(Number), y: expect.any(Number), href: expect.stringContaining(source) })
+        expect(hit.original).not.toBe(hit.target)
+        await page.evaluate(() => {
+          document.addEventListener('pointerdown', event => {
+            window.reviewSourcePressed = event.target.closest('a')?.href
+          }, { capture: true, once: true })
+        })
+        await page.mouse.click(hit.x, hit.y, { button: expanded === 'nested' ? 'middle' : 'left' })
+        expect(await page.evaluate(() => window.reviewSourcePressed)).toBe(hit.href)
+      } finally {
+        await page.evaluate(() => {
+          for (const animation of window.reviewSourceAnimations ?? []) animation.play()
+        })
+        await cdp.send('Animation.setPlaybackRate', { playbackRate: 1 })
+      }
+      await expect.poll(() => review.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0)
+      expect(visits).toEqual([])
+      expect(context.pages()).toEqual([page])
+      const first = queue.getByRole('article', { name: 'Observed job 0', exact: true })
+      const original = await Promise.all([
+        page.waitForEvent('popup'),
+        first.getByRole('link', { name: 'Open original posting', exact: true }).click(),
+      ])
+      await expect(original[0]).toHaveURL(`${source}/jobs/race-0`)
+      await original[0].close()
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      const reducedOriginal = await Promise.all([
+        page.waitForEvent('popup'),
+        first.getByRole('link', { name: 'Open original posting', exact: true }).click(),
+      ])
+      await expect(reducedOriginal[0]).toHaveURL(`${source}/jobs/race-0`)
+      await reducedOriginal[0].close()
+      const record = await Promise.all([
+        page.waitForEvent('popup'),
+        first.getByRole('link', { name: 'View observation source', exact: true }).press('Enter'),
+      ])
+      await expect(record[0]).toHaveURL(`${source}/records/race-0`)
+      await record[0].close()
+      expect(visits).toEqual([`${source}/jobs/race-0`, `${source}/jobs/race-0`, `${source}/records/race-0`])
+      expect(attempts).toEqual([])
+      expect(unexpected).toEqual([])
+      expect(diagnostics).toEqual([])
+    })
+  }
 }
 
 for (const width of [1440, 900]) {

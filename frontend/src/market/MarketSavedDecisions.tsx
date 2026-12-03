@@ -4,9 +4,10 @@ import { PostingCardMatchEvidence } from '../components/posting-card/details/com
 import { PostingCardSourceEvidence } from '../components/posting-card/details/components/PostingCardSourceEvidence'
 import { SearchResultViewer } from '../components/search/SearchResultViewer'
 import { PostingCardEditWorkspaceError } from '../postings/cardEditWorkspace'
-import type { PostingSource } from '../postings/types/postingDetails'
+import { sameCompensationEntry } from '../postings/postingCardFieldComparisons'
+import type { CompensationEntry, PostingSource } from '../postings/types/postingDetails'
 import { getPostingMatchHistory } from '../profile/api/profileMatch'
-import type { MatchInputs, MatchRecord, MatchView } from '../profile/types/profileMatch'
+import type { MatchCardEvidence, MatchInputs, MatchRecord, MatchView } from '../profile/types/profileMatch'
 import { DecisionError, listDecisions, sameDecisionMatch } from './decisions'
 import type { DecisionAction, DecisionMatch, MarketDecision } from './decisions'
 import { formatDay, webUrl } from './observations'
@@ -41,33 +42,38 @@ function snapshotSource(sources: (PostingSource | undefined)[], excluded?: Posti
   }
 }
 
-function SavedPostingEvidence({ evaluation }: { evaluation: MatchRecord }) {
+function CompensationEntries({ entries }: { entries: CompensationEntry[] }) {
+  return entries.length > 0 ? <ul className="market-decisions__links">
+    {entries.map((entry, index) => <li key={index}>
+      {formatEnumValue(entry.compensation_type)} · {formatCompensationEntry(entry) ?? 'Amount not stated'}
+      {entry.payment_conditions && ` · ${entry.payment_conditions}`}
+      {' · '}{formatCompensationOrigin(entry.origin)}
+    </li>)}
+  </ul> : <p>No compensation was recorded.</p>
+}
+
+function SavedPostingEvidence({ evaluation, importUrl }: { evaluation: MatchRecord; importUrl: string | null }) {
   const {
     identity, company, classification, role_content, work_conditions,
     requirements, compensation, application_instructions, contact,
   } = evaluation.posting_snapshot
   const postingLink = identity?.canonical_posting_url
-  const canonicalUrl = postingLink && webUrl(postingLink.value) ? postingLink.value : undefined
+  const canonicalUrl = postingLink && webUrl(postingLink.value) ? postingLink.value : null
+  const originalUrl = canonicalUrl ?? (webUrl(importUrl) ? importUrl : null)
   const paySource = snapshotSource([compensation.source])
-  const excludedUrls = canonicalUrl ? [...paySource.source_urls, canonicalUrl] : paySource.source_urls
+  const excludedUrls = originalUrl ? [...paySource.source_urls, originalUrl] : paySource.source_urls
   const postingSource = snapshotSource([
     identity?.source, role_content?.source, work_conditions.source, requirements.source,
     company?.source, classification?.source, application_instructions?.source, contact?.source,
   ], { excerpts: paySource.excerpts, source_urls: excludedUrls })
   return <>
-    {canonicalUrl && <p><a href={canonicalUrl} target="_blank" rel="noreferrer">
-      {postingLink?.origin === 'source' ? 'Open original job posting' : 'Open saved job link'}
+    {originalUrl && <p><a href={originalUrl} target="_blank" rel="noreferrer">
+      {canonicalUrl && postingLink?.origin !== 'source' ? 'Open saved job link' : 'Open original job posting'}
     </a></p>}
     <PostingCardSourceEvidence source={postingSource} areSourcesVisible isModified={false}
       summaryLabel="Posting excerpts and sources" />
     <h5>Compensation at the decision</h5>
-    {compensation.entries.length > 0 ? <ul className="market-decisions__links">
-      {compensation.entries.map((entry, index) => <li key={index}>
-        {formatEnumValue(entry.compensation_type)} · {formatCompensationEntry(entry) ?? 'Amount not stated'}
-        {entry.payment_conditions && ` · ${entry.payment_conditions}`}
-        {' · '}{formatCompensationOrigin(entry.origin)}
-      </li>)}
-    </ul> : <p>No compensation was recorded.</p>}
+    <CompensationEntries entries={compensation.entries} />
     {compensation.entries.some(entry => entry.origin === 'user_defined') && paySource.source_urls.length > 0 &&
       <p>Compensation sources preserve the original evidence for this job.</p>}
     <PostingCardSourceEvidence source={paySource} areSourcesVisible isModified={false}
@@ -77,7 +83,14 @@ function SavedPostingEvidence({ evaluation }: { evaluation: MatchRecord }) {
 
 type EvaluationView = MatchView & { match: MatchRecord }
 
-function CurrentEvaluation({ captured, latest }: { captured: MatchRecord; latest: EvaluationView }) {
+function sameCompensation(left: CompensationEntry[], right: CompensationEntry[]) {
+  return left.length === right.length && left.every((entry, index) =>
+    entry.origin === right[index].origin && sameCompensationEntry(entry, right[index]))
+}
+
+function CurrentEvaluation({ captured, latest, cardEvidence }: {
+  captured: MatchRecord; latest: EvaluationView; cardEvidence: MatchCardEvidence | null
+}) {
   const { current_inputs: inputs, match: evaluation } = latest
   if (!inputs) return <p>The job is no longer available for a current evaluation.</p>
   return <>
@@ -90,11 +103,18 @@ function CurrentEvaluation({ captured, latest }: { captured: MatchRecord; latest
         <PostingCardMatchEvidence match={evaluation} />
       </details>
     </>}
+    {cardEvidence && !sameCompensation(cardEvidence.compensation_entries, evaluation.posting_snapshot.compensation.entries) && <>
+      <h5>Current Card compensation</h5>
+      <p>Changed since the latest saved evaluation.</p>
+      <CompensationEntries entries={cardEvidence.compensation_entries} />
+    </>}
   </>
 }
 
 function SavedMatch({ match, side, workspace }: { match: DecisionMatch; side: string; workspace: string }) {
-  const [readback, setReadback] = useState<{ captured: MatchRecord; latest: EvaluationView } | null>(null)
+  const [readback, setReadback] = useState<{
+    captured: MatchRecord; latest: EvaluationView; cardEvidence: MatchCardEvidence | null
+  } | null>(null)
   const [status, setStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
   const active = useRef<AbortController>(null)
 
@@ -106,13 +126,13 @@ function SavedMatch({ match, side, workspace }: { match: DecisionMatch; side: st
     active.current = controller
     setStatus('loading')
     try {
-      const { records, latest } = await getPostingMatchHistory(match.card_key, controller.signal, {
-        workspaceFile: workspace, includeRevisions: true,
+      const { records, latest, cardEvidence } = await getPostingMatchHistory(match.card_key, controller.signal, {
+        workspaceFile: workspace, includeRevisions: true, includeCardEvidence: true,
       })
       const saved = records.find(record => sameDecisionMatch(record, match) && record.version === match.version)
       if (!saved || !latest) throw new Error('Saved evaluation is unavailable')
       if (!controller.signal.aborted) {
-        setReadback({ captured: saved, latest })
+        setReadback({ captured: saved, latest, cardEvidence })
         setStatus('idle')
       }
     } catch (failure) {
@@ -140,12 +160,12 @@ function SavedMatch({ match, side, workspace }: { match: DecisionMatch; side: st
         <p>Review {readback.captured.version}, saved revision {readback.captured.revision} · {matchBasis(readback.captured.inputs)}</p>
         {readback.captured.goal_snapshot?.objective && <p>Saved Goal: {readback.captured.goal_snapshot.objective}</p>}
         <PostingCardMatchEvidence match={readback.captured} />
-        <SavedPostingEvidence evaluation={readback.captured} />
+        <SavedPostingEvidence evaluation={readback.captured} importUrl={readback.cardEvidence?.import_url ?? null} />
       </section>
       <section aria-label="Latest saved evaluation">
         <h4>Latest saved evaluation</h4>
         {status === 'failed' && <p>From the last successful read.</p>}
-        <CurrentEvaluation captured={readback.captured} latest={readback.latest} />
+        <CurrentEvaluation captured={readback.captured} latest={readback.latest} cardEvidence={readback.cardEvidence} />
       </section>
     </div>}
   </details>

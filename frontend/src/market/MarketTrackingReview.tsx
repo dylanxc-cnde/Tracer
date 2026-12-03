@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import type { MouseEvent, PointerEvent } from 'react'
 import { ChangeRow } from './MarketTrackedChangeRow'
 import { useInformationHeight } from '../components/motion/useInformationHeight'
 import {
@@ -18,6 +19,10 @@ const numberFormat = new Intl.NumberFormat('en-GB')
 const pageSize = 15
 type ReviewRead = { items: TrackingReviewItem[]; observation: MarketObservation | null; tracking: MarketTracking }
 type ReviewFocus = { control: HTMLElement } | { key: string; trigger: HTMLButtonElement }
+
+function reviewAction(target: EventTarget) {
+  return target instanceof Element ? target.closest('a[href], button, summary') : null
+}
 
 export function MarketTrackingReview({ workspaceFile, active, observation, tracking, onAdoptTracking, onOpenCard, onDismissCard,
   cardRead, missingCardKeys, onShowCurrent }: {
@@ -48,7 +53,7 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
   const summary = useRef<HTMLElement>(null)
   const list = useRef<HTMLUListElement>(null)
   const returnFocus = useRef<ReviewFocus | null>(null)
-  const movingPointerTarget = useRef<HTMLButtonElement | null>(null)
+  const movingPointerTarget = useRef<Element | null>(null)
   const settings = tracking?.settings ?? null
   const latestFile = tracking?.latest?.file_sha256 ?? null
   const items = verified && sameReviewTrackingSettings(verified.tracking.settings, settings) &&
@@ -135,18 +140,37 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
     return Math.abs(visibleHeight - settledHeight) > 1
   }
 
-  function reviewIsMoving(button: HTMLButtonElement) {
+  function reviewIsMoving(target: Element) {
     const frame = frameRef.current
     const panel = disclosure.current
     if (!frame || !panel) return false
-    const row = button.closest('[data-review-key]')
     const inProgress = (animation: Animation) => animation.playState !== 'idle' && animation.playState !== 'finished'
-    if (frame.getAnimations().some(inProgress) || row?.getAnimations().some(inProgress) || disclosureIsMoving(panel, frame)) return true
+    if (frame.getAnimations().some(inProgress) || target.closest('[data-review-key]')?.getAnimations().some(inProgress) ||
+      target.closest('.market-tracking__field-comparison dl > div')?.getAnimations().some(inProgress) ||
+      disclosureIsMoving(panel, frame)) return true
     // An evidence disclosure can move its own actions and every following row.
     return Array.from(panel.querySelectorAll<HTMLDetailsElement>('.market-tracking__field-comparison')).some(details => {
       const content = details.querySelector<HTMLElement>(':scope > dl')
       return !!content && disclosureIsMoving(details, content)
     })
+  }
+
+  function rememberPointerDown(event: PointerEvent<HTMLUListElement>) {
+    const target = reviewAction(event.target)
+    movingPointerTarget.current = target && reviewIsMoving(target) ? target : null
+    if (movingPointerTarget.current) event.preventDefault()
+  }
+
+  function blockMovingClick(event: MouseEvent<HTMLUListElement>) {
+    // A moving row can occupy another job's prior position. Keep keyboard activation available.
+    if (event.detail === 0 && event.button !== 1) return
+    const target = reviewAction(event.target)
+    const startedWhileMoving = movingPointerTarget.current === target
+    movingPointerTarget.current = null
+    if (target && (startedWhileMoving || reviewIsMoving(target))) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
   }
 
   async function save(item: TrackingReviewItem, status: TrackingReviewStatus) {
@@ -219,7 +243,8 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
       {feedback && <p role="status">{feedback}</p>}
       {error && <p role="alert" className="market-evidence__error">{error}{items && ' Showing the last saved review.'}</p>}
       {items?.length === 0 && <p>No tracked changes to review.</p>}
-      {visibleItems && visibleItems.length > 0 && <ul ref={list} aria-label="Changes to review" className={open ? 'information-reveal' : undefined}>
+      {visibleItems && visibleItems.length > 0 && <ul ref={list} aria-label="Changes to review" className={open ? 'information-reveal' : undefined}
+        onPointerDownCapture={rememberPointerDown} onClickCapture={blockMovingClick} onAuxClickCapture={blockMovingClick}>
         {visibleItems.map((item, index) => {
           const { change, snapshot } = item
           const postingId = change.job.source_posting_id
@@ -240,17 +265,7 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
                 {Object.entries(reviewChoices).map(([status, choice]) =>
                   <button key={status} type="button" aria-disabled={!canChoose || status === item.status}
                     aria-label={distinction && `${choice.action}, ${distinction.label}`}
-                    onPointerDown={event => {
-                      movingPointerTarget.current = reviewIsMoving(event.currentTarget) ? event.currentTarget : null
-                      if (movingPointerTarget.current) event.preventDefault()
-                    }}
-                    onClick={event => {
-                      const startedWhileMoving = movingPointerTarget.current === event.currentTarget
-                      movingPointerTarget.current = null
-                      // While opening, review actions can cover the preceding position of another job's controls.
-                      if (event.detail > 0 && (startedWhileMoving || reviewIsMoving(event.currentTarget))) return
-                      void save(item, status as TrackingReviewStatus)
-                    }}>{choice.action}</button>)}
+                    onClick={() => { void save(item, status as TrackingReviewStatus) }}>{choice.action}</button>)}
               </div>
             </div>
           </ChangeRow>

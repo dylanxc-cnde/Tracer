@@ -1,5 +1,6 @@
-import type { CandidateProfile, JobSearchGoal, MatchRecord, MatchView, SaveGoalRequest, SaveJudgmentRequest, SaveProfileRequest } from '../types/profileMatch'
+import type { CandidateProfile, JobSearchGoal, MatchCardEvidence, MatchRecord, MatchView, SaveGoalRequest, SaveJudgmentRequest, SaveProfileRequest } from '../types/profileMatch'
 import { constraintKinds, evidenceKinds, statusLabels } from '../types/profileMatch'
+import { isCompensationEntry } from '../../postings/api/postingCardResponse'
 import { EXPECTED_CARD_EDIT_WORKSPACE_HEADER, requirePostingCardEditWorkspace } from '../../postings/cardEditWorkspace'
 
 const API_BASE_URL = 'http://127.0.0.1:8000'
@@ -98,13 +99,19 @@ function matchForCard(v: unknown, key: string): boolean {
   return match(v) && record(v) && (v.match === null || (record(v.match) && v.match.card_key === key))
 }
 
+function cardEvidence(v: unknown, key: string): boolean {
+  return record(v) && v.card_key === key && optionalText(v.import_url) &&
+    Array.isArray(v.compensation_entries) && v.compensation_entries.every(isCompensationEntry)
+}
+
 function matchHistory(v: unknown, key: string, includeRevisions: boolean): boolean {
   if (!Array.isArray(v)) return false
   const cardMissing = record(v[0]) && v[0].current_inputs === null
   const ids = new Set<string>()
   let previous: { match_id: string; version: number; revision: number } | undefined
-  return v.every(entry => {
+  return v.every((entry, index) => {
     if (!record(entry) || !record(entry.match) || !matchForCard(entry, key)) return false
+    if (entry.card_evidence !== undefined && (index !== 0 || cardMissing || !cardEvidence(entry.card_evidence, key))) return false
     const { match_id, updated_at, version, revision } = entry.match
     if (!text(match_id) || !text(updated_at) || !Number.isFinite(Date.parse(updated_at)) ||
         typeof version !== 'number' || typeof revision !== 'number' || (entry.current_inputs === null) !== cardMissing) return false
@@ -159,13 +166,19 @@ export const saveJobSearchGoal = (body: SaveGoalRequest) => request<JobSearchGoa
 const base = (key: string) => `/matching/card/${encodeURIComponent(key)}`
 export const getPostingMatch = (key: string, signal?: AbortSignal, expectedWorkspaceFile?: string) =>
   request<MatchView>(base(key), 'GET', v => matchForCard(v, key), undefined, signal, expectedWorkspaceFile)
-export async function getPostingMatchHistory(key: string, signal: AbortSignal, { includeRevisions = false, workspaceFile }: {
-  includeRevisions?: boolean; workspaceFile?: string
+export async function getPostingMatchHistory(key: string, signal: AbortSignal, {
+  includeRevisions = false, includeCardEvidence = false, workspaceFile,
+}: {
+  includeRevisions?: boolean; includeCardEvidence?: boolean; workspaceFile?: string
 } = {}): Promise<{
   records: MatchRecord[]; cardMissing: boolean; earlierInputs: ReadonlySet<string>
   latest: (MatchView & { match: MatchRecord }) | null
+  cardEvidence: MatchCardEvidence | null
 }> {
-  const path = `${base(key)}/history${includeRevisions ? '?include_revisions=true' : ''}`
+  const query = new URLSearchParams()
+  if (includeRevisions) query.set('include_revisions', 'true')
+  if (includeCardEvidence && workspaceFile) query.set('include_card_evidence', 'true')
+  const path = `${base(key)}/history${query.size ? `?${query}` : ''}`
   const entries = await request<(MatchView & { match: MatchRecord })[]>(path, 'GET',
     v => matchHistory(v, key, includeRevisions), undefined, signal, workspaceFile)
   return {
@@ -173,6 +186,7 @@ export async function getPostingMatchHistory(key: string, signal: AbortSignal, {
     cardMissing: entries[0]?.current_inputs === null,
     earlierInputs: new Set(entries.filter(entry => entry.stale).map(entry => entry.match.match_id)),
     latest: entries[0] ?? null,
+    cardEvidence: entries[0]?.card_evidence ?? null,
   }
 }
 export const evaluatePostingMatch = (key: string, fingerprint: string, workspaceFile?: string) => request<MatchView>(

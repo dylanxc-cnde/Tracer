@@ -57,17 +57,44 @@ export function readPendingDecision(workspace: string, pair: DecisionPair) {
   return null
 }
 
+function retainLegacyDecision(key: string, pair: DecisionPair) {
+  const pending = readStoredDecision('sessionStorage', key, pair)
+  if (!pending) return true
+  try {
+    // Each earlier confirmation has its own key, including when the pair already has a newer claim.
+    window.localStorage.setItem(retainedKey(key, pending.request.decision_id), JSON.stringify(pending))
+  } catch {
+    return false
+  }
+  try {
+    window.sessionStorage.removeItem(key)
+  } catch {
+    // The same confirmation is now recoverable in another tab.
+  }
+  return true
+}
+
+export function isLegacyDecisionOnlyInThisTab(workspace: string, pair: DecisionPair) {
+  const key = storageKey(workspace, pair)
+  const pending = readStoredDecision('sessionStorage', key, pair)
+  if (!pending) return false
+  const id = pending.request.decision_id
+  return readStoredDecision('localStorage', key, pair)?.request.decision_id !== id &&
+    readStoredDecision('localStorage', retainedKey(key, id), pair)?.request.decision_id !== id
+}
+
+export function retryKeepingLegacyDecision(workspace: string, pair: DecisionPair) {
+  return retainLegacyDecision(storageKey(workspace, pair), pair)
+}
+
 export function retainLegacyDecisionReceipts() {
   try {
     for (const key of Object.keys(window.sessionStorage)) {
       if (!key.startsWith(pendingPrefix)) continue
       const [workspace, reference, related, extra] = key.slice(pendingPrefix.length).split(':')
       if (!/^[0-9a-f]{64}$/.test(workspace) || !isUuid(reference) || !isUuid(related) || extra !== undefined) continue
-      const pending = readStoredDecision('sessionStorage', key, { reference, related })
-      if (!pending) continue
-      // Each earlier confirmation has its own key, including when the pair already has a newer claim.
-      window.localStorage.setItem(retainedKey(key, pending.request.decision_id), JSON.stringify(pending))
-      window.sessionStorage.removeItem(key)
+      const pair = { reference, related }
+      if (!retainLegacyDecision(key, pair)) retainLegacyDecision(key, pair)
     }
   } catch {
     // The old tab can still check receipts that could not be copied.

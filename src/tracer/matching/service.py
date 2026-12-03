@@ -10,6 +10,7 @@ from tracer.postings.models.posting_card import PostingCard
 from tracer.postings.models.posting_details import (
     PostingDetails, RequirementImportance, RequirementItemRule,
 )
+from tracer.postings.stores.posting_import_request_store import PostingImportRequestStore
 from tracer.postings.stores.workspace_transaction import posting_transaction
 from tracer.profiles.models import CandidateProfile, JobSearchGoal
 from tracer.profiles.store import InvalidReference, ProfileStore, RevisionConflict
@@ -17,7 +18,7 @@ from tracer.settings.workspace_file import ProfileWorkspaceFile
 
 from .models import (
     RULE_REVISION, EvaluateMatchRequest, EvidenceCoverage, GroupResult, Judgment,
-    MatchGroup, MatchInputs, MatchRecord, MatchStatus, MatchSummary, MatchTarget,
+    MatchCardEvidence, MatchGroup, MatchInputs, MatchRecord, MatchStatus, MatchSummary, MatchTarget,
     MatchView, SaveJudgmentRequest,
 )
 from .store import MatchStore
@@ -95,16 +96,18 @@ class MatchService:
 
     @staticmethod
     def _inputs(connection: sqlite3.Connection, card_key: UUID) -> tuple[
-        MatchInputs, PostingDetails, CandidateProfile | None, JobSearchGoal | None,
+        MatchInputs, PostingCard, CandidateProfile | None, JobSearchGoal | None,
     ]:
         # Read the existing table directly: constructing PostingCardStore here
         # would run unrelated DDL and use a second, non-atomic connection.
         row = connection.execute(
-            "SELECT payload_json FROM posting_cards WHERE card_key=?", (str(card_key),)
+            "SELECT import_key, payload_json FROM posting_cards WHERE card_key=?", (str(card_key),)
         ).fetchone()
         if row is None:
             raise CardNotFound()
-        card = PostingCard.model_validate_json(row[0])
+        card = PostingCard.model_validate_json(row[1])
+        if card.card_key != card_key or str(card.import_key) != row[0]:
+            raise sqlite3.DataError("Stored Card identity does not match its Match inputs")
         profile = ProfileStore.read(connection, "profile")
         goal = ProfileStore.read(connection, "goal")
         posting_revision = fingerprint(card.posting.model_dump(mode="json"))
@@ -120,7 +123,7 @@ class MatchService:
             profile_revision=versions["profile_revision"], goal_revision=versions["goal_revision"],
             rule_revision=RULE_REVISION,
         )
-        return inputs, card.posting, profile, goal
+        return inputs, card, profile, goal
 
     @staticmethod
     def _view(inputs: MatchInputs | None, record: MatchRecord | None) -> MatchView:
@@ -148,24 +151,39 @@ class MatchService:
         return cls._view(inputs, records[0] if records else None)
 
     def history(
-        self, card_key: UUID, *, include_revisions: bool = False,
+        self, card_key: UUID, *, include_revisions: bool = False, include_card_evidence: bool = False,
         workspace_file: ProfileWorkspaceFile | None = None,
     ) -> tuple[MatchView, ...]:
         with posting_transaction(self.database_path, workspace_file) as connection:
             records = MatchStore.read_all(connection, card_key)
+            evidence = None
             try:
-                inputs, _, _, _ = self._inputs(connection, card_key)
+                inputs, card, _, _ = self._inputs(connection, card_key)
+                if records and include_card_evidence and workspace_file is not None:
+                    imported = PostingImportRequestStore.read(connection, card.import_key)
+                    if imported is not None and imported.import_key != card.import_key:
+                        raise sqlite3.DataError("Stored posting import does not match its Card")
+                    source_url = imported.source_url if imported is not None else None
+                    evidence = MatchCardEvidence(
+                        card_key=card.card_key,
+                        import_url=source_url if source_url is not None
+                        and source_url.username is None and source_url.password is None else None,
+                        compensation_entries=card.posting.compensation.entries,
+                    )
             except CardNotFound:
                 if not records:
                     raise
                 inputs = None
-            if include_revisions:
-                return tuple(self._view(inputs, record) for record in records)
-            # The default history lists each assessment at its latest revision.
-            latest: dict[UUID, MatchRecord] = {}
-            for record in records:
-                latest.setdefault(record.match_id, record)
-            return tuple(self._view(inputs, record) for record in latest.values())
+            if not include_revisions:
+                # The default history lists each assessment at its latest revision.
+                latest: dict[UUID, MatchRecord] = {}
+                for record in records:
+                    latest.setdefault(record.match_id, record)
+                records = tuple(latest.values())
+            views = tuple(self._view(inputs, record) for record in records)
+            if evidence is not None:
+                return (views[0].model_copy(update={"card_evidence": evidence}), *views[1:])
+            return views
 
     @staticmethod
     def _groups(posting: PostingDetails, goal: JobSearchGoal | None) -> tuple[MatchGroup, ...]:
@@ -228,7 +246,8 @@ class MatchService:
         *, workspace_file: ProfileWorkspaceFile | None = None,
     ) -> MatchView:
         with posting_transaction(self.database_path, workspace_file, write=True) as connection:
-            inputs, posting, profile, goal = self._inputs(connection, card_key)
+            inputs, card, profile, goal = self._inputs(connection, card_key)
+            posting = card.posting
             if request.expected_inputs != inputs.fingerprint:
                 raise RevisionConflict()
             records = MatchStore.read_all(connection, card_key)

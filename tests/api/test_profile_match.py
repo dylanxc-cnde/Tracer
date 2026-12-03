@@ -1037,6 +1037,58 @@ def test_saving_identical_profile_or_goal_content_does_not_stale_a_valid_review(
     assert read_view(client, card) == view
 
 
+def test_scoped_history_reads_original_import_and_current_pay_without_rewriting_the_review(client):
+    original_url = "https://recruiting.example.test/job/42"
+    salary_url = "https://attachments.example.test/salary.pdf"
+    posting = make_posting_details().model_dump(mode="json")
+    posting["identity"]["canonical_posting_url"] = None
+    posting["compensation"]["source"] = {"source_urls": [salary_url], "excerpts": []}
+    original_pay = {
+        "compensation_type": "base_salary", "minimum_amount": 19, "maximum_amount": 19,
+        "currency": "EUR", "period": "hour", "pay_basis": "gross",
+        "applicable_groups": [], "payment_conditions": None,
+    }
+    posting["compensation"]["entries"] = [{**original_pay, "origin": "source"}]
+    imported = client.post("/posting/import", json={"kind": "url", "url": original_url})
+    assert imported.status_code == 201, imported.text
+    created = client.post("/posting/card", json={
+        "import_key": imported.json()["import_key"], "posting": posting,
+    })
+    assert created.status_code == 201, created.text
+    card = PostingCard.model_validate(created.json())
+    saved = start_review(client, card)["match"]
+    card_path = f"/posting/card/{card.card_key}"
+    changed_pay = {**original_pay, "minimum_amount": 26, "maximum_amount": 26}
+    changed = patch_current_card(client, card_path, json=make_card_update_request(
+        compensation_entries=[changed_pay], compensation_indices=[0],
+        changed_fields=["compensation_entries"],
+    ))
+    assert changed.status_code == 200, changed.text
+
+    headers = {EXPECTED_CARD_WORKSPACE: client.get(card_path).headers[CARD_WORKSPACE]}
+    history = match_url(card, "/history")
+    qualified_history = history + "?include_revisions=true&include_card_evidence=true"
+    response = client.get(qualified_history, headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.headers[CARD_WORKSPACE] == headers[EXPECTED_CARD_WORKSPACE]
+    [entry] = response.json()
+    assert entry["match"] == saved
+    assert entry["stale_reasons"] == ["posting"]
+    assert entry["card_evidence"] == {
+        "card_key": str(card.card_key), "import_url": original_url,
+        "compensation_entries": [{**changed_pay, "origin": "user_defined"}],
+    }
+    assert entry["match"]["posting_snapshot"]["compensation"]["source"]["source_urls"] == [salary_url]
+    assert "card_evidence" not in client.get(qualified_history).json()[0]
+    assert "card_evidence" not in client.get(history, headers=headers).json()[0]
+
+    assert client.delete(card_path).status_code < 300
+    [orphan] = client.get(qualified_history, headers=headers).json()
+    assert orphan["match"] == saved
+    assert orphan["stale_reasons"] == ["card_missing"]
+    assert "card_evidence" not in orphan
+
+
 def test_deleted_card_keeps_its_history_readable_and_cannot_start_a_new_review(
     client, database_path,
 ):

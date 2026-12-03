@@ -1,4 +1,4 @@
-import type { PostingDetails, RequirementCategory, RequirementImportance, RequirementItemRule } from '../../postings/types/postingDetails'
+import type { CompensationEntry, PostingDetails, RequirementCategory, RequirementImportance, RequirementItemRule } from '../../postings/types/postingDetails'
 
 export type EvidenceKind = 'qualification' | 'skill' | 'language' | 'experience' | 'certificate'
 export type ConstraintKind = 'work_type' | 'location' | 'office' | 'hours' | 'salary' | 'availability'
@@ -26,7 +26,8 @@ export type MatchRecord = {
     evidence_coverage: { total: number; linked: number; unknown: number; explicitly_not_applicable: number }
   }
 }
-export type MatchView = { current_inputs: MatchInputs | null; match: MatchRecord | null; stale: boolean; stale_reasons: ('posting' | 'profile' | 'goal' | 'rules' | 'card_missing')[] }
+export type MatchCardEvidence = { card_key: string; import_url: string | null; compensation_entries: CompensationEntry[] }
+export type MatchView = { current_inputs: MatchInputs | null; match: MatchRecord | null; stale: boolean; stale_reasons: ('posting' | 'profile' | 'goal' | 'rules' | 'card_missing')[]; card_evidence?: MatchCardEvidence }
 
 export const statusLabels: Record<MatchStatus, string> = {
   met: 'Met', partial: 'Partially met', missing: 'Confirmed gap', unknown: 'Unknown', not_applicable: 'Not applicable',

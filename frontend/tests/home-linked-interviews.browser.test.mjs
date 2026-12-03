@@ -433,35 +433,120 @@ for (const width of [1440, 900]) {
     interviews.push({ ...interviews[1], event: { ...interviews[1].event,
       event_id: 'a0000000-0000-4000-8000-000000000062', revision: 1, cancelled: true },
     reflection: { text: 'Feedback from the cancelled session.', revision: 1 } })
-    const withoutFeedback = { event: interview(FIRST, 'a0000000-0000-4000-8000-000000000063', '2026-10-25T09:00:00Z').event,
+    const otherAtSameTime = interview(FIRST.replace(' ', '  '), 'a0000000-0000-4000-8000-000000000063',
+      '2026-10-25T01:30:00Z').event
+    interviews.push({ event: otherAtSameTime, reflection: { text: 'Feedback from the other interview.', revision: 1 },
+      application: applicationProof })
+    const withoutFeedback = { event: interview(FIRST.replace(' ', '\t'), 'a0000000-0000-4000-8000-000000000064',
+      '2026-10-25T01:30:00Z').event,
       application: applicationProof }
     const { dialog, note, save, attempts, unexpected, diagnostics } = await openWeeklyDraft(
       { page, context, baseURL }, width, interviews, [withoutFeedback],
     )
     const options = dialog.getByRole('combobox', { name: 'Interview feedback (optional)' })
+    await expect(options.getByRole('option')).toHaveCount(5)
     const labels = await options.getByRole('option').allTextContents()
     expect(labels[1]).toMatch(/02:30.*GMT\+2/)
-    expect(labels[2]).toMatch(/02:30.*GMT\+1/)
-    expect(labels[2]).not.toMatch(/Cancelled/)
+    expect(labels[2]).toContain(`Interview reference ${interviews[1].event.event_id}`)
     expect(labels[3]).toMatch(/02:30.*GMT\+1.*Cancelled/)
+    expect(labels[4]).toContain(`Interview reference ${otherAtSameTime.event_id}`)
     const cards = dialog.getByRole('region', { name: 'Interview feedback for this week' }).getByRole('article')
     await expect(cards.nth(0).locator('time').first()).toHaveText(/02:30.*GMT\+2/)
     await expect(cards.nth(1).getByRole('button', { name: 'Open saved interview', exact: true }))
-      .toHaveAccessibleDescription(/02:30.*GMT\+1/)
+      .toHaveAccessibleDescription(new RegExp(`02:30 GMT\\+1.*Interview reference ${interviews[1].event.event_id}`))
     await expect(cards.nth(2).getByRole('button', { name: 'Open saved interview', exact: true }))
       .toHaveAccessibleDescription(/02:30.*GMT\+1.*Cancelled/)
-    await expect(cards.nth(3).getByText('No feedback saved for this interview.')).toBeVisible()
-    await expect(cards.nth(3).getByRole('button', { name: 'Open original application', exact: true })).toBeVisible()
-    await options.selectOption(`${interviews[1].event.event_id}:0:1`)
-    await note.fill('Keep the later of the two interview sessions.')
+    await expect(cards.nth(3).getByRole('button', { name: 'Open saved interview', exact: true }))
+      .toHaveAccessibleDescription(new RegExp(`Interview reference ${otherAtSameTime.event_id}`))
+    await expect(cards.nth(4).getByText('No feedback saved for this interview.')).toBeVisible()
+    await expect(cards.nth(4).getByRole('button', { name: 'Open original application', exact: true }))
+      .toHaveAccessibleDescription(new RegExp(`Interview reference ${withoutFeedback.event.event_id}`))
+    await options.selectOption(`${otherAtSameTime.event_id}:0:1`)
+    await note.fill('Keep the feedback from the other interview at the same time.')
     await save.press('Enter')
     const saved = dialog.getByRole('region', { name: 'Saved weekly reviews' })
     await expect(saved.locator('time[datetime="2026-10-25T01:30:00Z"]')).toHaveText(/02:30.*GMT\+1/)
+    await expect(saved.getByRole('button', { name: 'Open saved interview', exact: true }))
+      .toHaveAccessibleDescription(new RegExp(`Interview reference ${otherAtSameTime.event_id}`))
     expect(attempts).toHaveLength(1)
-    expect(attempts[0].event_id).toBe(interviews[1].event.event_id)
+    expect(attempts[0].event_id).toBe(otherAtSameTime.event_id)
     expect(unexpected).toEqual([])
     expect(diagnostics).toEqual([])
   })
+
+  test(`R058-41 Escape closes only the saved decision task from weekly feedback at ${width}×1000`,
+    async ({ page, context, baseURL }) => {
+      await page.setViewportSize({ width, height: 1000 })
+      if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+      const file = 'a'.repeat(64)
+      const weekStart = '2026-10-19'
+      const event = interview(FIRST, 'a0000000-0000-4000-8000-000000000065', '2026-10-25T01:30:00Z').event
+      const assessment = { match_id: 'a0000000-0000-4000-8000-000000000066', revision: 1 }
+      const applicationProof = { application_id: APPLICATION_ID, card_key: CARD_KEY, applied_on: '2026-10-15',
+        cv_version: null, cover_letter_version: null, has_cv_text: false, has_cover_letter_text: false, assessment }
+      const capturedAt = '2026-10-12T09:30:00Z'
+      const id = 'a0000000-0000-4000-8000-000000000067'
+      const taskTitle = 'Follow up on the railway planning job'
+      const decision = {
+        decision_id: id, reference: { ...assessment, card_key: CARD_KEY, version: 1, title: JOB, company: null },
+        related: { revision: 1, version: 1, match_id: 'a0000000-0000-4000-8000-000000000068',
+          card_key: otherApplication.card_key, title: 'Regional research internship', company: null },
+        chosen_side: 'reference', action: 'follow_up', reason: 'Clarify which accessibility data is available.',
+        revisit_on: '2026-10-26', captured_at: capturedAt,
+        basis: { profile_revision: 1, goal_revision: 1, rule_revision: 'test' },
+        source: { kind: 'card', source_urls: [], published_on: null, observed_on: null,
+          publisher: null, publisher_url: null, file_sha256: null, posting_id: null },
+        task: { task_id: id, title: taskTitle, due_on: '2026-10-26', created_at: capturedAt, completed_at: null },
+      }
+      const reads = []
+      const { unexpected, diagnostics } = await openWorkspace({ page, context, baseURL }, {
+        workspaceFile: file, initialPage: width === 1440 ? 'Home' : 'Activity',
+        extraRoutes: {
+          'GET /home/activity': route => route.fulfill({ headers: workspaceReceipt(file),
+            json: { events: [], recording_started_at: null } }),
+          'GET /home/weekly-review': (route, request) => {
+            const week = new URL(request.url()).searchParams.get('week_start')
+            const hasFeedback = week === weekStart
+            return route.fulfill({ headers: workspaceReceipt(file), json: {
+              week_start: week, week_revision: 0, reviews: [], tracking: null,
+              interviews: hasFeedback ? [{ event, application: applicationProof,
+                reflection: { text: 'Discussion of accessible timetables.', revision: 1 } }] : [],
+              interview_decisions: hasFeedback ? { [`${event.event_id}:0`]: [decision] } : {},
+            } })
+          },
+          [`GET /search/records/task/${id}`]: (route, request) => {
+            reads.push(request.headers()[EXPECTED_FILE])
+            return route.fulfill({ headers: workspaceReceipt(file), json: {
+              type: 'task', id, title: taskTitle, source: 'Home', fields: [{ label: 'Due', value: '2026-10-26' }],
+              card_missing: false, card_key: null,
+            } })
+          },
+        },
+      })
+      const open = page.getByRole('button', { name: 'Review the week', exact: true })
+      await open.press('Enter')
+      const review = page.getByRole('dialog', { name: 'Weekly review', exact: true })
+      await review.getByLabel('Week starting Monday').fill(weekStart)
+      await review.getByRole('button', { name: 'Open review week', exact: true }).press('Enter')
+      const feedback = review.getByRole('article', { name: FIRST })
+      await feedback.getByText(/^Follow up · Saved card ·/).press('Enter')
+      const trigger = feedback.getByRole('button', { name: 'Open saved Home task', exact: true })
+      await trigger.press('Enter')
+      const task = page.getByRole('dialog', { name: 'Search record', exact: true })
+      await expect(task.getByRole('heading', { name: taskTitle, exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(task).toHaveCount(0)
+      await expect(review).toBeVisible()
+      await expect(feedback.getByText(decision.reason, { exact: true })).toBeVisible()
+      await expect(trigger).toBeFocused()
+      await expect(trigger).toBeInViewport()
+      await page.keyboard.press('Escape')
+      await expect(review).toHaveCount(0)
+      await expect(open).toBeFocused()
+      expect(reads).toEqual([file])
+      expect(unexpected).toEqual([])
+      expect(diagnostics).toEqual([])
+    })
 }
 
 for (const width of [1440, 900]) {

@@ -1,5 +1,5 @@
 import type { PostingCard } from '../types/postingCard'
-import type { PostingDetails } from '../types/postingDetails'
+import type { CompensationEntry, PostingDetails } from '../types/postingDetails'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const isText = (value: unknown): value is string => typeof value === 'string'
@@ -11,7 +11,7 @@ const isOrigin = (value: unknown) => value === 'source' || value === 'user_defin
 const isFact = (value: unknown, validate: (value: unknown) => boolean) => isRecord(value) && isOrigin(value.origin) && validate(value.value)
 const isOptionalFact = (value: unknown, validate: (value: unknown) => boolean) => value === null || isFact(value, validate)
 const isFactList = (value: unknown) => Array.isArray(value) && value.every(item => isFact(item, isText))
-const isCompensationEntry = (entry: unknown) => isRecord(entry)
+export const isCompensationEntry = (entry: unknown): entry is CompensationEntry => isRecord(entry)
   && isOrigin(entry.origin) && isText(entry.compensation_type) && isText(entry.pay_basis)
   && isNullableNumber(entry.minimum_amount) && isNullableNumber(entry.maximum_amount)
   && isNullableText(entry.currency) && isNullableText(entry.period)

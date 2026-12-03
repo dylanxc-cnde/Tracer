@@ -53,6 +53,7 @@ function RecordDialog({ children, initialFocusRef, contentState, homeRead, dialo
 
   return <dialog ref={dialog} className="search-record app-modal" aria-label={dialogLabel} onCancel={event => {
     event.preventDefault()
+    event.stopPropagation()
     handleClose()
   }}>
     <div className="search-record__header">

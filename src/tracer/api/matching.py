@@ -63,6 +63,7 @@ def create_matching_router(*, database_path: Path) -> APIRouter:
         card_key: UUID,
         response: Response,
         include_revisions: bool = False,
+        include_card_evidence: bool = False,
         expected_workspace_file: ExpectedCardEditWorkspaceFile = None,
     ) -> tuple[MatchView, ...]:
         if expected_workspace_file is None:
@@ -75,7 +76,8 @@ def create_matching_router(*, database_path: Path) -> APIRouter:
         }
         history = perform(
             lambda: service.history(
-                card_key, include_revisions=include_revisions, workspace_file=workspace_file,
+                card_key, include_revisions=include_revisions, include_card_evidence=include_card_evidence,
+                workspace_file=workspace_file,
             ),
             receipt=receipt,
         )

@@ -5,7 +5,8 @@ from uuid import UUID
 from pydantic import Field, model_validator
 
 from tracer.postings.models.posting_details import (
-    PostingDetails, RequirementCategory, RequirementImportance, RequirementItemRule,
+    CompensationEntry, OutputHttpUrl, PostingDetails, RequirementCategory,
+    RequirementImportance, RequirementItemRule,
 )
 from tracer.profiles.models import CandidateProfile, JobSearchGoal, LocalModel, Text
 
@@ -119,8 +120,15 @@ class MatchRecord(LocalModel):
     summary: MatchSummary
 
 
+class MatchCardEvidence(LocalModel):
+    card_key: UUID
+    import_url: OutputHttpUrl | None
+    compensation_entries: tuple[CompensationEntry, ...]
+
+
 class MatchView(LocalModel):
     current_inputs: MatchInputs | None
     match: MatchRecord | None
     stale: bool
     stale_reasons: tuple[Literal["posting", "profile", "goal", "rules", "card_missing"], ...]
+    card_evidence: MatchCardEvidence | None = Field(default=None, exclude_if=lambda value: value is None)

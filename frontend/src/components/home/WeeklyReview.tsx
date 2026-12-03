@@ -44,10 +44,16 @@ function appointmentTime(event: WeeklyReviewInterview['event']) {
   return reviewInterviewTimeFormat.format(new Date(event.starts_at))
 }
 
+function visibleSessionTitle(title: string) {
+  return title.replace(/[\t\n\f\r ]+/gu, ' ').trim()
+}
+
 function disambiguateSession(item: WeeklyReviewInterview, sessions: WeeklyReviewInterview[]) {
   const { event } = item
-  return sessions.some(({ event: other }) => other.event_id !== event.event_id && other.title === event.title &&
-    appointmentTime(other) === appointmentTime(event) && other.cancelled === event.cancelled)
+  const title = visibleSessionTitle(event.title)
+  const time = appointmentTime(event)
+  return sessions.some(({ event: other }) => other.event_id !== event.event_id && other.cancelled === event.cancelled &&
+    visibleSessionTitle(other.title) === title && appointmentTime(other) === time)
     ? ` · Interview reference ${event.event_id}` : ''
 }
 
@@ -95,9 +101,9 @@ function InterviewEvidence({ item, decisions, distinction = '', workspaceFile, o
   </article>
 }
 
-function SavedReview({ review, decisions, workspaceFile, onOpen, latest, openingDisabled }: {
+function SavedReview({ review, decisions, distinction, workspaceFile, onOpen, latest, openingDisabled }: {
   review: WeeklyReviewReceipt; decisions: MarketDecision[]; workspaceFile: string
-  onOpen: OpenEvidence; latest: boolean; openingDisabled: boolean
+  distinction: string; onOpen: OpenEvidence; latest: boolean; openingDisabled: boolean
 }) {
   const { saved_at: savedAt, applies_from: applied, tracking_snapshot: snapshot, feedback } = review
   return <details open={latest} className="weekly-review__saved">
@@ -106,7 +112,8 @@ function SavedReview({ review, decisions, workspaceFile, onOpen, latest, opening
     <p>Observation conditions · {conditionName(review.previous_conditions)} → {conditionName(review.conditions)}</p>
     <p>Applied <time dateTime={applied}>{formatDay(applied)}</time> for future observations.
       Based on the batch observed <time dateTime={snapshot.observed_on}>{formatDay(snapshot.observed_on)}</time>.</p>
-    {feedback && <InterviewEvidence item={feedback} decisions={decisions} workspaceFile={workspaceFile} onOpen={onOpen} openingDisabled={openingDisabled} />}
+    {feedback && <InterviewEvidence item={feedback} decisions={decisions} distinction={distinction}
+      workspaceFile={workspaceFile} onOpen={onOpen} openingDisabled={openingDisabled} />}
   </details>
 }
 
@@ -364,6 +371,7 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
           {data.reviews.length === 0 && <p>No review saved for this week.</p>}
           {data.reviews.map((review, index) => <SavedReview key={review.operation_id} review={review} latest={index === 0}
             decisions={review.feedback ? data.interview_decisions?.[weeklyInterviewKey(review.feedback)] ?? [] : []}
+            distinction={review.feedback ? disambiguateSession(review.feedback, interviews) : ''}
             workspaceFile={workspaceFile} onOpen={openEvidence} openingDisabled={saving} />)}
           {data.tracking && !editing && <button type="button" disabled={reading || !!error} onClick={() => {
             setDraft(newDraft())
