@@ -17,7 +17,7 @@
   min-height: 44px;
   box-sizing: border-box;
   padding-block: 12px;
-  color: var(--color-action-primary);
+  color: var(--color-text-secondary);
   font-size: var(--font-size-caption);
   cursor: pointer;
 }

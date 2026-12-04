@@ -9,7 +9,10 @@ export type ApplicationMaterialDraft = {
   coverLetterText: string
 }
 
-export type ApplicationMaterialErrors = Partial<Record<keyof ApplicationMaterialDraft, string>>
+type MaterialError = 'cvTooLong' | 'cvInvisible' | 'cvVersionRequired'
+  | 'coverTooLong' | 'coverInvisible' | 'coverVersionRequired'
+
+export type ApplicationMaterialErrors = Partial<Record<keyof ApplicationMaterialDraft, MaterialError>>
 export type ApplicationMaterialReference = Pick<ApplicationRecord, 'application_id' | 'cv_version' | 'cover_letter_version'> & {
   has_cv_text?: boolean
   has_cover_letter_text?: boolean
@@ -52,14 +55,14 @@ export function prepareApplicationMaterials(draft: ApplicationMaterialDraft) {
   const coverLetterText = materialText(draft.coverLetterText)
   const errors: ApplicationMaterialErrors = {}
   if (cvText !== null) {
-    if (tooLong(cvText)) errors.cvText = 'CV text must be 20,000 characters or fewer.'
-    else if (!hasVisibleApplicationMaterialText(cvText)) errors.cvText = 'Enter visible CV text or leave this field blank.'
-    else if (cvVersion === null) errors.cvVersion = 'Enter the CV version for this text.'
+    if (tooLong(cvText)) errors.cvText = 'cvTooLong'
+    else if (!hasVisibleApplicationMaterialText(cvText)) errors.cvText = 'cvInvisible'
+    else if (cvVersion === null) errors.cvVersion = 'cvVersionRequired'
   }
   if (coverLetterText !== null) {
-    if (tooLong(coverLetterText)) errors.coverLetterText = 'Cover letter text must be 20,000 characters or fewer.'
-    else if (!hasVisibleApplicationMaterialText(coverLetterText)) errors.coverLetterText = 'Enter visible cover letter text or leave this field blank.'
-    else if (coverLetterVersion === null) errors.coverLetterVersion = 'Enter the cover letter version for this text.'
+    if (tooLong(coverLetterText)) errors.coverLetterText = 'coverTooLong'
+    else if (!hasVisibleApplicationMaterialText(coverLetterText)) errors.coverLetterText = 'coverInvisible'
+    else if (coverLetterVersion === null) errors.coverLetterVersion = 'coverVersionRequired'
   }
   return { cvVersion, coverLetterVersion, cvText, coverLetterText, errors }
 }

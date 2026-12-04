@@ -4,6 +4,8 @@ import type { ApplicationMaterialDraft } from '../../home/applicationMaterials'
 import type { ApplicationRecord, HomeOverview } from '../../home/types/home'
 import { visiblePostingText } from '../posting-card/details/PostingCardFormatters'
 import { useApplicationMaterialRead } from './useApplicationMaterialRead'
+import { useHomeRecordsCopy } from './homeRecordsCopy'
+import { formatDate } from '../../presentation'
 
 const kinds = [
   { label: 'CV', version: 'cv_version', text: 'cv_text', draftVersion: 'cvVersion', draftText: 'cvText' },
@@ -19,8 +21,6 @@ type Choice = {
   kind: typeof kinds[number]
   record: ApplicationRecord
 }
-
-const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 
 function ReviewSavedMaterial({ choice, draft, onUse, workspaceFile }: {
   choice: Choice
@@ -89,14 +89,15 @@ export function ApplicationMaterialVersionPicker({ sources, draft, onUse, worksp
   onUse: (material: Partial<ApplicationMaterialDraft>, field: typeof kinds[number]['draftVersion']) => void
   workspaceFile?: string
 }) {
+  const { language, copy } = useHomeRecordsCopy()
   const [selected, setSelected] = useState('')
   const choices = sources.flatMap(({ record, card_title, card_missing }) => kinds.flatMap(kind => {
     const version = materialVersion(record[kind.version] ?? '')
     if (version === null) return []
-    const applied = new Date(`${record.applied_on}T00:00:00Z`)
-    const appliedDate = Number.isNaN(applied.getTime()) ? 'Date unavailable' : date.format(applied)
-    const sourceTitle = visiblePostingText(card_title) ?? (card_missing ? 'Job deleted' : 'Saved application')
-    const label = `${kind.label} · ${version} · ${sourceTitle} · ${appliedDate}`
+    const appliedDate = formatDate(record.applied_on, language) || copy('dateUnavailable')
+    const sourceTitle = visiblePostingText(card_title) ?? copy(card_missing ? 'deletedJob' : 'savedApplication')
+    const kindLabel = language === 'en' ? kind.label : copy(kind.draftVersion === 'cvVersion' ? 'cv' : 'coverLetter')
+    const label = `${kindLabel} · ${version} · ${sourceTitle} · ${appliedDate}`
     return [{
       id: `${record.application_id}:${kind.version}`,
       label,
@@ -114,8 +115,8 @@ export function ApplicationMaterialVersionPicker({ sources, draft, onUse, worksp
   const choice = choices.find(item => item.id === selected)
 
   return <div className="home-page__application-material-field home-page__material-selection">
-    <label>Saved material version (optional)<select value={choice?.id ?? ''} onChange={event => setSelected(event.target.value)}>
-      <option value="">Choose a saved version</option>
+    <label>{copy('savedMaterialVersion')}<select value={choice?.id ?? ''} onChange={event => setSelected(event.target.value)}>
+      <option value="">{copy('chooseSavedVersion')}</option>
       {choices.map(item => <option key={item.id} value={item.id}>
         {displayLabel(item)}
       </option>)}

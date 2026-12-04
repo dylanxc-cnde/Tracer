@@ -11,6 +11,7 @@ import { PostingCardMatchEvidence } from '../posting-card/details/components/Pos
 import '../posting-card/details/components/PostingCardMatch.css'
 import './HomeApplicationAssessment.css'
 import { useHomeRecordRead } from './useHomeRecordRead'
+import { useHomeRecordsCopy } from './homeRecordsCopy'
 
 export type ChosenAssessment = Pick<MatchRecord, 'match_id' | 'revision' | 'version' | 'created_at' | 'updated_at'>
 const savedDate = new Intl.DateTimeFormat(undefined, {
@@ -42,6 +43,7 @@ export function ApplicationAssessmentChoice({ cardKey, appliedOn, chosen, reject
   disabled: boolean; onChoose: (match: ChosenAssessment | null) => void
   workspaceFile?: string
 }) {
+  const { copy } = useHomeRecordsCopy()
   const [selected, setSelected] = useState('')
   const reader = useHomeRecordRead(async signal => {
     const history = await getPostingMatchHistory(cardKey, signal, { includeRevisions: true, workspaceFile })
@@ -72,10 +74,10 @@ export function ApplicationAssessmentChoice({ cardKey, appliedOn, chosen, reject
     <div className="home-page__record-actions">
       <button ref={reader.opener} type="button" className="home-page__record-action" disabled={disabled} aria-expanded={reader.open}
         aria-controls={reader.open ? reader.panelId : undefined} onClick={toggleChooser}>
-        {chosen ? 'Change saved assessment' : 'Choose saved assessment (optional)'}
+        {copy(chosen ? 'changeSavedAssessment' : 'chooseSavedAssessment')}
       </button>
       {chosen && <button type="button" className="home-page__record-action" disabled={disabled}
-        onClick={() => { onChoose(null); reader.opener.current?.focus() }}>Remove attached assessment</button>}
+        onClick={() => { onChoose(null); reader.opener.current?.focus() }}>{copy('removeAssessment')}</button>}
     </div>
     {reader.open && <section id={reader.panelId} className="posting-match posting-match__panel home-application-assessment__panel"
       aria-labelledby={`${reader.panelId}-title`} onKeyDown={event => {

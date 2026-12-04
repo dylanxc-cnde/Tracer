@@ -16,24 +16,25 @@ export type ApplicationMaterialInputs = {
 }
 
 const versionFields = [
-  ['cvVersion', 'CV version used (optional)'],
-  ['coverLetterVersion', 'Cover letter version used (optional)'],
+  ['cvVersion', 'cvVersionUsed'],
+  ['coverLetterVersion', 'coverVersionUsed'],
 ] as const
 const textFields = [
-  ['cvText', 'CV text (optional)'],
-  ['coverLetterText', 'Cover letter text (optional)'],
+  ['cvText', 'cvText'],
+  ['coverLetterText', 'coverText'],
 ] as const
 
 export function ApplicationMaterialFields({ draft, errors, inputs, onChange }: {
   draft: ApplicationMaterialDraft; errors: ApplicationMaterialErrors; inputs: ApplicationMaterialInputs
   onChange: (field: keyof ApplicationMaterialDraft, value: string) => void
 }) {
+  const { copy } = useHomeRecordsCopy()
   const id = useId()
   function describe(field: keyof ApplicationMaterialDraft) {
     const message = errors[field]
     return {
       input: { 'aria-invalid': message ? true : undefined, 'aria-describedby': message ? `${id}-${field}` : undefined },
-      error: message ? <p id={`${id}-${field}`} role="alert" className="home-application-materials__field-error">{message}</p> : null,
+      error: message ? <p id={`${id}-${field}`} role="alert" className="home-application-materials__field-error">{copy(message)}</p> : null,
     }
   }
 
@@ -41,7 +42,7 @@ export function ApplicationMaterialFields({ draft, errors, inputs, onChange }: {
     {versionFields.map(([field, label]) => {
       const feedback = describe(field)
       return <div key={field} className="home-page__application-material-field">
-        <label>{label}<input ref={inputs[field]} value={draft[field]} maxLength={200}
+        <label>{copy(label)}<input ref={inputs[field]} value={draft[field]} maxLength={200}
           onChange={event => onChange(field, event.target.value)} {...feedback.input} /></label>
         {feedback.error}
       </div>
@@ -51,13 +52,13 @@ export function ApplicationMaterialFields({ draft, errors, inputs, onChange }: {
         if (inputs.disclosure.current?.open && inputs.disclosure.current.contains(document.activeElement)) {
           event.currentTarget.focus({ preventScroll: true })
         }
-      }}>Add material text (optional)</summary>
+      }}>{copy('addMaterialText')}</summary>
       <div className="home-application-materials__fields">
-        <p>Keep a plain-text copy with this application. Use up to 20,000 characters per material.</p>
+        <p>{copy('materialTextHelp')}</p>
         {textFields.map(([field, label]) => {
           const feedback = describe(field)
           return <div key={field}>
-            <label>{label}<textarea ref={inputs[field]} value={draft[field]} rows={4}
+            <label>{copy(label)}<textarea ref={inputs[field]} value={draft[field]} rows={4}
               onChange={event => onChange(field, event.target.value)} {...feedback.input} /></label>
             {feedback.error}
           </div>

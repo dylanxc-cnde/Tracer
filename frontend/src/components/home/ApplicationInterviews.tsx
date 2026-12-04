@@ -5,6 +5,7 @@ import {
   normalizeInterviewNote, saveInterviewNote,
 } from '../../home/api/interviews'
 import type { ApplicationInterview, InterviewNote, InterviewNoteKind } from '../../home/api/interviews'
+import { useHomeRecordsCopy } from './homeRecordsCopy'
 import './ApplicationInterviews.css'
 
 type Draft = { text: string; revision: number }
@@ -239,6 +240,7 @@ type ApplicationInterviewsProps = {
 type SessionRead = { kind: 'loading' | 'ready' } | { kind: 'failed'; message: string }
 
 export function ApplicationInterviews({ applicationId, refreshToken, notice, onSchedule, onReturnToApplication, workspaceFile }: ApplicationInterviewsProps) {
+  const { copy } = useHomeRecordsCopy()
   const [isOpen, setIsOpen] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [read, setRead] = useState<SessionRead>({ kind: 'loading' })
@@ -282,7 +284,7 @@ export function ApplicationInterviews({ applicationId, refreshToken, notice, onS
   }
 
   return <details className="application-interviews" onToggle={handleToggle}>
-    <summary>Interview sessions</summary>
+    <summary>{copy('interviewSessions')}</summary>
     <div className="application-interviews__body">
       <div className="application-interviews__actions">
         <button type="button" aria-disabled={!onSchedule} onClick={event => onSchedule?.(event.currentTarget)}>Schedule interview</button>

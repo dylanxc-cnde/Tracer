@@ -44,8 +44,8 @@ import { formatDate, formatDateTime } from '../../presentation'
 import type { BriefJob } from '../../home/types/home'
 import './HomeRecords.css'
 
-function jobTitle(card: PostingCard): string {
-  return visiblePostingText(card.posting_alias) ?? visiblePostingText(card.posting.identity.position_title?.value) ?? 'Untitled job'
+function jobTitle(card: PostingCard, fallback: string): string {
+  return visiblePostingText(card.posting_alias) ?? visiblePostingText(card.posting.identity.position_title?.value) ?? fallback
 }
 function TaskForm({ today, refresh }: { today: string; refresh: HomeRecordsRefresh }) {
   const { t, language, copy } = useHomeRecordsCopy()
@@ -128,6 +128,7 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   updateMaterialDraft: (cardKey: string, changes: Partial<ApplicationMaterialDraft>) => void
   workspaceFile?: string
 }) {
+  const { language, copy } = useHomeRecordsCopy()
   const fixedJob = editor.kind === 'fixed' ? editor.card : null
   const [key, setKey] = useState(editor.kind === 'fixed' ? editor.card.card_key : editor.cardKey)
   const [date, setDate] = useState(fixedJob ? '' : today)
@@ -144,6 +145,8 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
   const [assessment, setAssessment] = useState<ChosenAssessment | null>(null)
   const [rejection, setRejection] = useState<{ date: string; assessment: ApplicationAssessment } | null>(null)
   const dateInput = useRef<HTMLInputElement>(null)
+  const dateTextId = useId()
+  const dateText = formatDate(date, language)
   const id = useRef<{ key: string; id: string } | null>(null)
   const write = useRecordWrite(refresh)
   const unavailable = !workspaceFile && key !== '' && isCurrentPostingCardMissing(key)
@@ -238,18 +241,27 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
       },
     })
   }
-  return <form className="home-page__record-form" aria-label="Record application" onSubmit={e => { e.preventDefault(); submit() }}>
-    <p>Record an application you have already submitted. Saving a job is not applying.</p>
+  return <form className="home-page__record-form home-page__application-form" aria-label={copy('recordApplication')} onSubmit={e => { e.preventDefault(); submit() }}>
+    <p>{copy('recordApplicationHelp')}</p>
     <fieldset disabled={write.locked}>
-      {!fixedJob && <label>Job<select value={key} required autoFocus aria-describedby={selectedJob ? 'home-selected-job' : undefined} onChange={e => {
+      {!fixedJob && <label>{copy('job')}<select value={key} required autoFocus aria-describedby={selectedJob ? 'home-selected-job' : undefined} onChange={e => {
         setKey(e.target.value)
         setValidateMaterials(false)
         changeAssessment(null)
-      }}><option value="">Choose a saved job</option>{jobs.map(card => <option key={card.card_key} value={card.card_key}>
-        {[jobTitle(card), savedJobIdentity(card).company, distinctions.get(card.card_key)].filter(Boolean).join(' · ')}
+      }}><option value="">{copy('chooseSavedJob')}</option>{jobs.map(card => <option key={card.card_key} value={card.card_key}>
+        {[jobTitle(card, copy('untitledJob')), savedJobIdentity(card).company, distinctions.get(card.card_key)].filter(Boolean).join(' · ')}
       </option>)}</select></label>}
-      <label>Application date<input ref={dateInput} type="date" value={date} required
-        aria-describedby={fixedJob && selectedJob ? 'home-selected-job' : undefined} onChange={e => changeDate(e.target.value)} /></label>
+      <div className="home-page__application-date">
+        <label>{copy('applicationDate')}<input ref={dateInput} type="date" value={date} required
+          aria-describedby={[fixedJob && selectedJob && 'home-selected-job', dateText && dateTextId].filter(Boolean).join(' ') || undefined}
+          onChange={e => changeDate(e.target.value)} /></label>
+        {dateText && <small id={dateTextId}><time dateTime={date}>{dateText}</time></small>}
+      </div>
+      {selectedJob && <p className="home-page__selected-job" id="home-selected-job" aria-live="polite">
+        {copy('selectedJob')}: <strong>{jobTitle(selectedJob, copy('untitledJob'))}</strong> · {visiblePostingText(selectedJob.posting.identity.company_name?.value) ?? copy('companyUnknown')}
+        {' · '}{copy('workplace')}: {workplace ?? copy('workplaceUnknown')}
+        {externalJobId && ` · ${copy('jobId')}: ${externalJobId}`}
+      </p>}
       {selectedJob && <ApplicationMaterialFields key={selectedJob.card_key} draft={materialDraft}
         errors={validateMaterials ? materials.errors : {}} inputs={materialInputs}
         onChange={(field, value) => updateMaterials({ [field]: value })} />}
@@ -259,22 +271,18 @@ function ApplicationForm({ jobs = [], editor, today, refresh, close, confirmedRe
           materialInputs[field].current?.focus()
         }} />}
     </fieldset>
-    {unavailable && <p role="alert">This saved job is no longer available. Your draft is still here.</p>}
-    {selectedJob && <p className="home-page__selected-job" id="home-selected-job" aria-live="polite">
-      Selected job: <strong>{jobTitle(selectedJob)}</strong> · {visiblePostingText(selectedJob.posting.identity.company_name?.value) ?? 'Company not specified'}
-      {' · Workplace: '}{workplace ?? 'Not specified'}{externalJobId && ` · Job ID: ${externalJobId}`}
-    </p>}
+    {unavailable && <p role="alert">{copy('jobUnavailable')}</p>}
     {selectedJob && <ApplicationAssessmentChoice key={key} cardKey={key} appliedOn={date} chosen={assessment}
       rejected={rejectedAssessment} disabled={write.locked} onChoose={changeAssessment} workspaceFile={workspaceFile} />}
     {(attachedTooLate || attachedRejected) && !(attachedRejected && write.error) && <p role="alert" className="posting-match__error">
-      The attached assessment was saved after the application date. Choose another assessment or remove it to continue.
+      {copy('assessmentAfterDate')}
     </p>}
     <div className="home-page__record-actions">
       <button className="home-page__record-primary" disabled={(unavailable && !checkedRetry) || attachedTooLate || attachedRejected ||
         write.pending || (write.uncertain && !write.checked)}>
-        {write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Record application'}
+        {write.pending ? copy('saving') : write.uncertain ? copy('retrySave') : copy('recordApplication')}
       </button>
-      <button type="button" className="home-page__record-action" disabled={write.locked} onClick={() => close(selectedJob?.card_key)}>Cancel</button>
+      <button type="button" className="home-page__record-action" disabled={write.locked} onClick={() => close(selectedJob?.card_key)}>{copy('cancel')}</button>
     </div>
     <WriteFeedback write={write} />
   </form>
@@ -323,11 +331,11 @@ function ApplicationRow({ record, title, saved, refresh, linkedJobAction, interv
   onStatusConfirmed: (receipt: ApplicationStatusReceipt) => void
   workspaceFile?: string
 }) {
-  const { language } = useHomeRecordsCopy()
+  const { language, copy } = useHomeRecordsCopy()
   const [draft, setDraft] = useState<{ initial: ApplicationStatus; status: ApplicationStatus; updatedAt: string } | null>(null)
   const [needsStatusReload, setNeedsStatusReload] = useState(false)
   const [reloadingStatus, setReloadingStatus] = useState(false)
-  const [statusReloadNotice, setStatusReloadNotice] = useState<{ text: string; error: boolean } | null>(null)
+  const [statusReloadNotice, setStatusReloadNotice] = useState<ApplicationStatus | 'failed' | null>(null)
   const latestRecord = useRef(record)
   const action = useRef<HTMLButtonElement>(null)
   const row = useRef<HTMLLIElement>(null)
@@ -397,9 +405,9 @@ function ApplicationRow({ record, title, saved, refresh, linkedJobAction, interv
       changeId.current = null
       setDraft(current => current && { ...current, initial: updated.status, updatedAt: updated.updated_at })
       setNeedsStatusReload(false)
-      setStatusReloadNotice({ text: `Saved status is now ${applicationStatusLabels[updated.status]}. Review your choice before saving.`, error: false })
+      setStatusReloadNotice(updated.status)
     } catch {
-      setStatusReloadNotice({ text: 'Could not reload the saved status. Reopen the original workspace and try again.', error: true })
+      setStatusReloadNotice('failed')
     } finally {
       setReloadingStatus(false)
     }
@@ -469,29 +477,30 @@ function ApplicationRow({ record, title, saved, refresh, linkedJobAction, interv
       <span className="home-page__application-row-copy">
         <strong ref={titleTarget} className="home-page__application-row-title" id={titleId} tabIndex={-1}>{title}</strong>
         {' · '}{statusInRow(savedStatus, language)} · <time dateTime={record.applied_on}>{formatDate(record.applied_on, language)}</time>
-        {cvVersion && <small className="home-page__application-material">CV version: {cvVersion}</small>}
-        {coverLetterVersion && <small className="home-page__application-material">Cover letter version: {coverLetterVersion}</small>}
+        {cvVersion && <small className="home-page__application-material">{copy('cvVersion', cvVersion)}</small>}
+        {coverLetterVersion && <small className="home-page__application-material">{copy('coverVersion', coverLetterVersion)}</small>}
       </span>
       <div className="home-page__record-actions">
         {linkedJobAction}
         <button ref={activityActionRef} type="button" className="home-page__record-action home-page__record-action--activity" aria-describedby={titleId}
-          onClick={onViewActivity} disabled={isEditing || write.pending}>View application activity</button>
+          onClick={onViewActivity} disabled={isEditing || write.pending}>{copy('viewApplicationActivity')}</button>
         {!isEditing && <button ref={action} type="button" className="home-page__record-action" aria-describedby={titleId}
-          onClick={handleChangeStatus} disabled={write.pending}>Change status</button>}
+          onClick={handleChangeStatus} disabled={write.pending}>{copy('changeStatus')}</button>}
       </div>
     </div>
     {isEditing && <form ref={editor} tabIndex={-1} className="home-page__record-form home-page__application-status-form"
-      aria-label="Change application status" aria-describedby={titleId} onSubmit={handleSubmit}>
-      <label>Status<select autoFocus value={draft.status} disabled={write.locked || reloadingStatus}
+      aria-label={copy('changeApplicationStatus')} aria-describedby={titleId} onSubmit={handleSubmit}>
+      <label>{copy('status')}<select autoFocus value={draft.status} disabled={write.locked || reloadingStatus}
         onChange={event => setDraft({ ...draft, status: event.target.value as ApplicationStatus })}>
         {applicationStatuses.map(status => <option key={status} value={status}>{formatApplicationStatus(status, language)}</option>)}
       </select></label>
-      {statusReloadNotice && <p role={statusReloadNotice.error ? 'alert' : 'status'}>{statusReloadNotice.text}</p>}
+      {statusReloadNotice === 'failed' ? <p role="alert">{copy('statusReloadFailed')}</p>
+        : statusReloadNotice && <p role="status">{copy('statusReloaded', formatApplicationStatus(statusReloadNotice, language))}</p>}
       <div className="home-page__record-actions">
         {needsStatusReload && <button type="button" className="home-page__record-action" disabled={reloadingStatus || write.locked}
-          onClick={() => void reloadSavedStatus()}>{reloadingStatus ? 'Reloading saved status…' : 'Reload saved status'}</button>}
-        <button className="home-page__record-primary" disabled={!canSave}>{write.pending ? 'Saving…' : write.uncertain ? 'Retry same request' : 'Save status'}</button>
-        <button type="button" className="home-page__record-action" onClick={handleCancel} disabled={write.locked || reloadingStatus}>Cancel</button>
+          onClick={() => void reloadSavedStatus()}>{copy(reloadingStatus ? 'reloadingSavedStatus' : 'reloadSavedStatus')}</button>}
+        <button className="home-page__record-primary" disabled={!canSave}>{copy(write.pending ? 'saving' : write.uncertain ? 'retrySave' : 'saveStatus')}</button>
+        <button type="button" className="home-page__record-action" onClick={handleCancel} disabled={write.locked || reloadingStatus}>{copy('cancel')}</button>
       </div>
     </form>}
     <WriteFeedback write={write} onCheckStart={focusEditor} />
@@ -543,7 +552,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   const availableRecentJobs = data.recent_jobs
     .filter(({ card }) => !isCurrentPostingCardMissing(card.card_key, workspaceFile))
     .map(({ card, application }) => ({ card: preferCurrentPostingCard(card, currentCards.get(card.card_key), workspaceFile), application }))
-  const [jobsError, setJobsError] = useState<string | null>(null)
+  const [jobsError, setJobsError] = useState(false)
   const [jobsLoading, setJobsLoading] = useState(false)
   const [openedJob, setOpenedJob] = useState<OpenedJob | null>(null)
   const [linkedJobRead, setLinkedJobRead] = useState<LinkedJobRead | null>(null)
@@ -607,9 +616,9 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   const unavailableSearchApplication = !!searchCardKey && !returnedApplication
   const hasApplications = data.applications.length > 0
   const noMatchingApplications = matchingApplications?.size === 0
-  const emptyFilterMessage = filterCount > 1 ? 'No applications match these filters.'
-    : applicationStatusFilter !== 'all' ? 'No applications match this status.'
-    : historyStart ? 'No applications match this date range.' : 'No applications match this version.'
+  const emptyFilterMessage = copy(filterCount > 1 ? 'noMatchingApplications'
+    : applicationStatusFilter !== 'all' ? 'noApplicationsWithStatus'
+    : historyStart ? 'noApplicationsInRange' : 'noApplicationsWithVersion')
   const showApplicationVersionFilter = applicationVersionFilter !== '' || data.applications.some(({ record }) =>
     visiblePostingText(record.cv_version) || visiblePostingText(record.cover_letter_version))
   function handleApplicationStatusConfirmed(receipt: ApplicationStatusReceipt) {
@@ -675,11 +684,11 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
   async function openApplication(key: string) {
     if (jobsGuard.current) return
     setApplicationEditor({ kind: 'choose', cardKey: key })
-    setJobsError(null)
+    setJobsError(false)
     setJobsLoading(true)
     jobsGuard.current = true
-    try { const cards = await getApplicationJobs(workspaceFile); if (active.current) setJobs(cards) } catch (e) {
-      if (active.current) { setJobs(null); setJobsError(e instanceof HomeApiError ? e.message : 'Saved jobs could not be loaded.') }
+    try { const cards = await getApplicationJobs(workspaceFile); if (active.current) setJobs(cards) } catch {
+      if (active.current) { setJobs(null); setJobsError(true) }
     } finally { jobsGuard.current = false; if (active.current) setJobsLoading(false) }
   }
   function updateMaterialDraft(cardKey: string, changes: Partial<ApplicationMaterialDraft>) {
@@ -889,7 +898,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
           pendingLinkedJob.current = null
           setLinkedJobRead(null)
           setOpenedJob({ card, opener: { trigger: event.currentTarget } })
-        }}>{jobTitle(card)}</button><span>{company || copy('companyUnknown')}</span>
+        }}>{jobTitle(card, copy('untitledJob'))}</button><span>{company || copy('companyUnknown')}</span>
           {!showBrief && <span>{application ? copy('application', statusInRow(savedApplicationStatus(application).status, language)) : copy('noApplication')}</span>}
         </div>
         {showBrief ? <><span>{pay || t('notStated')}</span>
@@ -987,23 +996,23 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
       <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-search-title" ref={applicationHeading} tabIndex={-1}>{copy('yourSearch')}</h2><button className="home-page__record-action" type="button" disabled={applicationEditor !== null} onClick={() => void openApplication('')}>{copy('recordApplication')}</button></div>
       <dl className="home-page__metrics"><div className="home-page__metric"><span className="home-page__metric-icon home-page__metric-icon--applications" aria-hidden="true"><IconFileText /></span><dt>{copy('activeApplications')}</dt><dd>{count.format(data.your_search.active)}</dd></div><div className="home-page__metric"><span className="home-page__metric-icon" aria-hidden="true"><IconMail /></span><dt>{copy('awaitingReply')}</dt><dd>{count.format(data.your_search.awaiting_reply)}</dd></div><div className="home-page__metric"><span className="home-page__metric-icon" aria-hidden="true"><IconCalendarEvent /></span><dt>{copy('weekInterviews')}</dt><dd>{count.format(data.your_search.interviews)}</dd></div></dl>
       {alreadyRecorded && !applicationEditor && <div role="status">
-        <p>An application is already recorded for this job.</p><p className="home-page__selected-job">{jobTitle(alreadyRecorded)}</p>
+        <p>{copy('applicationAlreadyRecorded')}</p><p className="home-page__selected-job">{jobTitle(alreadyRecorded, copy('untitledJob'))}</p>
       </div>}
       {currentApplicationEditor !== null && <div className="home-page__application-editor">
         {currentApplicationEditor.kind === 'fixed' ? <ApplicationForm editor={currentApplicationEditor} today={today} refresh={refresh} materialSources={data.applications}
             workspaceFile={workspaceFile}
             materialDrafts={materialDrafts} updateMaterialDraft={updateMaterialDraft} close={closeApplication}
             confirmedRecord={confirmedApplication} onAlreadyRecorded={showRecordedApplication} />
-          : jobsLoading ? <p role="status">Loading saved jobs…</p>
-          : jobsError ? <div><p role="alert">{jobsError}</p><button className="home-page__record-action" type="button" onClick={() => void openApplication(currentApplicationEditor.cardKey)}>Retry loading jobs</button><button className="home-page__record-action" type="button" onClick={() => closeApplication()}>Cancel</button></div>
+          : jobsLoading ? <p role="status">{copy('loadingSavedJobs')}</p>
+          : jobsError ? <div><p role="alert">{copy('failedSavedJobs')}</p><button className="home-page__record-action" type="button" onClick={() => void openApplication(currentApplicationEditor.cardKey)}>{copy('retrySavedJobs')}</button><button className="home-page__record-action" type="button" onClick={() => closeApplication()}>{copy('cancel')}</button></div>
           : jobs?.length ? <ApplicationForm jobs={currentJobs ?? undefined} editor={currentApplicationEditor} today={today} refresh={refresh} close={closeApplication}
             workspaceFile={workspaceFile}
             materialSources={data.applications} materialDrafts={materialDrafts} updateMaterialDraft={updateMaterialDraft} />
-          : <p className="home-page__empty">Save a job in Import posting first, then return here to record an application. <button className="home-page__record-action" type="button" onClick={() => closeApplication()}>Close</button></p>}
+          : <p className="home-page__empty">{copy('saveJobFirst')} <button className="home-page__record-action" type="button" onClick={() => closeApplication()}>{t('close')}</button></p>}
       </div>}
       <div className="information-height" ref={historyFrame}><div ref={historyContent}>
       {unavailableSearchApplication && <p className="home-page__empty" ref={originalApplicationUnavailable} role="status" tabIndex={-1}>
-        The original application is no longer available in Home.
+        {copy('applicationUnavailable')}
       </p>}
       {hasApplications && <details className="home-page__application-history" ref={applicationHistory}>
         <summary ref={applicationHistorySummary} onClick={handleApplicationHistorySummary}>{copy('applications')} ({count.format(data.applications.length)})</summary>
@@ -1026,22 +1035,22 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
               {applicationStatuses.map(status => <option key={status} value={status}>{formatApplicationStatus(status, language)}</option>)}
             </select>
           </label>
-          {showApplicationVersionFilter && <label>Filter by CV or cover letter version
+          {showApplicationVersionFilter && <label>{copy('versionFilter')}
             <input ref={applicationVersionFilterInput} value={applicationVersionFilter} onChange={event => handleApplicationVersionFilter(event.target.value)} />
           </label>}
-          {applicationVersionFilter !== '' && <button type="button" className="home-page__record-action" onClick={handleClearApplicationVersionFilter}>Clear version filter</button>}
+          {applicationVersionFilter !== '' && <button type="button" className="home-page__record-action" onClick={handleClearApplicationVersionFilter}>{copy('clearVersionFilter')}</button>}
         </div>
         {matchingApplications && <p role="status" className="home-page__empty">
           {matchingApplications.size === 0 ? emptyFilterMessage
-            : `${matchingApplications.size} matching ${matchingApplications.size === 1 ? 'application' : 'applications'}`}
+            : copy(matchingApplications.size === 1 ? 'matchingApplication' : 'matchingApplications', count.format(matchingApplications.size))}
         </p>}
         <ul ref={applicationHistoryList}>{data.applications.map(({ record, card_missing, card_title }) => {
         const confirmedTitle = visiblePostingText(card_title)
         const handedOffCard = applicationJob?.card_key === record.card_key ? applicationJob : undefined
         const card = confirmedTitle ? undefined : handedOffCard ??
           data.recent_jobs.find(j => j.card.card_key === record.card_key)?.card ?? jobs?.find(j => j.card_key === record.card_key)
-        const title = card_missing ? null : confirmedTitle ?? (card ? jobTitle(card) : null)
-        const rowTitle = card_missing ? copy('deletedJob') : title ?? 'Saved job'
+        const title = card_missing ? null : confirmedTitle ?? (card ? jobTitle(card, copy('untitledJob')) : null)
+        const rowTitle = card_missing ? copy('deletedJob') : title ?? copy('savedJob')
         const saved = savedApplicationStatus(record)
         return <ApplicationRow key={record.application_id} record={record} title={rowTitle} saved={saved} refresh={refresh}
           workspaceFile={workspaceFile}

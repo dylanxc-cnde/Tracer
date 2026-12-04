@@ -1472,6 +1472,62 @@ async function openMarketApplication({ page, context, baseURL }, {
 }
 
 for (const viewport of VIEWPORTS) {
+  for (const [locale, search, record, job, date, cv, applications, change, formName, status, save, applied, interviewing] of [
+    ['en', 'Your search', 'Record application', 'Job', 'Application date', 'CV version used (optional)', 'Applications', 'Change status', 'Change application status', 'Status', 'Save status', 'applied', 'interviewing'],
+    ['zh-CN', '求职进度', '登记已投递申请', '岗位', '申请日期', '投递时使用的简历版本（选填）', '申请', '修改状态', '修改申请状态', '状态', '保存状态', '已投递', '面试中'],
+    ['de', 'Deine Stellensuche', 'Bewerbung hinzufügen', 'Stelle', 'Bewerbungsdatum', 'Verwendete Lebenslaufversion (optional)', 'Bewerbungen', 'Status ändern', 'Bewerbungsstatus ändern', 'Status', 'Status speichern', 'Beworben', 'Im Gespräch'],
+    ['fr', 'Votre recherche', 'Ajouter une candidature', 'Offre', 'Date de candidature', 'Version du CV utilisée (facultatif)', 'Candidatures', 'Modifier le statut', 'Modifier le statut de la candidature', 'Statut', 'Enregistrer le statut', 'Envoyée', 'En entretien'],
+  ]) {
+    test(`Home registers an application and updates its status in ${locale} at ${viewport.width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+      const card = cardOf(1, LONG_TITLE, LONG_COMPANY)
+      const state = makeState({ cards: [card] })
+      await installHome({ context, baseURL, state })
+      await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+      await openHome(page, viewport)
+      await page.locator('.app-shell__language').selectOption(locale)
+      const area = region(page, search)
+      await area.getByRole('button', { name: record, exact: true }).press('Enter')
+      const form = area.getByRole('form', { name: record, exact: true })
+      const picker = form.getByRole('combobox', { name: job, exact: true })
+      await expect(picker).toBeFocused()
+      await picker.selectOption(card.card_key)
+      await form.getByLabel(date, { exact: true }).fill(dateOf(-1))
+      const displayed = new Intl.DateTimeFormat(locale === 'en' ? 'en-GB' : locale, {
+        year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC',
+      }).format(new Date(dateOf(-1)))
+      await expect(form.locator('time')).toHaveText(displayed)
+      await expect(picker).toHaveAccessibleDescription(new RegExp(LONG_COMPANY.replace(/[()]/g, '\\$&')))
+      const version = 'Lebenslauf – Version für Verkehrsplanung'
+      await form.getByRole('textbox', { name: cv, exact: true }).fill(version)
+      expect(state.writes).toEqual([])
+      await form.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath('registration.png'), animations: 'disabled' })
+      await form.getByRole('button', { name: record, exact: true }).press('Enter')
+      await expect(form).toHaveCount(0)
+      await area.getByText(`${applications} (1)`, { exact: true }).press('Enter')
+      const row = area.getByRole('listitem').filter({ hasText: LONG_TITLE })
+      await expect(row).toContainText(applied)
+      await expect(row).toContainText(version)
+      await row.getByRole('button', { name: change, exact: true }).press('Enter')
+      const editor = row.getByRole('form', { name: formName, exact: true })
+      const option = editor.getByRole('combobox', { name: status, exact: true })
+      await expect(option).toBeFocused()
+      await option.selectOption('interviewing')
+      expect(state.writes).toHaveLength(1)
+      await editor.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath('status.png'), animations: 'disabled' })
+      await editor.getByRole('button', { name: save, exact: true }).press('Enter')
+      await expect(editor).toHaveCount(0)
+      await expect(row).toContainText(interviewing)
+      const registration = state.writes[0]?.body
+      expect(registration).toMatchObject({ card_key: card.card_key, applied_on: dateOf(-1), cv_version: version })
+      expect(state.writes.slice(1)).toEqual([{
+        key: 'PATCH /home/applications/:id', path: `/home/applications/${registration.application_id}`, body: { status: 'interviewing' },
+      }])
+      expect(state.unexpected).toEqual([])
+    })
+  }
+
   test(`Home records the user-entered document versions for the submitted application at ${viewport.width}×${viewport.height}`, async ({ page, context, baseURL }, testInfo) => {
     const tablet = viewport.width === 900
     await page.setViewportSize(viewport)
@@ -1599,7 +1655,7 @@ test('Market application handoff shows the existing Home record without starting
   const { state, search, form, currentTitle, postingReads, expectedReads } = await openMarketApplication(
     { page, context, baseURL }, { alreadyRecorded: true },
   )
-  await expect(search.getByText('An application is already recorded for this job.', { exact: true })).toBeVisible()
+  await expect(search.getByText('You already have an application for this job.', { exact: true })).toBeVisible()
   await expect(form).toHaveCount(0)
   await expect(metric(page, 'Active applications')).toHaveText('1')
   const history = search.locator('details.home-page__application-history')
@@ -1636,7 +1692,7 @@ test('Home refresh replaces a Market application draft when another client recor
   })
   const overviewReads = count(state, 'GET /home/overview')
   await page.getByRole('button', { name: 'Refresh UI', exact: true }).press('Enter')
-  await expect(search.getByText('An application is already recorded for this job.', { exact: true })).toBeVisible()
+  await expect(search.getByText('You already have an application for this job.', { exact: true })).toBeVisible()
   await expect(form).toHaveCount(0)
   await expect(history).toHaveAttribute('open', '')
   await expect(filter).toHaveValue('')
@@ -1677,7 +1733,7 @@ test('Home verifies its own Market application after losing the save response', 
   await form.getByRole('button', { name: 'Refresh to check', exact: true }).press('Enter')
   await expect(form).toHaveCount(0)
   await expect(metric(page, 'Active applications')).toHaveText('1')
-  await expect(search.getByText('An application is already recorded for this job.', { exact: true })).toHaveCount(0)
+  await expect(search.getByText('You already have an application for this job.', { exact: true })).toHaveCount(0)
   const history = search.locator('details.home-page__application-history')
   await history.getByText('Applications (1)', { exact: true }).press('Enter')
   await expect(history.getByRole('listitem')).toContainText(`CV version: ${cvVersion}`)
