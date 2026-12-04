@@ -1,20 +1,23 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { useInformationHeight } from '../components/motion/useInformationHeight'
-import { confirmMarketCardLink, MarketRelinkUnconfirmed, reviewMarketCardLink } from './marketCardRelinkApi'
-import type { MarketRelinkCandidate, MarketRelinkReference } from './marketCardRelinkApi'
-import { formatDay } from './observations'
+import { formatDate } from '../presentation'
+import { confirmMarketCardLink, MarketRelinkError, reviewMarketCardLink } from './marketCardRelinkApi'
+import type { MarketRelinkCandidate, MarketRelinkProblem, MarketRelinkReference } from './marketCardRelinkApi'
+import { useMarketObservedCopy } from './marketObservedCopy'
 
 type Review =
   | { status: 'loading' }
-  | { status: 'failed'; message: string; original?: File }
-  | { status: 'ready'; candidate: MarketRelinkCandidate | null; original?: File; message?: string; unconfirmed?: boolean }
+  | { status: 'failed'; problem: MarketRelinkProblem; original?: File }
+  | { status: 'ready'; candidate: MarketRelinkCandidate | null; original?: File; unconfirmed?: boolean }
 
-export function MarketCardRelink({ reference, available, onLinked, onOpenCard }: {
+export function MarketCardRelink({ reference, available, onLinked, onOpenCard, onRefreshObservations }: {
   reference: MarketRelinkReference
   available: boolean
   onLinked: (confirmed: MarketRelinkCandidate, restoreFocus: boolean) => void
   onOpenCard: (key: string, trigger: HTMLButtonElement) => void
+  onRefreshObservations: () => void
 }) {
+  const { copy, language } = useMarketObservedCopy()
   const [review, setReview] = useState<Review | null>(null)
   const [open, setOpen] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -24,6 +27,7 @@ export function MarketCardRelink({ reference, available, onLinked, onOpenCard }:
   const heading = useRef<HTMLHeadingElement>(null)
   const label = useId()
   const panelId = `${label}-panel`
+  const fileId = `${label}-file`
   const { frameRef, contentRef, animateHeight } = useInformationHeight(false)
 
   useLayoutEffect(() => () => request.current?.abort(), [])
@@ -52,8 +56,10 @@ export function MarketCardRelink({ reference, available, onLinked, onOpenCard }:
       const candidate = await reviewMarketCardLink(reference, active.signal, original)
       if (!active.signal.aborted) setReview({ status: 'ready', candidate, original })
     } catch (error) {
-      if (!active.signal.aborted) setReview({ status: 'failed',
-        message: error instanceof Error ? error.message : 'Could not read the existing Card. Try again.', original })
+      if (!active.signal.aborted) {
+        const problem = error instanceof MarketRelinkError ? error.problem : 'relinkReadFailed'
+        setReview({ status: 'failed', problem, original })
+      }
     } finally {
       if (request.current === active) request.current = null
     }
@@ -80,8 +86,14 @@ export function MarketCardRelink({ reference, available, onLinked, onOpenCard }:
         onLinked(confirmed, section.current?.contains(document.activeElement) ?? false)
       }
     } catch (error) {
-      if (!active.signal.aborted) setReview({ status: 'ready', candidate, original,
-        message: error instanceof Error ? error.message : 'Could not confirm the link.', unconfirmed: error instanceof MarketRelinkUnconfirmed })
+      if (!active.signal.aborted) {
+        const problem = error instanceof MarketRelinkError ? error.problem : 'relinkUnconfirmed'
+        if (problem === 'relinkUnconfirmed') setReview({ status: 'ready', candidate, original, unconfirmed: true })
+        else {
+          if (section.current?.contains(document.activeElement)) heading.current?.focus()
+          setReview({ status: 'failed', problem, original })
+        }
+      }
     } finally {
       if (request.current === active) request.current = null
       if (!active.signal.aborted) setSaving(false)
@@ -89,6 +101,9 @@ export function MarketCardRelink({ reference, available, onLinked, onOpenCard }:
   }
 
   const candidate = review?.status === 'ready' ? review.candidate : null
+  const refreshNeeded = review?.status === 'failed' && (review.problem === 'relinkStale' || review.problem === 'relinkOccupied')
+  const replaceFile = review?.status === 'failed' && (review.problem === 'relinkFileTooLarge' || review.problem === 'relinkInvalid')
+  const canChooseFile = (review?.status === 'ready' && !candidate) || (review?.status === 'failed' && !refreshNeeded && review.original)
   return <div className="market-evidence__relink information-disclosure" inert={!available} aria-hidden={!available} onKeyDown={event => {
     if (event.key !== 'Escape' || event.defaultPrevented || !open || saving) return
     event.preventDefault()
@@ -102,45 +117,52 @@ export function MarketCardRelink({ reference, available, onLinked, onOpenCard }:
             if (saving) return
             if (open) close()
             else void read()
-          }}>Review existing Card</button>
+          }}>{copy('reviewExistingCard')}</button>
         <div id={panelId} className="information-disclosure" inert={!open}>
           <div>
             <div ref={frameRef} className="information-height">
               <div ref={contentRef}>
                 {review && <section ref={section} aria-labelledby={label} className="market-evidence__relink-panel information-reveal">
-                  <h5 ref={heading} id={label} tabIndex={-1}>Review existing Card</h5>
-                  {review.status === 'loading' && <p role="status">Checking for the original Card…</p>}
+                  <h5 ref={heading} id={label} tabIndex={-1}>{copy('reviewExistingCard')}</h5>
+                  {review.status === 'loading' && <p role="status">{copy('relinkLoading')}</p>}
                   {review.status === 'failed' && <>
-                    <p role="alert" className="market-evidence__error">{review.message}</p>
-                    <button type="button" onClick={() => void read(review.original)}>Try again</button>
+                    <p role="alert" className="market-evidence__error">{copy(review.problem)}</p>
+                    {refreshNeeded ? <button type="button" onClick={() => { close(); onRefreshObservations() }}>{copy('refreshObservations')}</button>
+                      : !(replaceFile && review.original) && <button type="button" onClick={() => void read(review.original)}>{copy('relinkRetryRead')}</button>}
                   </>}
-                  {review.status === 'ready' && !candidate && <p>No matching original Card was found. You can check the original observation file if you have it.</p>}
-                  {((review.status === 'ready' && !candidate) || (review.status === 'failed' && review.original)) &&
-                    <label>Original observation file<input type="file" accept="application/json,.json" onChange={event => {
-                      const file = event.target.files?.[0]
-                      if (file) void read(file)
-                    }} /></label>
-                  }
+                  {review.status === 'ready' && !candidate && <p>{copy('relinkNoMatch')}</p>}
+                  {canChooseFile && <div className="market-evidence__file-field">
+                    <label htmlFor={fileId}>{copy('relinkFile')}</label>
+                    <span className="market-evidence__file">
+                      <input id={fileId} type="file" accept="application/json,.json"
+                        aria-describedby={review.original ? `${fileId}-name` : undefined} onChange={event => {
+                          const file = event.currentTarget.files?.[0]
+                          if (file) void read(file)
+                        }} />
+                      <span aria-hidden="true">{copy('chooseFile')}</span>
+                      <span id={`${fileId}-name`} aria-hidden={!review.original}>{review.original?.name ?? copy('noFileChosen')}</span>
+                    </span>
+                  </div>}
                   {review.status === 'ready' && candidate && <>
-                    <p>{candidate.equivalence === 'formatting_only' ? 'Only JSON formatting changed.' : 'The accepted observation facts match.'}</p>
+                    <p>{copy(candidate.equivalence === 'formatting_only' ? 'relinkFormatting' : 'relinkMatching')}</p>
                     <dl>
-                      <div><dt>Original Card</dt><dd>{candidate.card_title}</dd></div>
-                      <div><dt>Posting ID</dt><dd>{candidate.posting_id}</dd></div>
-                      <div><dt>Original observation</dt><dd><time dateTime={candidate.original_observed_on}>{formatDay(candidate.original_observed_on)}</time>
+                      <div><dt>{copy('relinkOriginalCard')}</dt><dd>{candidate.card_title}</dd></div>
+                      <div><dt>{copy('relinkPosting')}</dt><dd>{candidate.posting_id}</dd></div>
+                      <div><dt>{copy('relinkOriginalObservation')}</dt><dd><time dateTime={candidate.original_observed_on}>{formatDate(candidate.original_observed_on, language)}</time>
                         <code>{candidate.original_file_sha256}</code></dd></div>
-                      <div><dt>Current observation</dt><dd><time dateTime={candidate.observed_on}>{formatDay(candidate.observed_on)}</time>
+                      <div><dt>{copy('relinkCurrentObservation')}</dt><dd><time dateTime={candidate.observed_on}>{formatDate(candidate.observed_on, language)}</time>
                         <code>{candidate.file_sha256}</code></dd></div>
                     </dl>
-                    {review.message && <p role="alert" className="market-evidence__error">{review.message}</p>}
+                    {review.unconfirmed && <p role="alert" className="market-evidence__error">{copy('relinkUnconfirmed')}</p>}
                     <div className="market-evidence__actions">
                       <button type="button" data-card-key={candidate.card_key}
-                        onClick={event => onOpenCard(candidate.card_key, event.currentTarget)}>Open original Card</button>
+                        onClick={event => onOpenCard(candidate.card_key, event.currentTarget)}>{copy('relinkOpen')}</button>
                       <button type="button" aria-disabled={saving} onClick={() => void link()}>
-                        {saving ? 'Linking…' : review.unconfirmed ? 'Retry link' : 'Link existing Card'}
+                        {copy(saving ? 'relinkLinking' : review.unconfirmed ? 'relinkRetryLink' : 'relinkLink')}
                       </button>
                     </div>
                   </>}
-                  <button type="button" disabled={saving} onClick={close}>Close review</button>
+                  <button type="button" disabled={saving} onClick={close}>{copy('relinkClose')}</button>
                 </section>}
               </div>
             </div>

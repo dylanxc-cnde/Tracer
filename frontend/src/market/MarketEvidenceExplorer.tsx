@@ -310,6 +310,11 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     }
   }
 
+  function refreshFromRelink() {
+    refreshObservations.current?.focus()
+    void handleObservation(undefined, true)
+  }
+
   function handleRelink(candidate: MarketRelinkCandidate) {
     if (activeRequest.current) relinksDuringRead.current.push(candidate)
     setObservation(current => applyRelink(current, candidate))
@@ -511,7 +516,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
                 onShowMap={index => handleShowWorkplace(job, index)}
                 onOpenCard={(key, trigger) => onOpenCard(key, trigger, snapshotFor({ target: 'posting', id: job.source_posting_id }))}
                 relinkReference={{ fileSha256: observation.file_sha256, postingId: job.source_posting_id, observedOn: observation.observed_on }}
-                onRelink={handleRelink}
+                onRelink={handleRelink} onRefreshObservations={refreshFromRelink}
                 onReviewSource={() => handleReviewSource(job, { target: 'posting', id: job.source_posting_id })} /></li>)}
             </ul> : <p>{observedCopy('noResults')}</p>}
             {visibleJobs.length > limit && <button type="button" onClick={() => setLimit(value => value + pageSize)}>{observedCopy('moreResults')}</button>}
@@ -525,7 +530,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
               <MarketObservedJob job={selected.job} places={[selected.place]} opening={cardRead?.status === 'loading' && cardRead.cardKey === selected.job.card_key}
                 linkedCardUnavailable={selected.job.card_key !== null && missingCardKeys.has(selected.job.card_key)}
                 relinkReference={{ fileSha256: observation.file_sha256, postingId: selected.job.source_posting_id, observedOn: observation.observed_on }}
-                onRelink={handleRelink}
+                onRelink={handleRelink} onRefreshObservations={refreshFromRelink}
                 onOpenCard={(key, trigger) => onOpenCard(key, trigger, snapshotFor({ target: 'selection' }))}
                 onReviewSource={() => handleReviewSource(selected.job, { target: 'selection' })} onShowInList={handleShowList} />
               {expanded && <Suspense fallback={null}><MarketCommute key={observation.file_sha256 + selected.id}

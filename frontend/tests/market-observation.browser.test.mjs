@@ -108,6 +108,58 @@ async function openMarket({ page, context, baseURL }, handlers) {
 const resultsIn = explorer => explorer.getByRole('list', { name: 'Observed job results', exact: true })
 const postingIn = (container, name) => container.getByRole('article', { name, exact: true })
 
+test('French Market review opens the original card and refreshes a changed observation', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const job = { ...batch.jobs[2], card_key: null }
+  const observation = { ...batch, jobs: [job] }
+  const params = new URLSearchParams({ file_sha256: observation.file_sha256, posting_id: job.source_posting_id })
+  const lookup = `GET ${OBSERVATION}/relink?${params}`
+  const candidate = { file_sha256: observation.file_sha256, posting_id: job.source_posting_id,
+    original_file_sha256: 'b'.repeat(64), card_key: CARD_KEY, observed_on: observation.observed_on,
+    original_observed_on: '2026-11-26', card_title: SAVED_TITLE, equivalence: 'same_accepted_facts' }
+  let lookups = 0
+  const { main, requests, unexpected } = await openMarket({ page, context, baseURL }, {
+    [READ]: route => route.fulfill({ json: observation }),
+    [CARD_READ]: route => route.fulfill({ json: saved }),
+    [lookup]: route => {
+      lookups++
+      if (lookups === 1) return route.fulfill({ status: 503 })
+      if (lookups === 2) return route.fulfill({ json: candidate })
+      return route.fulfill({ status: 409, json: { detail: { code: 'market.relink_stale' } } })
+    },
+  })
+  await page.locator('.app-shell__language').selectOption('fr')
+  const explorer = main.locator('details.market-evidence')
+  await explorer.locator(':scope > summary').press('Enter')
+  const row = postingIn(explorer, job.title)
+  const opener = row.getByRole('button', { name: 'Vérifier la fiche existante', exact: true })
+  const panel = row.getByRole('region', { name: 'Vérifier la fiche existante', exact: true })
+  const heading = panel.getByRole('heading')
+  await opener.press('Enter')
+  await expect(panel.getByRole('alert')).toHaveText('Impossible de charger la fiche existante.')
+  await expect(heading).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(panel.getByRole('button', { name: 'Relancer la recherche' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(panel.locator('time[datetime="2026-11-26"]')).toHaveText('26 nov. 2026')
+  await expect(panel.locator('time[datetime="2026-11-29"]')).toHaveText('29 nov. 2026')
+  const original = panel.getByRole('button', { name: 'Ouvrir la fiche d’origine', exact: true })
+  await original.press('Enter')
+  await expect(page.getByRole('dialog').getByRole('heading', { name: SAVED_TITLE, exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(original).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(opener).toBeFocused()
+  await opener.press('Enter')
+  await expect(panel.getByRole('alert')).toHaveText('Cette observation a changé.')
+  await panel.getByRole('button', { name: 'Actualiser les observations', exact: true }).press('Enter')
+  await expect(explorer.locator('form.market-evidence__import').getByRole('button', { name: 'Actualiser les observations', exact: true })).toBeFocused()
+  await expect.poll(() => requests.filter(request => request === READ)).toHaveLength(2)
+  expect(lookups).toBe(3)
+  expect(requests.every(request => request.startsWith('GET '))).toBe(true)
+  expect(unexpected).toEqual([])
+})
+
 async function relinkLayout(row, sample = false) {
   return row.evaluate((article, sampleFrames) => {
     const opener = article.querySelector('.market-evidence__relink-content > button')
@@ -206,7 +258,7 @@ for (const { width, reduced } of [{ width: 1440, reduced: false }, { width: 900,
       const loading = await checkMove('open', closed, 1)
 
       responses[0].resolve({ status: 503, json: { detail: 'Synthetic review unavailable.' } })
-      await expect(review.getByRole('alert')).toHaveText('Could not read the existing Card. Try again.')
+      await expect(review.getByRole('alert')).toHaveText('Could not read the existing Card.')
       const failed = await checkMove('error', loading, 1)
       await review.getByRole('button', { name: 'Try again', exact: true }).press('Enter')
       await expect(heading).toBeFocused()

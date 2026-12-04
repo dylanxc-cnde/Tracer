@@ -22,7 +22,7 @@ export function MarketJobSourceLinks({ job }: { job: Pick<ObservedJob, 'source_u
 }
 
 export function MarketObservedJob({ job, places, opening, linkedCardUnavailable, onShowMap, onShowInList, onOpenCard, onReviewSource,
-  relinkReference, onRelink }: {
+  relinkReference, onRelink, onRefreshObservations }: {
   job: ObservedJob
   places: WorkplaceChoice[]
   opening: boolean
@@ -33,6 +33,7 @@ export function MarketObservedJob({ job, places, opening, linkedCardUnavailable,
   onReviewSource: () => void
   relinkReference: MarketRelinkReference
   onRelink: (candidate: MarketRelinkCandidate) => void
+  onRefreshObservations: () => void
 }) {
   const { copy, language, regionLabel } = useMarketObservedCopy()
   const place = places.length === 1 ? places[0] : undefined
@@ -83,7 +84,8 @@ export function MarketObservedJob({ job, places, opening, linkedCardUnavailable,
         {onShowInList && <button type="button" onClick={onShowInList}>{copy('showInList')}</button>}
       </div>
       <MarketCardRelink key={`${relinkReference.fileSha256}:${relinkReference.postingId}`} reference={relinkReference} available={!linkedCard}
-        onOpenCard={onOpenCard} onLinked={(candidate, restoreFocus) => { focusAfterRelink.current = restoreFocus; onRelink(candidate) }} />
+        onOpenCard={onOpenCard} onRefreshObservations={onRefreshObservations}
+        onLinked={(candidate, restoreFocus) => { focusAfterRelink.current = restoreFocus; onRelink(candidate) }} />
     </div>
   </article>
 }
