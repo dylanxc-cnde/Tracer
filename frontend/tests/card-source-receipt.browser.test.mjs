@@ -20,13 +20,17 @@ const TITLE = 'Werkstudent (m/w/d) für barrierefreie Fahrgastinformation und re
 const SUBMITTED_AT = '2026-11-24T09:10:00.000Z'
 const SOURCE_URL = 'https://stellenbeispiel.invalid/jobs/werkstudent-fahrgastinformationssysteme-und-nahverkehrsplanung?quelle=campus&sprache=de'
 const CURRENT_URL = 'https://stellenbeispiel.invalid/aktuell/werkstudent-verkehrsplanung'
+const CARD_LABELS = {
+  en: { nav: 'Main navigation', library: 'Card library', view: 'View details', at: 'at', company: 'Unknown company', source: 'Import source' },
+  fr: { nav: 'Navigation principale', library: 'Fiches de poste', view: 'Voir la fiche', at: 'chez', company: 'Entreprise non précisée', source: 'Source de l’import' },
+}
 
-async function openCard({ page, context, baseURL }, { receipt, failFirst = false, original = false, source, onSourceChecks, workspaceFile }) {
+async function openCard({ page, context, baseURL }, { receipt, failFirst = false, original = false, source, onSourceChecks, workspaceFile, locale = 'en', userNotes = null }) {
   const posting = postingFixture(IMPORT_KEY, TITLE, source).details
   posting.identity.canonical_posting_url = { origin: 'user_defined', value: CURRENT_URL }
   const card = {
     card_key: CARD_KEY, import_key: IMPORT_KEY, schema_version: 1, created_at: '2026-11-27T10:00:00Z',
-    posting, posting_alias: null, user_notes: null, tags: [],
+    posting, posting_alias: null, user_notes: userNotes, tags: [],
   }
   const calls = []
   const checkCalls = []
@@ -80,18 +84,20 @@ async function openCard({ page, context, baseURL }, { receipt, failFirst = false
   })
 
   await page.goto('/')
-  const navigation = page.getByRole('navigation', { name: 'Main navigation' })
-  await navigation.getByRole('button', { name: 'Card library', exact: true }).click()
-  const buttonName = original ? `View first card version: ${TITLE}` : `View details: ${TITLE} at Unknown company`
-  await page.getByRole('button', { name: buttonName, exact: true }).click()
+  if (locale !== 'en') await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption(locale)
+  const labels = CARD_LABELS[locale]
+  await page.getByRole('navigation', { name: labels.nav }).getByRole('button', { name: labels.library, exact: true }).click()
+  const buttonName = original ? `View first card version: ${TITLE}` : `${labels.view}: ${TITLE} ${labels.at} ${labels.company}`
+  const opener = page.getByRole('button', { name: buttonName, exact: true })
+  await opener.click()
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('heading', { name: TITLE, exact: true })).toBeVisible()
-  const summary = dialog.getByText('Import source', { exact: true })
+  const summary = dialog.getByText(labels.source, { exact: true })
   const disclosure = summary.locator('..')
   await expect(summary).toBeVisible()
   await expect(disclosure).not.toHaveAttribute('open', '')
   expect(calls).toEqual([LIST_PATH, original ? ORIGINAL_PATH : CURRENT_PATH])
-  return { dialog, summary, disclosure, calls, checkCalls, unexpected }
+  return { dialog, opener, summary, disclosure, calls, checkCalls, unexpected }
 }
 
 const TEXT_SOURCE = { kind: 'text', text: 'Synthetischer Ausschreibungstext für den Browser-Test.', source_url: null }
@@ -189,6 +195,52 @@ async function expandChecks(summary, disclosure, checkCalls) {
   return checkSummary.locator('..')
 }
 
+test('Saved jobs localize source checks in French at 900×1000', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const userNotes = 'Rückfrage — vérifier les horaires · 笔记 (DEMO)'
+  let reads = 0
+  let saved
+  const { dialog, opener, summary, disclosure, checkCalls, unexpected } = await openCard({ page, context, baseURL }, {
+    locale: 'fr', userNotes, source: LINK_SOURCE, receipt: LINK_RECEIPT,
+    onSourceChecks: async (route, request) => {
+      if (request.method() === 'GET') {
+        if (++reads === 1) return route.fulfill({ status: 503, json: { detail: 'Synthetic read failure' } })
+        return route.fulfill({ json: [] })
+      }
+      saved = request.postDataJSON()
+      return route.fulfill({ status: 201, json: { ...saved, recorded_at: RECORDED_AT } })
+    },
+  })
+  await summary.press('Enter')
+  await expect(disclosure.getByRole('link', { name: SOURCE_URL, exact: true })).toBeVisible()
+  const checkSummary = disclosure.getByText('Vérifications de la source', { exact: true })
+  await checkSummary.press('Enter')
+  const checks = checkSummary.locator('..')
+  const select = checks.getByRole('combobox', { name: 'Résultat de la vérification', exact: true })
+  const save = checks.getByRole('button', { name: 'Enregistrer la vérification', exact: true })
+  await expect(checks.getByRole('alert')).toHaveText('Impossible de charger les vérifications de la source.')
+  await checks.getByRole('button', { name: 'Recharger les vérifications de la source' }).press('Enter')
+  await expect(checks.getByText('Aucune vérification de la source pour le moment.', { exact: true })).toBeVisible()
+  await expect(select.getByRole('option')).toHaveText(['Choisir un résultat', 'Annonce toujours en ligne', 'Annonce retirée', 'Impossible à confirmer'])
+  await expect(save).toBeDisabled()
+  await select.selectOption('listed')
+  await expect(save).toBeEnabled()
+  expect(checkCalls).toEqual(['GET', 'GET'])
+  await save.press('Enter')
+  await expect(checks.getByText('Vérification enregistrée.', { exact: true })).toBeVisible()
+  await expect(checks.getByRole('listitem')).toContainText('Annonce toujours en ligne')
+  await expect(checks.locator('time')).toHaveAttribute('datetime', RECORDED_AT)
+  await expect(checkSummary).toBeFocused()
+  await expect(disclosure.getByRole('link', { name: SOURCE_URL, exact: true })).toHaveAttribute('href', SOURCE_URL)
+  await expect(dialog.getByText(userNotes, { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(opener).toBeFocused()
+  expect(saved).toEqual({ check_id: expect.stringMatching(/^[0-9a-f-]{36}$/), result: 'listed' })
+  expect(checkCalls).toEqual(['GET', 'GET', 'POST'])
+  expect(unexpected).toEqual([])
+})
+
 for (const width of [1440, 900]) {
   test(`Card records a user-confirmed source check at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
@@ -210,7 +262,7 @@ for (const width of [1440, 900]) {
     })
     const checks = await expandChecks(summary, disclosure, checkCalls)
     const result = checks.getByRole('combobox')
-    const record = checks.getByRole('button', { name: 'Record check', exact: true })
+    const record = checks.getByRole('button', { name: 'Save check', exact: true })
     await expect(record).toBeDisabled()
     await result.focus()
     await result.selectOption('listed')
@@ -241,7 +293,7 @@ for (const { original, receipt, name } of [
     })
     const checks = await expandChecks(summary, disclosure, checkCalls)
     await expect(checks.getByRole('listitem')).toContainText('Could not confirm')
-    await expect(checks.getByRole('button', { name: 'Record check', exact: true })).toHaveCount(0)
+    await expect(checks.getByRole('button', { name: 'Save check', exact: true })).toHaveCount(0)
     await expect(checks.getByRole('combobox')).toHaveCount(0)
     if (receipt === null) await expect(disclosure.getByRole('link')).toHaveCount(0)
     expect(checkCalls).toEqual(['GET'])
@@ -264,7 +316,7 @@ test('Card source checks offers an explicit retry after a failed history read', 
   })
   const checks = await expandChecks(summary, disclosure, checkCalls)
   const retry = checks.getByRole('button', { name: 'Retry reading source checks', exact: true })
-  const empty = checks.getByText('No source checks recorded.', { exact: true })
+  const empty = checks.getByText('No source checks yet.', { exact: true })
   await expect(retry).toBeVisible()
   await expect(empty).toBeHidden()
   expect(checkCalls).toEqual(['GET'])
@@ -289,10 +341,10 @@ test('Card removes stale source controls if the link is deleted before a check i
   const checks = await expandChecks(summary, disclosure, checkCalls)
   await expect(disclosure.getByRole('link', { name: SOURCE_URL, exact: true })).toBeVisible()
   await checks.getByRole('combobox').selectOption('listed')
-  const record = checks.getByRole('button', { name: 'Record check', exact: true })
+  const record = checks.getByRole('button', { name: 'Save check', exact: true })
   await expect(record).toBeEnabled()
   await record.press('Enter')
-  await expect(checks.getByRole('alert')).toHaveText('The submitted link is no longer available.')
+  await expect(checks.getByRole('alert')).toHaveText('The submitted link is no longer available. Check the posting details for another way to apply.')
   await expect(checks.getByRole('listitem')).toContainText('Could not confirm')
   await expect(checks.getByRole('combobox')).toHaveCount(0)
   await expect(disclosure.getByRole('link')).toHaveCount(0)
@@ -327,7 +379,7 @@ for (const committed of [true, false]) {
     const checks = await expandChecks(summary, disclosure, checkCalls)
     const result = checks.getByRole('combobox')
     await result.selectOption('not_listed')
-    const record = checks.getByRole('button', { name: 'Record check', exact: true })
+    const record = checks.getByRole('button', { name: 'Save check', exact: true })
     await expect(record).toBeEnabled()
     await record.press('Enter')
     const refresh = checks.getByRole('button', { name: 'Read source checks', exact: true })
@@ -384,9 +436,9 @@ for (const width of [1440, 900]) {
     await checkSummary.press('Enter')
     const checks = checkSummary.locator('..')
     const result = checks.getByRole('combobox')
-    await expect(checks.getByText('No source checks recorded.')).toBeVisible()
+    await expect(checks.getByText('No source checks yet.')).toBeVisible()
     await result.selectOption('listed')
-    const record = checks.getByRole('button', { name: 'Record check', exact: true })
+    const record = checks.getByRole('button', { name: 'Save check', exact: true })
     await record.press('Enter')
     const readBack = checks.getByRole('button', { name: 'Read source checks', exact: true })
     await readBack.press('Enter')
@@ -394,7 +446,7 @@ for (const width of [1440, 900]) {
     await expect(retry).toBeFocused()
     activeFile = COPIED_FILE
     await retry.press('Enter')
-    await expect(checks.getByText('Could not verify the original Card workspace.')).toBeVisible()
+    await expect(checks.getByText('Open the original data file, then read the source checks again.')).toBeVisible()
     expect(writes).toEqual([writes[0], writes[0]])
 
     // The first write reaches SQLite after the empty read that offered the retry.
@@ -402,7 +454,7 @@ for (const width of [1440, 900]) {
     activeFile = ORIGINAL_FILE
     await expect(result).toBeDisabled()
     await readBack.press('Enter')
-    await expect(checks.getByText('Source check recorded.')).toBeVisible()
+    await expect(checks.getByText('Source check saved.')).toBeVisible()
     await expect(checks.getByRole('listitem')).toHaveCount(1)
     await expect(checkSummary).toBeFocused()
     await expect(result).toHaveValue('')
@@ -474,19 +526,19 @@ for (const width of [1440, 900]) {
     const checks = checkSummary.locator('..')
     const retryChecks = checks.getByRole('button', { name: 'Retry reading source checks' })
     await expect(retryChecks).toBeVisible()
-    await expect(checks.getByRole('list', { name: 'Recorded source checks' })).toHaveCount(0)
+    await expect(checks.getByRole('list', { name: 'Source check history' })).toHaveCount(0)
 
     activeFile = ORIGINAL_FILE
     await retryHistory.press('Enter')
     await expect(disclosure.getByText('Original observed source', { exact: true })).toBeVisible()
     await retryChecks.press('Enter')
-    await expect(checks.getByText('No source checks recorded.')).toBeVisible()
+    await expect(checks.getByText('No source checks yet.')).toBeVisible()
     const result = checks.getByRole('combobox')
-    const record = checks.getByRole('button', { name: 'Record check', exact: true })
+    const record = checks.getByRole('button', { name: 'Save check', exact: true })
     await result.selectOption('listed')
     activeFile = COPIED_FILE
     await record.press('Enter')
-    await expect(checks.getByText('Could not verify the original Card workspace.')).toBeVisible()
+    await expect(checks.getByText('Open the original data file, then read the source checks again.')).toBeVisible()
     await expect(result).toHaveValue('listed')
     expect(savedChecks).toHaveLength(0)
     activeFile = ORIGINAL_FILE
@@ -498,11 +550,11 @@ for (const width of [1440, 900]) {
     activeFile = COPIED_FILE
     await readBack.press('Enter')
     await expect(checks.getByText('Could not load source checks.')).toBeVisible()
-    await expect(checks.getByRole('list', { name: 'Recorded source checks' })).toHaveCount(0)
+    await expect(checks.getByRole('list', { name: 'Source check history' })).toHaveCount(0)
     activeFile = ORIGINAL_FILE
     await readBack.press('Enter')
-    await expect(checks.getByText('Source check recorded.')).toBeVisible()
-    await expect(checks.getByRole('list', { name: 'Recorded source checks' }).getByRole('listitem')).toHaveCount(1)
+    await expect(checks.getByText('Source check saved.')).toBeVisible()
+    await expect(checks.getByRole('list', { name: 'Source check history' }).getByRole('listitem')).toHaveCount(1)
     expect(savedChecks).toHaveLength(1)
     expect(requests.filter(([method]) => method === 'POST')).toHaveLength(2)
     expect(requests.every(([, , file]) => file === ORIGINAL_FILE)).toBeTruthy()

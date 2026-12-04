@@ -51,10 +51,10 @@ export function PostingCardMarketOriginAction({ cardKey, expectedWorkspaceFile, 
     else setRead('unavailable')
   }
 
-  const message = pending ? 'Checking the Market observation…'
-    : read === 'failed' ? 'Could not verify the Market observation. Try again.'
-    : read === 'workspace' ? 'Could not verify the original workspace. Reopen it and try again.'
-    : read === 'unavailable' ? 'No current Market observation is linked to this Card.' : null
+  const message = pending ? copy('loadingMarketListing')
+    : read === 'failed' ? copy('failedMarketListing')
+    : read === 'workspace' ? copy('originalMarketData')
+    : read === 'unavailable' ? copy('noMarketListing') : null
 
   return <>
     <button className="posting-card-market-origin__action" type="button" aria-disabled={pending}

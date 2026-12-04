@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { SyntheticEvent } from 'react'
-import { formatDay } from '../../../../market/observations'
 import { getMarketCardHistory } from '../../../../market/observationCardHistory'
 import type { MarketCardHistory } from '../../../../market/observationCardHistory'
+import { formatDate } from '../../../../presentation'
 import { useInformationHeight } from '../../../motion/useInformationHeight'
 import { useCardDetailCopy } from '../cardDetailCopy'
 import './PostingCardOriginalMarketObservation.css'
@@ -10,8 +10,26 @@ import './PostingCardOriginalMarketObservation.css'
 type HistoryRead = { status: 'idle' | 'loading' | 'retrying' | 'failed' }
   | { status: 'ready'; history: MarketCardHistory | null }
 
+const observationCopy = {
+  loading: ['Reading original Market observation…', '正在读取初次市场观察…', 'Ursprüngliche Arbeitsmarktbeobachtung wird geladen…', 'Chargement de l’observation initiale du marché…'],
+  failed: ['Could not load the original Market observation. Try again.', '暂时无法读取初次市场观察，请重试。', 'Die ursprüngliche Arbeitsmarktbeobachtung konnte nicht geladen werden. Versuche es erneut.', 'Impossible de charger l’observation initiale du marché. Réessayez.'],
+  retry: ['Retry original Market observation', '重新加载初次市场观察', 'Ursprüngliche Beobachtung erneut laden', 'Recharger l’observation initiale'],
+  empty: ['No Market observation for this job yet.', '这份岗位暂无市场观察。', 'Für diese Stelle gibt es noch keine Arbeitsmarktbeobachtung.', 'Aucune observation du marché pour cette offre.'],
+  unavailable: ['Original observation details are unavailable. Check the import source above.', '初次市场观察详情无法查看，请查看上方的导入来源。', 'Die Details der ursprünglichen Beobachtung fehlen. Sieh oben in der Importquelle nach.', 'Les détails de l’observation initiale sont indisponibles. Consultez la source de l’import ci-dessus.'],
+  observationDate: ['Observation date', '观察日期', 'Beobachtungsdatum', 'Date d’observation'],
+  publishedDate: ['Publication date', '发布日期', 'Veröffentlichungsdatum', 'Date de publication'],
+  source: ['Source', '来源', 'Quelle', 'Source'],
+  sourceRecord: ['Source record', '来源条目', 'Quelleneintrag', 'Notice de la source'],
+  openSourceRecord: ['Open source record', '打开来源条目', 'Quelleneintrag öffnen', 'Ouvrir la notice de la source'],
+  originalPosting: ['Original posting', '原始招聘公告', 'Ursprüngliche Stellenanzeige', 'Annonce d’origine'],
+  openOriginalPosting: ['Open original posting', '打开原始招聘公告', 'Ursprüngliche Stellenanzeige öffnen', 'Ouvrir l’annonce d’origine'],
+  postingId: ['Posting ID', '招聘编号', 'Anzeigen-ID', 'Référence de l’annonce'],
+  observationReference: ['Observation reference', '观察编号', 'Beobachtungsreferenz', 'Référence de l’observation'],
+} as const
+
 export function PostingCardOriginalMarketObservation({ cardKey, workspaceFile }: { cardKey: string; workspaceFile?: string }) {
-  const { copy } = useCardDetailCopy()
+  const { copy, index, language } = useCardDetailCopy()
+  const text = (key: keyof typeof observationCopy) => observationCopy[key][index]
   const [read, setRead] = useState<HistoryRead>({ status: 'idle' })
   const [presentationOpen, setPresentationOpen] = useState(false)
   const disclosure = useRef<HTMLDetailsElement>(null)
@@ -79,25 +97,25 @@ export function PostingCardOriginalMarketObservation({ cardKey, workspaceFile }:
     <summary ref={summary} onClick={handleSummaryClick}>{copy('originalMarketObservation')}</summary>
     <div className="information-height" ref={frameRef} inert={!presentationOpen}><div ref={contentRef}>
       {read.status !== 'idle' && <div className="posting-card-market-history__content">
-        {(read.status === 'loading' || read.status === 'retrying') && <p role="status">Reading original Market observation…</p>}
-        {read.status === 'failed' && <p role="alert">Could not verify the original Market observation. Try again.</p>}
+        {(read.status === 'loading' || read.status === 'retrying') && <p role="status">{text('loading')}</p>}
+        {read.status === 'failed' && <p role="alert">{text('failed')}</p>}
         {(read.status === 'failed' || read.status === 'retrying') && <button ref={retryButton} type="button"
-          aria-disabled={read.status === 'retrying'} onClick={() => void readHistory(true)}>Retry original Market observation</button>}
-        {history === null && <p role="status">This Card has no recorded Market observation.</p>}
+          aria-disabled={read.status === 'retrying'} onClick={() => void readHistory(true)}>{text('retry')}</button>}
+        {history === null && <p role="status">{text('empty')}</p>}
         {history && <>
-          {evidence === null && <p role="status">The original link is recorded. Its historical observation details are unavailable.</p>}
+          {evidence === null && <p role="status">{text('unavailable')}</p>}
           <dl className="information-reveal">
             {evidence && <>
-              <div><dt>Observation date</dt><dd><time dateTime={evidence.observed_on}>{formatDay(evidence.observed_on)}</time></dd></div>
-              <div><dt>Recorded publication date</dt><dd>{evidence.published_on
-                ? <time dateTime={evidence.published_on}>{formatDay(evidence.published_on)}</time> : 'Unknown'}</dd></div>
-              <div><dt>Recorded source</dt><dd><a href={evidence.source_url} target="_blank" rel="noopener noreferrer">{evidence.source_name}</a></dd></div>
-              {evidence.source_record_url && <div><dt>Source record</dt><dd><a href={evidence.source_record_url} target="_blank"
-                rel="noopener noreferrer">Open recorded source record</a></dd></div>}
-              <div><dt>Original posting</dt><dd><a href={evidence.posting_url} target="_blank" rel="noopener noreferrer">Open original posting</a></dd></div>
+              <div><dt>{text('observationDate')}</dt><dd><time dateTime={evidence.observed_on}>{formatDate(evidence.observed_on, language)}</time></dd></div>
+              <div><dt>{text('publishedDate')}</dt><dd>{evidence.published_on
+                ? <time dateTime={evidence.published_on}>{formatDate(evidence.published_on, language)}</time> : copy('unknown')}</dd></div>
+              <div><dt>{text('source')}</dt><dd><a href={evidence.source_url} target="_blank" rel="noopener noreferrer">{evidence.source_name}</a></dd></div>
+              {evidence.source_record_url && <div><dt>{text('sourceRecord')}</dt><dd><a href={evidence.source_record_url} target="_blank"
+                rel="noopener noreferrer">{text('openSourceRecord')}</a></dd></div>}
+              <div><dt>{text('originalPosting')}</dt><dd><a href={evidence.posting_url} target="_blank" rel="noopener noreferrer">{text('openOriginalPosting')}</a></dd></div>
             </>}
-            <div><dt>Posting ID</dt><dd>{history.posting_id}</dd></div>
-            <div><dt>Observation file SHA-256</dt><dd><code>{history.file_sha256}</code></dd></div>
+            <div><dt>{text('postingId')}</dt><dd>{history.posting_id}</dd></div>
+            <div><dt>{text('observationReference')}</dt><dd><code>{history.file_sha256}</code></dd></div>
           </dl>
         </>}
       </div>}

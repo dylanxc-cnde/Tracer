@@ -363,8 +363,8 @@ for (const width of [1440, 900]) {
     await expect(openOrigin).toBeVisible()
     await openOrigin.press('Enter')
     await expect(dialog.getByRole('alert')).toHaveText(checkWorkspace
-      ? 'Could not verify the original workspace. Reopen it and try again.'
-      : 'Could not verify the Market observation. Try again.')
+      ? 'Open the original data file, then try again.'
+      : 'Could not load the Market observation. Try again.')
     await expect(retryOrigin).toBeFocused()
     expect(originScopes).toEqual([workspaceScope])
     expect(reads(originPath)).toBe(1)
@@ -849,7 +849,7 @@ test('NS-08 Card library opens the exact current observation and returns from it
   expect(reads(originPath)).toBe(0)
   expect((await openOrigin.boundingBox())?.height).toBeGreaterThanOrEqual(44)
   await openOrigin.press('Enter')
-  await expect(dialog.getByRole('alert')).toHaveText('Could not verify the Market observation. Try again.')
+  await expect(dialog.getByRole('alert')).toHaveText('Could not load the Market observation. Try again.')
   await expect(retryOrigin).toBeFocused()
   expect(reads(observations)).toBe(0)
   fail = false
@@ -1071,7 +1071,7 @@ test('NS-08 Card library keeps its Card for no origin and aborts read on close a
     observation: { ...batch, file_sha256: 'b'.repeat(64), observed_on: '2026-11-30' },
   })
   await openOrigin.press('Enter')
-  await expect(dialog.getByRole('status')).toHaveText('No current Market observation is linked to this Card.')
+  await expect(dialog.getByRole('status')).toHaveText('No current Market observation is linked to this card.')
   await expect(retryOrigin).toBeFocused()
   expect(reads(observations)).toBe(0)
   reply = 'pending'
@@ -1201,7 +1201,7 @@ test('NS-06 Search retries the current Market origin and opens the same map Card
   expect(reads(siblingOriginPath)).toBe(0)
   expect((await openOrigin.boundingBox())?.height).toBeGreaterThanOrEqual(44)
   await openOrigin.press('Enter')
-  await expect(dialog.getByRole('alert')).toHaveText('Could not verify the Market observation. Try again.')
+  await expect(dialog.getByRole('alert')).toHaveText('Could not load the Market observation. Try again.')
   await expect(retryOrigin).toBeFocused()
   expect(reads(observations)).toBe(0)
   fail = false
@@ -1295,7 +1295,7 @@ test('NS-06 retries the saved action origin and focuses the exact observed row a
   expect(reads(observations)).toBe(0)
   expect((await openOrigin.boundingBox())?.height).toBeGreaterThanOrEqual(44)
   await openOrigin.press('Enter')
-  await expect(dialog.getByRole('alert')).toHaveText('Could not verify the Market observation. Try again.')
+  await expect(dialog.getByRole('alert')).toHaveText('Could not load the Market observation. Try again.')
   await expect(retryOrigin).toBeFocused()
   expect(reads(originPath)).toBe(1)
   expect(reads(observations)).toBe(0)
@@ -1330,7 +1330,7 @@ test('NS-06 keeps the Home Card for absent origin and cancels the pending read a
     },
   })
   await openOrigin.press('Enter')
-  await expect(dialog.getByRole('status')).toHaveText('No current Market observation is linked to this Card.')
+  await expect(dialog.getByRole('status')).toHaveText('No current Market observation is linked to this card.')
   await expect(dialog.getByRole('heading', { name: title, exact: true })).toBeVisible()
   await expect(retryOrigin).toBeFocused()
   expect(reads(observations)).toBe(0)

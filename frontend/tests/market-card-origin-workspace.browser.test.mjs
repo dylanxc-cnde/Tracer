@@ -124,7 +124,7 @@ for (const width of [1440, 900]) {
       await expect(open).toBeVisible()
       await open.press('Enter')
       const retryOrigin = dialog.getByRole('button', { name: 'Retry Market observation', exact: true })
-      await expect(dialog.getByRole('alert')).toContainText('original workspace')
+      await expect(dialog.getByRole('alert')).toHaveText('Open the original data file, then try again.')
       await expect(retryOrigin).toBeFocused()
       expect(scopes.origin).toEqual([original])
       expect(scopes.batch).toEqual([])

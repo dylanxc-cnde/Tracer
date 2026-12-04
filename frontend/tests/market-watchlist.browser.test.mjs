@@ -395,7 +395,7 @@ for (const width of [1440, 900]) {
     await expect(row.getByText('Still listed', { exact: true })).toBeVisible()
 
     const dialog = await openSourceChecks(page, opener)
-    const history = dialog.getByRole('list', { name: 'Recorded source checks', exact: true })
+    const history = dialog.getByRole('list', { name: 'Source check history', exact: true })
     await expect(history.getByRole('listitem').first()).toContainText('No longer listed')
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
@@ -1136,7 +1136,7 @@ test('Market replaces the unavailable watchlist source check after an explicit f
 
   const opener = row.getByRole('button', { name: `View saved job: ${TITLE}`, exact: true })
   const dialog = await openSourceChecks(page, opener)
-  await expect(dialog.getByRole('list', { name: 'Recorded source checks', exact: true }).getByRole('listitem').first())
+  await expect(dialog.getByRole('list', { name: 'Source check history', exact: true }).getByRole('listitem').first())
     .toContainText('No longer listed')
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)

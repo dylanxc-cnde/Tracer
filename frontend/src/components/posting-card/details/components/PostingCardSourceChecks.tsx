@@ -2,17 +2,19 @@ import { useEffect, useRef, useState } from 'react'
 import type { SyntheticEvent } from 'react'
 import {
   getPostingSourceChecks,
+  MissingPostingCardError,
   PostingCardEditWorkspaceError,
   PostingSourceCheckUnavailableError,
   PostingSourceCheckUncertainError,
   recordPostingSourceCheck,
 } from '../../../../postings/api/postings'
-import { postingSourceCheckLabels } from '../../../../postings/sourceCheckLabels'
 import type { PostingSourceCheck, PostingSourceCheckResult, PostingSourceObservation, RecordPostingSourceCheckRequest } from '../../../../postings/types/postingCard'
+import { formatDateTime } from '../../../../presentation'
 import { useCardDetailCopy } from '../cardDetailCopy'
+import { getSourceCheckCopy } from './sourceCheckCopy'
 
 type Recovery = { request: RecordPostingSourceCheckRequest; retryAllowed: boolean }
-type Feedback = { kind: 'success' | 'error' | 'workspace'; message: string }
+type Feedback = 'saved' | 'differentResult' | 'originalData' | 'linkUnavailable' | 'cardUnavailable' | 'saveError'
 
 export function PostingCardSourceChecks({
   cardKey,
@@ -29,7 +31,8 @@ export function PostingCardSourceChecks({
   onSourceUnavailable: () => void
   onSourceCheckObserved?: (observation: PostingSourceObservation) => void
 }) {
-  const { copy } = useCardDetailCopy()
+  const { copy, language } = useCardDetailCopy()
+  const sourceText = getSourceCheckCopy(language)
   const [isOpen, setIsOpen] = useState(false)
   const [history, setHistory] = useState<PostingSourceCheck[] | null>(null)
   const [isReading, setIsReading] = useState(false)
@@ -56,7 +59,7 @@ export function PostingCardSourceChecks({
   function finishSave() {
     setResult('')
     setRecovery(null)
-    setFeedback({ kind: 'success', message: 'Source check recorded.' })
+    setFeedback('saved')
   }
 
   async function readHistory(verify?: RecordPostingSourceCheckRequest, trigger?: HTMLElement) {
@@ -71,7 +74,7 @@ export function PostingCardSourceChecks({
       if (controller.signal.aborted || readRequest.current !== controller) return
       setHistory(checks)
       setReadError(false)
-      setFeedback(current => current?.kind === 'workspace' ? null : current)
+      setFeedback(current => current === 'originalData' ? null : current)
       const latest = checks[0]
       if (latest && disclosure.current?.open) {
         onSourceCheckObserved?.({ result: latest.result, recorded_at: latest.recorded_at })
@@ -82,7 +85,7 @@ export function PostingCardSourceChecks({
           finishSave()
         } else if (existing) {
           setRecovery(null)
-          setFeedback({ kind: 'error', message: 'A different result is already recorded for this check.' })
+          setFeedback('differentResult')
         } else {
           setRecovery({ request: verify, retryAllowed: true })
           if (trigger && trigger === document.activeElement && recordButton.current) {
@@ -142,13 +145,13 @@ export function PostingCardSourceChecks({
       if (error instanceof PostingSourceCheckUncertainError) return
       if (error instanceof PostingCardEditWorkspaceError) {
         setReadError(true)
-        setFeedback({ kind: 'workspace', message: error.message })
+        setFeedback('originalData')
+      } else if (error instanceof PostingSourceCheckUnavailableError) {
+        if (document.activeElement === recordButton.current) summary.current?.focus({ preventScroll: true })
+        onSourceUnavailable()
+        setFeedback('linkUnavailable')
       } else {
-        if (error instanceof PostingSourceCheckUnavailableError) {
-          if (document.activeElement === recordButton.current) summary.current?.focus({ preventScroll: true })
-          onSourceUnavailable()
-        }
-        setFeedback({ kind: 'error', message: error instanceof Error ? error.message : 'Could not record the source check.' })
+        setFeedback(error instanceof MissingPostingCardError ? 'cardUnavailable' : 'saveError')
       }
     } finally {
       saving.current = false
@@ -161,43 +164,41 @@ export function PostingCardSourceChecks({
       <summary ref={summary}>{copy('sourceChecks')}</summary>
       {isSourceOpen && isOpen && <div className="posting-card-import-source__check-history">
         <div role="status">
-          {(isReading || (history === null && !readError)) && <p>Reading source checks…</p>}
-          {history?.length === 0 && !isReading && !readError && <p>No source checks recorded.</p>}
+          {(isReading || (history === null && !readError)) && <p>{sourceText.text('reading')}</p>}
+          {history?.length === 0 && !isReading && !readError && <p>{sourceText.text('empty')}</p>}
         </div>
-        {readError && !isReading && <p role="alert">Could not load source checks.</p>}
+        {readError && !isReading && <p role="alert">{sourceText.text('loadError')}</p>}
         {readError && recovery === null && <button
           type="button"
           aria-disabled={isReading}
           onClick={(event) => void readHistory(undefined, event.currentTarget)}
-        >Retry reading source checks</button>}
-        {history && history.length > 0 && <ul aria-label="Recorded source checks">
+        >{sourceText.text('reload')}</button>}
+        {history && history.length > 0 && <ul aria-label={sourceText.text('history')}>
           {history.map((check) => <li key={check.check_id}>
-            <strong>{postingSourceCheckLabels[check.result]}</strong>
-            <time dateTime={check.recorded_at}>{new Date(check.recorded_at).toLocaleString('en-GB', {
-              dateStyle: 'medium', timeStyle: 'medium',
-            })}</time>
+            <strong>{sourceText.resultLabel(check.result)}</strong>
+            <time dateTime={check.recorded_at}>{formatDateTime(check.recorded_at, language)}</time>
           </li>)}
         </ul>}
-        {canRecord && <div className="posting-card-import-source__check-controls" role="group" aria-label="Record source check">
-          <label>Check result
+        {canRecord && <div className="posting-card-import-source__check-controls" role="group" aria-label={sourceText.text('saveGroup')}>
+          <label>{sourceText.text('result')}
             <select value={result} disabled={isSaving || recovery !== null}
               onChange={(event) => setResult(event.target.value as PostingSourceCheckResult | '')}>
-              <option value="">Choose a result</option>
-              {Object.entries(postingSourceCheckLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+              <option value="">{sourceText.text('chooseResult')}</option>
+              {sourceText.results.map(({ value, label }) => <option value={value} key={value}>{label}</option>)}
             </select>
           </label>
           <button ref={recordButton} type="button" aria-disabled={!canSubmit} onClick={() => void recordCheck()}>
-            {isSaving ? 'Recording…' : recovery?.retryAllowed ? 'Retry same check' : 'Record check'}
+            {sourceText.text(isSaving ? 'saving' : recovery?.retryAllowed ? 'retrySave' : 'save')}
           </button>
         </div>}
         {recovery && (recovery.retryAllowed ? <p role="status">
-          No matching check was found.{canRecord && ' You can retry the same check.'}
+          {sourceText.text(canRecord ? 'canRetrySave' : 'noSavedMatch')}
         </p> : <>
-          <p role="alert">Save outcome unknown. Read source checks before trying again.</p>
+          <p role="alert">{sourceText.text('uncertain')}</p>
           <button type="button" aria-disabled={isReading}
-            onClick={(event) => void readHistory(recovery.request, event.currentTarget)}>Read source checks</button>
+            onClick={(event) => void readHistory(recovery.request, event.currentTarget)}>{sourceText.text('read')}</button>
         </>)}
-        {feedback && <p role={feedback.kind === 'success' ? 'status' : 'alert'}>{feedback.message}</p>}
+        {feedback && <p role={feedback === 'saved' ? 'status' : 'alert'}>{sourceText.text(feedback)}</p>}
       </div>}
     </details>
   )

@@ -103,11 +103,11 @@ async function revealImportSource(page, card, original = false) {
 async function expectHistory(inner, historyValue) {
   const reference = historyValue.evidence
   await expect(inner.getByText('Posting ID', { exact: true })).toBeVisible()
-  await expect(inner.getByText('Observation file SHA-256', { exact: true })).toBeVisible()
+  await expect(inner.getByText('Observation reference', { exact: true })).toBeVisible()
   await expect(inner.getByText(historyValue.posting_id, { exact: true })).toBeVisible()
   await expect(inner.getByText(historyValue.file_sha256, { exact: true })).toBeVisible()
   await expect(inner.getByText('Observation date', { exact: true })).toBeVisible()
-  await expect(inner.getByText('Recorded publication date', { exact: true })).toBeVisible()
+  await expect(inner.getByText('Publication date', { exact: true })).toBeVisible()
   await expect(inner.locator(`time[datetime="${reference.observed_on}"]`)).toBeVisible()
   if (reference.published_on) {
     await expect(inner.locator(`time[datetime="${reference.published_on}"]`)).toBeVisible()
@@ -116,7 +116,7 @@ async function expectHistory(inner, historyValue) {
     await expect(inner.getByText('Unknown', { exact: true })).toBeVisible()
   }
   for (const [name, href] of [[reference.source_name, reference.source_url],
-    ['Open recorded source record', reference.source_record_url], ['Open original posting', reference.posting_url]]) {
+    ['Open source record', reference.source_record_url], ['Open original posting', reference.posting_url]]) {
     await expect(inner.getByRole('link', { name, exact: true })).toHaveAttribute('href', href)
   }
 }
@@ -131,7 +131,7 @@ test('NS-08 reads exact observations for two Cards sharing a submitted URL at 14
   expect(reads(historyPath(first))).toBe(0)
   expect((await opened.summary.boundingBox())?.height).toBeGreaterThanOrEqual(44)
   await opened.summary.press('Enter')
-  await expect(opened.inner.getByRole('alert')).toHaveText('Could not verify the original Market observation. Try again.')
+  await expect(opened.inner.getByRole('alert')).toHaveText('Could not load the original Market observation. Try again.')
   const retry = opened.inner.getByRole('button', { name: 'Retry original Market observation', exact: true })
   expect((await retry.boundingBox())?.height).toBeGreaterThanOrEqual(44)
   await retry.press('Enter')
@@ -193,7 +193,7 @@ test('NS-08 retires pending history on either disclosure closing and handles leg
   await outerSummary.press('Enter')
   await summary.press('Enter')
   await expect(inner.getByText(firstHistory.posting_id, { exact: true })).toBeVisible()
-  await expect(inner.getByText('The original link is recorded. Its historical observation details are unavailable.', { exact: true })).toBeVisible()
+  await expect(inner.getByText('Original observation details are unavailable. Check the import source above.', { exact: true })).toBeVisible()
   await expect(inner.getByRole('link')).toHaveCount(0)
   await inner.screenshot({ path: testInfo.outputPath('legacy-original-observation.png'), animations: 'disabled' })
   await page.keyboard.press('Escape')
@@ -202,7 +202,7 @@ test('NS-08 retires pending history on either disclosure closing and handles leg
   const normal = await revealImportSource(page, ordinary)
   expect(reads(historyPath(ordinary))).toBe(0)
   await normal.summary.press('Enter')
-  await expect(normal.inner.getByText('This Card has no recorded Market observation.', { exact: true })).toBeVisible()
+  await expect(normal.inner.getByText('No Market observation for this job yet.', { exact: true })).toBeVisible()
   await expect(normal.inner.getByRole('link')).toHaveCount(0)
   await expect(normal.outer.getByRole('link', { name: submittedUrl, exact: true })).toBeVisible()
   expect(reads(historyPath(first))).toBe(3)
@@ -210,6 +210,23 @@ test('NS-08 retires pending history on either disclosure closing and handles leg
   expect(requests).not.toContain('/market/observation')
   expect(unexpected).toEqual([])
   expect(diagnostics).toEqual([])
+})
+
+test('A saved Market observation uses the selected date format and preserves original links', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const { unexpected } = await openLibrary({ page, context, baseURL }, route => route.fulfill({ json: firstHistory }))
+  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('fr')
+  await page.getByRole('button', { name: `Voir la fiche: ${firstTitle} chez Entreprise non précisée`, exact: true }).press('Enter')
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('Source de l’import', { exact: true }).press('Enter')
+  await expect(dialog.getByRole('link', { name: submittedUrl, exact: true })).toBeVisible()
+  const summary = dialog.getByText('Observation initiale du marché', { exact: true })
+  await summary.press('Enter')
+  const historyPanel = summary.locator('..')
+  await expect(historyPanel.locator('time[datetime="2026-11-29"]')).toHaveText('29 nov. 2026')
+  await expect(historyPanel.getByRole('link', { name: publisher, exact: true })).toHaveAttribute('href', firstHistory.evidence.source_url)
+  await expect(historyPanel.getByRole('link', { name: 'Ouvrir l’annonce d’origine', exact: true })).toHaveAttribute('href', submittedUrl)
+  expect(unexpected).toEqual([])
 })
 
 async function readHistoryMotion(inner, sample = false) {
@@ -288,8 +305,8 @@ for (const width of [1440, 900]) {
       }
       await expectHistory(inner, firstHistory)
       await expect(inner.locator('dl dt')).toHaveText([
-        'Observation date', 'Recorded publication date', 'Recorded source', 'Source record',
-        'Original posting', 'Posting ID', 'Observation file SHA-256',
+        'Observation date', 'Publication date', 'Source', 'Source record',
+        'Original posting', 'Posting ID', 'Observation reference',
       ])
       const rowMotion = await inner.locator('dl.information-reveal > div').evaluateAll(rows => rows.map(row => {
         const style = getComputedStyle(row)
@@ -302,7 +319,7 @@ for (const width of [1440, 900]) {
         }
       }
       await summary.focus()
-      for (const linkName of [publisher, 'Open recorded source record', 'Open original posting']) {
+      for (const linkName of [publisher, 'Open source record', 'Open original posting']) {
         await page.keyboard.press('Tab')
         await expect(inner.getByRole('link', { name: linkName, exact: true })).toBeFocused()
       }
