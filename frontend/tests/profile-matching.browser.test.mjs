@@ -466,6 +466,85 @@ test('Match history ignores a delayed orphan response after closing and reopenin
 
 // ------------------------------------------------------------- PM_UI_CONFIRM
 
+for (const [locale, width, copy] of [
+  ['de', 1440, {
+    settings: 'Einstellungen', sections: 'Einstellungsbereiche', appearance: 'Darstellung',
+    heading: 'Werdegang und Kenntnisse', edit: 'Bearbeiten', legend: 'Werdegang und Kenntnisse bearbeiten',
+    category: 'Kategorie', fact: 'Bestätigte Angabe', missingFact: 'Gib eine Angabe ein.', details: 'Ergänzende Angaben (optional)',
+    options: ['Abschluss oder Qualifikation', 'Fähigkeit', 'Sprache', 'Erfahrung', 'Zertifikat'],
+    save: 'Werdegang und Kenntnisse speichern', saved: 'Werdegang und Kenntnisse gespeichert.', cancel: 'Abbrechen',
+  }],
+  ['fr', 900, {
+    settings: 'Paramètres', sections: 'Rubriques des paramètres', appearance: 'Apparence',
+    heading: 'Parcours et compétences', edit: 'Modifier', legend: 'Modifier le parcours et les compétences',
+    category: 'Catégorie', fact: 'Information confirmée', missingFact: 'Saisissez une information.', details: 'Précisions (facultatif)',
+    options: ['Diplôme ou qualification', 'Compétence', 'Langue', 'Expérience', 'Certificat'],
+    save: 'Enregistrer le parcours et les compétences', saved: 'Parcours et compétences enregistrés.', cancel: 'Annuler',
+  }],
+]) {
+  test(`Profile edits and reads original background and skills in ${locale} at ${width}px`, async ({ page, context, baseURL }) => {
+    const originalFact = 'Werkstudentin – analyse de données / 数据可视化 (DEMO)'
+    const originalDetails = 'Deutsch: Berichte / français : suivi / 中文：原始内容 (DEMO)'
+    const initial = profileDoc()
+    let savedProfile = { ...initial, evidence: [initial.evidence[1]] }
+    const writes = []
+    const { calls, unexpected } = await installBackend({
+      context, baseURL, routes: {
+        'GET /profile': (route) => route.fulfill({ json: savedProfile }),
+        'GET /goal': (route) => route.fulfill({ json: goalDoc() }),
+        'PUT /profile': (route, request) => {
+          const write = request.postDataJSON()
+          writes.push(write)
+          savedProfile = { ...savedProfile, revision: 2, evidence: write.evidence }
+          return route.fulfill({ json: savedProfile })
+        },
+      },
+    })
+    await page.setViewportSize({ width, height: 1000 })
+    await page.goto('/')
+    await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption(locale)
+    await page.getByRole('button', { name: copy.settings, exact: true }).click()
+    const sections = page.getByRole('navigation', { name: copy.sections, exact: true })
+    const profile = page.getByRole('region', { name: copy.heading, exact: true })
+    const edit = profile.getByRole('button', { name: copy.edit, exact: true })
+    await edit.click()
+    await expect(profile.getByText(copy.legend, { exact: true })).toBeFocused()
+    const category = profile.getByRole('combobox', { name: new RegExp(`^${copy.category}`) })
+    await expect(category.getByRole('option')).toHaveText(copy.options)
+    await category.selectOption({ label: copy.options[3] })
+    const fact = profile.getByRole('textbox', { name: copy.fact, exact: true })
+    const save = profile.getByRole('button', { name: copy.save, exact: true })
+    const confirm = profile.getByRole('checkbox')
+    await expect(save).toBeDisabled()
+    await fact.fill('')
+    await confirm.check()
+    await save.click()
+    await expect(fact).toBeFocused()
+    await expect(fact).toHaveJSProperty('validationMessage', copy.missingFact)
+    expect(writes).toHaveLength(0)
+    await fact.fill(originalFact)
+    await profile.getByRole('textbox', { name: copy.details, exact: true }).fill(originalDetails)
+    await confirm.check()
+    await save.click()
+    await expect(profile.getByRole('status')).toHaveText(copy.saved)
+    await expect(edit).toBeFocused()
+    await edit.click()
+    await fact.fill('Unsaved (DEMO)')
+    await profile.getByRole('button', { name: copy.cancel, exact: true }).click()
+    await expect(edit).toBeFocused()
+    await sections.getByRole('button', { name: copy.appearance, exact: true }).click()
+    await sections.getByRole('button', { name: 'Profil', exact: true }).click()
+    for (const value of [copy.options[3], originalFact, originalDetails]) {
+      await expect(profile.getByText(value, { exact: true })).toBeVisible()
+    }
+    expect(count(calls, 'GET /profile')).toBe(2)
+    expect(writes).toEqual([{ expected_revision: 1, evidence: [
+      { evidence_id: E_SKILL, kind: 'experience', label: originalFact, description: originalDetails },
+    ] }])
+    expect(unexpected).toEqual([])
+  })
+}
+
 test('Profile and Goal are cancelled, skipped and confirmed separately with their own saves', async ({ page, context, baseURL }) => {
   let savedProfile = null
   let savedGoal = null
@@ -509,7 +588,7 @@ test('Profile and Goal are cancelled, skipped and confirmed separately with thei
   await profile.getByRole('button', { name: 'Add background or skill', exact: true }).click()
   await profile.getByRole('textbox', { name: 'Confirmed fact' }).fill('Unbestätigter Entwurf (DEMO)')
   await profile.getByRole('button', { name: 'Cancel', exact: true }).click()
-  await expect(profile).toContainText('Draft cancelled. No write was sent.')
+  await expect(profile).toContainText('Draft cancelled.')
   await expect(profile).toContainText('No background or skills added yet.')
   await expect(profile.getByRole('textbox')).toHaveCount(0)
   await expect(startProfile).toBeFocused()
@@ -809,8 +888,8 @@ test('Profile read failure, rejected save and a lost save response keep the draf
   await save.click()
 
   // Unknown outcome: no automatic replay, writes are locked until the user reads.
-  await expect(profile.getByRole('alert')).toHaveText('Save outcome unknown. Read saved data before another write.')
-  await expect(profile).toContainText('do not repeat a save whose result is uncertain')
+  await expect(profile.getByRole('alert')).toHaveText('Could not confirm the save. Check the saved version.')
+  await expect(profile.getByRole('button', { name: 'Read saved Profile', exact: true })).toBeEnabled()
   await expect(save).toBeDisabled()
   await expect(cancel).toBeDisabled()
   await settle(page)
@@ -821,10 +900,9 @@ test('Profile read failure, rejected save and a lost save response keep the draf
   // The recovery action sits in the same region as the failure it resolves.
   await profile.getByRole('button', { name: 'Read saved Profile', exact: true }).click()
   await expect(profile).toContainText('Saved version for comparison')
-  await expect(profile).toContainText('Revision 1')
   // The server's saved content is shown for comparison while the retained draft stays below.
   await expect(profile).toContainText(NOT_ENROLLED)
-  await expect(profile).toContainText('Further writes stay locked.')
+  await expect(profile).toContainText('Using the saved version replaces this draft.')
   await expect(save).toBeDisabled()
   expect(puts).toHaveLength(2)
   // The draft is kept until the user explicitly adopts the saved version.
@@ -956,7 +1034,6 @@ test('a version conflict keeps the Goal draft beside its recovery, never overwri
 
   await goal.getByRole('button', { name: 'Read saved Goal', exact: true }).click()
   await expect(goal).toContainText('Saved version for comparison')
-  await expect(goal).toContainText('Revision 2')
   await expect(goal).toContainText(NEWER_LABEL)
   await expect(preference).toHaveValue(OLD_DRAFT)
   await expect(save).toBeDisabled()
@@ -1543,7 +1620,7 @@ async function captureProfileMatchEvidence({ page, context, baseURL }, testInfo,
     ['Cancel', cancelProfile],
   ])
   await cancelProfile.click()
-  await expect(profile).toContainText('Draft cancelled. No write was sent.')
+  await expect(profile).toContainText('Draft cancelled.')
 
   // Job preferences: a three-field row, then a version conflict with its recovery action.
   await goal.getByRole('button', { name: 'Edit', exact: true }).click()

@@ -6,7 +6,12 @@ import { EXPECTED_CARD_EDIT_WORKSPACE_HEADER, requirePostingCardEditWorkspace } 
 const API_BASE_URL = 'http://127.0.0.1:8000'
 export class PersonalApiError extends Error {
   readonly reconcile: boolean
-  constructor(message: string, reconcile = false) { super(message); this.reconcile = reconcile }
+  readonly code?: 'conflict' | 'invalid'
+  constructor(message: string, reconcile = false, code?: 'conflict' | 'invalid') {
+    super(message)
+    this.reconcile = reconcile
+    this.code = code
+  }
 }
 export class MissingPostingMatchCardError extends PersonalApiError {
   constructor() { super('This Card is unavailable. Close the review and refresh your library.') }
@@ -146,8 +151,8 @@ async function request<T>(path: string, method: 'GET' | 'PUT' | 'POST', validate
   if (expectedWorkspaceFile) await requirePostingCardEditWorkspace(response, expectedWorkspaceFile, signal)
   if (!response.ok) {
     // Never display response bodies, personal values or storage exception text.
-    if (response.status === 409) throw new PersonalApiError('Inputs changed. Read saved data and compare before confirming again.', true)
-    if (response.status === 422) throw new PersonalApiError('Check the entries and confirmed evidence. This change was rejected.')
+    if (response.status === 409) throw new PersonalApiError('Inputs changed. Read saved data and compare before confirming again.', true, 'conflict')
+    if (response.status === 422) throw new PersonalApiError('Check the entries and confirmed evidence. This change was rejected.', false, 'invalid')
     if (response.status === 404) {
       const error: unknown = await response.json().catch(() => undefined)
       if (record(error) && error.detail === 'match.card_not_found') throw new MissingPostingMatchCardError()
