@@ -140,7 +140,7 @@
 
 .market-tracking__field-evidence > strong { color: var(--color-text-secondary); }
 
-@container (min-width: 760px) {
+@container (min-width: 880px) {
   .market-tracking__field-comparison dl > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
