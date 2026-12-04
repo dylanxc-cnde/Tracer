@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 
-type Read<T> = { kind: 'closed' | 'loading' } | { kind: 'ready'; value: T } | { kind: 'error'; message: string }
+type Read<T> = { kind: 'closed' | 'loading' } | { kind: 'ready'; value: T } | { kind: 'error'; message: string; cause: unknown }
 
 export function useHomeRecordRead<T>(read: (signal: AbortSignal) => Promise<T>, fallback: string) {
   const [state, setState] = useState<Read<T>>({ kind: 'closed' })
@@ -23,7 +23,7 @@ export function useHomeRecordRead<T>(read: (signal: AbortSignal) => Promise<T>, 
       const value = await read(controller.signal)
       if (!controller.signal.aborted) setState({ kind: 'ready', value })
     } catch (error) {
-      if (!controller.signal.aborted) setState({ kind: 'error', message: error instanceof Error ? error.message : fallback })
+      if (!controller.signal.aborted) setState({ kind: 'error', message: error instanceof Error ? error.message : fallback, cause: error })
     } finally {
       if (request.current === controller) request.current = null
     }

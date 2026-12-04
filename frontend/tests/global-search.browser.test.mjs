@@ -277,6 +277,55 @@ test('French search retries, formats saved dates and returns to the same query',
   expect(unexpected).toEqual([])
 })
 
+test('French search reads an interview and its original application without changing either record', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const applicationId = 'a0000000-0000-4000-8000-000000000077'
+  const applicationPath = `/search/records/application/${applicationId}`
+  const reflectionPath = `/home/applications/${applicationId}/interviews/${EVENT_ID}/reflection`
+  const start = '2026-12-10T14:05:00+00:00'
+  const note = 'Nachfrage zum Dienstplan · préciser le lieu · 保留原文'
+  const { recordReads, unexpected } = await openSearch({ page, context, baseURL }, {
+    results: [RESULTS[1]], linkedCard: CARD, applicationPath, reflectionPath,
+    eventFields: [{ label: 'Kind', value: 'interview' }, { label: 'Starts at', value: start },
+      { label: 'Ends at', value: 'Not set' }, { label: 'Status', value: 'Scheduled' }, { label: 'Job', value: JOB_TITLE }],
+    eventDetail: { interview: { application_id: applicationId, has_saved_reflection: true } },
+    readReflection: scoped => scoped.fulfill({ json: { application_id: applicationId, event_id: EVENT_ID, text: note, revision: 1 } }),
+    readApplication: scoped => scoped.fulfill({ json: {
+      type: 'application', id: applicationId, title: JOB_TITLE, source: 'Home', card_key: CARD_KEY, card_missing: false,
+      fields: [{ label: 'Applied on', value: '2026-11-18' }, { label: 'Status', value: 'interviewing' }],
+    } }),
+  })
+  await page.locator('.app-shell__language').selectOption('fr')
+  const input = page.getByRole('combobox', { name: 'Rechercher des offres et activités', exact: true })
+  await page.keyboard.press('Control+k')
+  await input.fill('entretien')
+  await expect(page.getByRole('listbox', { name: 'Résultats de recherche' }).getByRole('option')).toHaveCount(1)
+  await input.press('Enter')
+  const dialog = page.getByRole('dialog', { name: 'Résultat de recherche', exact: true })
+  await expect(dialog.getByRole('heading', { name: EVENT_TITLE, exact: true })).toBeVisible()
+  await expect(dialog.getByText('Type d’événement', { exact: true })).toBeVisible()
+  await expect(dialog.locator(`time[datetime="${start}"]`)).toHaveText(/10 déc\. 2026/)
+  await expect(dialog.getByText('Non définie', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Prévu', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Consulter le bilan enregistré' }).press('Enter')
+  const reflection = dialog.getByRole('region', { name: 'Bilan d’entretien enregistré' })
+  await expect(reflection.getByText(note, { exact: true })).toBeVisible()
+  const original = reflection.getByRole('button', { name: 'Ouvrir la candidature d’origine', exact: true })
+  await original.press('Enter')
+  await expect(dialog.getByRole('heading', { name: JOB_TITLE, exact: true })).toBeVisible()
+  await expect(dialog.locator('time[datetime="2026-11-18"]')).toHaveText('18 nov. 2026')
+  await expect(dialog.getByText('En entretien', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Revenir à l’entretien', exact: true }).press('Enter')
+  await expect(original).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(dialog.getByRole('button', { name: 'Consulter le bilan enregistré' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('entretien')
+  expect(recordReads).toEqual([EVENT_PATH, reflectionPath, applicationPath])
+  expect(unexpected).toEqual([])
+})
+
 test('Workspace search reverses a close without leaving the hidden panel interactive', async ({ page, context, baseURL }) => {
   const { input, searches, unexpected } = await openSearch({ page, context, baseURL })
   const panel = page.locator('.global-search__panel')
@@ -669,7 +718,7 @@ for (const width of [1440, 900]) {
     await expect(card).toHaveCount(0)
     if (tablet) {
       await expect(retainedHeading).toBeFocused()
-      await expect(record.getByText('Linked job deleted. This saved record is retained; it does not recreate the job.', { exact: true })).toBeVisible()
+      await expect(record.getByText('Linked job deleted. The saved record is still available.', { exact: true })).toBeVisible()
       await expect(record.getByText('Interview', { exact: true })).toBeVisible()
       for (const field of ['Job', JOB_TITLE, 'Company', company]) {
         await expect(record.getByText(field, { exact: true })).toHaveCount(0)
@@ -730,7 +779,7 @@ test('NS-15 Search reopens the exact saved interview preparation on demand', asy
   expect(reads).toEqual([])
   await view.press('Enter')
   const preparation = record.getByRole('region', { name: 'Saved interview preparation', exact: true })
-  await expect(preparation.getByRole('alert')).toHaveText('Could not verify the saved preparation. Try again.')
+  await expect(preparation.getByRole('alert')).toHaveText('Could not read the saved preparation.')
   await expect(preparation.getByText('Wrong event preparation')).toHaveCount(0)
   await preparation.getByRole('button', { name: 'Retry preparation', exact: true }).press('Enter')
   await expect(preparation.getByText(/Rückfragen zur Arbeitszeit/)).toBeVisible()
@@ -865,15 +914,15 @@ for (const width of [1440, 900]) {
     const back = record.getByRole('button', { name: 'Back to interview', exact: true })
     await expect(record.getByRole('alert')).toContainText(width === 900
       ? 'The original application is no longer available'
-      : 'The original application could not be verified')
-    await expect(record.getByText('2026-11-18', { exact: true })).toHaveCount(0)
+      : 'Could not open the original application')
+    await expect(record.locator('time[datetime="2026-11-18"]')).toHaveCount(0)
     applicationReady = true
     const retry = record.getByRole('button', { name: 'Retry opening record', exact: true })
     await retry.focus()
     await page.keyboard.press('Enter')
-    await expect(record.getByText('2026-11-18', { exact: true })).toBeVisible()
+    await expect(record.locator('time[datetime="2026-11-18"]')).toHaveText('18 Nov 2026')
     await expect(back).toBeFocused()
-    await expect(record.getByText('interviewing', { exact: true })).toBeVisible()
+    await expect(record.getByText('Interviewing', { exact: true })).toBeVisible()
     await back.press('Enter')
     await expect(original).toBeFocused()
 
@@ -881,7 +930,7 @@ for (const width of [1440, 900]) {
     await viewReflection.press('Enter')
     const reflection = record.getByRole('region', { name: 'Saved interview reflection', exact: true })
     await expect(reflection.getByRole('heading')).toBeFocused()
-    await expect(reflection.getByRole('alert')).toHaveText('Could not verify the saved reflection. Try again.')
+    await expect(reflection.getByRole('alert')).toHaveText('Could not read the saved reflection.')
     await expect(reflection.getByText('Wrong scope', { exact: true })).toHaveCount(0)
     await reflection.getByRole('button', { name: 'Retry reflection', exact: true }).press('Enter')
     await expect(reflection.getByText(/Prüfung von Arbeitsort/)).toBeVisible()
@@ -889,7 +938,7 @@ for (const width of [1440, 900]) {
 
     const reflectionOriginal = reflection.getByRole('button', { name: 'Open original application', exact: true })
     await reflectionOriginal.press('Enter')
-    await expect(record.getByText('2026-11-18', { exact: true })).toBeVisible()
+    await expect(record.locator('time[datetime="2026-11-18"]')).toHaveText('18 Nov 2026')
     await expect(back).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(reflectionOriginal).toBeFocused()
@@ -955,7 +1004,7 @@ for (const width of [1440, 900]) {
     const missing = record.getByText(/^Linked job deleted\./)
     if (!tablet) {
       await original.press('Enter')
-      await expect(record.getByRole('alert')).toContainText('could not be verified')
+      await expect(record.getByRole('alert')).toHaveText('Could not open the original application.')
       await back.press('Enter')
       await expect(original).toBeFocused()
       await expect(linkedJob).toBeVisible()
@@ -965,7 +1014,7 @@ for (const width of [1440, 900]) {
     }
 
     await original.press('Enter')
-    await expect(record.getByText('2026-11-18', { exact: true })).toBeVisible()
+    await expect(record.locator('time[datetime="2026-11-18"]')).toHaveText('18 Nov 2026')
     if (tablet) {
       await linkedJob.press('Enter')
       const card = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: JOB_TITLE, exact: true }) })
@@ -1080,7 +1129,7 @@ for (const width of [1440, 900]) {
     const dialog = page.getByRole('dialog', { name: 'Search record', exact: true })
     const original = dialog.getByRole('button', { name: 'Open original application', exact: true })
     await original.press('Enter')
-    await expect(dialog.getByText(record.applied_on, { exact: true })).toBeVisible()
+    await expect(dialog.locator(`time[datetime="${record.applied_on}"]`)).toBeVisible()
     const openHomeApplication = dialog.getByRole('button', { name: 'Open application in Home', exact: true })
     if (tablet) {
       holdApplication = new Promise(resolve => { unblockApplication = resolve })
@@ -1093,11 +1142,11 @@ for (const width of [1440, 900]) {
       unblockApplication()
       await expect(main.getByRole('heading', { name: 'Import posting', exact: true })).toBeVisible()
       await original.press('Enter')
-      await expect(dialog.getByText(record.applied_on, { exact: true })).toBeVisible()
+      await expect(dialog.locator(`time[datetime="${record.applied_on}"]`)).toBeVisible()
     } else {
       appReply = 'wrong'
       await openHomeApplication.press('Enter')
-      await expect(dialog.getByRole('alert')).toContainText('could not be verified for Home')
+      await expect(dialog.getByRole('alert')).toHaveText('Could not open the original application in Home.')
       await expect(openHomeApplication).toBeFocused()
       await expect(target).toBeHidden()
     }
@@ -1205,7 +1254,7 @@ for (const width of [1440, 900]) {
       await input.press('Enter')
       const dialog = page.getByRole('dialog', { name: 'Search record', exact: true })
       await dialog.getByRole('button', { name: 'Open original application', exact: true }).press('Enter')
-      await expect(dialog.getByText(record.applied_on, { exact: true })).toBeVisible()
+      await expect(dialog.locator(`time[datetime="${record.applied_on}"]`)).toBeVisible()
       await dialog.getByRole('button', { name: 'Open application in Home', exact: true }).press('Enter')
       await expect(dialog).toHaveCount(0)
       await expect.poll(() => homeReads.filter(path => path === '/home/overview').length).toBe(beforeOverviewReads + 1)
@@ -1340,7 +1389,7 @@ for (const width of [1440, 900]) {
     await input.press('Enter')
     const dialog = page.getByRole('dialog', { name: 'Search record', exact: true })
     await dialog.getByRole('button', { name: 'Open original application', exact: true }).press('Enter')
-    await expect(dialog.getByText(record.applied_on, { exact: true })).toBeVisible()
+    await expect(dialog.locator(`time[datetime="${record.applied_on}"]`)).toBeVisible()
     const openHome = dialog.getByRole('button', { name: 'Open application in Home', exact: true })
     const linkedJob = dialog.getByRole('button', { name: 'Open linked job', exact: true })
     const checking = dialog.getByText('Checking original application…', { exact: true })

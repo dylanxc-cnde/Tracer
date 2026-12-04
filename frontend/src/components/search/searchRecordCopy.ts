@@ -38,11 +38,57 @@ const messages = {
   cancelled: ['Cancelled', '已取消', 'Abgesagt', 'Annulé'],
   appliedOn: ['Applied {value}', '投递于 {value}', 'Beworben am {value}', 'Envoyée le {value}'],
   linkedJobDeleted: ['Linked job deleted', '关联岗位已删除', 'Verknüpfte Stelle gelöscht', 'Offre associée supprimée'],
+  recordDeletedJob: ['Deleted job', '已删除的岗位', 'Gelöschte Stelle', 'Offre supprimée'],
+  applicationTitle: ['Application', '申请', 'Bewerbung', 'Candidature'],
+  jobField: ['Job', '岗位', 'Stelle', 'Offre'],
+  companyField: ['Company', '公司', 'Unternehmen', 'Entreprise'],
+  eventKind: ['Kind', '日程类型', 'Terminart', 'Type d’événement'],
+  startTime: ['Starts at', '开始时间', 'Beginn', 'Début'],
+  endTime: ['Ends at', '结束时间', 'Ende', 'Fin'],
+  timeUnspecified: ['Not set', '未设置', 'Nicht festgelegt', 'Non définie'],
+  scheduled: ['Scheduled', '已安排', 'Geplant', 'Prévu'],
+  appliedDate: ['Applied on', '投递日期', 'Bewerbungsdatum', 'Date d’envoi'],
+  savedInterview: ['Saved interview', '已保存的面试', 'Gespeichertes Vorstellungsgespräch', 'Entretien enregistré'],
+  backToInterview: ['Back to interview', '返回面试', 'Zurück zum Vorstellungsgespräch', 'Revenir à l’entretien'],
+  originalApplication: ['Open original application', '打开原申请', 'Ursprüngliche Bewerbung öffnen', 'Ouvrir la candidature d’origine'],
+  openLinkedJob: ['Open linked job', '打开关联岗位', 'Verknüpfte Stelle öffnen', 'Ouvrir l’offre associée'],
+  openAtHome: ['Open application in Home', '在首页打开申请', 'Bewerbung in der Übersicht öffnen', 'Ouvrir la candidature sur l’accueil'],
+  goHome: ['Go to Home', '前往首页', 'Zur Übersicht', 'Aller à l’accueil'],
+  checkingApplication: ['Checking original application…', '正在加载原申请…', 'Ursprüngliche Bewerbung wird geladen…', 'Chargement de la candidature d’origine…'],
+  homeApplicationFailed: ['Could not open the original application in Home.', '无法在首页打开原申请。', 'Die ursprüngliche Bewerbung konnte in der Übersicht nicht geöffnet werden.', 'Impossible d’ouvrir la candidature d’origine sur l’accueil.'],
+  linkedJobMissing: ['Linked job deleted. The saved record is still available.', '关联岗位已删除。仍可查看保存的记录。', 'Die verknüpfte Stelle wurde gelöscht. Der gespeicherte Eintrag bleibt verfügbar.', 'L’offre associée a été supprimée. L’élément enregistré reste disponible.'],
+  originalInterviewFile: ['Open the original data file to view the linked application and notes.', '请打开原数据文件以查看关联申请和笔记。', 'Öffne die ursprüngliche Datendatei, um die verknüpfte Bewerbung und die Notizen zu sehen.', 'Ouvrez le fichier de données d’origine pour consulter la candidature associée et les notes.'],
+  recordOriginal: ['Could not open this record from the original data file.', '无法从原数据文件打开这条记录。', 'Der Eintrag konnte nicht aus der ursprünglichen Datendatei geöffnet werden.', 'Impossible d’ouvrir cet élément depuis le fichier de données d’origine.'],
+  recordMissing: ['This record is no longer available.', '这条记录已不可用。', 'Der Eintrag ist nicht mehr verfügbar.', 'Cet élément n’est plus disponible.'],
+  recordReadFailed: ['This local record could not be opened.', '暂时无法打开这条记录。', 'Der Eintrag konnte nicht geöffnet werden.', 'Impossible d’ouvrir cet élément.'],
+  interviewMissing: ['This saved interview is no longer available.', '这条已保存的面试已不可用。', 'Dieses gespeicherte Vorstellungsgespräch ist nicht mehr verfügbar.', 'Cet entretien enregistré n’est plus disponible.'],
+  interviewFailed: ['Could not open this saved interview.', '无法打开这条已保存的面试。', 'Das gespeicherte Vorstellungsgespräch konnte nicht geöffnet werden.', 'Impossible d’ouvrir cet entretien enregistré.'],
+  applicationMissing: ['The original application is no longer available.', '原申请已不可用。', 'Die ursprüngliche Bewerbung ist nicht mehr verfügbar.', 'La candidature d’origine n’est plus disponible.'],
+  applicationFailed: ['Could not open the original application.', '无法打开原申请。', 'Die ursprüngliche Bewerbung konnte nicht geöffnet werden.', 'Impossible d’ouvrir la candidature d’origine.'],
+  noteOriginal: ['Open the original data file to read this note.', '请打开原数据文件以查看这条笔记。', 'Öffne die ursprüngliche Datendatei, um diese Notiz zu lesen.', 'Ouvrez le fichier de données d’origine pour consulter cette note.'],
+  preparationBack: ['Back from preparation', '返回面试', 'Zurück von der Vorbereitung', 'Quitter la préparation'],
+  preparationBackLabel: ['Back from preparation to interview', '从面试准备返回面试', 'Von der Vorbereitung zum Gespräch zurückkehren', 'Revenir de la préparation à l’entretien'],
+  preparationView: ['View saved preparation', '查看已保存的面试准备', 'Gespeicherte Vorbereitung ansehen', 'Consulter la préparation enregistrée'],
+  preparationClose: ['Close saved preparation', '关闭面试准备', 'Vorbereitung schließen', 'Fermer la préparation'],
+  preparationHeading: ['Saved interview preparation', '已保存的面试准备', 'Gespeicherte Gesprächsvorbereitung', 'Préparation à l’entretien enregistrée'],
+  preparationLoading: ['Reading saved preparation…', '正在读取面试准备…', 'Gespeicherte Vorbereitung wird geladen…', 'Chargement de la préparation enregistrée…'],
+  preparationFailed: ['Could not read the saved preparation.', '无法读取已保存的面试准备。', 'Die gespeicherte Vorbereitung konnte nicht geladen werden.', 'Impossible de charger la préparation enregistrée.'],
+  preparationRetry: ['Retry preparation', '重新加载面试准备', 'Vorbereitung erneut laden', 'Recharger la préparation'],
+  reflectionBack: ['Back from reflection', '返回面试', 'Zurück vom Rückblick', 'Quitter le bilan'],
+  reflectionBackLabel: ['Back from reflection to interview', '从面试复盘返回面试', 'Vom Rückblick zum Gespräch zurückkehren', 'Revenir du bilan à l’entretien'],
+  reflectionView: ['View saved reflection', '查看已保存的面试复盘', 'Gespeicherten Rückblick ansehen', 'Consulter le bilan enregistré'],
+  reflectionClose: ['Close saved reflection', '关闭面试复盘', 'Rückblick schließen', 'Fermer le bilan'],
+  reflectionHeading: ['Saved interview reflection', '已保存的面试复盘', 'Gespeicherter Gesprächsrückblick', 'Bilan d’entretien enregistré'],
+  reflectionLoading: ['Reading saved reflection…', '正在读取面试复盘…', 'Gespeicherter Rückblick wird geladen…', 'Chargement du bilan enregistré…'],
+  reflectionFailed: ['Could not read the saved reflection.', '无法读取已保存的面试复盘。', 'Der gespeicherte Rückblick konnte nicht geladen werden.', 'Impossible de charger le bilan enregistré.'],
+  reflectionRetry: ['Retry reflection', '重新加载面试复盘', 'Rückblick erneut laden', 'Recharger le bilan'],
 } as const
+
+export type SearchRecordMessage = keyof typeof messages
 
 export function useSearchRecordCopy() {
   const { language, t } = useFirstVisitLanguage()
   const index = languages.indexOf(language)
-  const copy = (key: keyof typeof messages, value = '') => messages[key][index].replace('{value}', () => value)
+  const copy = (key: SearchRecordMessage, value = '') => messages[key][index].replace('{value}', () => value)
   return { language, t, copy }
 }

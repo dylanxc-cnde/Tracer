@@ -780,13 +780,13 @@ for (const width of [1440, 900]) {
     await open.press('Enter')
 
     const interview = page.getByRole('dialog', { name: 'Saved interview' })
-    await expect(interview.getByText(startsAt)).toBeVisible()
+    await expect(interview.locator(`time[datetime="${startsAt}"]`)).toBeVisible()
     expect(reads.map(({ path }) => path)).toEqual([interviewPath])
     copied = true
     await interview.getByRole('button', { name: 'View saved preparation', exact: true }).press('Enter')
-    await expect(interview.getByRole('alert')).toContainText(/original workspace/i)
+    await expect(interview.getByRole('alert')).toHaveText('Open the original data file to read this note.')
     await expect(interview.getByText(copiedNote)).toHaveCount(0)
-    await expect(interview.getByText(startsAt)).toBeVisible()
+    await expect(interview.locator(`time[datetime="${startsAt}"]`)).toBeVisible()
 
     copied = false
     await interview.getByRole('button', { name: 'Retry preparation', exact: true }).press('Enter')
@@ -797,11 +797,11 @@ for (const width of [1440, 900]) {
 
     copied = true
     await open.press('Enter')
-    await expect(interview.getByRole('alert')).toContainText(/original workspace/i)
+    await expect(interview.getByRole('alert')).toHaveText('Could not open this record from the original data file.')
     await expect(interview.getByRole('heading', { name: title })).toHaveCount(0)
     copied = false
     await interview.getByRole('button', { name: 'Retry opening record', exact: true }).press('Enter')
-    await expect(interview.getByText(startsAt)).toBeVisible()
+    await expect(interview.locator(`time[datetime="${startsAt}"]`)).toBeVisible()
     expect(reads).toEqual([interviewPath, notePath, notePath, interviewPath, interviewPath]
       .map(path => ({ path, file: workspaceFile })))
     expect(unexpected).toEqual([])
@@ -2474,7 +2474,7 @@ for (const width of [1440, 900]) {
     await exact.press('Enter')
     const interview = page.getByRole('dialog', { name: 'Saved interview', exact: true })
     await expect(interview.getByRole('heading', { name: title, exact: true })).toBeVisible()
-    await expect(interview.getByText(sessions[1][1], { exact: true })).toBeVisible()
+    await expect(interview.locator(`time[datetime="${sessions[1][1]}"]`)).toBeVisible()
     await interview.getByRole('button', { name: 'Close interview', exact: true }).press('Enter')
     await expect(exact).toBeFocused()
     expect(reads).toEqual([`/search/records/event/${sessions[1][0]}`])

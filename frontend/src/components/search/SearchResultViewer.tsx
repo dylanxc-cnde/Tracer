@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent, ReactNode, RefObject } from 'react'
+import { formatApplicationStatus, isApplicationStatus } from '../../home/applicationStatuses'
+import { isApplicationDate } from '../../home/api/applicationAssessment'
 import { getSavedInterviewPreparation, getSavedInterviewReflection } from '../../home/api/interviews'
 import type { InterviewNote, InterviewNoteKind } from '../../home/api/interviews'
 import type { MarketCardOrigin } from '../../market/observationCardOrigin'
@@ -9,12 +11,12 @@ import type { SearchRecord, SearchTarget } from '../../search/types/search'
 import { getPostingCard, MissingPostingCardError, PostingCardEditWorkspaceError } from '../../postings/api/postings'
 import { rememberMissingPostingCard } from '../../postings/currentPostingCards'
 import type { PostingCard } from '../../postings/types/postingCard'
-import { formatDate } from '../../presentation'
+import { formatDate, formatDateTime } from '../../presentation'
 import { PostingCardDetails } from '../posting-card/details/PostingCardDetails'
 import { useInformationHeight } from '../motion/useInformationHeight'
 import { useModalSurface } from '../motion/useModalSurface'
 import { useHomeRecordRead } from '../home/useHomeRecordRead'
-import { useSearchRecordCopy } from './searchRecordCopy'
+import { useSearchRecordCopy, type SearchRecordMessage } from './searchRecordCopy'
 
 type NoteReturnAction = { kind: InterviewNoteKind; close: () => void }
 
@@ -62,8 +64,8 @@ function RecordDialog({ children, initialFocusRef, contentState, homeRead, dialo
     <div className="search-record__header">
       {noteReturns.length ? <div className="search-record__note-returns">
         {noteReturns.map(({ kind, close: closeNote }) => <button key={kind} type="button"
-          aria-label={`Back from ${kind} to interview`} onClick={closeNote} onKeyDown={event => closeNoteOnEscape(event, closeNote)}>
-          Back from {kind}
+          aria-label={copy(`${kind}BackLabel`)} onClick={closeNote} onKeyDown={event => closeNoteOnEscape(event, closeNote)}>
+          {copy(`${kind}Back`)}
         </button>)}
       </div> : <span>{copy('savedRecord')}</span>}
       <button ref={closeActionRef} type="button" onClick={() => handleClose()}>{closeLabel}</button>
@@ -77,6 +79,7 @@ function SavedInterviewNote({ kind, note, children }: {
   note: ReturnType<typeof useHomeRecordRead<InterviewNote>>
   children?: ReactNode
 }) {
+  const { copy } = useSearchRecordCopy()
   const { frameRef, contentRef, animateHeight } = useInformationHeight(false)
   useLayoutEffect(animateHeight, [animateHeight, note.state])
   useLayoutEffect(() => {
@@ -87,16 +90,16 @@ function SavedInterviewNote({ kind, note, children }: {
     <button ref={note.opener} type="button" aria-expanded={note.open}
       aria-controls={note.open ? note.panelId : undefined}
       onClick={() => note.open ? note.close() : void note.load()}>
-      {note.open ? `Close saved ${kind}` : `View saved ${kind}`}
+      {copy(note.open ? `${kind}Close` : `${kind}View`)}
     </button>
     <div className="information-height" ref={frameRef}><div ref={contentRef}>
       {note.open && <section className="information-reveal" id={note.panelId} aria-labelledby={`${note.panelId}-title`}
         onKeyDown={event => closeNoteOnEscape(event, note.close)}>
-        <h3 id={`${note.panelId}-title`} ref={note.heading} tabIndex={-1}>Saved interview {kind}</h3>
-        {note.state.kind === 'loading' && <p role="status">Reading saved {kind}…</p>}
+        <h3 id={`${note.panelId}-title`} ref={note.heading} tabIndex={-1}>{copy(`${kind}Heading`)}</h3>
+        {note.state.kind === 'loading' && <p role="status">{copy(`${kind}Loading`)}</p>}
         {note.state.kind === 'error' && <>
-          <p role="alert">{note.state.message}</p>
-          <button type="button" onClick={() => void note.load()}>Retry {kind}</button>
+          <p role="alert">{copy(note.state.cause instanceof PostingCardEditWorkspaceError ? 'noteOriginal' : `${kind}Failed`)}</p>
+          <button type="button" onClick={() => void note.load()}>{copy(`${kind}Retry`)}</button>
         </>}
         {note.state.kind === 'ready' && <p className={`search-record__${kind}-text`}>{note.state.value.text}</p>}
         {children}
@@ -105,13 +108,34 @@ function SavedInterviewNote({ kind, note, children }: {
   </div>
 }
 
-function TaskRecordField({ label, value }: SearchRecord['fields'][number]) {
+const recordFieldLabels = new Map<string, SearchRecordMessage>([
+  ['Due date', 'dueDate'], ['Status', 'status'], ['Kind', 'eventKind'],
+  ['Starts at', 'startTime'], ['Ends at', 'endTime'], ['Applied on', 'appliedDate'],
+  ['Job', 'jobField'], ['Company', 'companyField'],
+])
+const recordStatuses = new Map<string, SearchRecordMessage>([
+  ['Completed', 'completed'], ['Pending', 'pending'], ['Scheduled', 'scheduled'], ['Cancelled', 'cancelled'],
+])
+
+function RecordField({ label, value, kind }: SearchRecord['fields'][number] & { kind: SearchRecord['type'] }) {
   const { language, t, copy } = useSearchRecordCopy()
-  if (label === 'Due date') return <div><dt>{copy('dueDate')}</dt>
-    <dd>{value === 'No due date' ? t('noDue') : <time dateTime={value}>{formatDate(value, language)}</time>}</dd></div>
-  if (label === 'Status') return <div><dt>{copy('status')}</dt>
-    <dd>{value === 'Completed' ? copy('completed') : value === 'Pending' ? copy('pending') : value}</dd></div>
-  return <div><dt>{label}</dt><dd>{value}</dd></div>
+  const fieldName = recordFieldLabels.get(label)
+  let shown: ReactNode = value
+  if (label === 'Due date' || label === 'Applied on') {
+    if (isApplicationDate(value)) shown = <time dateTime={value}>{formatDate(value, language)}</time>
+    else if (value === 'No due date') shown = t('noDue')
+  } else if (label === 'Starts at' || label === 'Ends at') {
+    const date = formatDateTime(value, language)
+    if (date) shown = <time dateTime={value}>{date}</time>
+    else if (value === 'Not set') shown = copy('timeUnspecified')
+  } else if (label === 'Status') {
+    const status = recordStatuses.get(value)
+    if (kind === 'application' && isApplicationStatus(value)) shown = formatApplicationStatus(value, language)
+    else if (status) shown = copy(status)
+  } else if (label === 'Kind' && (value === 'interview' || value === 'deadline' || value === 'other')) {
+    shown = copy(value)
+  }
+  return <div><dt>{fieldName ? copy(fieldName) : label}</dt><dd>{shown}</dd></div>
 }
 
 export function SearchResultViewer({ target, expectedCard, expectedInterviewApplication, expectedWorkspaceFile, closeLabel, onClose, onGoHome,
@@ -133,7 +157,7 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
   const record = recordRead?.record ?? null
   const recordWorkspaceFile = recordRead?.workspaceFile ?? undefined
   const [linkedTarget, setLinkedTarget] = useState<SearchTarget | null>(null)
-  const [error, setError] = useState<string | { task: 'taskOriginal' | 'taskMissing' | 'taskReadFailed' } | null>(null)
+  const [error, setError] = useState<SearchRecordMessage | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [isClosing, setIsClosing] = useState(false)
   const [returningTo, setReturningTo] = useState<'card' | 'application' | null>(null)
@@ -184,25 +208,20 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
       } catch (caught) {
         if (controller.signal.aborted) return
         if (caught instanceof PostingCardEditWorkspaceError) {
-          setError(kind === 'task' ? { task: 'taskOriginal' } : 'Could not verify the original workspace. Reopen it and retry opening this record.')
+          setError(kind === 'task' ? 'taskOriginal' : 'recordOriginal')
           return
         }
         if (kind === 'card' && caught instanceof MissingPostingCardError) {
           rememberMissingPostingCard(id, expectedWorkspaceFile)
           onMatchCardMissing?.(id)
-          setError('This record is no longer available. Search again to refresh the results.')
+          setError('recordMissing')
           return
         }
         const missing = caught instanceof Error && caught.message.startsWith('This record')
-        if (kind === 'task') setError({ task: missing ? 'taskMissing' : 'taskReadFailed' })
-        else if (expectedInterviewApplication) setError(missing
-          ? 'This saved interview is no longer available. Try again or return to Activity.'
-          : 'Could not verify this saved interview. Try again or return to Activity.')
-        else if (expectedCard) setError(missing
-          ? 'The original application is no longer available. Try again or return to the interview.'
-          : 'The original application could not be verified. Try again or return to the interview.')
-        else setError(missing
-          ? caught.message : 'This local record could not be opened. Please try again.')
+        if (kind === 'task') setError(missing ? 'taskMissing' : 'taskReadFailed')
+        else if (expectedInterviewApplication) setError(missing ? 'interviewMissing' : 'interviewFailed')
+        else if (expectedCard) setError(missing ? 'applicationMissing' : 'applicationFailed')
+        else setError(missing ? 'recordMissing' : 'recordReadFailed')
       }
     }
     void load()
@@ -262,7 +281,7 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
     return <SearchResultViewer key={`${linkedTarget.kind}:${linkedTarget.id}`} target={linkedTarget}
       expectedCard={originalApplication ? record?.card_key ?? undefined : undefined}
       expectedWorkspaceFile={recordWorkspaceFile}
-      closeLabel={originalApplication ? 'Back to interview' : undefined} onClose={() => {
+      closeLabel={originalApplication ? copy('backToInterview') : undefined} onClose={() => {
         setReturningTo(originalApplication ? 'application' : 'card')
         setLinkedTarget(null)
       }} onGoHome={onGoHome} onOpenApplicationInHome={onOpenApplicationInHome} onOpenMarketObservation={onOpenMarketObservation}
@@ -279,7 +298,7 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
     initialFocusRef={returningTo === 'card' ? linkedJobReturnTarget : returningTo === 'application' ? originalApplicationButton : undefined}
     contentState={error ? 'error' : record ? 'ready' : 'loading'}
     homeRead={homeRead}
-    dialogLabel={expectedInterviewApplication ? 'Saved interview' : copy('dialog')}
+    dialogLabel={copy(expectedInterviewApplication ? 'savedInterview' : 'dialog')}
     closeLabel={closeLabel ?? copy('close')}
     closeActionRef={closeAction}
     noteReturns={noteReturns}
@@ -296,7 +315,7 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
     }}
   >
     {dismiss => {
-      if (error) return <div><p role="alert">{typeof error === 'string' ? error : copy(error.task)}</p>
+      if (error) return <div><p role="alert">{copy(error)}</p>
         <button type="button" onClick={handleRetry}>{copy('retry')}</button></div>
       if (!record) return <p role="status">{copy('loading')}</p>
       const { interview, card_key: cardKey } = record
@@ -307,14 +326,17 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
         })
       }
       const applicationButton = interview && recordWorkspaceFile && <button ref={originalApplicationButton} type="button" aria-haspopup="dialog"
-        onClick={() => openLinkedRecord({ kind: 'application', id: interview.application_id })}>Open original application</button>
+        onClick={() => openLinkedRecord({ kind: 'application', id: interview.application_id })}>{copy('originalApplication')}</button>
+      const title = record.type === 'application' && record.card_missing && record.title === 'Deleted job' ? copy('recordDeletedJob')
+        : record.type === 'application' && !cardKey && record.title === 'Application' ? copy('applicationTitle') : record.title
       return <>
-        <p className="global-search__meta">{record.type === 'task' ? copy('task') : record.type} · {record.source === 'Home' ? t('home') : record.source}</p>
-        <h2 ref={recordHeading} tabIndex={-1}>{record.title}</h2>
-        <dl className={returningTo ? undefined : 'information-reveal'}>{record.fields.map(field => record.type === 'task'
-          ? <TaskRecordField key={field.label} {...field} /> : <div key={field.label}><dt>{field.label}</dt><dd>{field.value}</dd></div>)}</dl>
-        {record.card_missing && <p>Linked job deleted. This saved record is retained; it does not recreate the job.</p>}
-        {interview && !recordWorkspaceFile && <p role="status">Reopen the original workspace to view the linked application and saved notes.</p>}
+        <p className="global-search__meta">{copy(record.type)} · {record.source === 'Home' ? t('home') : record.source}</p>
+        <h2 ref={recordHeading} tabIndex={-1}>{title}</h2>
+        <dl className={returningTo ? undefined : 'information-reveal'}>
+          {record.fields.map(field => <RecordField key={field.label} kind={record.type} {...field} />)}
+        </dl>
+        {record.card_missing && <p>{copy('linkedJobMissing')}</p>}
+        {interview && !recordWorkspaceFile && <p role="status">{copy('originalInterviewFile')}</p>}
         {recordWorkspaceFile && interview?.has_saved_preparation && <SavedInterviewNote kind="preparation" note={preparation} />}
         {recordWorkspaceFile && interview?.has_saved_reflection && <SavedInterviewNote kind="reflection" note={reflection}>
           {applicationButton}
@@ -322,15 +344,15 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
         <div className="search-record__actions">
           {!reflection.open && applicationButton}
           {recordWorkspaceFile && cardKey && !record.card_missing && <button ref={linkedJobButton} type="button"
-            onClick={() => openLinkedRecord({ kind: 'card', id: cardKey })}>Open linked job</button>}
+            onClick={() => openLinkedRecord({ kind: 'card', id: cardKey })}>{copy('openLinkedJob')}</button>}
           {onOpenApplicationInHome && record.type === 'application' && cardKey && recordWorkspaceFile
             ? <button type="button" aria-disabled={homeRead === 'loading'} onClick={() => void handleOpenApplicationInHome(record, dismiss)}>
-              Open application in Home
+              {copy('openAtHome')}
             </button>
-            : onGoHome && <button type="button" onClick={() => dismiss(onGoHome)}>Go to Home</button>}
+            : onGoHome && <button type="button" onClick={() => dismiss(onGoHome)}>{copy('goHome')}</button>}
         </div>
-        {homeRead === 'loading' && <p role="status">Checking original application…</p>}
-        {homeRead === 'error' && <p role="alert">The original application could not be verified for Home. Try opening it again.</p>}
+        {homeRead === 'loading' && <p role="status">{copy('checkingApplication')}</p>}
+        {homeRead === 'error' && <p role="alert">{copy('homeApplicationFailed')}</p>}
       </>
     }}
   </RecordDialog>

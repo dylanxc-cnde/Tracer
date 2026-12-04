@@ -116,16 +116,7 @@ async function getSavedInterviewNote(
     ...(workspaceFile && { headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile } }),
   })
     .catch(() => { throw new Error(unavailable) })
-  if (workspaceFile) {
-    try {
-      await requirePostingCardEditWorkspace(response, workspaceFile, signal)
-    } catch (error) {
-      if (error instanceof PostingCardEditWorkspaceError) {
-        throw new Error(`Could not verify the original workspace. Reopen it and retry ${kind}.`)
-      }
-      throw error
-    }
-  }
+  if (workspaceFile) await requirePostingCardEditWorkspace(response, workspaceFile, signal)
   if (response.status === 404) throw new Error(`The saved ${kind} is no longer available.`)
   if (!response.ok) throw new Error(unavailable)
   const value: unknown = await response.json().catch(() => null)
