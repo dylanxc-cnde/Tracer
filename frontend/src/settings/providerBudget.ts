@@ -1,5 +1,9 @@
 import type { Language } from '../firstVisitLanguage'
 
+export function providerBudgetFormatter(language: Language) {
+  return new Intl.NumberFormat(language, { style: 'currency', currency: 'USD', maximumFractionDigits: 20 })
+}
+
 function usesDecimalComma(language: Language) {
   return language === 'de' || language === 'fr'
 }

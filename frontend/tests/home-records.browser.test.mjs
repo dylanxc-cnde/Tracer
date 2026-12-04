@@ -3804,7 +3804,24 @@ test('HF-INFLIGHT leaving Home while a task save is in flight neither updates th
 
 // ---------------------------------------------------------------------- AI usage
 
-test('HF-USAGE budget preferences distinguish not set, zero and a value while usage and cost stay not obtained', async ({ page, context, baseURL }) => {
+test('Home shows calendar labels and recent events in the selected language', async ({ page, context, baseURL }) => {
+  const state = makeState(seededRecords())
+  await installHome({ context, baseURL, state })
+  await openHome(page, VIEWPORTS[1])
+  await page.locator('.app-shell__language').selectOption('fr')
+  const calendar = page.locator('section.home-page__activity')
+  await expect(calendar.getByRole('heading', { name: 'Calendrier des activités', exact: true })).toBeVisible()
+  await expect(calendar.getByText('janv.', { exact: true })).toHaveCount(1)
+  await expect(calendar.getByText('lun.', { exact: true })).toHaveCount(1)
+  await expect(calendar.getByText('Moins', { exact: true })).toBeVisible()
+  await expect(calendar.getByText('Plus', { exact: true })).toBeVisible()
+  const latest = region(page, 'Activités récentes').getByRole('listitem')
+  await expect(latest.first()).toContainText('Tâche terminée')
+  await expect(latest.nth(1)).toContainText('Candidature enregistrée · Offre supprimée')
+  expect(state.unexpected).toEqual([])
+})
+
+test('HF-USAGE localizes USD budgets and distinguishes unset, zero, and unavailable usage', async ({ page, context, baseURL }) => {
   const providers = [
     { provider_key: uuid(701), display_name: 'Anbieter ohne Budget (DEMO)', provider: 'openai', monthly_budget_usd: null, budget_status: 'not_set' },
     { provider_key: uuid(702), display_name: 'Anbieter Null (DEMO)', provider: 'openai', monthly_budget_usd: 0, budget_status: 'zero' },
@@ -3817,15 +3834,23 @@ test('HF-USAGE budget preferences distinguish not set, zero and a value while us
   await expect(usage).toBeVisible()
 
   const budget = (name) => usage.locator('.home-page__provider-budgets > div').filter({ hasText: name }).locator('dd')
-  await expect(budget('Anbieter ohne Budget')).toHaveText('Not set')
+  await expect(budget('Anbieter ohne Budget')).toHaveText('No monthly budget')
   await expect(budget('Anbieter Null')).toHaveText('$0.00')
   await expect(budget('Anbieter Zwölf')).toHaveText('$12.50')
 
   // No usage record exists: cost and tokens are unknown, never rendered as zero.
-  await expect(usage.locator('.home-page__usage-metrics > div').filter({ hasText: 'Estimated cost this month' }).locator('dd')).toHaveText('Not obtained')
-  await expect(usage.locator('.home-page__usage-metrics > div').filter({ hasText: 'Tokens this month' }).locator('dd')).toHaveText('Not obtained')
+  await expect(usage.locator('.home-page__usage-metrics > div').filter({ hasText: 'Estimated cost this month' }).locator('dd')).toHaveText('Not available')
+  await expect(usage.locator('.home-page__usage-metrics > div').filter({ hasText: 'Tokens this month' }).locator('dd')).toHaveText('Not available')
   await expect(usage.locator('.home-page__usage-metrics')).not.toContainText('$0')
   await expect(usage.getByText('No provider budget configured.')).toHaveCount(0)
+  await page.locator('.app-shell__language').selectOption('fr')
+  await expect(usage.getByRole('heading', { name: 'Utilisation de l’IA', exact: true })).toBeVisible()
+  await expect(usage.getByRole('heading', { name: 'Budgets mensuels', exact: true })).toBeVisible()
+  await expect(budget('Anbieter ohne Budget')).toHaveText('Aucun budget mensuel')
+  await expect(budget('Anbieter Null')).toHaveText('0,00 $US')
+  await expect(budget('Anbieter Zwölf')).toHaveText('12,50 $US')
+  await expect(usage.getByText('Indisponible', { exact: true })).toHaveCount(2)
+  await expect(usage.getByText('Anbieter Zwölf (DEMO) · openai', { exact: true })).toBeVisible()
   expect(state.unexpected, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
 

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useFirstVisitLanguage } from '../../../firstVisitLanguage'
 import { IconDotsVertical, IconPlus, IconRefresh } from '@tabler/icons-react'
 import { getSettings } from '../../../settings/api/settings'
+import { providerBudgetFormatter } from '../../../settings/providerBudget'
 import type { AIProviderSettings, AITaskSettings, AppSettings } from '../../../settings/types/appSettings'
 import { CreateAIProviderDialog } from './CreateAIProviderDialog'
 import { ManageAIProviderDialog } from './ManageAIProviderDialog'
@@ -100,9 +101,7 @@ export function ApiSettings() {
   const isCreateOpen = modal?.kind === 'create'
   const busy = isLoading || modal !== null || isTaskSaving
   const isRefreshing = isLoading && loadAttempt > 0
-  const budgetFormat = new Intl.NumberFormat(language, {
-    style: 'currency', currency: 'USD', maximumFractionDigits: 20,
-  })
+  const budgetFormat = providerBudgetFormatter(language)
 
   useEffect(() => {
     let isActive = true
