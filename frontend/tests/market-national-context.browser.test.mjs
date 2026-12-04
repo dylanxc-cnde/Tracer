@@ -120,6 +120,22 @@ for (const width of [1440, 900]) {
       await expect(action).toBeFocused()
     }
 
+    if (width === 900) {
+      const language = page.locator('.app-shell__language')
+      await language.selectOption('fr')
+      const frenchContext = main.locator('.market-national-context')
+      const frenchTable = frenchContext.getByRole('table', { name: 'Nombre mensuel de postes vacants déclarés', exact: true })
+      const august = frenchTable.getByRole('row').filter({ has: page.locator('time[datetime="2026-08"]') })
+      await expect(august.getByRole('rowheader')).toHaveText('août 2026')
+      await expect(august.getByRole('cell')).toHaveText('1\u202f234')
+      await expect(frenchTable.getByRole('row', { name: 'septembre 2026 0', exact: true })).toBeVisible()
+      await expect(frenchTable.getByRole('row', { name: 'novembre 2026 Indisponible', exact: true })).toBeVisible()
+      await expect(frenchContext.locator('time[datetime="2026-11-20T06:19:26"]')).toHaveText('20 nov. 2026 06:19:26')
+      await expect(frenchContext.getByRole('link', { name: 'Ouvrir le tableau GENESIS DEMO-0001', exact: true })).toHaveAttribute('href', snapshot.source_url)
+      expect(reads).toBe(3)
+      await language.selectOption('en')
+    }
+
     await trigger.press('Enter')
     await expect(table).toBeHidden()
     await trigger.press('Enter')

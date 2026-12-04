@@ -2,7 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { useInformationHeight } from '../components/motion/useInformationHeight'
 import { useJobPageCopy } from '../pages/jobPageCopy'
-import { formatDay, isObservationDay, webUrl } from './observations'
+import { isObservationDay, webUrl } from './observations'
+import type { Language } from '../firstVisitLanguage'
+import { formatDate } from '../presentation'
+import { nationalContextCopy } from './marketNationalContextCopy'
 import './MarketNationalContext.css'
 
 type Month = { period: string; value: number | null }
@@ -23,8 +26,6 @@ type LoadState =
   | { status: 'loading'; retrying: boolean }
 
 const asset = `${import.meta.env.BASE_URL}market-national-context.json`
-const monthFormat = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
-const countFormat = new Intl.NumberFormat('en-GB')
 
 // Keep the public edition available when Market remounts within the same workspace session.
 let acceptedSnapshot: Snapshot | null = null
@@ -55,37 +56,44 @@ function isSnapshot(value: unknown): value is Snapshot {
     rows.every((row, index) => index === 0 || rows[index - 1].period < row.period)
 }
 
-function NationalStock({ snapshot }: { snapshot: Snapshot }) {
+function NationalStock({ snapshot, language }: { snapshot: Snapshot; language: Language }) {
+  const copy = nationalContextCopy(language)
+  const locale = language === 'en' ? 'en-GB' : language
+  const monthFormat = new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric', timeZone: 'UTC' })
+  const timeFormat = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZone: 'UTC' })
+  const countFormat = new Intl.NumberFormat(locale)
+  const edition = `${snapshot.source_snapshot_date}T${snapshot.source_snapshot_time}`
   const largest = snapshot.rows.reduce((maximum, row) => Math.max(maximum, row.value ?? 0), 1)
   return <>
-    <p>Monthly stock of positions reported to the German employment agencies and jobcentres. The Germany total includes some reported jobs with a workplace abroad.</p>
-    <p>This national measure covers registered, unsubsidised positions. It does not measure all vacancies or student jobs, and is independent of your imported postings and filters.</p>
-    <p>GENESIS table version <time dateTime={`${snapshot.source_snapshot_date}T${snapshot.source_snapshot_time}`}>
-      {formatDay(snapshot.source_snapshot_date)} {snapshot.source_snapshot_time}</time></p>
+    <p>{copy('scope')}</p>
+    <p>{copy('coverage')}</p>
+    <p>{copy('edition')} <time dateTime={edition}>
+      {formatDate(snapshot.source_snapshot_date, language)} {timeFormat.format(new Date(`${edition}Z`))}</time></p>
     <table className="market-national-context__table">
-      <caption>Monthly stock of registered vacant positions</caption>
-      <thead><tr><th scope="col">Month</th><th scope="col">Positions</th></tr></thead>
+      <caption>{copy('caption')}</caption>
+      <thead><tr><th scope="col">{copy('month')}</th><th scope="col">{copy('positions')}</th></tr></thead>
       <tbody>{snapshot.rows.map(({ period, value }) => <tr key={period}>
-        <th scope="row"><time dateTime={period}>{monthFormat.format(new Date(`${period}-01`))}</time></th>
-        <td>{value === null ? 'Unavailable' : <span className="market-national-context__count">
+        <th scope="row"><time dateTime={period}>{monthFormat.format(new Date(`${period}-01T00:00:00Z`))}</time></th>
+        <td>{value === null ? copy('unavailable') : <span className="market-national-context__count">
           <span className="market-national-context__bar" aria-hidden="true"
             style={{ '--market-national-bar': `${value / largest * 100}%` } as CSSProperties} />
           {countFormat.format(value)}
         </span>}</td>
       </tr>)}</tbody>
     </table>
-    <p>{snapshot.attribution} · Data from {snapshot.statistical_origin}.</p>
-    <p>{snapshot.extraction_note} Tracer added the bars to show relative counts.</p>
+    <p>{snapshot.attribution} · {copy('dataFrom')} {snapshot.statistical_origin}{copy('period')}</p>
+    <p>{copy('adaptation')}</p>
     <div className="market-national-context__links">
-      <a href={snapshot.source_url} target="_blank" rel="noreferrer">Open GENESIS table {snapshot.table_code}</a>
+      <a href={snapshot.source_url} target="_blank" rel="noreferrer">{copy('openTable')} {snapshot.table_code}</a>
       <a href={snapshot.licence_url} target="_blank" rel="noreferrer">Datenlizenz Deutschland – Namensnennung – Version 2.0</a>
-      <a href={snapshot.methodology_url} target="_blank" rel="noreferrer">BA methodology</a>
+      <a href={snapshot.methodology_url} target="_blank" rel="noreferrer">{copy('methodology')}</a>
     </div>
   </>
 }
 
 export function MarketNationalContext() {
-  const { copy } = useJobPageCopy()
+  const { copy, language } = useJobPageCopy()
+  const content = nationalContextCopy(language)
   const [load, setLoad] = useState<LoadState>({ status: 'idle' })
   const [snapshot, setSnapshot] = useState(() => acceptedSnapshot)
   const { frameRef, contentRef, animateHeight } = useInformationHeight()
@@ -126,11 +134,11 @@ export function MarketNationalContext() {
     <summary ref={summary}>{copy('nationalContext')}</summary>
     <div className="information-height" ref={frameRef}><div ref={contentRef}>
       <div className="market-national-context__body information-reveal">
-        {loading && <p role="status">{snapshot ? 'Refreshing national snapshot…' : 'Loading national snapshot…'}</p>}
-        {failed && <p role="alert">Could not load the national snapshot.{snapshot && ' The last loaded snapshot is still available.'}</p>}
+        {loading && <p role="status">{content(snapshot ? 'refreshing' : 'loading')}</p>}
+        {failed && <p role="alert">{content('failed')}{snapshot && ` ${content('retained')}`}</p>}
         {(failed || loading && load.retrying) && <button type="button" ref={retry} className="market-page__action"
-          aria-disabled={loading} onClick={() => void handleLoad(true)}>Retry loading national snapshot</button>}
-        {snapshot && <NationalStock snapshot={snapshot} />}
+          aria-disabled={loading} onClick={() => void handleLoad(true)}>{content('retry')}</button>}
+        {snapshot && <NationalStock snapshot={snapshot} language={language} />}
       </div>
     </div></div>
   </details>
