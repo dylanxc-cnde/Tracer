@@ -960,7 +960,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
         <div className="information-height" ref={upcomingList}>
           <div ref={upcomingContent}>
             {upcoming.length === 0 ? (deadlines.length === 0 && !laterInterview && <p className="home-page__empty">{t('emptySchedule')}</p>) : <ul className="home-page__upcoming-list" aria-label={copy('upcomingList')}>{upcoming.map(item => <li className="home-page__upcoming-row home-page__record-upcoming" key={item.key} data-home-record={`${item.event ? 'event' : 'task'}:${item.key}`}
-              id={item.event?.kind === 'interview' ? `home-interview-${item.key}` : undefined} tabIndex={item.event?.kind === 'interview' ? -1 : undefined}>
+              id={item.event?.kind === 'interview' ? `home-interview-${item.key}` : `home-schedule-${item.event ? 'event' : 'task'}-${item.key}`} tabIndex={-1}>
               <div className="home-page__row-copy"><time dateTime={item.event ? item.date : item.date.slice(0, 10)}>{formatDateTime(item.event ? item.date : item.date.slice(0, 10), language)}</time><strong>{item.title}</strong><span>{item.detail}</span></div>
               {item.event && <div className="home-page__record-actions">
                 <button className="home-page__record-action" type="button" disabled={eventEditor !== null} data-adjust-event={item.event.event_id}

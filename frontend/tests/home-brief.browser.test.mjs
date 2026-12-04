@@ -43,6 +43,9 @@ for (const width of [1440, 900]) {
     await page.clock.setFixedTime(today)
     const reads = [], tasks = [], unexpected = []
     let nextInterview = interview
+    let tasksAndEventsOnly = false
+    const reminder = { task_id: id(70), title: 'Bewerbungsunterlagen prüfen', due_on: '2026-12-04', created_at: today.toISOString(), completed_at: null }
+    const otherEvent = { ...interview, event_id: id(71), kind: 'other', title: 'Sprechstunde', card_key: null }
     await context.route(api + '/**', route => {
       const request = route.request()
       const path = new URL(request.url()).pathname
@@ -51,11 +54,12 @@ for (const width of [1440, 900]) {
         const end = new URL(request.url()).searchParams.get('upcoming_end')
         return route.fulfill({ json: {
           today: { tasks: [], completed_tasks: [], completed_count: 0, events: [] },
-          upcoming: { events: Date.parse(nextInterview.starts_at) < Date.parse(end) ? [view] : [], tasks },
-          brief_interviews: [view],
+          upcoming: tasksAndEventsOnly ? { events: [{ event: otherEvent, card_missing: false }], tasks: [reminder] }
+            : { events: Date.parse(nextInterview.starts_at) < Date.parse(end) ? [view] : [], tasks },
+          brief_interviews: tasksAndEventsOnly ? [] : [view],
           your_search: { active: 2, awaiting_reply: 1, interviews: 1 }, applications,
           recent_jobs: cards.slice(0, 5).map(card => ({ card, application: applications.find(({ record }) => record.card_key === card.card_key)?.record ?? null })), recent_activity: [],
-          saved_jobs: saved.map(job => tasks.some(task => task.task_id === job.suggested_task_id)
+          saved_jobs: tasksAndEventsOnly ? saved.map(job => ({ ...job, deadline: null })) : saved.map(job => tasks.some(task => task.task_id === job.suggested_task_id)
             ? { ...job, suggested_task_id: null } : job),
           ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
         } })
@@ -175,6 +179,16 @@ for (const width of [1440, 900]) {
     const destination = page.locator(`#home-interview-${interview.event_id}`)
     await expect(destination).toBeFocused()
     await expect(destination.getByRole('button', { name: 'Adjust', exact: true })).toBeVisible()
+    tasksAndEventsOnly = true
+    await page.clock.setFixedTime(today)
+    await page.reload()
+    const plans = block('deadlines')
+    await expect(plans.getByText('No other upcoming plans.')).toHaveCount(0)
+    await plans.getByRole('link', { name: reminder.title }).press('Enter')
+    await expect(page.locator(`#home-schedule-task-${reminder.task_id}`)).toBeFocused()
+    await plans.getByRole('link', { name: otherEvent.title }).press('Enter')
+    await expect(page.locator(`#home-schedule-event-${otherEvent.event_id}`)).toBeFocused()
+    tasksAndEventsOnly = false
     await nav.getByRole('button', { name: 'Settings', exact: true }).press('Enter')
     await page.getByRole('button', { name: 'Appearance', exact: true }).press('Enter')
     for (const [locale, appearance, label, options] of locales) {

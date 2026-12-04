@@ -1234,6 +1234,15 @@ button:disabled {
   .app-shell__topbar-actions .home-page__refresh { width: 36px; height: 36px; min-height: 36px; }
 }
 
+@media (721px <= width <= 1050px) {
+  :is(html:lang(de), html:lang(fr)) .app-shell__topbar {
+    grid-template-columns: minmax(0, 1fr) 36px auto;
+    grid-template-rows: var(--app-topbar-height) auto;
+    row-gap: 0;
+  }
+  :is(html:lang(de), html:lang(fr)) .app-shell__navigation { grid-column: 1 / -1; grid-row: 2; }
+}
+
 @media (max-width: 720px) {
   .app-shell__topbar {
     grid-template-columns: auto minmax(0, 1fr) auto;

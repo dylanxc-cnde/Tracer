@@ -7,6 +7,7 @@ import type { BriefJob, HomeOverview, ScheduleEvent } from '../../home/types/hom
 import { formatDate, formatDateTime } from '../../presentation'
 import { formatCompensationEntry, visiblePostingText } from '../posting-card/details/PostingCardFormatters'
 import { getSafeHttpUrl } from '../posting-card/details/PostingCardSanitizers'
+import { useHomeRecordsCopy } from './homeRecordsCopy'
 import type { HomeRecordsRefresh } from './useRecordWrite'
 import './HomeBrief.css'
 
@@ -59,7 +60,7 @@ export function HomeBrief({ data, jobs, deadlines, today, renderJob, refresh, in
   data: HomeOverview; jobs: BriefJob[]; deadlines: DeadlineJob[]; today: string; renderJob: RenderJob; refresh: HomeRecordsRefresh
   interviews: ScheduleEvent[]; headerActions?: ReactNode; savedJobs: (summary: ReactNode) => ReactNode
 }) {
-  const { t, language } = useFirstVisitLanguage()
+  const { t, language, copy } = useHomeRecordsCopy()
   const number = new Intl.NumberFormat(language)
   const applications = data.applications.map(({ record }) => record)
   const applied = new Set(applications.map(record => record.card_key))
@@ -79,9 +80,12 @@ export function HomeBrief({ data, jobs, deadlines, today, renderJob, refresh, in
   const source = [...(lead?.requirements.source.source_urls ?? []), lead?.identity.canonical_posting_url?.value ?? null]
     .map(getSafeHttpUrl).find(Boolean)
   const excerpt = lead?.requirements.source.excerpts.find(text => text.trim())
+  const schedule = data.upcoming.events.map(({ event }) => event).filter(event => !event.cancelled)
+  if (interview && !upcomingIds.has(interview.event_id)) schedule.push(interview)
   const plans = [
-    ...interviews.filter((event, index) => !(interviewFirst && index === 0) && (index === 0 || upcomingIds.has(event.event_id)))
+    ...schedule.filter(event => !interviewFirst || event.event_id !== interview.event_id)
       .map(event => ({ key: event.event_id, date: localDate(new Date(event.starts_at)), event } as const)),
+    ...data.upcoming.tasks.flatMap(task => task.due_on ? [{ key: task.task_id, date: task.due_on, task } as const] : []),
     ...deadlines.filter(job => interviewFirst || job !== toApply).map(job => ({ key: job.card_key, date: job.deadline, job } as const)),
   ].sort((a, b) => a.date.localeCompare(b.date)).slice(0, 2)
   const month = new Intl.DateTimeFormat(language, { month: 'short', timeZone: 'UTC' })
@@ -128,8 +132,10 @@ export function HomeBrief({ data, jobs, deadlines, today, renderJob, refresh, in
           <time dateTime={plan.date} aria-label={formatDate(plan.date, language)}>
             {month.format(new Date(plan.date))}<strong>{number.format(Number(plan.date.slice(-2)))}</strong>
           </time>
-          <div>{'event' in plan ? <>{interviewLink(plan.event, plan.event.title)}<p>{t('interviewing')}</p></>
-            : <>{renderJob('preview', plan.job)}<p>{t('deadline')}</p></>}</div>
+          <div>{'event' in plan ? <>{plan.event.kind === 'interview' ? interviewLink(plan.event, plan.event.title)
+            : <a href={`#home-schedule-event-${plan.key}`}>{plan.event.title}</a>}<p>{copy(plan.event.kind)}</p></>
+            : 'task' in plan ? <><a href={`#home-schedule-task-${plan.key}`}>{plan.task.title}</a><p>{copy('taskDue')}</p></>
+              : <>{renderJob('preview', plan.job)}<p>{t('deadline')}</p></>}</div>
         </li>)}</ul> : <p>{t('noOtherPlans')}</p>}
         {deadlines.length > 0 && <a href="#home-application-deadlines">{t('briefAll')}</a>}
       </aside>

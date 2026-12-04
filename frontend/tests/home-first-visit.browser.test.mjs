@@ -94,6 +94,7 @@ for (const width of [1440, 900]) {
       await page.evaluate(() => document.fonts.ready)
       expect(await page.locator('.app-shell__navigation-button').evaluateAll(buttons =>
         buttons.every(button => button.scrollWidth <= button.clientWidth + 1))).toBe(true)
+      await expect.poll(() => page.locator('.app-shell__navigation').evaluate(nav => nav.scrollWidth - nav.clientWidth)).toBeLessThanOrEqual(1)
       for (const title of [market, library, activity, settings]) {
         await page.locator('.app-shell__navigation').getByRole('button', { name: title, exact: true }).press('Enter')
         await expect(page.getByRole('main').getByRole('heading', { name: title, level: 1, exact: true })).toBeVisible()
