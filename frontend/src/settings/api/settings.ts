@@ -181,6 +181,10 @@ export class UserSettingsReceiptUncertainError extends Error {
   constructor() { super('Could not confirm your saved profile. Read the saved profile before trying again.') }
 }
 
+export class UserSettingsValidationError extends Error {
+  constructor() { super('Your profile details are invalid. Please check your entries.') }
+}
+
 async function verifyProfileWorkspace(expected: ProfileWorkspace) {
   const observation = ++nextAvatarObservation
   let result: Awaited<ReturnType<typeof loadSettings>>
@@ -230,7 +234,7 @@ export async function updateUserSettings(
   }
 
   if (response.status === 422) {
-    throw new Error('Your profile details are invalid. Please check your entries.')
+    throw new UserSettingsValidationError()
   }
 
   if (response.status === 409) {

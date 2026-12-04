@@ -10,16 +10,16 @@ const userFields = [
   { name: 'avatar_character', autoComplete: 'off' },
 ] as const
 
-const feedbackText = {
-  saved: 'Changes saved.',
-  matches: 'Saved profile matches your changes.',
-  review: 'Saved profile read. Review your draft before saving.',
-  retry: 'Saved profile read. Your draft is ready to retry.',
+const feedbackKeys = {
+  saved: 'profileSaved',
+  matches: 'profileMatches',
+  review: 'profileReviewDraft',
+  retry: 'profileRetryDraft',
 } as const
 
 export function ProfileSettings({ profile }: { profile: ReturnType<typeof useProfileSettings> }) {
   const { t } = useFirstVisitLanguage()
-  const { user: userSettings, draft, draftAttribution, work, error, readRequired, reviewedFields, hasChanges, feedback } = profile
+  const { user: userSettings, draft, work, error, readRequired, reviewedFields, hasChanges, feedback } = profile
   const form = useRef<HTMLFormElement>(null)
   const status = useRef<HTMLParagraphElement>(null)
   const readButton = useRef<HTMLButtonElement>(null)
@@ -69,7 +69,7 @@ export function ProfileSettings({ profile }: { profile: ReturnType<typeof usePro
             <p className="profile-settings__message" role="status">{t('loadingProfile')}</p>
           ) : userSettings === null ? (
             <div className="profile-settings__load-error">
-              <p className="profile-settings__error" role="alert">{error}</p>
+              <p className="profile-settings__error" role="alert">{t(error ?? 'profileLoadError')}</p>
               <button type="button" onClick={() => void profile.load()}>{t('retry')}</button>
             </div>
           ) : (
@@ -83,7 +83,7 @@ export function ProfileSettings({ profile }: { profile: ReturnType<typeof usePro
                       <label htmlFor={inputId}>{label}</label>
                       <p id={`${inputId}-help`}>{t(`${name}_help`)}</p>
                       {reviewedFields.includes(name) && <p id={`${inputId}-saved`} className="profile-settings__saved-value">
-                        Saved {label.toLowerCase()}{': '}<bdi>{userSettings[name] ?? 'Not set'}</bdi>
+                        {t(`${name}_saved`)}{' '}<bdi>{userSettings[name] ?? t('profileNotSet')}</bdi>
                       </p>}
                     </div>
                     <input
@@ -100,21 +100,20 @@ export function ProfileSettings({ profile }: { profile: ReturnType<typeof usePro
                   </div>
                 )
               })}
-              {draftAttribution && <p className="profile-settings__draft-attribution">{draftAttribution}</p>}
-              {error && <p className="profile-settings__error" role="alert">{error}</p>}
+              {error && <p className="profile-settings__error" role="alert">{t(error)}</p>}
               {readRequired && <div className="profile-settings__recovery">
-                <button ref={readButton} type="button" aria-disabled={working} onClick={() => void handleReadSaved()}>Read saved profile</button>
+                <button ref={readButton} type="button" aria-disabled={working} onClick={() => void handleReadSaved()}>{t('profileReadSaved')}</button>
               </div>}
               <div className="profile-settings__footer">
                 <p className="profile-settings__status" role="status" ref={status} tabIndex={-1}>
-                  {work === 'save' ? t('profileSaving') : work === 'read' ? 'Reading saved profile…'
-                    : readRequired ? 'Saved profile needs confirmation.'
-                      : feedback === 'saved' ? t('profileSaved') : feedback ? feedbackText[feedback] : hasChanges ? t('profileDirty') : t('profileIdle')}
+                  {work === 'save' ? t('profileSaving') : work === 'read' ? t('profileReading')
+                    : readRequired ? null
+                      : feedback ? t(feedbackKeys[feedback]) : hasChanges ? t('profileDirty') : t('profileIdle')}
                 </p>
                 <div className="profile-settings__actions">
                   <button type="button" onClick={event => void handleCancel(event.currentTarget)}
                     aria-disabled={working || (!readRequired && !hasChanges)}>
-                    Cancel
+                    {t('profileCancel')}
                   </button>
                   <button type="submit" className="button--primary" disabled={working || readRequired || !hasChanges}>
                     {t('saveProfile')}

@@ -970,6 +970,49 @@ test('the saved display name reaches Home and re-entering Settings restores it',
   expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
 
+test('French personal information validates, cancels and saves the original name', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const user = { display_name: 'Émilie 王', surname: '王', avatar_character: 'É' }
+  const settings = { user, ai: { providers: [], tasks: [] } }
+  const patches = []
+  const unexpectedRequests = []
+  await installMocks({ context, baseURL, settings, unexpectedRequests, handlers: {
+    'PATCH http://127.0.0.1:8000/settings/user': async (route, request) => {
+      const body = request.postDataJSON()
+      patches.push(body)
+      user.display_name = body.display_name
+      await route.fulfill({ json: settings })
+    },
+  } })
+
+  await page.goto('/')
+  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('fr')
+  await page.getByRole('navigation', { name: 'Navigation principale' }).getByRole('button', { name: 'Paramètres', exact: true }).press('Enter')
+  const profile = page.getByRole('region', { name: 'Informations personnelles', exact: true })
+  const name = profile.getByLabel('Nom affiché', { exact: true })
+  const avatar = profile.getByLabel('Caractère de l’avatar', { exact: true })
+  const save = profile.getByRole('button', { name: 'Enregistrer les modifications', exact: true })
+  const status = profile.getByRole('status')
+  const newName = 'Joëlle 王 — ليلى'
+  await expect(name).toHaveValue(user.display_name)
+  await avatar.fill('王明')
+  await save.press('Enter')
+  await expect(profile.getByRole('alert')).toHaveText('Saisissez un seul caractère visible pour l’avatar ou laissez le champ vide.')
+  expect(patches).toEqual([])
+  await profile.getByRole('button', { name: 'Annuler', exact: true }).press('Enter')
+  await expect(avatar).toHaveValue('É')
+  await expect(status).toHaveText('Aucune modification non enregistrée.')
+  await expect(status).toBeFocused()
+  expect(patches).toEqual([])
+
+  await name.fill(newName)
+  await save.press('Enter')
+  await expect(status).toHaveText('Modifications enregistrées.')
+  await expect(name).toHaveValue(newName)
+  expect(patches).toEqual([{ display_name: newName, expected: { display_name: 'Émilie 王' } }])
+  expect(unexpectedRequests).toEqual([])
+})
+
 test('a failed initial profile load offers retry, then a real save reaches Home and survives re-entry', async ({ page, context, baseURL }) => {
   const secretMarker = 'FAKE_PROFILE_LOAD_FAILURE_NOT_A_CREDENTIAL'
   const savedUser = { display_name: null }
@@ -1015,7 +1058,7 @@ test('a failed initial profile load offers retry, then a real save reaches Home 
   }
 
   // A failed shared read never shows an editable, empty-looking form.
-  await expect(userInformation.getByRole('alert')).toContainText('Could not load valid settings. Please try again.')
+  await expect(userInformation.getByRole('alert')).toContainText('Could not load your profile.')
   await expect(page.getByLabel('Display name', { exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Save changes', exact: true })).toHaveCount(0)
   expect(await page.locator('body').innerText()).not.toContain(secretMarker)
@@ -1130,7 +1173,7 @@ test('a profile conflict keeps the draft until the saved values are read explici
   Object.assign(user, { display_name: 'In anderem Tab gespeichert', surname: '王小明' })
   await save.press('Enter')
   const conflict = profile.getByRole('alert')
-  await expect(conflict).toContainText('Read the saved profile')
+  await expect(conflict).toHaveText('The saved profile changed.')
   expect(await conflict.evaluate(element => {
     const alert = element.getBoundingClientRect()
     const group = element.closest('.profile-settings__group').getBoundingClientRect()
@@ -1194,7 +1237,7 @@ for (const width of [1440, 900]) {
     expect(confirmationReads).toBe(0)
 
     await read.press('Enter')
-    await expect(profile.getByRole('alert')).toContainText('did not include every edited field')
+    await expect(profile.getByRole('alert')).toContainText('Some saved details are missing.')
     await expect(surname).toHaveValue('')
     await expect(read).toBeFocused()
     await expect(save).toBeDisabled()
@@ -1302,7 +1345,7 @@ for (const { width, surname, first } of [
     failRead = true
     await navigation.getByRole('button', { name: 'Import posting', exact: true }).press('Enter')
     await openSettings.press('Enter')
-    await expect(section.getByRole('alert')).toContainText('Could not load valid settings.')
+    await expect(section.getByRole('alert')).toContainText('Could not load your profile.')
     await expect(glyph).toHaveText(first)
     failRead = false
     await section.getByRole('button', { name: 'Try again', exact: true }).press('Enter')
@@ -2080,17 +2123,14 @@ for (const width of [1440, 900]) {
     const surname = profile.getByLabel('Surname', { exact: true })
     const save = profile.getByRole('button', { name: 'Save changes', exact: true })
     const read = profile.getByRole('button', { name: 'Read saved profile', exact: true })
-    const attribution = profile.getByText('This draft belongs to the workspace where you started it.', { exact: true })
     await expect(name).toHaveValue(savedName)
     await expect(surname).toHaveValue('Neumann')
     await name.fill(pendingName)
-    await expect(attribution).toBeVisible()
     oldService = true
     const beforeSwitch = requests.length
     await save.press('Enter')
     await expect(read).toBeFocused()
-    await expect(profile.getByRole('alert')).toContainText('The active service did not identify its workspace.')
-    await expect(attribution).toBeVisible()
+    await expect(profile.getByRole('alert')).toContainText('Could not confirm your saved profile.')
     await expect(name).toHaveValue(pendingName)
     await expect(surname).toHaveValue('Neumann')
     await expect(save).toBeDisabled()
@@ -2100,18 +2140,16 @@ for (const width of [1440, 900]) {
     await page.screenshot({ path: testInfo.outputPath('profile-unverified-workspace.png'), animations: 'disabled' })
 
     await read.press('Enter')
-    await expect(profile.getByRole('alert')).toContainText('could not be verified in the original workspace')
+    await expect(profile.getByRole('alert')).toContainText('Could not open the saved profile. Cancel this draft to continue.')
     await expect(name).toHaveValue(pendingName)
     await expect(save).toBeDisabled()
     await profile.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
     await expect(name).toHaveValue(savedName)
     await expect(surname).toHaveValue(width === 1440 ? 'Köhler' : '')
-    await expect(attribution).toHaveCount(0)
     await expect(profile.getByRole('status')).toBeFocused()
     expect(requests.slice(beforeSwitch)).toEqual(['GET /settings?include_identity=true', 'GET /settings', 'GET /settings?include_identity=true'])
 
     await name.fill(legacyEdit)
-    await expect(profile.getByText('This draft started on a service without workspace identity.', { exact: true })).toBeVisible()
     await save.press('Enter')
     await expect(profile.getByRole('status')).toHaveText('Changes saved.')
     expect(requests.at(-1)).toEqual({ path: 'PATCH /settings/user', body: { display_name: legacyEdit, expected: { display_name: savedName } }, scope: 'legacy' })

@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import {
   getProfileAfterDiscard, getProfileEditingWorkspace, getSavedUserSettings, getSettings, sameProfileWorkspace, updateUserSettings,
   UserSettingsConflictError, UserSettingsFieldsMissingError, UserSettingsReceiptUncertainError, UserSettingsWorkspaceChangedError,
+  UserSettingsValidationError,
 } from './api/settings'
 import type { ProfileWorkspace } from './api/settings'
 import type { UserSettings } from './types/appSettings'
@@ -19,6 +20,9 @@ type SaveAttempt = {
 }
 type Feedback = 'saved' | 'matches' | 'review' | 'retry' | null
 type Work = 'load' | 'save' | 'read' | null
+type ProfileError = 'profileLoadError' | 'profileSurnameError' | 'profileAvatarError' | 'profileSaveUncertain'
+  | 'profileSaveConflict' | 'profileSaveInvalid' | 'profileSaveError' | 'profileReadDifferent'
+  | 'profileReadIncomplete' | 'profileReadError'
 
 function userDraft(user: UserSettings | null = null): ProfileDraft {
   return { display_name: user?.display_name ?? '', surname: user?.surname ?? '', avatar_character: user?.avatar_character ?? '' }
@@ -44,7 +48,7 @@ export function useProfileSettings() {
   const [attempt, setAttempt] = useState<SaveAttempt | null>(null)
   const [reviewedFields, setReviewedFields] = useState<ProfileField[]>([])
   const [feedback, setFeedback] = useState<Feedback>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<ProfileError | null>(null)
   const active = useRef(false)
   const profileWorkspace = useRef<ProfileWorkspace>({ runtime: null, file: null })
 
@@ -67,9 +71,9 @@ export function useProfileSettings() {
       setUser(settings.user)
       setDraft(userDraft(settings.user))
       setReviewedFields([])
-    } catch (failure) {
+    } catch {
       setUser(null)
-      setError(failure instanceof Error ? failure.message : 'Something went wrong while loading your settings.')
+      setError('profileLoadError')
     } finally {
       active.current = false
       setWork(null)
@@ -88,11 +92,11 @@ export function useProfileSettings() {
       expected[field] = before
     }
     if (edits.surname && [...edits.surname].length > 100) {
-      setError('Enter a surname with at most 100 characters.')
+      setError('profileSurnameError')
       return
     }
     if (edits.avatar_character && !isAvatarCharacter(edits.avatar_character)) {
-      setError('Enter one visible avatar character or leave the field blank.')
+      setError('profileAvatarError')
       return
     }
 
@@ -109,11 +113,14 @@ export function useProfileSettings() {
       setReviewedFields([])
     } catch (failure) {
       if (failure instanceof UserSettingsConflictError || failure instanceof UserSettingsReceiptUncertainError) {
-        const reason = failure instanceof UserSettingsConflictError ? 'conflict' : 'uncertain'
+        const reason = failure instanceof UserSettingsReceiptUncertainError ? 'uncertain' : 'conflict'
         setAttempt({ edits, expected, reason })
         setReviewedFields([])
+        setError(failure instanceof UserSettingsWorkspaceChangedError || reason === 'uncertain'
+          ? 'profileSaveUncertain' : 'profileSaveConflict')
+      } else {
+        setError(failure instanceof UserSettingsValidationError ? 'profileSaveInvalid' : 'profileSaveError')
       }
-      setError(failure instanceof Error ? failure.message : 'Something went wrong while saving your profile. Please try again.')
     } finally {
       active.current = false
       setWork(null)
@@ -130,7 +137,7 @@ export function useProfileSettings() {
       const settings = await getSavedUserSettings(attemptedFields)
       const workspace = getProfileEditingWorkspace(settings)
       if (!sameProfileWorkspace(profileWorkspace.current, workspace)) {
-        setError('The local workspace changed. Cancel this draft before editing the saved profile.')
+        setError('profileReadDifferent')
         return false
       }
       const { user: saved } = settings
@@ -148,8 +155,8 @@ export function useProfileSettings() {
       return true
     } catch (failure) {
       setError(failure instanceof UserSettingsWorkspaceChangedError
-        ? 'The saved profile could not be verified in the original workspace. Reopen it or cancel this draft.'
-        : failure instanceof UserSettingsFieldsMissingError ? failure.message : 'Could not read the saved profile. Your draft is still here.')
+        ? 'profileReadDifferent'
+        : failure instanceof UserSettingsFieldsMissingError ? 'profileReadIncomplete' : 'profileReadError')
       return false
     } finally {
       active.current = false
@@ -179,7 +186,7 @@ export function useProfileSettings() {
       setAttempt(null)
       return true
     } catch {
-      setError('Could not read the saved profile. Your draft is still here.')
+      setError('profileReadError')
       return false
     } finally {
       active.current = false
@@ -189,9 +196,6 @@ export function useProfileSettings() {
 
   return {
     user, draft, work, error, hasChanges, feedback, reviewedFields,
-    draftAttribution: hasChanges || attempt ? profileWorkspace.current.runtime === null
-      ? 'This draft started on a service without workspace identity.'
-      : 'This draft belongs to the workspace where you started it.' : null,
     readRequired: attempt !== null,
     load, save, readSaved, changeField, cancel,
   }

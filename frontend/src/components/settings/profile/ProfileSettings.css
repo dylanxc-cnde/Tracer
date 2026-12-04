@@ -38,11 +38,6 @@
 }
 
 .profile-settings__field .profile-settings__saved-value { overflow-wrap: anywhere; color: var(--color-text-primary); }
-.profile-settings__draft-attribution {
-  margin: 0 16px 12px;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-caption);
-}
 .profile-settings__recovery { padding: 0 16px 12px; }
 .profile-settings__recovery button { min-width: 44px; min-height: 44px; }
 
