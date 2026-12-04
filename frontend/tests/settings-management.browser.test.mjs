@@ -115,12 +115,12 @@ function parsingArea(page) {
     modelInput: page.getByLabel('Parsing model', { exact: true }),
     save: page.getByRole('button', { name: 'Save parsing settings', exact: true }),
     cancel: page.getByRole('button', { name: 'Cancel parsing changes', exact: true }),
-    defaults: page.getByRole('button', { name: 'Use environment defaults', exact: true }),
+    defaults: page.getByRole('button', { name: 'Use default settings', exact: true }),
     form: page.locator('form.posting-parse-settings__form'),
   }
 }
 
-const ENVIRONMENT_DEFAULT = 'Environment credentials and the built-in default model'
+const ENVIRONMENT_DEFAULT = 'Default provider and model'
 
 test('French provider creation checks the saved list before retrying with the original draft', async ({ page, context, baseURL }) => {
   await page.setViewportSize({ width: 900, height: 1000 })
@@ -498,7 +498,8 @@ test('posting parsing lists only supported providers, saves, and clears to defau
   // The effective-configuration summary comes first; the editable form is not standing.
   await expect(parsing.baseline).toHaveText(ENVIRONMENT_DEFAULT)
   await expect(parsing.model).toHaveCount(0)
-  await expect(parsing.region).toContainText('Saving does not contact the provider.')
+  await expect(parsing.region).toContainText('Settings are saved on this device.')
+  await expect(parsing.region).toContainText('Analyzing a posting sends it to OpenAI and may incur charges.')
   await expect(parsing.provider).toHaveCount(0)
   await expect(parsing.modelInput).toHaveCount(0)
   await expect(parsing.form).toHaveCount(0)
@@ -531,7 +532,7 @@ test('posting parsing lists only supported providers, saves, and clears to defau
   // Restoring defaults is an explicit action available from the draft.
   await parsing.edit.click()
   await parsing.defaults.click()
-  await expect(page.getByText('Saved selection cleared. Future Analyze requests use environment defaults.')).toBeVisible()
+  await expect(page.getByText('Future analyses will use the default settings.')).toBeVisible()
   await expect(parsing.baseline).toHaveText(ENVIRONMENT_DEFAULT)
   await expect(parsing.model).toHaveCount(0)
   await expect(parsing.form).toHaveCount(0)
@@ -923,7 +924,9 @@ test('posting parsing failure retains the draft and cancel restores the saved se
 
   // Failure retains the draft and shows a fixed safe error; the form stays open and
   // the summary keeps showing the still-effective saved selection.
-  await expect(page.getByRole('alert')).toContainText('The operation failed. Review your settings before trying again.')
+  await expect(page.getByRole('alert')).toHaveText('Could not confirm that your parsing settings were saved.')
+  await expect(parsing.region.getByRole('button', { name: 'Read saved settings', exact: true })).toBeFocused()
+  await expect(parsing.save).toBeDisabled()
   await expect(parsing.form).toBeVisible()
   await expect(parsing.modelInput).toHaveValue('  test_parse_model  ')
   await expect(parsing.provider).toHaveValue(OPENAI_KEY)
@@ -1610,15 +1613,21 @@ test('posting parsing validates, blocks controls while saving, retains a failed 
   const puts = []
   const unexpectedRequests = []
   const responseGate = Promise.withResolvers()
+  let settingsGets = 0
 
   const personalReads = await installMocks({
-    context, baseURL, settings, unexpectedRequests,
+    context, baseURL, unexpectedRequests,
+    settings: async route => {
+      settingsGets += 1
+      await route.fulfill({ json: settings })
+    },
     handlers: {
       'PUT http://127.0.0.1:8000/settings/ai/tasks/posting_parse': async (route, request) => {
         const body = request.postDataJSON()
         puts.push(body)
         if (puts.length === 1) {
           await responseGate.promise
+          settings.ai.tasks[0].model = 'new_saved_model'
           await route.fulfill({ status: 500, json: { detail: { code: 'settings.ai_operation_failed', message: secretMarker } } })
         } else {
           settings.ai.tasks = [{ task: 'posting_parse', provider_key: body.provider_key, model: body.model }]
@@ -1634,7 +1643,7 @@ test('posting parsing validates, blocks controls while saving, retains a failed 
     const modelInput = page.getByLabel('Parsing model', { exact: true })
     const saveButton = page.getByRole('button', { name: 'Save parsing settings', exact: true })
     const cancelButton = page.getByRole('button', { name: 'Cancel parsing changes', exact: true })
-    const defaultsButton = page.getByRole('button', { name: 'Use environment defaults', exact: true })
+    const defaultsButton = page.getByRole('button', { name: 'Use default settings', exact: true })
     const refreshButton = page.getByRole('button', { name: 'Refresh providers', exact: true })
     const parseForm = page.locator('form.posting-parse-settings__form')
     const parsing = parsingArea(page)
@@ -1652,11 +1661,11 @@ test('posting parsing validates, blocks controls while saving, retains a failed 
     // Validation: no provider, then a blank model; neither sends a request.
     await providerSelect.selectOption('')
     await saveButton.click()
-    await expect(page.getByRole('alert')).toContainText('Choose an OpenAI provider for posting parsing.')
+    await expect(page.getByRole('alert')).toHaveText('Choose an OpenAI provider for posting parsing.')
     await providerSelect.selectOption(OPENAI_KEY)
     await modelInput.fill('   ')
     await saveButton.click()
-    await expect(page.getByRole('alert')).toContainText('Enter a model for posting parsing.')
+    await expect(page.getByRole('alert')).toHaveText('Enter a model for posting parsing.')
     await settle(page)
     expect(puts).toHaveLength(0)
 
@@ -1686,16 +1695,28 @@ test('posting parsing validates, blocks controls while saving, retains a failed 
     expect(puts).toHaveLength(1)
 
     // Failure: safe fixed message, draft retained, controls restored.
+    const initialGets = settingsGets
     responseGate.resolve()
-    await expect(page.getByRole('alert')).toContainText('The operation failed. Review your settings before trying again.')
+    await expect(page.getByRole('alert')).toHaveText('Could not confirm that your parsing settings were saved.')
+    const read = parsing.region.getByRole('button', { name: 'Read saved settings', exact: true })
+    await expect(read).toBeFocused()
     expect(await page.locator('body').innerText()).not.toContain(secretMarker)
     await expect(parseForm).toHaveAttribute('aria-busy', 'false')
     await expect(modelInput).toHaveValue('  gated_model  ')
     await expect(providerSelect).toHaveValue(OPENAI_KEY)
-    await expect(saveButton).toBeEnabled()
+    await expect(saveButton).toBeDisabled()
+    await expect(defaultsButton).toBeDisabled()
     await expect(cancelButton).toBeEnabled()
     await expect(parsing.model).toHaveText('saved_model')
     await settle(page)
+    expect(puts).toHaveLength(1)
+    expect(settingsGets).toBe(initialGets)
+    await page.keyboard.press('Enter')
+    await expect(parsing.model).toHaveText('new_saved_model')
+    await expect(parsing.region.getByText('Saved settings are shown above. Your draft is still here.', { exact: true })).toBeVisible()
+    await expect(modelInput).toHaveValue('  gated_model  ')
+    await expect(saveButton).toBeEnabled()
+    expect(settingsGets).toBe(initialGets + 1)
     expect(puts).toHaveLength(1)
 
     // A deliberate second attempt succeeds and is the only follow-up write.
@@ -1797,60 +1818,71 @@ test('a lost provider edit response can be checked without sending another edit'
   expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
 
-test('a lost posting parsing response keeps the draft, is not retried, and refresh adopts the server selection', async ({ page, context, baseURL }) => {
+test('French parsing settings read back a saved draft without sending another write', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
   const settings = {
     user: { display_name: null },
     ai: {
-      providers: [{ provider_key: OPENAI_KEY, provider: 'openai', display_name: 'OpenAI main', monthly_budget_usd: null }],
+      providers: [{ provider_key: OPENAI_KEY, provider: 'openai', display_name: 'Mobilité · 王', monthly_budget_usd: null }],
       tasks: [],
     },
   }
+  const model = 'démo-分析-v2'
   const puts = []
   const unexpectedRequests = []
+  let settingsGets = 0
 
   await installMocks({
-    context, baseURL, settings, unexpectedRequests,
+    context, baseURL, unexpectedRequests,
+    settings: async route => {
+      settingsGets += 1
+      await route.fulfill({ json: settings })
+    },
     handlers: {
       'PUT http://127.0.0.1:8000/settings/ai/tasks/posting_parse': async (route, request) => {
-        puts.push(request.postDataJSON())
-        // Persisted under a different model string than the draft; the response is lost.
-        settings.ai.tasks = [{ task: 'posting_parse', provider_key: OPENAI_KEY, model: 'server_model' }]
+        const saved = request.postDataJSON()
+        puts.push(saved)
+        settings.ai.tasks = [{ task: 'posting_parse', ...saved }]
         await route.abort('failed')
       },
     },
   })
 
-  await openApiSettings(page)
-  const parsing = parsingArea(page)
-  await expect(parsing.baseline).toHaveText(ENVIRONMENT_DEFAULT)
+  await page.goto('/')
+  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('fr')
+  await page.getByRole('navigation', { name: 'Navigation principale' }).getByRole('button', { name: 'Paramètres', exact: true }).press('Enter')
+  await page.getByRole('navigation', { name: 'Rubriques des paramètres' }).getByRole('button', { name: 'API', exact: true }).press('Enter')
+  const parsing = page.getByRole('region', { name: 'Analyse des offres', exact: true })
+  const edit = parsing.getByRole('button', { name: 'Modifier les paramètres d’analyse', exact: true })
+  await expect(edit).toBeEnabled()
+  await edit.press('Enter')
+  const form = parsing.getByRole('form')
+  await expect(form.getByRole('heading')).toHaveText('Modifier le brouillon')
+  const modelInput = form.getByRole('textbox', { name: 'Modèle pour l’analyse', exact: true })
+  const submit = form.getByRole('button', { name: 'Enregistrer les paramètres d’analyse', exact: true })
+  await form.getByRole('combobox', { name: 'Fournisseur pour l’analyse', exact: true }).selectOption({ label: 'Mobilité · 王' })
+  await modelInput.fill(`  ${model}  `)
+  const initialGets = settingsGets
+  await submit.click()
 
-  await parsing.edit.click()
-  await parsing.provider.selectOption(OPENAI_KEY)
-  await parsing.modelInput.fill('  draft_model  ')
-  await parsing.save.click()
-
-  const alert = page.getByRole('alert')
-  await expect(alert).toContainText('Could not confirm the settings change. Refresh Settings before trying again.')
-  await expect(alert).toContainText('use Refresh providers above to reload saved settings before retrying')
-  await expect(parsing.modelInput).toHaveValue('  draft_model  ')
-  // The uncertain write is not adopted optimistically: the summary is unchanged.
-  await expect(parsing.baseline).toHaveText(ENVIRONMENT_DEFAULT)
+  await expect(parsing.getByRole('alert')).toHaveText('Impossible de confirmer l’enregistrement des paramètres d’analyse.')
+  const read = parsing.getByRole('button', { name: 'Lire les paramètres enregistrés', exact: true })
+  await expect(read).toBeFocused()
+  await expect(submit).toBeDisabled()
+  await expect(modelInput).toHaveValue(`  ${model}  `)
+  await expect(parsing.getByText(model, { exact: true })).toHaveCount(0)
   await settle(page)
+  expect(settingsGets).toBe(initialGets)
   expect(puts).toHaveLength(1)
-  expect(puts[0]).toEqual({ provider_key: OPENAI_KEY, model: 'draft_model' })
 
-  // Explicit refresh adopts the server selection; the stale local draft is dropped
-  // rather than retried, and a reopened draft starts from the server values.
-  await page.getByRole('button', { name: 'Refresh providers', exact: true }).click()
-  await expect(parsing.baseline).toHaveText('OpenAI main')
-  await expect(parsing.model).toHaveText('server_model')
-  await expect(parsing.form).toHaveCount(0)
-  await expect(page.getByRole('alert')).toHaveCount(0)
-  await parsing.edit.click()
-  await expect(parsing.modelInput).toHaveValue('server_model')
-  await expect(parsing.provider).toHaveValue(OPENAI_KEY)
-  await settle(page)
-  expect(puts).toHaveLength(1)
+  await page.keyboard.press('Enter')
+  await expect(form).toHaveCount(0)
+  await expect(edit).toBeFocused()
+  await expect(parsing.getByText(model, { exact: true })).toBeVisible()
+  await expect(parsing.getByText('Mobilité · 王', { exact: true })).toBeVisible()
+  await expect(parsing.getByRole('status')).toHaveText('Paramètres d’analyse enregistrés. Ils seront utilisés pour la prochaine analyse.')
+  expect(settingsGets).toBe(initialGets + 1)
+  expect(puts).toEqual([{ provider_key: OPENAI_KEY, model }])
   expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
 

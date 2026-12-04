@@ -145,10 +145,10 @@ export function ApiSettings() {
     setNotice('providerAdded')
   }
 
-  async function handleCheckProviders() {
+  async function readSavedSettings() {
     const loaded = await getSettings({ fresh: true })
     setSettings(loaded)
-    return loaded.ai.providers
+    return loaded.ai
   }
 
   function closeModal() {
@@ -179,7 +179,7 @@ export function ApiSettings() {
     setNotice('providerDeleted')
   }
 
-  function beginTaskWrite() {
+  function beginParsingRequest() {
     if (activity.current !== null || loadFailed || settings === null) return false
     activity.current = 'task'
     setIsTaskSaving(true)
@@ -255,15 +255,17 @@ export function ApiSettings() {
           </ul>
         )}
       </div>
-      {isCreateOpen && <CreateAIProviderDialog onCreated={handleCreated} onCheckProviders={handleCheckProviders} onClose={closeModal} />}
+      {isCreateOpen && <CreateAIProviderDialog onCreated={handleCreated}
+        onCheckProviders={async () => (await readSavedSettings()).providers} onClose={closeModal} />}
       {modal?.kind === 'manage' && <ManageAIProviderDialog provider={modal.provider} mode={modal.mode}
         returnFocusId={providerActionsId(modal.provider.provider_key)}
         references={settings?.ai.tasks.filter((task) => task.provider_key === modal.provider.provider_key) ?? []}
-        onUpdated={handleUpdated} onDeleted={handleDeleted} onCheckProviders={handleCheckProviders} onClose={closeModal}
+        onUpdated={handleUpdated} onDeleted={handleDeleted} onCheckProviders={async () => (await readSavedSettings()).providers} onClose={closeModal}
         onRefreshProviders={() => { closeModal(); handleRefresh() }}
         onKeyReplaced={() => { closeModal(); setNotice('providerKeyReplaced') }} />}
       {settings !== null && <PostingParseSettings key={loadedVersion} providers={settings.ai.providers} tasks={settings.ai.tasks}
-        disabled={busy || loadFailed} onBegin={beginTaskWrite} onSaved={handleTaskSaved}
+        disabled={busy || loadFailed} onBegin={beginParsingRequest} onSaved={handleTaskSaved}
+        onReadSaved={async () => (await readSavedSettings()).tasks.find((task) => task.task === 'posting_parse') ?? null}
         onEnd={() => { activity.current = null; setIsTaskSaving(false) }} />}
     </section>
   )

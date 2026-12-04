@@ -12,9 +12,13 @@ type Props = {
   onBegin: () => boolean
   onEnd: () => void
   onSaved: (selection: AITaskSettings | null) => void
+  onReadSaved: () => Promise<AITaskSettings | null>
 }
 
-export function PostingParseSettings({ providers, tasks, disabled, onBegin, onEnd, onSaved }: Props) {
+type ParseError = 'parseProviderRequired' | 'parseModelRequired' | 'parseSaveUncertain' | 'parseReadFailed'
+type ParseNotice = 'parseSaved' | 'parseCleared' | 'parseDraftStillHere'
+
+export function PostingParseSettings({ providers, tasks, disabled, onBegin, onEnd, onSaved, onReadSaved }: Props) {
   const { t } = useFirstVisitLanguage()
   const selection = tasks.find((task) => task.task === 'posting_parse') ?? null
   const supported = providers.filter((provider) => provider.provider === 'openai')
@@ -23,15 +27,20 @@ export function PostingParseSettings({ providers, tasks, disabled, onBegin, onEn
   const [model, setModel] = useState(selection?.model ?? '')
   const [isEditing, setIsEditing] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [isReading, setIsReading] = useState(false)
+  const [error, setError] = useState<ParseError | null>(null)
+  const [notice, setNotice] = useState<ParseNotice | null>(null)
+  const [unconfirmed, setUnconfirmed] = useState<{ selection: Pick<AITaskSettings, 'provider_key' | 'model'> | null } | null>(null)
   const isMounted = useRef(false)
   const isSubmitting = useRef(false)
   const formRef = useRef<HTMLFormElement>(null)
   const editRef = useRef<HTMLButtonElement>(null)
+  const readRef = useRef<HTMLButtonElement>(null)
+  const draftNoticeRef = useRef<HTMLParagraphElement>(null)
   const wasEditing = useRef(false)
   const changed = providerKey !== (selection?.provider_key ?? '') || model.trim() !== (selection?.model ?? '')
-  const blocked = disabled || isSaving
+  const blocked = disabled || isSaving || isReading
+  const controlsLocked = blocked || unconfirmed !== null
 
   useEffect(() => {
     isMounted.current = true
@@ -45,6 +54,12 @@ export function PostingParseSettings({ providers, tasks, disabled, onBegin, onEn
     } else if (wasEditing.current) editRef.current?.focus()
     wasEditing.current = isEditing
   }, [isEditing])
+
+  useEffect(() => {
+    if (blocked) return
+    if (unconfirmed) readRef.current?.focus()
+    else if (notice === 'parseDraftStillHere') draftNoticeRef.current?.focus()
+  }, [blocked, notice, unconfirmed])
 
   function startDraft() {
     if (isSubmitting.current || disabled) return
@@ -61,20 +76,28 @@ export function PostingParseSettings({ providers, tasks, disabled, onBegin, onEn
     setModel(selection?.model ?? '')
     setError(null)
     setNotice(null)
+    setUnconfirmed(null)
+    setIsEditing(false)
+  }
+
+  function showSavedSelection(saved: AITaskSettings | null) {
+    setProviderKey(saved?.provider_key ?? '')
+    setModel(saved?.model ?? '')
+    setNotice(saved === null ? 'parseCleared' : 'parseSaved')
     setIsEditing(false)
   }
 
   async function saveSelection(clear: boolean) {
-    if (isSubmitting.current || disabled || !isEditing) return
+    if (isSubmitting.current || controlsLocked || !isEditing) return
     setError(null)
     setNotice(null)
     if (!clear && !supported.some((provider) => provider.provider_key === providerKey)) {
-      setError('Choose an OpenAI provider for posting parsing.')
+      setError('parseProviderRequired')
       formRef.current?.querySelector<HTMLElement>('#posting-parse-provider')?.focus()
       return
     }
     if (!clear && !model.trim()) {
-      setError('Enter a model for posting parsing.')
+      setError('parseModelRequired')
       formRef.current?.querySelector<HTMLElement>('#posting-parse-model')?.focus()
       return
     }
@@ -82,27 +105,49 @@ export function PostingParseSettings({ providers, tasks, disabled, onBegin, onEn
     if (!onBegin()) return
     isSubmitting.current = true
     setIsSaving(true)
+    const attempted = clear ? null : { provider_key: providerKey, model: model.trim() }
     try {
-      let saved: AITaskSettings | null
-      if (clear) {
-        await clearPostingParseSettings()
-        saved = null
-      } else {
-        saved = await updatePostingParseSettings({ provider_key: providerKey, model: model.trim() })
-      }
+      let saved: AITaskSettings | null = null
+      if (attempted === null) await clearPostingParseSettings()
+      else saved = await updatePostingParseSettings(attempted)
       if (isMounted.current) {
         onSaved(saved)
-        setProviderKey(saved?.provider_key ?? '')
-        setModel(saved?.model ?? '')
-        setNotice(saved === null ? 'Saved selection cleared. Future Analyze requests use environment defaults.' : 'Posting parsing settings saved. They apply to the next Analyze request.')
-        setIsEditing(false)
+        showSavedSelection(saved)
       }
-    } catch (caught) {
-      if (isMounted.current) setError(caught instanceof Error ? caught.message : 'Could not confirm the settings change. Refresh Settings before trying again.')
+    } catch {
+      if (isMounted.current) {
+        setUnconfirmed({ selection: attempted })
+        setError('parseSaveUncertain')
+      }
     } finally {
       isSubmitting.current = false
       if (isMounted.current) {
         setIsSaving(false)
+        onEnd()
+      }
+    }
+  }
+
+  async function readSavedSelection() {
+    if (isSubmitting.current || blocked || !unconfirmed || !onBegin()) return
+    isSubmitting.current = true
+    setIsReading(true)
+    try {
+      const saved = await onReadSaved()
+      if (!isMounted.current) return
+      const attempted = unconfirmed.selection
+      const matches = attempted === null ? saved === null
+        : saved?.provider_key === attempted.provider_key && saved.model === attempted.model
+      setUnconfirmed(null)
+      setError(null)
+      if (matches) showSavedSelection(saved)
+      else setNotice('parseDraftStillHere')
+    } catch {
+      if (isMounted.current) setError('parseReadFailed')
+    } finally {
+      isSubmitting.current = false
+      if (isMounted.current) {
+        setIsReading(false)
         onEnd()
       }
     }
@@ -121,52 +166,55 @@ export function PostingParseSettings({ providers, tasks, disabled, onBegin, onEn
           aria-expanded={isEditing} aria-controls={isEditing ? 'posting-parse-draft' : undefined}>{t('editParsing')}</button>
       </div>
       <div className="posting-parse-settings__summary">
-        <p className="posting-parse-settings__label">Current saved selection · next Analyze request</p>
+        <p className="posting-parse-settings__label">{t('parseCurrent')}</p>
         <p className="posting-parse-settings__baseline">{selection === null
-          ? 'Environment credentials and the built-in default model'
-          : providers.find((provider) => provider.provider_key === selection.provider_key)?.display_name ?? 'Unavailable provider'}</p>
+          ? t('parseDefaults')
+          : providers.find((provider) => provider.provider_key === selection.provider_key)?.display_name ?? t('parseUnavailableProvider')}</p>
         {selection !== null && <p className="posting-parse-settings__model">{selection.model}</p>}
-        <p>{selection === null ? 'Environment credentials and model availability have not been checked.' : 'The saved key, model and account capabilities have not been verified.'} Saving does not contact the provider.</p>
-        <p>Analyze sends the imported posting to OpenAI and may incur provider charges. Settings budgets do not limit these charges.</p>
-        {selection !== null && !supportedSelection && <p role="alert" className="posting-parse-settings__error">The saved provider is not supported for posting parsing. Choose an OpenAI provider or clear the saved selection; parsing will not silently fall back.</p>}
+        <p>{t('parseSavedLocally')}</p>
+        <p>{t('parseCharges')}</p>
+        {selection !== null && !supportedSelection && <p role="alert" className="posting-parse-settings__error">{t('parseUnsupported')}</p>}
         {supported.length === 0 && <p>{t('noOpenAI')}</p>}
-        {notice && <p role="status">{notice}</p>}
+        {notice && notice !== 'parseDraftStillHere' && <p role="status">{t(notice)}</p>}
       </div>
       {isEditing && <form id="posting-parse-draft" ref={formRef} className="posting-parse-settings__form" noValidate
-        tabIndex={-1} aria-labelledby="posting-parse-draft-title" onSubmit={handleSubmit} aria-busy={isSaving}>
-        <h3 id="posting-parse-draft-title" className="posting-parse-settings__draft-title">Edit draft</h3>
-        <p>Changes below are not active until saved. Only OpenAI is supported for parsing; DeepSeek configurations cannot be selected here.</p>
+        tabIndex={-1} aria-labelledby="posting-parse-draft-title" onSubmit={handleSubmit} aria-busy={isSaving || isReading}>
+        <h3 id="posting-parse-draft-title" className="posting-parse-settings__draft-title">{t('parseDraft')}</h3>
         <div className="posting-parse-settings__fields">
-          <label htmlFor="posting-parse-provider">Parsing provider
-            <select id="posting-parse-provider" value={providerKey} disabled={blocked || supported.length === 0}
+          <label htmlFor="posting-parse-provider">{t('parseProvider')}
+            <select id="posting-parse-provider" value={providerKey} disabled={controlsLocked || supported.length === 0}
+              aria-invalid={error === 'parseProviderRequired' || undefined}
+              aria-describedby={error === 'parseProviderRequired' ? 'posting-parse-error' : undefined}
               onChange={(event) => { setProviderKey(event.target.value); setError(null); setNotice(null) }}>
-              <option value="">Choose an OpenAI provider</option>
+              <option value="">{t('parseChooseProvider')}</option>
               {supported.map((provider) => <option key={provider.provider_key} value={provider.provider_key}>{provider.display_name}</option>)}
             </select>
           </label>
-          <label htmlFor="posting-parse-model">Parsing model
-            <input id="posting-parse-model" value={model} disabled={blocked || supported.length === 0} required
-              autoComplete="off" spellCheck={false} aria-describedby="posting-parse-model-help"
-              placeholder="e.g. gpt-5.6-luna (unverified)" onChange={(event) => { setModel(event.target.value); setError(null); setNotice(null) }} />
+          <label htmlFor="posting-parse-model">{t('parseModel')}
+            <input id="posting-parse-model" value={model} disabled={controlsLocked || supported.length === 0} required
+              aria-invalid={error === 'parseModelRequired' || undefined}
+              autoComplete="off" spellCheck={false}
+              aria-describedby={error === 'parseModelRequired' ? 'posting-parse-model-help posting-parse-error' : 'posting-parse-model-help'}
+              onChange={(event) => { setModel(event.target.value); setError(null); setNotice(null) }} />
           </label>
         </div>
-        {providerKey && <p className="posting-parse-settings__draft-provider">Draft provider: {supported.find((provider) => provider.provider_key === providerKey)?.display_name}</p>}
-        <p id="posting-parse-model-help">Enter an OpenAI model ID supporting Responses structured outputs and web search for URL parsing. Model and account availability are not checked here.</p>
+        <p id="posting-parse-model-help">{t('parseModelHelp')}</p>
         <details className="posting-parse-settings__technical">
-          <summary>Model example and environment defaults</summary>
-          <p>Technical example: gpt-5.6-luna is the current built-in code default, not a verified recommendation or model catalog. Confirm Responses structured output and web search support for your model and account before Analyze.</p>
-          <p>Use environment defaults explicitly removes the saved posting_parse selection. Future Analyze requests then use environment credentials and the built-in model. An invalid saved selection never silently falls back.</p>
+          <summary>{t('parseDetails')}</summary>
+          <p>{t('parseAvailability')}</p>
+          <p>{t('parseClearHelp')}</p>
         </details>
-        {error && <div role="alert" className="posting-parse-settings__error">
-          <p>{error}</p><p>If the result is uncertain, use Refresh providers above to reload saved settings before retrying. Refresh does not verify API keys.</p>
-        </div>}
-        {isSaving && <p role="status">Saving parsing settings…</p>}
+        {error && <p id="posting-parse-error" role="alert" className="posting-parse-settings__error">{t(error)}</p>}
+        {isSaving && <p role="status">{t('parseSaving')}</p>}
+        {isReading && <p role="status">{t('parseReading')}</p>}
+        {notice === 'parseDraftStillHere' && <p ref={draftNoticeRef} role="status" tabIndex={-1}>{t(notice)}</p>}
         <div className="posting-parse-settings__actions">
-          <button type="submit" className="button--primary" disabled={blocked || !changed || supported.length === 0}>Save parsing settings</button>
-          <button type="button" disabled={blocked} onClick={cancelDraft}>Cancel parsing changes</button>
-          <button type="button" disabled={blocked || selection === null} onClick={() => { void saveSelection(true) }}>Use environment defaults</button>
+          {unconfirmed && <button ref={readRef} type="button" className="button--primary" disabled={blocked}
+            aria-describedby="posting-parse-error" onClick={() => void readSavedSelection()}>{t('parseRead')}</button>}
+          <button type="submit" className="button--primary" disabled={controlsLocked || !changed || supported.length === 0}>{t('parseSave')}</button>
+          <button type="button" disabled={blocked} onClick={cancelDraft}>{t('parseCancel')}</button>
+          <button type="button" disabled={controlsLocked || selection === null} onClick={() => { void saveSelection(true) }}>{t('parseUseDefaults')}</button>
         </div>
-        <p>Unsaved changes are discarded when you leave this section or refresh. An already sent request is not cancelled by leaving; return and refresh to check its saved result.</p>
       </form>}
     </section>
   )
