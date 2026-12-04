@@ -1,10 +1,9 @@
 .app-shell {
   --app-topbar-height: 3.5rem;
-  --app-sidebar-width: 12rem;
   box-sizing: border-box;
   display: grid;
-  grid-template-columns: var(--app-sidebar-width) minmax(0, 1fr);
-  grid-template-rows: var(--app-topbar-height) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   height: 100svh;
   overflow: hidden;
   color: var(--color-text-primary);
@@ -13,7 +12,7 @@
 }
 
 .app-shell__content {
-  grid-column: 2;
+  grid-column: 1;
   grid-row: 2;
   min-width: 0;
   min-height: 0;
@@ -29,14 +28,14 @@
   grid-column: 1 / -1;
   grid-row: 1;
   display: grid;
-  /* Equal side tracks center search against the entire window, not the page pane. */
-  grid-template-columns: minmax(12rem, 1fr) minmax(0, 38rem) minmax(12rem, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) minmax(8rem, 15rem) auto;
   align-items: center;
-  gap: 24px;
+  gap: 16px;
   min-width: 0;
-  padding: 0 24px;
+  min-height: var(--app-topbar-height);
+  padding: 0 clamp(16px, 3vw, 44px);
   color: var(--color-text-primary);
-  background-color: var(--color-topbar);
+  background-color: light-dark(#eeeeee, #191919);
   border-bottom: 1px solid var(--color-border-subtle);
 }
 
@@ -103,8 +102,8 @@
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  color: var(--color-action-primary);
-  background-color: var(--color-action-soft);
+  color: var(--color-text-secondary);
+  background-color: var(--color-hover);
   font-size: var(--font-size-caption);
   font-weight: 600;
 }
@@ -115,27 +114,23 @@
 }
 
 .app-shell__navigation {
-  grid-column: 1;
-  grid-row: 2;
   display: flex;
-  flex-direction: column;
   min-width: 0;
-  min-height: 0;
-  padding: 24px 16px 16px;
-  overflow-y: auto;
+  align-self: stretch;
+  overflow: auto hidden;
+  scrollbar-width: thin;
   gap: 6px;
-  background-color: var(--color-navigation);
 }
 
 .app-shell__navigation-button {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 12px;
   min-height: 44px;
-  padding: 10px 12px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-control);
+  padding: 6px;
+  border: 0;
+  border-block-end: 2px solid transparent;
+  border-radius: 0;
   color: var(--color-text-secondary);
   background-color: transparent;
   box-shadow: none;
@@ -143,16 +138,6 @@
   font-weight: 500;
   line-height: 1.4;
   text-align: left;
-}
-
-.app-shell__navigation-button svg {
-  flex: none;
-  width: 20px;
-  height: 20px;
-}
-
-.app-shell__navigation-button--settings {
-  margin-top: auto;
 }
 
 .app-shell__navigation-button:hover:not(:disabled) {
@@ -163,17 +148,19 @@
 
 .app-shell__navigation-button[aria-current='page'],
 .app-shell__navigation-button[aria-current='page']:hover:not(:disabled) {
-  color: var(--color-action-primary);
-  background-color: var(--color-navigation-selected);
+  color: var(--color-text-primary);
+  border-block-end-color: currentColor;
+  background-color: transparent;
+  font-weight: 650;
 }
+
+.app-shell__navigation-button:focus-visible { outline-offset: -4px; }
 
 .app-shell__navigation-button:active:not(:disabled) {
   transform: none;
 }
 
-.app-shell__navigation-label {
-  overflow-wrap: anywhere;
-}
+.app-shell__navigation-label { white-space: nowrap; }
 
 button {
   min-height: 42px;
@@ -1237,21 +1224,28 @@ button:disabled {
   }
 }
 
-@media (max-width: 720px) {
-  .app-shell {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: var(--app-topbar-height) auto minmax(0, 1fr);
-  }
+@media (max-width: 1050px) {
+  .app-shell__topbar { grid-template-columns: auto minmax(0, 1fr) 36px auto; gap: 8px; padding-inline: 16px; }
+  .app-shell__navigation { gap: 3px; }
+  .app-shell__navigation-button { padding-inline: 5px; }
+  .app-shell__search-shortcut { display: none; }
+  .app-shell__topbar-actions { gap: 6px; }
+  .app-shell__avatar { width: 28px; height: 28px; }
+  .app-shell__topbar-actions .home-page__refresh { width: 36px; height: 36px; min-height: 36px; }
+}
 
+@media (max-width: 720px) {
   .app-shell__topbar {
     grid-template-columns: auto minmax(0, 1fr) auto;
-    gap: 16px;
-    padding-inline: 16px;
+    grid-template-rows: var(--app-topbar-height) auto;
+    row-gap: 0;
   }
+
+  .app-shell__navigation { grid-column: 1 / -1; grid-row: 2; }
 
   .app-shell__content {
     grid-column: 1;
-    grid-row: 3;
+    grid-row: 2;
     margin: 8px;
     padding: 24px 16px 32px;
   }
@@ -1272,18 +1266,6 @@ button:disabled {
 
   .home-page__discover {
     margin: 0 16px 24px;
-  }
-
-  .app-shell__navigation {
-    flex-direction: row;
-    align-items: center;
-    padding: 10px 12px;
-    overflow-x: auto;
-  }
-
-  .app-shell__navigation-button--settings {
-    margin-top: 0;
-    margin-left: auto;
   }
 
   .home-page__schedule-columns,

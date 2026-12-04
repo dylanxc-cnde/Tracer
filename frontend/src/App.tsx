@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { IconClock, IconCompass, IconCopy, IconDownload, IconHistory, IconHome, IconSettings, IconUser } from '@tabler/icons-react'
+import { IconUser } from '@tabler/icons-react'
 import './App.css'
 import { FirstVisitLanguage, languages, useFirstVisitLanguage, type Language } from './firstVisitLanguage'
 import { ActivityPage } from './pages/ActivityPage'
@@ -218,6 +218,71 @@ function AppShell({ setLanguage }: { setLanguage: (language: Language) => void }
       <header className="app-shell__topbar">
         <p className="app-shell__brand">Tracer</p>
 
+        <nav className="app-shell__navigation" aria-label={t('navigation')}>
+          <button
+            className="app-shell__navigation-button"
+            type="button"
+            onClick={() => navigate('home')}
+            aria-current={currentPage === 'home' ? 'page' : undefined}
+          >
+            <span className="app-shell__navigation-label">{t('home')}</span>
+          </button>
+
+          <button
+            className="app-shell__navigation-button"
+            type="button"
+            onClick={() => navigate('market')}
+            aria-current={currentPage === 'market' ? 'page' : undefined}
+          >
+            <span className="app-shell__navigation-label">{t('market')}</span>
+          </button>
+
+          <button
+            className="app-shell__navigation-button"
+            type="button"
+            onClick={() => navigate('card-library')}
+            aria-current={currentPage === 'card-library' ? 'page' : undefined}
+          >
+            <span className="app-shell__navigation-label">{t('library')}</span>
+          </button>
+
+          <button
+            className="app-shell__navigation-button"
+            type="button"
+            onClick={() => navigate('posting-import')}
+            aria-current={currentPage === 'posting-import' ? 'page' : undefined}
+          >
+            <span className="app-shell__navigation-label">{t('import')}</span>
+          </button>
+
+          <button
+            className="app-shell__navigation-button"
+            type="button"
+            onClick={() => navigate('activity')}
+            aria-current={currentPage === 'activity' ? 'page' : undefined}
+          >
+            <span className="app-shell__navigation-label">{t('activity')}</span>
+          </button>
+
+          <button
+            className="app-shell__navigation-button"
+            type="button"
+            onClick={() => navigate('import-history')}
+            aria-current={currentPage === 'import-history' ? 'page' : undefined}
+          >
+            <span className="app-shell__navigation-label">{t('history')}</span>
+          </button>
+
+          <button
+            className="app-shell__navigation-button"
+            type="button"
+            onClick={() => navigate('settings')}
+            aria-current={currentPage === 'settings' ? 'page' : undefined}
+          >
+            <span className="app-shell__navigation-label">{t('settings')}</span>
+          </button>
+        </nav>
+
         <GlobalSearch initialWorkspaceFile={currentPage === 'home' ? homeWorkspace(location) : undefined}
           onGoHome={() => navigate('home')} onOpenApplicationInHome={handleOpenOriginalApplication}
           onOpenMarketObservation={handleOpenMarketObservation} />
@@ -239,78 +304,6 @@ function AppShell({ setLanguage }: { setLanguage: (language: Language) => void }
           </span>
         </div>
       </header>
-
-      <nav className="app-shell__navigation" aria-label={t('navigation')}>
-        <button
-          className="app-shell__navigation-button"
-          type="button"
-          onClick={() => navigate('home')}
-          aria-current={currentPage === 'home' ? 'page' : undefined}
-        >
-          <IconHome aria-hidden="true" focusable="false" />
-          <span className="app-shell__navigation-label">{t('home')}</span>
-        </button>
-
-        <button
-          className="app-shell__navigation-button"
-          type="button"
-          onClick={() => navigate('market')}
-          aria-current={currentPage === 'market' ? 'page' : undefined}
-        >
-          <IconCompass aria-hidden="true" focusable="false" />
-          <span className="app-shell__navigation-label">{t('market')}</span>
-        </button>
-
-        <button
-          className="app-shell__navigation-button"
-          type="button"
-          onClick={() => navigate('card-library')}
-          aria-current={currentPage === 'card-library' ? 'page' : undefined}
-        >
-          <IconCopy aria-hidden="true" focusable="false" />
-          <span className="app-shell__navigation-label">{t('library')}</span>
-        </button>
-
-        <button
-          className="app-shell__navigation-button"
-          type="button"
-          onClick={() => navigate('posting-import')}
-          aria-current={currentPage === 'posting-import' ? 'page' : undefined}
-        >
-          <IconDownload aria-hidden="true" focusable="false" />
-          <span className="app-shell__navigation-label">{t('import')}</span>
-        </button>
-
-        <button
-          className="app-shell__navigation-button"
-          type="button"
-          onClick={() => navigate('activity')}
-          aria-current={currentPage === 'activity' ? 'page' : undefined}
-        >
-          <IconClock aria-hidden="true" focusable="false" />
-          <span className="app-shell__navigation-label">{t('activity')}</span>
-        </button>
-
-        <button
-          className="app-shell__navigation-button"
-          type="button"
-          onClick={() => navigate('import-history')}
-          aria-current={currentPage === 'import-history' ? 'page' : undefined}
-        >
-          <IconHistory aria-hidden="true" focusable="false" />
-          <span className="app-shell__navigation-label">{t('history')}</span>
-        </button>
-
-        <button
-          className="app-shell__navigation-button app-shell__navigation-button--settings"
-          type="button"
-          onClick={() => navigate('settings')}
-          aria-current={currentPage === 'settings' ? 'page' : undefined}
-        >
-          <IconSettings aria-hidden="true" focusable="false" />
-          <span className="app-shell__navigation-label">{t('settings')}</span>
-        </button>
-      </nav>
 
       {/* Recreate only the page container so its scroll position starts at the top. */}
       <main key={currentPage} className={`app-shell__content app-shell__content--${currentPage}`}>
