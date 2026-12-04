@@ -747,12 +747,15 @@ test('pending provider edit blocks duplicate submits and Escape and retains the 
   }
 })
 
-test('failed API key replacement shows only a safe error and reopens empty', async ({ page, context, baseURL }) => {
+test('French API key replacement can retry explicitly and reopens empty', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
   const secretMarker = 'FAKE_KEY_FAILURE_MARKER_NOT_A_CREDENTIAL'
+  const apiKey = `  ${secretMarker}  `
+  const provider = { provider_key: OPENAI_KEY, provider: 'openai', display_name: 'Mobilité · 公共交通', monthly_budget_usd: null }
   const settings = {
     user: { display_name: null },
     ai: {
-      providers: [{ provider_key: OPENAI_KEY, provider: 'openai', display_name: 'OpenAI main', monthly_budget_usd: null }],
+      providers: [provider],
       tasks: [],
     },
   }
@@ -764,34 +767,60 @@ test('failed API key replacement shows only a safe error and reopens empty', asy
     handlers: {
       [`PUT http://127.0.0.1:8000/settings/ai/providers/${OPENAI_KEY}/api-key`]: async (route, request) => {
         puts.push(request.postDataJSON())
-        await route.fulfill({ status: 500, json: { detail: { code: 'settings.ai_credential_state_uncertain', message: secretMarker } } })
+        await route.fulfill(puts.length === 1
+          ? { status: 500, json: { detail: { code: 'settings.ai_credential_state_uncertain', message: secretMarker } } }
+          : { status: 204 })
       },
     },
   })
 
-  await openApiSettings(page)
-  const providers = page.getByRole('list', { name: 'Saved providers' })
-  await expect(providers.getByRole('listitem')).toHaveCount(1)
-  await openProviderAction(page, 'OpenAI main', 'Replace API key')
+  await page.goto('/')
+  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('fr')
+  await page.getByRole('navigation', { name: 'Navigation principale' }).getByRole('button', { name: 'Paramètres', exact: true }).press('Enter')
+  await page.getByRole('navigation', { name: 'Rubriques des paramètres' }).getByRole('button', { name: 'API', exact: true }).press('Enter')
+  const row = providerRow(page, provider.display_name, 'Fournisseurs enregistrés')
+  const trigger = row.getByRole('button', { name: `Actions pour ${provider.display_name}`, exact: true })
+  const action = 'Remplacer la clé API'
+  const openReplacement = async () => {
+    await trigger.press('ArrowDown')
+    await expect(row.getByRole('menuitem', { name: 'Modifier le fournisseur', exact: true })).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(row.getByRole('menuitem', { name: action, exact: true })).toBeFocused()
+    await page.keyboard.press('Enter')
+  }
+  await openReplacement()
 
-  const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('New API key', { exact: true }).fill(`  ${secretMarker}  `)
-  await dialog.getByRole('button', { name: 'Replace API key', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: action, exact: true })
+  const key = dialog.getByLabel('Nouvelle clé API', { exact: true })
+  const submit = dialog.getByRole('button', { name: action, exact: true })
+  await submit.click()
+  await expect(dialog.getByRole('alert')).toHaveText('Saisissez une clé API.')
+  await expect(key).toBeFocused()
+  expect(puts).toHaveLength(0)
+  await key.fill(apiKey)
+  await submit.click()
 
   const alert = dialog.getByRole('alert')
-  await expect(alert).toContainText('The operation failed and the API key state could not be confirmed.')
+  await expect(alert).toHaveText('Impossible de confirmer le remplacement de la clé API.')
   await expect(alert).not.toContainText(secretMarker)
   expect(await page.locator('body').innerText()).not.toContain(secretMarker)
-
-  // Reopen: the key draft is empty and masked; the secret is never displayed.
-  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
-  await expect(page.getByRole('dialog', { includeHidden: true })).toHaveCount(0)
-  await openProviderAction(page, 'OpenAI main', 'Replace API key')
-  await expect(page.getByRole('dialog').getByLabel('New API key', { exact: true })).toHaveValue('')
-  await expect(page.getByRole('dialog').getByLabel('New API key', { exact: true })).toHaveAttribute('type', 'password')
-
+  await expect(key).toHaveAttribute('type', 'password')
+  expect(await key.inputValue() === apiKey, 'The masked draft retains its original text').toBe(true)
+  await expect(dialog.getByRole('button', { name: 'Réessayer', exact: true })).toBeFocused()
+  await settle(page)
   expect(puts).toHaveLength(1)
-  expect(puts[0]).toEqual({ api_key: `  ${secretMarker}  ` })
+  await page.keyboard.press('Enter')
+
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('Clé API remplacée. La nouvelle clé reste à tester.', { exact: true })).toBeVisible()
+  await expect(trigger).toBeFocused()
+  await openReplacement()
+  await expect(key).toHaveValue('')
+  await expect(key).toHaveAttribute('type', 'password')
+  await dialog.getByRole('button', { name: 'Annuler', exact: true }).press('Enter')
+  await expect(trigger).toBeFocused()
+  expect(puts).toHaveLength(2)
+  expect(puts.every(body => Object.keys(body).length === 1 && body.api_key === apiKey), 'Both writes carry only the original key').toBe(true)
   expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
 

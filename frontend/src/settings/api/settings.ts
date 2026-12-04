@@ -346,6 +346,15 @@ function isTask(value: unknown): value is AITaskSettings {
 
 const UNCONFIRMED_CHANGE = 'Could not confirm the settings change. Refresh Settings before trying again.'
 
+export class AISettingsWriteError extends Error {
+  readonly status: 404 | 422
+
+  constructor(status: AISettingsWriteError['status'], message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
 async function writeAISettings(path: string, method: string, body?: object): Promise<Response> {
   let response: Response
   try {
@@ -360,10 +369,10 @@ async function writeAISettings(path: string, method: string, body?: object): Pro
     throw new Error(UNCONFIRMED_CHANGE)
   }
   if (response.ok) return response
-  if (response.status === 404) throw new Error('This provider no longer exists. Refresh Settings before trying again.')
+  if (response.status === 404) throw new AISettingsWriteError(404, 'This provider no longer exists. Refresh Settings before trying again.')
   if (response.status === 409) throw new Error('This provider is used by a task. Clear its selection before deleting it.')
   // Validation may be a fixed string or an application-owned detail object.
-  if (response.status === 422) throw new Error('These AI settings are invalid or unsupported. Please check your entries.')
+  if (response.status === 422) throw new AISettingsWriteError(422, 'These AI settings are invalid or unsupported. Please check your entries.')
   const error: unknown = await response.json().catch(() => null)
   const code = isRecord(error) && isRecord(error.detail) ? error.detail.code : null
   switch (code) {

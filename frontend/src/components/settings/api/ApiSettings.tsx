@@ -260,6 +260,7 @@ export function ApiSettings() {
         returnFocusId={providerActionsId(modal.provider.provider_key)}
         references={settings?.ai.tasks.filter((task) => task.provider_key === modal.provider.provider_key) ?? []}
         onUpdated={handleUpdated} onDeleted={handleDeleted} onCheckProviders={handleCheckProviders} onClose={closeModal}
+        onRefreshProviders={() => { closeModal(); handleRefresh() }}
         onKeyReplaced={() => { closeModal(); setNotice('providerKeyReplaced') }} />}
       {settings !== null && <PostingParseSettings key={loadedVersion} providers={settings.ai.providers} tasks={settings.ai.tasks}
         disabled={busy || loadFailed} onBegin={beginTaskWrite} onSaved={handleTaskSaved}
