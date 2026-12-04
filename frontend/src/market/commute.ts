@@ -59,11 +59,10 @@ const errorStatuses: Readonly<Record<string, number>> = {
   'market.commute_request_too_large': 413,
 }
 
-export const commuteModeNames = {
-  WALK: 'walk', BUS: 'bus', CABLE_CAR: 'cable car', COACH: 'coach', FERRY: 'ferry', FUNICULAR: 'funicular',
-  GONDOLA: 'gondola', MONORAIL: 'monorail', RAIL: 'train', SUBWAY: 'underground', TRAM: 'tram', TROLLEYBUS: 'trolleybus',
-} as const
-type CommuteMode = keyof typeof commuteModeNames
+const commuteModes = [
+  'WALK', 'BUS', 'CABLE_CAR', 'COACH', 'FERRY', 'FUNICULAR', 'GONDOLA', 'MONORAIL', 'RAIL', 'SUBWAY', 'TRAM', 'TROLLEYBUS',
+] as const
+type CommuteMode = typeof commuteModes[number]
 
 export class CommuteError extends Error {
   readonly code: string
@@ -135,7 +134,7 @@ function estimate(value: unknown, departureLocal: string): value is CommuteEstim
   if (value.status !== 'planned' || !timestamp(value.requested_at) || !timestamp(value.departure_at) || !timestamp(value.arrival_at) ||
     !/:00(?:\.0+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value.requested_at) ||
     typeof value.elapsed_seconds !== 'number' || !Number.isSafeInteger(value.elapsed_seconds) ||
-    !Array.isArray(value.modes) || !value.modes.every(mode => typeof mode === 'string' && Object.hasOwn(commuteModeNames, mode)) ||
+    !Array.isArray(value.modes) || !value.modes.every(mode => typeof mode === 'string' && commuteModes.some(known => known === mode)) ||
     !value.modes.some(mode => mode !== 'WALK')) return false
   const requested = microsecondInstant(value.requested_at)
   const departure = microsecondInstant(value.departure_at)

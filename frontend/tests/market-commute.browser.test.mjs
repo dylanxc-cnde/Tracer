@@ -120,6 +120,17 @@ for (const width of [1440, 900]) {
     await expect(fields.time).toHaveValue('')
     expect(estimates).toEqual([])
 
+    if (width === 900) {
+      const language = page.locator('.app-shell__language')
+      await language.selectOption('fr')
+      const frenchMap = page.getByRole('region', { name: 'Résultats cartographiques', exact: true })
+      await frenchMap.getByRole('button', { name: 'Rechercher un trajet', exact: true }).press('Enter')
+      await expect(frenchMap.getByRole('alert')).toHaveText('Confirmez le lieu de travail et renseignez les informations de départ.')
+      await expect(frenchMap.getByRole('checkbox', { name: 'Confirmer ce lieu de travail', exact: true })).toBeFocused()
+      await expect(frenchMap.getByText(/Coordonnées du lieu de travail 52,56°/)).toBeVisible()
+      expect(estimates).toEqual([])
+      await language.selectOption('en')
+    }
     await enterTrip(fields)
     for (const field of [fields.confirm.locator('..'), fields.origin, fields.date, fields.time, fields.check]) {
       const control = await field.boundingBox()
@@ -142,6 +153,18 @@ for (const width of [1440, 900]) {
     await page.screenshot({ path: testInfo.outputPath('market-commute-form.png'), animations: 'disabled' })
     await map.getByRole('region', { name: 'Planned commute' }).scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath('market-commute-result.png'), animations: 'disabled' })
+    if (width === 900) {
+      const language = page.locator('.app-shell__language')
+      await language.selectOption('fr')
+      const frenchMap = page.getByRole('region', { name: 'Résultats cartographiques', exact: true })
+      const journey = frenchMap.getByRole('region', { name: 'Trajet proposé', exact: true })
+      await expect(journey.getByText('14 minutes', { exact: true })).toBeVisible()
+      await expect(journey.getByText(/1 déc\. 2026.*09:05/)).toHaveAttribute('datetime', planned.departure_at)
+      await expect(frenchMap.getByRole('combobox', { name: 'Arrêt ou gare de départ', exact: true })).toHaveValue(routeSource.stations[0].id)
+      await expect(frenchMap.getByRole('link', { name: 'Conditions de réutilisation des horaires', exact: true })).toHaveAttribute('href', routeSource.timetable.license_url)
+      expect(estimates).toHaveLength(1)
+      await language.selectOption('en')
+    }
     await fields.time.fill('09:01')
     await expect(map.getByRole('heading', { name: 'Planned commute' })).toHaveCount(0)
     expect(estimates).toHaveLength(1)
@@ -266,7 +289,7 @@ test('NS-11 keeps a city-level location visible without requesting an estimate',
   })
   await job.getByRole('button', { name: 'Show on map', exact: true }).press('Enter')
   await expect(map.getByText(/Approximate city/)).toBeVisible()
-  await expect(map.getByText('Commute needs a verified workplace. This location is approximate.', { exact: true })).toBeVisible()
+  await expect(map.getByText('Choose an exact workplace to check the commute. This location is approximate.', { exact: true })).toBeVisible()
   await expect(commuteFields(map).confirm).toHaveCount(0)
   expect(requests).not.toContain(sourcePath)
   expect(estimates).toEqual([])
@@ -480,7 +503,7 @@ for (const width of [1440, 900]) {
     const refresh = page.getByRole('button', { name: 'Refresh observations', exact: true })
     const retry = page.getByRole('button', { name: 'Retry observation read', exact: true })
     const fields = commuteFields(map)
-    const stale = map.getByRole('alert').filter({ hasText: 'This confirmed workplace is no longer current.' })
+    const stale = map.getByRole('alert').filter({ hasText: 'This workplace has changed.' })
     try {
       await show.press('Enter')
       await fields.disclosure.press('Enter')
@@ -607,7 +630,7 @@ for (const width of [1440, 900]) {
     const refresh = page.getByRole('button', { name: 'Refresh observations', exact: true })
     const retry = page.getByRole('button', { name: 'Retry observation read', exact: true })
     const plan = map.getByRole('region', { name: 'Planned commute' })
-    const stale = map.getByRole('alert').filter({ hasText: 'This confirmed workplace is no longer current.' })
+    const stale = map.getByRole('alert').filter({ hasText: 'This workplace has changed.' })
     await fields.disclosure.press('Enter')
     await enterTrip(fields)
     await fields.check.press('Enter')
