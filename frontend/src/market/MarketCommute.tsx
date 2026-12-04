@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent, ToggleEvent } from 'react'
 import { useInformationHeight } from '../components/motion/useInformationHeight'
-import { formatDate } from '../presentation'
+import { dateDisplayOptions, formatDate } from '../presentation'
 import { CommuteError, getCommuteEstimate, getCommuteSource } from './commute'
 import type { CommuteEstimate, CommuteProvenance, CommuteSource, CommuteWorkplace } from './commute'
 import { useCommuteCopy } from './marketCommuteCopy'
@@ -39,7 +39,9 @@ function berlinJourneyTime(timestamp: string, berlinTime: Intl.DateTimeFormat, b
 function PlannedCommute({ result }: { result: Extract<CommuteEstimate, { status: 'planned' }> }) {
   const title = useId()
   const { copy, language } = useCommuteCopy()
-  const berlinTime = new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short', timeZone: berlinZone })
+  const berlinTime = new Intl.DateTimeFormat(language, {
+    ...dateDisplayOptions, hour: '2-digit', minute: '2-digit', timeZone: berlinZone,
+  })
   const berlinOffset = new Intl.DateTimeFormat(language, { timeZone: berlinZone, timeZoneName: 'longOffset' })
   const elapsedMinutes = new Intl.NumberFormat(language, { style: 'unit', unit: 'minute', unitDisplay: 'long' })
   const modeList = new Intl.ListFormat(language, { type: 'conjunction' })

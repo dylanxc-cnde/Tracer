@@ -214,6 +214,17 @@ for (const width of [1440, 900]) {
     expect(errors).toEqual([])
     await result.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath('berlin-clock-change.png'), animations: 'disabled' })
+    if (width === 1440) {
+      await page.locator('.app-shell__language').selectOption('de')
+      const germanJourney = page.getByRole('region', { name: 'Geplanter Arbeitsweg', exact: true })
+      const germanDeparture = germanJourney.locator('time').nth(0)
+      const germanArrival = germanJourney.locator('time').nth(1)
+      await expect(germanDeparture).toHaveText(/25\. Okt\. 2026, 02:05.*\+02:00$/)
+      await expect(germanArrival).toHaveText(/25\. Okt\. 2026, 02:05.*\+01:00$/)
+      await expect(germanDeparture).toHaveAttribute('datetime', repeated.departure_at)
+      await expect(germanArrival).toHaveAttribute('datetime', repeated.arrival_at)
+      expect(estimates).toHaveLength(1)
+    }
   })
 }
 

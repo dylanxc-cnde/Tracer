@@ -1,11 +1,12 @@
 const calendarDate = /^\d{4}-\d{2}-\d{2}$/
+export const dateDisplayOptions = { year: 'numeric', month: 'short', day: 'numeric' } as const
 
 function displayDate(value: string, language: string, includeTime: boolean) {
   const date = new Date(value)
   if (!Number.isFinite(date.getTime())) return ''
   const dateOnly = calendarDate.test(value)
   return new Intl.DateTimeFormat(language === 'en' ? 'en-GB' : language, {
-    year: 'numeric', month: 'short', day: 'numeric',
+    ...dateDisplayOptions,
     ...(dateOnly ? { timeZone: 'UTC' } : includeTime ? { hour: '2-digit', minute: '2-digit' } : {}),
   }).format(date)
 }
