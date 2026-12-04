@@ -117,7 +117,7 @@ export function PostingParseSettings({ providers, tasks, disabled, onBegin, onEn
     <section className="posting-parse-settings" aria-labelledby="posting-parse-title">
       <div className="posting-parse-settings__header">
         <h2 id="posting-parse-title" className="api-settings__section-title">{t('parsing')}</h2>
-        <button ref={editRef} type="button" disabled={blocked || isEditing} onClick={startDraft}
+        <button id="posting-parse-edit" ref={editRef} type="button" disabled={blocked || isEditing} onClick={startDraft}
           aria-expanded={isEditing} aria-controls={isEditing ? 'posting-parse-draft' : undefined}>{t('editParsing')}</button>
       </div>
       <div className="posting-parse-settings__summary">

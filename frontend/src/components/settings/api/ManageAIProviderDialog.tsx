@@ -30,17 +30,21 @@ export function ManageAIProviderDialog({ provider, mode, returnFocusId, referenc
   const [confirmed, setConfirmed] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [isChecking, setIsChecking] = useState(false)
-  const [error, setError] = useState<{ message: string; fromRequest?: boolean; keyAction?: 'retry' | 'refresh' | 'correct' } | null>(null)
+  const [error, setError] = useState<{ message: string; action?: 'retry' | 'refresh' | 'correct' } | null>(null)
   const [editCheck, setEditCheck] = useState<'needed' | 'failed' | 'missing' | AIProviderSettings | null>(null)
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const dismissFocusId = useRef<string | null>(null)
   const isMounted = useRef(false)
   const isSubmitting = useRef(false)
   const editing = mode === 'edit'
   const replacingKey = mode === 'key'
-  const title = editing ? t('editProvider') : replacingKey ? t('replaceProviderKey') : 'Delete provider'
-  const keyAction = error?.keyAction
-  const refreshRequired = keyAction === 'refresh'
-  const referenced = references.length > 0
+  const deleting = mode === 'delete'
+  const title = t(editing ? 'editProvider' : replacingKey ? 'replaceProviderKey' : 'deleteProvider')
+  const closeLabel = t(editing ? 'closeEditProvider' : replacingKey ? 'closeReplaceProviderKey' : 'closeDeleteProvider')
+  const errorAction = error?.action
+  const refreshRequired = errorAction === 'refresh'
+  const deleteBlocked = deleting && references.length > 0
+  const usedForParsing = references.some((selection) => selection.task === 'posting_parse')
   const busy = isSaving || isChecking
   const needsCheck = editCheck === 'needed' || editCheck === 'failed'
   const editBlocked = needsCheck || editCheck === 'missing'
@@ -50,28 +54,31 @@ export function ManageAIProviderDialog({ provider, mode, returnFocusId, referenc
     isMounted.current = true
     const dialog = dialogRef.current
     dialog?.showModal()
-    dialog?.querySelector<HTMLInputElement>('input:not(:disabled)')?.focus()
+    dialog?.querySelector<HTMLElement>('input:not(:disabled), #manage-provider-open-parsing')?.focus()
     return () => {
       isMounted.current = false
       dialog?.close()
-      // The menu item opener is unmounted. Restore the persistent row trigger,
-      // or the refresh action when a successful delete removed that row.
-      const trigger = document.getElementById(returnFocusId)
-      const target = trigger?.matches('button:enabled') ? trigger : document.getElementById('settings-refresh-providers')
+      const trigger = document.getElementById(dismissFocusId.current ?? returnFocusId)
+      const target = trigger && !trigger.matches(':disabled') ? trigger : document.getElementById('settings-refresh-providers')
       target?.focus()
     }
   }, [returnFocusId])
 
   useEffect(() => {
-    if (busy || (editCheck === null && !keyAction)) return
+    if (busy || (editCheck === null && !errorAction)) return
     const nextControl = needsCheck ? '#manage-provider-check'
       : editCheck === 'missing' ? '#manage-provider-cancel'
-      : keyAction === 'correct' ? '#manage-provider-key' : '#manage-provider-submit'
+      : errorAction === 'correct' ? '#manage-provider-key' : '#manage-provider-submit'
     dialogRef.current?.querySelector<HTMLElement>(nextControl)?.focus()
-  }, [busy, editCheck, keyAction, needsCheck])
+  }, [busy, editCheck, errorAction, needsCheck])
 
   function handleClose() {
     if (!isSubmitting.current) onClose()
+  }
+
+  function goToParsingSettings() {
+    dismissFocusId.current = document.getElementById('posting-parse-draft') ? 'posting-parse-draft' : 'posting-parse-edit'
+    handleClose()
   }
 
   async function handleCheck() {
@@ -98,7 +105,7 @@ export function ManageAIProviderDialog({ provider, mode, returnFocusId, referenc
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (isSubmitting.current || editBlocked || refreshRequired) return
+    if (isSubmitting.current || editBlocked || deleteBlocked || refreshRequired) return
     setError(null)
     setEditCheck(null)
     let invalidField: string | null = null
@@ -112,12 +119,12 @@ export function ManageAIProviderDialog({ provider, mode, returnFocusId, referenc
     } else if (replacingKey && !apiKey.trim()) {
       invalidField = 'manage-provider-key'
       message = t('providerKeyRequired')
-    } else if (mode === 'delete' && (referenced || !confirmed)) {
+    } else if (deleting && !confirmed) {
       invalidField = 'manage-provider-confirm-delete'
-      message = referenced ? 'Clear the task selections using this provider before deleting it.' : 'Confirm provider deletion.'
+      message = t('deleteProviderRequired')
     }
     if (message) {
-      setError({ message, fromRequest: false })
+      setError({ message })
       dialogRef.current?.querySelector<HTMLElement>(`#${invalidField}`)?.focus()
       return
     }
@@ -143,15 +150,15 @@ export function ManageAIProviderDialog({ provider, mode, returnFocusId, referenc
       }
     } catch (caught) {
       if (isMounted.current) {
+        const status = caught instanceof AISettingsWriteError ? caught.status : undefined
         if (editing) setEditCheck('needed')
         else if (replacingKey) {
-          const status = caught instanceof AISettingsWriteError ? caught.status : undefined
-          if (status === 404) setError({ message: t('providerMissing'), keyAction: 'refresh' })
-          else if (status === 422) setError({ message: t('providerKeyInvalid'), keyAction: 'correct' })
-          else setError({ message: t('providerKeyUncertain'), keyAction: 'retry' })
+          if (status === 404) setError({ message: t('providerMissing'), action: 'refresh' })
+          else if (status === 422) setError({ message: t('providerKeyInvalid'), action: 'correct' })
+          else setError({ message: t('providerKeyUncertain'), action: 'retry' })
         } else setError({
-          message: caught instanceof Error ? caught.message : 'Could not confirm the settings change. Refresh Settings before trying again.',
-          fromRequest: true,
+          message: t(status === 404 ? 'providerMissing' : status === 409 ? 'providerInUse' : 'providerDeleteUncertain'),
+          action: 'refresh',
         })
       }
     } finally {
@@ -161,21 +168,19 @@ export function ManageAIProviderDialog({ provider, mode, returnFocusId, referenc
   }
 
   const actionLabel = editing ? t('saveProviderChanges')
-    : refreshRequired ? t('refreshProviders') : keyAction === 'retry' ? t('retry') : title
+    : refreshRequired ? t('refreshProviders') : errorAction === 'retry' ? t('retry') : title
 
   return (
     <dialog ref={dialogRef} className="manage-provider-dialog" aria-labelledby="manage-provider-title"
       aria-describedby="manage-provider-description" onCancel={(event) => { event.preventDefault(); handleClose() }}>
       <header className="manage-provider-dialog__header">
         <h2 id="manage-provider-title">{title}</h2>
-        <button type="button" className="manage-provider-dialog__close"
-          aria-label={editing ? t('closeEditProvider') : replacingKey ? t('closeReplaceProviderKey') : `Close ${title.toLowerCase()}`}
+        <button type="button" className="manage-provider-dialog__close" aria-label={closeLabel}
           disabled={busy} onClick={handleClose}><IconX size={20} aria-hidden="true" /></button>
       </header>
       <form noValidate aria-busy={busy} onSubmit={handleSubmit}>
         <div className="manage-provider-dialog__fields">
           <p id="manage-provider-description">{provider.display_name} · {provider.provider === 'openai' ? 'OpenAI' : 'DeepSeek'}</p>
-          {mode === 'delete' && <p>The provider platform cannot be changed. Its existing configuration and credential identity are preserved.</p>}
           {editing && <>
             <label htmlFor="manage-provider-name">{t('display_name')}
               <input id="manage-provider-name" value={displayName} disabled={busy || editBlocked} required
@@ -191,30 +196,24 @@ export function ManageAIProviderDialog({ provider, mode, returnFocusId, referenc
           {replacingKey && <>
             <label htmlFor="manage-provider-key">{t('newProviderKey')}
               <input id="manage-provider-key" type="password" value={apiKey} disabled={busy || refreshRequired} required
-                aria-describedby={keyAction === 'correct' ? 'manage-provider-key-help manage-provider-error' : 'manage-provider-key-help'}
+                aria-describedby={errorAction === 'correct' ? 'manage-provider-key-help manage-provider-error' : 'manage-provider-key-help'}
                 autoComplete="new-password" spellCheck={false} autoCapitalize="none"
                 onChange={(event) => setApiKey(event.target.value)} />
             </label>
             <p id="manage-provider-key-help">{t('replaceProviderKeyHelp')}</p>
           </>}
-          {mode === 'delete' && <>
-            <p>Delete this provider configuration and its stored API key. This cannot be undone. No task will be automatically disconnected.</p>
-            {referenced ? <div role="alert">
-              <p>This provider is used by these tasks:</p>
-              <ul>{references.map((selection) => <li key={selection.task}>
-                {selection.task === 'posting_parse' ? 'Posting parsing' : selection.task}
-              </li>)}</ul>
-              <p>Clear the selection before deleting. Other task selections without an editor cannot be cleared here.</p>
-            </div> : <label className="manage-provider-dialog__confirmation" htmlFor="manage-provider-confirm-delete">
-              <input id="manage-provider-confirm-delete" type="checkbox" checked={confirmed} disabled={isSaving}
-                onChange={(event) => setConfirmed(event.target.checked)} />
-              I confirm deletion of this provider and its API key.
-            </label>}
+          {deleteBlocked && <p id="manage-provider-in-use" role="alert">
+            {t(references.every((selection) => selection.task === 'posting_parse') ? 'providerUsedForParsing' : 'providerInUse')}
+          </p>}
+          {deleting && !deleteBlocked && <>
+            <p id="manage-provider-delete-help">{t('deleteProviderHelp')}</p>
+            <label className="manage-provider-dialog__confirmation" htmlFor="manage-provider-confirm-delete">
+              <input id="manage-provider-confirm-delete" type="checkbox" checked={confirmed} disabled={busy || refreshRequired}
+                aria-describedby="manage-provider-delete-help" onChange={(event) => setConfirmed(event.target.checked)} />
+              {t('deleteProviderConfirmation')}
+            </label>
           </>}
-          {error && <div id="manage-provider-error" className="manage-provider-dialog__error" role="alert">
-            <p>{error.message}</p>
-            {error.fromRequest && <p>If the result is uncertain, close this dialog and refresh Settings before retrying. Refresh does not verify the stored API key.</p>}
-          </div>}
+          {error && <div id="manage-provider-error" className="manage-provider-dialog__error" role="alert"><p>{error.message}</p></div>}
           {needsCheck && <div className="manage-provider-dialog__error">
             <p role="alert">{t(editCheck === 'failed' ? 'providerCheckFailed' : 'providerEditUncertain')}</p>
             <button id="manage-provider-check" type="button" disabled={busy} onClick={() => void handleCheck()}>{t('providerCheck')}</button>
@@ -227,18 +226,19 @@ export function ManageAIProviderDialog({ provider, mode, returnFocusId, referenc
               : `${providerBudgetInput(editCheck.monthly_budget_usd, language)} USD`}</p>
           </div>}
           {isChecking && <p role="status">{t('providerReading')}</p>}
-          {isSaving && <p role="status">{mode === 'delete' ? 'Saving changes… Please keep this dialog open.'
-            : t(replacingKey ? 'providerKeySaving' : 'providerSaving')}</p>}
+          {isSaving && <p role="status">{t(deleting ? 'deletingProvider' : replacingKey ? 'providerKeySaving' : 'providerSaving')}</p>}
         </div>
         <footer className="manage-provider-dialog__footer">
-          <button id="manage-provider-cancel" type="button" disabled={busy} onClick={handleClose}>{mode === 'delete' ? 'Cancel' : t('cancelProvider')}</button>
-          <button id="manage-provider-submit" type={refreshRequired ? 'button' : 'submit'}
-            className={mode === 'delete' ? 'manage-provider-dialog__delete' : 'button--primary'}
-            aria-describedby={keyAction === 'retry' || refreshRequired ? 'manage-provider-error' : undefined}
+          <button id="manage-provider-cancel" type="button" disabled={busy} onClick={handleClose}>{t('cancelProvider')}</button>
+          {deleteBlocked && usedForParsing && <button id="manage-provider-open-parsing" type="button" className="button--primary"
+            aria-describedby="manage-provider-in-use" onClick={goToParsingSettings}>{t('goToParsing')}</button>}
+          {!deleteBlocked && <button id="manage-provider-submit" type={refreshRequired ? 'button' : 'submit'}
+            className={deleting && !refreshRequired ? 'manage-provider-dialog__delete' : 'button--primary'}
+            aria-describedby={errorAction === 'retry' || refreshRequired ? 'manage-provider-error' : undefined}
             onClick={refreshRequired ? onRefreshProviders : undefined}
-            disabled={busy || editBlocked || (mode === 'delete' && (referenced || !confirmed))}>
-            {isSaving ? (mode === 'delete' ? 'Saving…' : t('providerSavingButton')) : actionLabel}
-          </button>
+            disabled={busy || editBlocked || (deleting && !refreshRequired && !confirmed)}>
+            {isSaving ? t('providerSavingButton') : actionLabel}
+          </button>}
         </footer>
       </form>
     </dialog>

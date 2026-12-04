@@ -415,7 +415,8 @@ test('deleting an unreferenced provider requires confirmation and removes it', a
   expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
 
-test('deleting a referenced provider is blocked without any request', async ({ page, context, baseURL }) => {
+test('French provider deletion opens parsing settings when the provider is still in use', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
   const settings = {
     user: { display_name: null },
     ai: {
@@ -423,28 +424,41 @@ test('deleting a referenced provider is blocked without any request', async ({ p
       tasks: [{ task: 'posting_parse', provider_key: OPENAI_KEY, model: 'test_model' }],
     },
   }
-  const deletes = []
   const unexpectedRequests = []
 
-  // No DELETE handler: any accidental DELETE is recorded as unexpected and aborted.
+  // Any mutation is recorded as unexpected and aborted.
   await installMocks({ context, baseURL, settings, unexpectedRequests, handlers: {} })
 
-  await openApiSettings(page)
-  const providers = page.getByRole('list', { name: 'Saved providers' })
-  await expect(providers.getByRole('listitem')).toHaveCount(1)
-  await openProviderAction(page, 'OpenAI main', 'Delete provider')
+  await page.goto('/')
+  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('fr')
+  await page.getByRole('navigation', { name: 'Navigation principale' }).getByRole('button', { name: 'Paramètres', exact: true }).press('Enter')
+  await page.getByRole('navigation', { name: 'Rubriques des paramètres' }).getByRole('button', { name: 'API', exact: true }).press('Enter')
+  const row = providerRow(page, 'OpenAI main', 'Fournisseurs enregistrés')
+  await row.getByRole('button', { name: 'Actions pour OpenAI main', exact: true }).press('ArrowUp')
+  const remove = row.getByRole('menuitem', { name: 'Supprimer le fournisseur', exact: true })
+  await expect(remove).toBeFocused()
+  await page.keyboard.press('Enter')
 
-  const dialog = page.getByRole('dialog')
-  await expect(dialog.getByRole('heading', { name: 'Delete provider', exact: true })).toBeVisible()
-  await expect(dialog.getByRole('alert')).toContainText('Clear the selection before deleting')
+  const dialog = page.getByRole('dialog', { name: 'Supprimer le fournisseur', exact: true })
+  await expect(dialog.getByRole('alert')).toHaveText('L’analyse des offres utilise ce fournisseur.')
   await expect(dialog.getByRole('checkbox')).toHaveCount(0)
-  const submit = dialog.getByRole('button', { name: 'Delete provider', exact: true })
-  await expect(submit).toBeDisabled()
-  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
-
-  await expect(page.getByRole('dialog', { includeHidden: true })).toHaveCount(0)
-  await expect(providers.getByRole('listitem')).toHaveCount(1)
-  expect(deletes).toHaveLength(0)
+  await expect(dialog.getByRole('button', { name: 'Supprimer le fournisseur', exact: true })).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Accéder aux paramètres d’analyse', exact: true }).press('Enter')
+  await expect(dialog).toHaveCount(0)
+  const parsing = page.getByRole('region', { name: 'Analyse des offres', exact: true })
+  await expect(parsing.getByRole('button', { name: 'Modifier les paramètres d’analyse', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  const draft = parsing.getByRole('form')
+  await expect(draft.getByRole('combobox')).toHaveValue(OPENAI_KEY)
+  await expect(draft.getByRole('textbox')).toHaveValue('test_model')
+  await draft.getByRole('textbox').fill('brouillon_local')
+  await row.getByRole('button', { name: 'Actions pour OpenAI main', exact: true }).press('ArrowUp')
+  await expect(remove).toBeFocused()
+  await page.keyboard.press('Enter')
+  await dialog.getByRole('button', { name: 'Accéder aux paramètres d’analyse', exact: true }).press('Enter')
+  await expect(draft).toBeFocused()
+  await expect(draft.getByRole('textbox')).toHaveValue('brouillon_local')
+  await expect(row).toBeVisible()
   expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
 
@@ -824,7 +838,7 @@ test('French API key replacement can retry explicitly and reopens empty', async 
   expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
 
-test('deleting a provider the server reports as in-use shows a safe error', async ({ page, context, baseURL }) => {
+test('a provider deletion conflict offers to refresh without repeating the deletion', async ({ page, context, baseURL }) => {
   const settings = {
     user: { display_name: null },
     ai: {
@@ -837,12 +851,18 @@ test('deleting a provider the server reports as in-use shows a safe error', asyn
   }
   const deletes = []
   const unexpectedRequests = []
+  let settingsGets = 0
 
   await installMocks({
-    context, baseURL, settings, unexpectedRequests,
+    context, baseURL, unexpectedRequests,
+    settings: async route => {
+      settingsGets += 1
+      await route.fulfill({ json: settings })
+    },
     handlers: {
       [`DELETE http://127.0.0.1:8000/settings/ai/providers/${DEEPSEEK_KEY}`]: async (route) => {
         deletes.push(route.request().url())
+        settings.ai.providers[1].display_name = 'Refreshed DeepSeek name'
         await route.fulfill({ status: 409, json: { detail: { code: 'settings.ai_provider_in_use', message: 'test_secret_api_key' } } })
       },
     },
@@ -855,14 +875,19 @@ test('deleting a provider the server reports as in-use shows a safe error', asyn
 
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('checkbox', { name: /I confirm deletion/ }).check()
+  const initialGets = settingsGets
   await dialog.getByRole('button', { name: 'Delete provider', exact: true }).click()
 
   const alert = dialog.getByRole('alert')
-  await expect(alert).toContainText('This provider is used by a task. Clear its selection before deleting it.')
+  await expect(alert).toHaveText('A task still uses this provider.')
   await expect(alert).not.toContainText('test_secret_api_key')
-  await expect(dialog).toBeVisible()
-  await expect(dialog.locator('form')).toHaveAttribute('aria-busy', 'false')
-
+  await expect(dialog.getByRole('button', { name: 'Refresh providers', exact: true })).toBeFocused()
+  expect(settingsGets).toBe(initialGets)
+  await page.keyboard.press('Enter')
+  await expect(dialog).toHaveCount(0)
+  await expect(providers.getByRole('listitem')).toHaveCount(2)
+  await expect(providers.getByRole('heading', { name: 'Refreshed DeepSeek name', exact: true })).toBeVisible()
+  expect(settingsGets).toBe(initialGets + 1)
   expect(deletes).toHaveLength(1)
   expect(unexpectedRequests, 'All non-Vite requests must be explicitly mocked').toEqual([])
 })
@@ -2091,7 +2116,8 @@ async function captureSettingsLayoutEvidence({ page, context, baseURL }, testInf
   await expect(page.getByRole('dialog', { includeHidden: true })).toHaveCount(0)
 
   await openProviderAction(page, 'OpenAI main (DEMO)', 'Delete provider')
-  await expect(dialog.getByRole('alert')).toContainText('Clear the selection before deleting')
+  await expect(dialog.getByRole('alert')).toHaveText('Posting parsing uses this provider.')
+  await expect(dialog.getByRole('button', { name: 'Go to parsing settings', exact: true })).toBeVisible()
   geometry.states.deleteBlockedDialog = await expectReachable(dialog, viewport, 'Blocked delete dialog')
   await capture('delete-blocked-dialog')
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
