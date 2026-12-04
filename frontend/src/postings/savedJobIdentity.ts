@@ -1,12 +1,12 @@
 import { visiblePostingText } from '../components/posting-card/details/PostingCardFormatters'
 import type { PostingCard } from './types/postingCard'
 
-export function savedJobTitle(card: PostingCard) {
-  return visiblePostingText(card.posting_alias) ?? card.posting.identity.position_title?.value ?? 'Unknown position'
+export function savedJobTitle(card: PostingCard, unavailable = 'Unknown position') {
+  return visiblePostingText(card.posting_alias) ?? visiblePostingText(card.posting.identity.position_title?.value) ?? unavailable
 }
 
-export function savedJobCompany(card: PostingCard) {
-  return card.posting.identity.company_name?.value ?? 'Unknown company'
+export function savedJobCompany(card: PostingCard, unavailable = 'Unknown company') {
+  return visiblePostingText(card.posting.identity.company_name?.value) ?? unavailable
 }
 
 export function savedJobIdentity(card: PostingCard) {
@@ -22,6 +22,7 @@ export function savedJobIdentity(card: PostingCard) {
 export function jobIdentityDistinctions(
   jobs: ReturnType<typeof savedJobIdentity>[],
   fallback?: (cardKey: string) => string,
+  labels = { jobId: 'Job ID', noDetails: 'No distinguishing details recorded' },
 ) {
   const jobCounts = new Map<string, number>()
   const addressCounts = new Map<string, number>()
@@ -38,13 +39,13 @@ export function jobIdentityDistinctions(
   for (const { cardKey, address, jobId, jobKey, addressKey } of entries) {
     if (jobCounts.get(jobKey) === 1) continue
     const needsJobId = !address || (addressCounts.get(addressKey) ?? 0) > 1
-    const jobIdLabel = needsJobId ? fallback?.(cardKey) ?? (jobId ? `Job ID: ${jobId}` : null) : null
-    const distinction = [address, jobIdLabel].filter(Boolean).join(' · ') || 'No distinguishing details recorded'
+    const jobIdLabel = needsJobId ? fallback?.(cardKey) ?? (jobId ? `${labels.jobId}: ${jobId}` : null) : null
+    const distinction = [address, jobIdLabel].filter(Boolean).join(' · ') || labels.noDetails
     distinctions.set(cardKey, distinction)
   }
   return distinctions
 }
 
-export function savedJobDistinctions(cards: PostingCard[]) {
-  return jobIdentityDistinctions(cards.map(savedJobIdentity))
+export function savedJobDistinctions(cards: PostingCard[], labels?: { jobId: string; noDetails: string }) {
+  return jobIdentityDistinctions(cards.map(savedJobIdentity), undefined, labels)
 }

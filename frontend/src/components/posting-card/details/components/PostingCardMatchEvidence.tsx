@@ -1,27 +1,41 @@
-import { formatCompensationOrigin, matchTargetLabel } from '../PostingCardFormatters'
-import { importanceLabels, matchDimensionLabels, statusLabels } from '../../../../profile/types/profileMatch'
+import { formatCardFact, formatCompensationEntry, formatWeeklyHours, matchTargetLabel, visiblePostingText } from '../PostingCardFormatters'
+import { formatDate } from '../../../../presentation'
+import type { Language } from '../../../../firstVisitLanguage'
 import type { EvidenceReference, Judgment, MatchGroup, MatchRecord, MatchTarget } from '../../../../profile/types/profileMatch'
+import { matchGroupName, useMatchEvidenceCopy, type MatchEvidenceCopy } from './matchEvidenceCopy'
 
-const ruleLabels = { all_of: 'All core items (AND)', any_of: 'One core option (OR)', unknown: 'Relationship unknown' }
-
-function basis(record: MatchRecord, ref: EvidenceReference): string {
+function basis(record: MatchRecord, ref: EvidenceReference, copy: MatchEvidenceCopy): string {
   const entry = ref.kind === 'profile' ? record.profile_snapshot?.evidence.find(e => e.evidence_id === ref.entry_id)
     : record.goal_snapshot?.constraints.find(e => e.constraint_id === ref.entry_id)
-  return entry ? `${entry.label}${entry.description ? ` — ${entry.description}` : ''}` : 'Evidence unavailable in this snapshot'
+  return entry ? `${entry.label}${entry.description ? ` — ${entry.description}` : ''}` : copy('unavailableEvidence')
 }
 
-function preferenceFacts(record: MatchRecord, target: MatchTarget): string {
+function preferenceFacts(record: MatchRecord, target: MatchTarget, language: Language, copy: MatchEvidenceCopy): string {
   const kind = record.goal_snapshot?.constraints.find(e => e.constraint_id === target.constraint_id)?.kind
   const p = record.posting_snapshot
   const w = p.work_conditions
+  const absent = copy('absentFact')
   switch (kind) {
-    case 'work_type': return [p.classification.role_families?.value.join(', '), p.classification.workload_type?.value].filter(Boolean).join(' · ') || 'Not stated'
-    case 'location': return [w.primary_address?.value, ...(w.address_candidates ?? [])].filter(Boolean).join(' · ') || 'Not stated'
-    case 'office': return w.work_modes?.value.join(', ') || 'Not stated'
-    case 'hours': return [w.weekly_hours ? `${w.weekly_hours.minimum ?? '?'}–${w.weekly_hours.maximum ?? '?'} hours/week` : null, w.schedule?.value].filter(Boolean).join(' · ') || 'Not stated'
-    case 'availability': return [w.start_on?.value, w.duration?.value].filter(Boolean).join(' · ') || 'Not stated'
-    case 'salary': return (p.compensation.entries ?? []).map(e => `${e.compensation_type}: ${e.minimum_amount ?? '?'}–${e.maximum_amount ?? '?'} ${e.currency ?? 'currency unknown'} / ${e.period ?? 'period unknown'} (${e.pay_basis}); ${e.applicable_groups.join(', ') || 'groups not stated'}; ${e.payment_conditions ?? 'conditions not stated'} · ${formatCompensationOrigin(e.origin)}`).join(' · ') || 'Not stated'
-    default: return 'No confirmed Goal constraint'
+    case 'work_type': {
+      const families = p.classification.role_families?.value.map(value => formatCardFact(value, language))
+      const workload = p.classification.workload_type?.value
+      return [...(families ?? []), workload && formatCardFact(workload, language)].filter(Boolean).join(' · ') || absent
+    }
+    case 'location': return [w.primary_address?.value, ...(w.address_candidates ?? [])].filter(Boolean).join(' · ') || absent
+    case 'office': return w.work_modes?.value.map(value => formatCardFact(value, language)).join(' · ') || absent
+    case 'hours': return [w.weekly_hours && formatWeeklyHours(w.weekly_hours, language), w.schedule?.value].filter(Boolean).join(' · ') || absent
+    case 'availability': {
+      const start = w.start_on?.value
+      const date = start && /^\d{4}-\d{2}-\d{2}$/.test(start) ? formatDate(start, language) || start : start
+      return [date, w.duration?.value].filter(Boolean).join(' · ') || absent
+    }
+    case 'salary': return (p.compensation.entries ?? []).map(entry => {
+      const origin = copy(entry.origin === 'source' ? 'fromSource' : entry.origin === 'user_defined' ? 'fromUser' : 'originUnknown')
+      const amount = formatCompensationEntry(entry, language) ?? [...entry.applicable_groups, absent].join(' · ')
+      return [`${formatCardFact(entry.compensation_type, language)}: ${amount}`, entry.payment_conditions, origin]
+        .filter(Boolean).join(' · ')
+    }).join(' · ') || absent
+    default: return copy('absentPreference')
   }
 }
 
@@ -32,25 +46,27 @@ type Props = {
 }
 
 export function PostingCardMatchEvidence({ match, onEdit, editDisabled = false }: Props) {
+  const { copy, language } = useMatchEvidenceCopy()
   return <>
-    <p className="posting-match__legend">Met: confirmed evidence satisfies the condition. Partially met: confirmed related evidence is insufficient. Confirmed gap: explicitly not satisfied. Unknown: insufficient information. Not applicable: explicitly irrelevant with a reason.</p>
     {match.groups.map(group => {
       const result = match.summary.groups.find(g => g.group_id === group.group_id)
       const source = group.dimension === 'qualification' || group.label === 'work_type' ? match.posting_snapshot.classification.source : group.dimension === 'capability' ? match.posting_snapshot.requirements.source : group.label === 'salary' ? match.posting_snapshot.compensation.source : match.posting_snapshot.work_conditions.source
+      const importance = result?.importance ?? group.importance
       return <details className="posting-match__group" key={group.group_id}>
-        <summary>{matchDimensionLabels[group.dimension]} · {group.label} <span className={`posting-match__status posting-match__status--${result?.status ?? 'unknown'}`}>{statusLabels[result?.status ?? 'unknown']}</span></summary>
-        <p>{importanceLabels[result?.importance ?? group.importance]} · {ruleLabels[group.item_rule]} · Examples do not decide the group result.</p>
-        {source?.excerpts.length > 0 && <details><summary>Posting source context (snapshot)</summary>{source.excerpts.map((excerpt, index) => <p key={index}>{excerpt}</p>)}</details>}
+        <summary>{copy(group.dimension)} · {matchGroupName(group, copy)} <span className={`posting-match__status posting-match__status--${result?.status ?? 'unknown'}`}>{copy(result?.status ?? 'unknown')}</span></summary>
+        <p>{copy(importance === 'unknown' ? 'priorityUnknown' : importance)} · {copy(group.item_rule === 'unknown' ? 'unclearRule' : group.item_rule)} · {copy('examples')}</p>
+        {source?.excerpts.length > 0 && <details><summary>{copy('source')}</summary>{source.excerpts.map((excerpt, index) => <p key={index}>{excerpt}</p>)}</details>}
         {group.targets.map(target => {
           const judgment = match.judgments.find(j => j.target_id === target.target_id)
-          const label = matchTargetLabel(group, target)
+          const savedLabel = matchTargetLabel(group, target)
+          const label = !visiblePostingText(target.label) && savedLabel === 'Eligibility not stated' ? copy('unstatedEligibility') : savedLabel
           return <div className="posting-match__target" key={target.target_id}>
-            <div className="posting-match__heading"><strong>{label}{target.is_example ? ' (example)' : ''}</strong><span className={`posting-match__status posting-match__status--${judgment?.status ?? 'unknown'}`}>{statusLabels[judgment?.status ?? 'unknown']}</span></div>
-            {group.dimension === 'preference' && <p>{group.label === 'salary' ? 'Saved compensation' : 'Posting facts'}: {preferenceFacts(match, target)}</p>}
-            {!target.posting_available && <p>Posting information missing. This cannot be confirmed as satisfied or a gap.</p>}
-            <p>{judgment?.confirmed_at ? 'User-confirmed judgment' : 'Not yet confirmed'}{judgment?.reason ? ` — ${judgment.reason}` : ''}</p>
-            {judgment?.evidence.length ? <ul>{judgment.evidence.map(ref => <li key={`${ref.kind}:${ref.entry_id}`}>{basis(match, ref)}</li>)}</ul> : <p>No linked confirmed evidence.</p>}
-            {onEdit && <button type="button" disabled={editDisabled} onClick={event => onEdit(group, target, judgment, event.currentTarget)}>Confirm or correct {label}</button>}
+            <div className="posting-match__heading"><strong>{target.is_example ? copy('example', label) : label}</strong><span className={`posting-match__status posting-match__status--${judgment?.status ?? 'unknown'}`}>{copy(judgment?.status ?? 'unknown')}</span></div>
+            {group.dimension === 'preference' && <p>{copy(group.label === 'salary' ? 'savedPay' : 'postingFacts', preferenceFacts(match, target, language, copy))}</p>}
+            {!target.posting_available && <p>{copy('unavailablePosting')}</p>}
+            <p>{copy(judgment?.confirmed_at ? 'confirmedJudgment' : 'unconfirmedJudgment')}{judgment?.reason ? ` — ${judgment.reason}` : ''}</p>
+            {judgment?.evidence.length ? <ul>{judgment.evidence.map(ref => <li key={`${ref.kind}:${ref.entry_id}`}>{basis(match, ref, copy)}</li>)}</ul> : <p>{copy('noLinkedEvidence')}</p>}
+            {onEdit && <button type="button" disabled={editDisabled} onClick={event => onEdit(group, target, judgment, event.currentTarget)}>{copy('editJudgment', label)}</button>}
           </div>
         })}
       </details>

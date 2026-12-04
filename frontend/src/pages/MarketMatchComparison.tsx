@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import type { Ref } from 'react'
 import { PostingCardMatchEvidence } from '../components/posting-card/details/components/PostingCardMatchEvidence'
+import { matchGroupName, useMatchEvidenceCopy } from '../components/posting-card/details/components/matchEvidenceCopy'
+import { useCardDetailCopy } from '../components/posting-card/details/cardDetailCopy'
 import { MarketDecisionForm } from '../market/MarketDecisionForm'
 import type { DecisionObservationRef } from '../market/decisions'
 import { getPostingCard, MissingPostingCardError, PostingCardEditWorkspaceError } from '../postings/api/postings'
 import type { PostingCard } from '../postings/types/postingCard'
 import { getPostingMatch, MissingPostingMatchCardError } from '../profile/api/profileMatch'
-import { importanceLabels, matchDimensionLabels } from '../profile/types/profileMatch'
 import type { MatchView } from '../profile/types/profileMatch'
+import { formatDateTime } from '../presentation'
+import { useJobPageCopy } from './jobPageCopy'
 import { savedJobCompany, savedJobTitle } from './marketJobs'
+import { useMarketMatchCopy } from './marketMatchCopy'
 import './MarketMatchComparison.css'
 
 type Side = 'reference' | 'related'
@@ -23,7 +27,7 @@ type Props = {
   revealOnOpen?: boolean
   workspaceFile?: string
   decisionObservation?: DecisionObservationRef & { observedOn: string; publisher: string }
-  relatedLabel?: string
+  manuallySelected?: boolean
   referenceDistinction?: string
   relatedDistinction?: string
   missingCardKeys: ReadonlySet<string>
@@ -59,6 +63,10 @@ function MarketMatchColumn({ card, side, label, distinction, read, action, busy,
   onAction: (kind: CardAction) => void
   onOpenMatchInLibrary: () => void
 }) {
+  const { copy, language } = useMarketMatchCopy()
+  const { copy: evidenceCopy } = useMatchEvidenceCopy()
+  const { copy: cardCopy } = useCardDetailCopy()
+  const { copy: jobCopy } = useJobPageCopy()
   const heading = useRef<HTMLHeadingElement>(null)
   const bindLibraryAction = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return
@@ -70,58 +78,63 @@ function MarketMatchColumn({ card, side, label, distinction, read, action, busy,
   const match = view?.match
   const coverage = match?.summary.evidence_coverage
   const gaps = match?.summary.groups.filter(group => group.status === 'missing' || group.status === 'partial')
-  const staleReasons = { posting: 'posting', profile: 'Profile', goal: 'Goal', rules: 'rules', card_missing: 'job deleted' }
+  const matchDate = match && formatDateTime(match.updated_at, language)
+  const changes = view?.stale ? view.stale_reasons.map(reason => copy(reason)) : []
 
   return <article className="market-comparison__job" aria-labelledby={`market-comparison-${side}`}>
     <p className="market-comparison__label">{label}</p>
-    <h4 id={`market-comparison-${side}`} ref={heading} tabIndex={-1}>{savedJobTitle(card)}</h4>
-    <p>{[savedJobCompany(card), distinction].filter(Boolean).join(' · ')}</p>
-    {!missing && read.status === 'loading' && <p role="status">Loading saved match…</p>}
+    <h4 id={`market-comparison-${side}`} ref={heading} tabIndex={-1}>{savedJobTitle(card, jobCopy('unknownPosition'))}</h4>
+    <p>{[savedJobCompany(card, jobCopy('unknownCompany')), distinction].filter(Boolean).join(' · ')}</p>
+    {!missing && read.status === 'loading' && <p role="status">{copy('loading')}</p>}
     {!missing && read.status === 'failed' && <div>
-      <p role="alert" className="posting-match__error">{read.workspace
-        ? 'Could not verify the original workspace. Reopen it and retry this saved match.'
-        : 'Could not load this saved match.'}</p>
+      <p role="alert" className="posting-match__error">{copy(read.workspace ? 'originalFile' : 'readFailed')}</p>
       <button className="market-page__action" type="button" onClick={event => {
         if (document.activeElement === event.currentTarget) heading.current?.focus({ preventScroll: true })
         onRetry()
-      }}>Retry saved match</button>
+      }}>{copy('retry')}</button>
     </div>}
-    {missing && <p role="status">This saved job is no longer available.</p>}
-    {!missing && view && !match && <p>No saved match review for this job.</p>}
+    {missing && <p role="status">{jobCopy('jobUnavailable')}</p>}
+    {!missing && view && !match && <p>{copy('empty')}</p>}
     {match && <>
-      <p className="posting-match__versions">Review {match.version}, saved revision {match.revision} · Profile {match.inputs.profile_revision} · Goal {match.inputs.goal_revision} · Rules {match.inputs.rule_revision}</p>
-      {!missing && view.stale && <p className="posting-match__stale">Saved review needs re-evaluation{view.stale_reasons.length > 0 ? `: ${view.stale_reasons.map(reason => staleReasons[reason]).join(', ')}` : ''}.</p>}
-      {coverage && <p>{coverage.unknown} still unknown · {coverage.linked} of {coverage.total} judgments linked to confirmed evidence</p>}
-      {gaps && gaps.length > 0 && <ul className="market-comparison__gaps" aria-label="Gaps and conflicts">
-        {gaps.map(group => <li key={group.group_id}>
-          {matchDimensionLabels[group.dimension]} · {match.groups.find(item => item.group_id === group.group_id)?.label.replaceAll('_', ' ') ?? 'Unknown group'} · {importanceLabels[group.importance]}
-        </li>)}
+      <p className="posting-match__versions">{copy('reviewVersion', match.version, match.revision)}
+        {matchDate && <> · <time dateTime={match.updated_at}>{matchDate}</time></>}
+      </p>
+      {!missing && view.stale && <p className="posting-match__stale">{changes.length
+        ? copy('needsReviewBecause', new Intl.ListFormat(language).format(changes)) : copy('needsReview')}</p>}
+      {coverage && <p>{copy('coverage', coverage.unknown, coverage.linked, coverage.total)}</p>}
+      {gaps && gaps.length > 0 && <ul className="market-comparison__gaps" aria-label={copy('gaps')}>
+        {gaps.map(group => {
+          const sourceGroup = match.groups.find(item => item.group_id === group.group_id)
+          return <li key={group.group_id}>
+            {evidenceCopy(group.dimension)} · {sourceGroup ? matchGroupName(sourceGroup, evidenceCopy) : copy('unknownGroup')} · {evidenceCopy(group.importance === 'unknown' ? 'priorityUnknown' : group.importance)}
+          </li>
+        })}
       </ul>}
       <details className="market-comparison__evidence">
-        <summary>Review saved evidence</summary>
+        <summary>{copy('evidence')}</summary>
         <PostingCardMatchEvidence match={match} />
       </details>
     </>}
     {view && !missing && (!match || view.stale) && <button className="market-page__action" type="button" ref={bindLibraryAction}
-      onClick={onOpenMatchInLibrary}>Open match in Card library</button>}
+      onClick={onOpenMatchInLibrary}>{copy('openInLibrary')}</button>}
     {view && <>
       <button className="market-page__action" type="button" aria-disabled={busy || missing}
-        onClick={() => onAction('follow-up')}>Plan follow-up</button>
+        onClick={() => onAction('follow-up')}>{cardCopy('planFollowUp')}</button>
       <button className="market-page__action" type="button" aria-disabled={busy || missing}
-        onClick={() => onAction('application')}>Record application</button>
+        onClick={() => onAction('application')}>{cardCopy('recordApplication')}</button>
     </>}
-    {action?.status === 'loading' && <p role="status">Reading current Card…</p>}
+    {action?.status === 'loading' && <p role="status">{jobCopy('openingCard')}</p>}
     {action?.status === 'failed' && <p role="alert" className="posting-match__error">
-      {action.workspace ? 'Could not verify the original workspace. Reopen it and try this action again.'
-        : action.kind === 'follow-up' ? 'Could not read the current Card. Try planning again.'
-          : 'Could not read the current Card. Try recording again.'}
+      {action.workspace ? jobCopy('originalJobFile') : copy(action.kind === 'follow-up' ? 'followUpFailed' : 'applicationFailed')}
     </p>}
   </article>
 }
 
 export function MarketMatchComparison({ ref, reference, related, revealOnOpen = false, workspaceFile, decisionObservation,
-  relatedLabel = 'Related job', referenceDistinction, relatedDistinction, missingCardKeys,
+  manuallySelected = false, referenceDistinction, relatedDistinction, missingCardKeys,
   onClose, onCardMissing, onActionStart, onPlanFollowUp, onRecordApplication, onOpenMatchInLibrary }: Props) {
+  const { copy } = useMarketMatchCopy()
+  const { copy: jobCopy } = useJobPageCopy()
   const [reads, setReads] = useState<Record<Side, MatchRead>>({ reference: { status: 'loading' }, related: { status: 'loading' } })
   const [actions, setActions] = useState<Partial<Record<Side, ActionRead>>>({})
   const heading = useRef<HTMLHeadingElement>(null)
@@ -219,7 +232,9 @@ export function MarketMatchComparison({ ref, reference, related, revealOnOpen = 
     leftBasis.profile.profile_id === rightBasis.profile.profile_id &&
     leftBasis.profile.revision === rightBasis.profile.revision && leftBasis.goal.goal_id === rightBasis.goal.goal_id &&
     leftBasis.goal.revision === rightBasis.goal.revision && leftBasis.rules === rightBasis.rules
-  const available = (referenceMissing || reads.reference.status === 'ready') && (relatedMissing || reads.related.status === 'ready')
+  const bothReviewsExist = !referenceMissing && !relatedMissing
+    && reads.reference.status === 'ready' && reads.reference.view.match
+    && reads.related.status === 'ready' && reads.related.view.match
   const actionPending = actions.reference?.status === 'loading' || actions.related?.status === 'loading'
 
   function handleOpenInLibrary(cardKey: string) {
@@ -230,17 +245,15 @@ export function MarketMatchComparison({ ref, reference, related, revealOnOpen = 
 
   return <section id="market-match-comparison" className="market-comparison posting-match" aria-labelledby="market-match-comparison-title">
     <div className="posting-match__heading">
-      <h3 id="market-match-comparison-title" ref={heading} tabIndex={-1}>Saved match comparison</h3>
-      <button type="button" className="market-page__action" onClick={onClose}>Close comparison</button>
+      <h3 id="market-match-comparison-title" ref={heading} tabIndex={-1}>{copy('title')}</h3>
+      <button type="button" className="market-page__action" onClick={onClose}>{copy('close')}</button>
     </div>
-    {available && <p role="status" className="market-comparison__basis">{comparable
-      ? 'Both saved matches use the same confirmed Profile, Goal and rules.'
-      : 'These saved matches cannot be compared on the same confirmed inputs.'}</p>}
+    {bothReviewsExist && <p role="status" className="market-comparison__basis">{copy(comparable ? 'sameBasis' : 'differentBasis')}</p>}
     <div className="market-comparison__columns">
-      <MarketMatchColumn card={reference} side="reference" label="Reference job" distinction={referenceDistinction} read={reads.reference} action={actions.reference} busy={actionPending} missing={referenceMissing}
+      <MarketMatchColumn card={reference} side="reference" label={copy('reference')} distinction={referenceDistinction} read={reads.reference} action={actions.reference} busy={actionPending} missing={referenceMissing}
         onRetry={() => void loadMatch('reference', referenceKey)} onAction={kind => void handleAction('reference', referenceKey, kind)}
         onOpenMatchInLibrary={() => handleOpenInLibrary(referenceKey)} />
-      <MarketMatchColumn card={related} side="related" label={relatedLabel} distinction={relatedDistinction} read={reads.related} action={actions.related} busy={actionPending} missing={relatedMissing}
+      <MarketMatchColumn card={related} side="related" label={copy(manuallySelected ? 'selected' : 'related')} distinction={relatedDistinction} read={reads.related} action={actions.related} busy={actionPending} missing={relatedMissing}
         onRetry={() => void loadMatch('related', relatedKey)} onAction={kind => void handleAction('related', relatedKey, kind)}
         onOpenMatchInLibrary={() => handleOpenInLibrary(relatedKey)} />
     </div>
@@ -248,8 +261,8 @@ export function MarketMatchComparison({ ref, reference, related, revealOnOpen = 
       compared={comparable ? { reference: leftBasis.match, related: rightBasis.match } : null}
       pair={{ reference: referenceKey, related: relatedKey }}
       jobs={{
-        reference: [savedJobTitle(reference), referenceDistinction, savedJobCompany(reference)].filter(Boolean).join(' · '),
-        related: [savedJobTitle(related), relatedDistinction, savedJobCompany(related)].filter(Boolean).join(' · '),
+        reference: [savedJobTitle(reference, jobCopy('unknownPosition')), referenceDistinction, savedJobCompany(reference, jobCopy('unknownCompany'))].filter(Boolean).join(' · '),
+        related: [savedJobTitle(related, jobCopy('unknownPosition')), relatedDistinction, savedJobCompany(related, jobCopy('unknownCompany'))].filter(Boolean).join(' · '),
       }}
       onReloadComparison={() => {
         if (!referenceMissing) void loadMatch('reference', referenceKey)

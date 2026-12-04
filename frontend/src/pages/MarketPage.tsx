@@ -32,8 +32,10 @@ type ObservationPosition = { viewport: HTMLElement; openerTop: number }
 type ObservationComparison = { card: PostingCard; focusTargets: FocusTargets; position?: ObservationPosition;
   previousReference: string; returnTo?: MarketObservationReturn }
 type Comparison = { reference: PostingCard; related: PostingCard; manuallySelected: boolean; referenceDistinction?: string; relatedDistinction?: string }
+type DetailProblem = 'jobUnavailable' | 'originalJobFile' | 'jobOpenFailed'
 type Detail = (
-  | (MarketJobRead & { missing?: boolean; focusTargets?: FocusTargets })
+  | { status: 'loading'; cardKey: string }
+  | { status: 'failed'; cardKey: string; problem: DetailProblem; focusTargets?: FocusTargets }
   | { status: 'opened'; card: PostingCard; focusTargets: FocusTargets; observationPosition?: ObservationPosition;
     observationReturn?: MarketObservationReturn }
 ) & { scope: DetailScope }
@@ -61,9 +63,11 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
   observationWorkspaceFile?: string
   onReviewObservedSource: (source: ObservedPostingReference, returnTo: MarketObservationReturn) => void
   onOpenMarketObservation: (origin: MarketCardOrigin) => void
-  returnAction?: { label: string; onReturn: () => void }
+  returnAction?: { kind: 'backActivity' | 'backSavedCard'; onReturn: () => void }
 }) {
   const { t, copy } = useJobPageCopy()
+  const jobId = copy('jobId')
+  const noDetails = copy('noDistinction')
   const [savedJobs, setSavedJobs] = useState<SavedJobs>({ status: 'loading', workspaceFile: observationWorkspaceFile })
   const savedJobsWorkspaceFile = savedJobs.workspaceFile
   const verifiedMarketWorkspace = useRef(observationWorkspaceFile)
@@ -249,13 +253,12 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
           status: 'failed',
           cardKey,
           scope,
-          missing,
           focusTargets: missing && document.activeElement === opener ? focusTargets : undefined,
-          message: missing
-            ? 'This saved job is no longer available.'
+          problem: missing
+            ? 'jobUnavailable'
             : error instanceof PostingCardEditWorkspaceError && savedJobsWorkspaceFile
-              ? 'Could not verify the original workspace. Reopen it and try this job again.'
-              : 'Could not open the saved job. Try again.',
+              ? 'originalJobFile'
+              : 'jobOpenFailed',
         })
       }
     } finally {
@@ -306,10 +309,10 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     return current === listed ? savedJobs.cards : savedJobs.cards.map(card => card === listed ? current : card)
   }, [savedJobs, observationComparison, missingCardKeys])
   const domainCards = useMemo(() => savedCardsWithRoleDomains(cards), [cards])
-  const optionDistinctions = useMemo(() => savedJobDistinctions(cards), [cards])
+  const optionDistinctions = useMemo(() => savedJobDistinctions(cards, { jobId, noDetails }), [cards, jobId, noDetails])
   const reference = domainCards.find(({ card }) => card.card_key === referenceKey)
   const referenceTitle = reference
-    ? [savedJobTitle(reference.card), optionDistinctions.get(referenceKey)].filter(Boolean).join(' · ')
+    ? [savedJobTitle(reference.card, copy('unknownPosition')), optionDistinctions.get(referenceKey)].filter(Boolean).join(' · ')
     : null
   const referenceDomains = reference?.domains
   const relatedJobs = referenceDomains?.size ? domainCards.flatMap(({ card, domains }) => {
@@ -319,7 +322,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
       .map(([, label]) => label)
     return sharedDomains.length ? [{ card, sharedDomains }] : []
   }) : []
-  const resultDistinctions = savedJobDistinctions(relatedJobs.map(({ card }) => card))
+  const resultDistinctions = savedJobDistinctions(relatedJobs.map(({ card }) => card), { jobId, noDetails })
   const comparedKey = comparison?.related.card_key
   const currentReference = comparison && cards.find(card => card.card_key === comparison.reference.card_key)
   const currentRelated = comparison && cards.find(card => card.card_key === comparison.related.card_key)
@@ -330,7 +333,9 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     ? { file_sha256: observedReturn.observation.file_sha256, posting_id: observedPostingId,
       observedOn: observedReturn.observation.observed_on, publisher: observedReturn.observation.source.name }
     : undefined
-  const missingNotice = detail?.status === 'failed' && detail.missing ? detail.message : null
+  const detailRead: MarketJobRead | null = detail?.status === 'failed' ? { ...detail, message: copy(detail.problem) }
+    : detail?.status === 'loading' ? detail : null
+  const missingNotice = detail?.status === 'failed' && detail.problem === 'jobUnavailable' ? copy('jobUnavailable') : null
 
   function handleCompareJob(card: PostingCard, trigger: HTMLButtonElement, manuallySelected = false) {
     if (!reference) return
@@ -354,7 +359,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
     <div className="market-page">
       <h1 className="page-title">{t('market')}</h1>
       {returnAction && <div className="market-page__return">
-        <button className="market-page__action" type="button" onClick={returnAction.onReturn}>{returnAction.label}</button>
+        <button className="market-page__action" type="button" onClick={returnAction.onReturn}>{copy(returnAction.kind)}</button>
       </div>}
       <MarketEvidenceExplorer returnTo={returnTo} briefFileSha256={briefFileSha256} cardOrigin={cardOrigin}
         workspaceFile={observationWorkspaceFile ?? savedJobsWorkspaceFile} workspaceReceipt={verifiedMarketWorkspace}
@@ -367,12 +372,12 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         onDismissCard={() => dismissDetails('observation')}
         onDismissTrackingCard={discardPendingDetail}
         missingCardKeys={missingCardKeys}
-        cardRead={detail?.scope === 'observation' && detail.status !== 'opened' ? detail : null} />
+        cardRead={detail?.scope === 'observation' ? detailRead : null} />
       <MarketNationalContext />
       <MarketWatchlist
         ref={watchlist}
         cards={cards}
-        detailRead={detail?.scope === 'watchlist' && detail.status !== 'opened' ? detail : null}
+        detailRead={detail?.scope === 'watchlist' ? detailRead : null}
         onOpenJob={(cardKey, opener) => void handleOpenJob(cardKey, opener, 'watchlist')}
         onDismiss={() => dismissDetails('watchlist')}
       />
@@ -381,9 +386,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
         <p className="market-page__description">{copy('compareDomains')}</p>
         {savedJobs.status === 'loading' && <p role="status">{copy('loadingJobs')}</p>}
         {savedJobs.status === 'failed' && <>
-          <p className="market-page__error" role="alert">{savedJobs.workspace
-            ? 'Could not verify the original workspace. Reopen it and retry loading saved jobs.'
-            : copy('jobsReadFailed')}</p>
+          <p className="market-page__error" role="alert">{copy(savedJobs.workspace ? 'originalJobsFile' : 'jobsReadFailed')}</p>
           <button className="market-page__action" type="button" onClick={handleRetryList}>{copy('retryJobs')}</button>
         </>}
         {cards.length > 0 && <label className="market-page__reference market-page__reference--related">
@@ -391,7 +394,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
           <select ref={referenceSelect} value={referenceKey} onChange={(event) => handleReferenceChange(event.target.value)}>
             <option value="">{copy('chooseSavedJob')}</option>
             {cards.map((card) => <option key={card.card_key} value={card.card_key}>
-              {[savedJobTitle(card), optionDistinctions.get(card.card_key), savedJobCompany(card)].filter(Boolean).join(' · ')}
+              {[savedJobTitle(card, copy('unknownPosition')), optionDistinctions.get(card.card_key), savedJobCompany(card, copy('unknownCompany'))].filter(Boolean).join(' · ')}
             </option>)}
           </select>
         </label>}
@@ -407,14 +410,14 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
           aria-labelledby="market-related-jobs-title"
         >
           {relatedJobs.map(({ card, sharedDomains }) => {
-            const title = savedJobTitle(card)
+            const title = savedJobTitle(card, copy('unknownPosition'))
             const distinction = resultDistinctions.get(card.card_key)
-            const status = detail?.scope === 'related' && detail.status !== 'opened' && detail.cardKey === card.card_key ? detail : null
+            const status = detail?.scope === 'related' && detailRead?.cardKey === card.card_key ? detailRead : null
             const isOpening = status?.status === 'loading'
             return <li key={card.card_key} className="market-page__job">
               <div className="market-page__job-copy">
                 <h3 id={`market-related-${card.card_key}`}>{title}</h3>
-                <p className="market-page__company">{savedJobCompany(card)}</p>
+                <p className="market-page__company">{savedJobCompany(card, copy('unknownCompany'))}</p>
                 {distinction && <p id={`market-related-context-${card.card_key}`} className="market-page__job-distinction">{distinction}</p>}
                 <dl className="market-page__reason">
                   <dt>{copy('sharedDomains')}</dt>
@@ -442,7 +445,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
           revealOnOpen={Boolean(observationComparison)}
           workspaceFile={savedJobsWorkspaceFile}
           decisionObservation={decisionObservation}
-          relatedLabel={comparison.manuallySelected ? 'Selected job' : undefined}
+          manuallySelected={comparison.manuallySelected}
           referenceDistinction={currentReference ? optionDistinctions.get(currentReference.card_key) : comparison.referenceDistinction}
           relatedDistinction={currentRelated ? optionDistinctions.get(currentRelated.card_key) : comparison.relatedDistinction}
           missingCardKeys={missingCardKeys} onClose={handleCloseComparison}
@@ -454,7 +457,7 @@ export function MarketPage({ onPlanFollowUp, onRecordApplication, onOpenMatchInL
       {savedJobsWorkspaceFile && <MarketSavedDecisions key={savedJobsWorkspaceFile} workspace={savedJobsWorkspaceFile} />}
       {savedJobs.status === 'ready' && <MarketRoleDomains
         cards={domainCards}
-        detailRead={detail?.scope === 'role-domains' && detail.status !== 'opened' ? detail : null}
+        detailRead={detail?.scope === 'role-domains' ? detailRead : null}
         missingJobNotice={detail?.scope === 'role-domains' ? missingNotice : null}
         onOpenJob={(cardKey, opener, groupTrigger) => void handleOpenJob(cardKey, opener, 'role-domains', groupTrigger)}
         onDismiss={() => dismissDetails('role-domains')}

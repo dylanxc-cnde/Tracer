@@ -1783,6 +1783,7 @@ for (const width of [1440, 900]) {
       await expect(columns.first()).toContainText('No saved match review for this job.')
     }
     await expect(columns.nth(1)).toContainText('No saved match review for this job.')
+    await expect(comparison.locator('.market-comparison__basis')).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath('observed-saved-comparison.png'), animations: 'disabled' })
     await comparison.getByRole('button', { name: 'Close comparison', exact: true }).press('Enter')
     await expect(comparison).toHaveCount(0)

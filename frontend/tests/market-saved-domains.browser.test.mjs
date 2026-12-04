@@ -6,7 +6,7 @@ const API = 'http://127.0.0.1:8000'
 const CARDS = '/posting/card'
 const WATCHLIST = '/posting/watchlist'
 const DISCLOSURE = 'Role domains in saved jobs'
-const MISSING = 'Saved Cards without recorded domains'
+const MISSING = 'Saved jobs with no work area'
 const LONG_DOMAIN = 'Öffentliche Mobilitätsplanung und barrierefreie Fahrgastinformationssysteme im Schienenpersonennahverkehr'
 
 function savedCard(id, title, domains) {
@@ -145,8 +145,8 @@ for (const width of [1440, 900]) {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     const { main, summary, chart, calls, unexpected, diagnostics } = await enterMarket({ page, context, baseURL }, cards)
-    const denominator = chart.getByText('Based on 5 saved Cards.', { exact: true })
-    const list = chart.getByRole('list', { name: 'Recorded role domains', exact: true })
+    const denominator = chart.getByText('Based on 5 saved jobs.', { exact: true })
+    const list = chart.getByRole('list', { name: 'Work areas', exact: true })
     const rows = list.getByRole('listitem')
     await expect(denominator).toBeHidden()
     await main.getByRole('combobox', { name: 'Reference saved job', exact: true }).press('Tab')
@@ -154,7 +154,7 @@ for (const width of [1440, 900]) {
     await page.keyboard.press('Enter')
     await expect(summary).toBeFocused()
     await expect(denominator).toBeVisible()
-    await expect(chart.getByText('A Card can count in more than one domain.', { exact: true })).toBeVisible()
+    await expect(chart.getByText('A job can appear in more than one work area.', { exact: true })).toBeVisible()
     await expect(rows).toHaveCount(3)
     for (const [domain, count] of [['Datenanalyse', 3], [LONG_DOMAIN, 2], ['Unternehmenskommunikation', 1]]) {
       const row = rows.filter({ has: page.getByText(domain, { exact: true }) })
@@ -175,6 +175,16 @@ for (const width of [1440, 900]) {
     await expect(summary).toBeFocused()
     await page.keyboard.press('Enter')
     await expect(denominator).toBeVisible()
+    if (width === 900) {
+      await page.locator('.app-shell__language').selectOption('fr')
+      const localizedChart = main.getByText('Domaines d’activité des offres enregistrées', { exact: true }).locator('..')
+      await expect(localizedChart.getByText('D’après 5 offres enregistrées.', { exact: true })).toBeVisible()
+      await expect(localizedChart.getByText('Offres enregistrées sans domaine d’activité', { exact: true })).toBeVisible()
+      const domains = localizedChart.getByRole('list', { name: 'Domaines d’activité', exact: true })
+      await domains.getByRole('button', { name: 'Datenanalyse 3 sur 5', exact: true }).press('Enter')
+      const jobs = localizedChart.getByRole('list', { name: 'Offres enregistrées dans le domaine Datenanalyse', exact: true })
+      await expect(jobs.getByRole('button', { name: `Voir l’offre enregistrée: ${positionTitle(cards[0])}`, exact: true })).toBeVisible()
+    }
     expect(calls).toEqual([CARDS])
     expect(unexpected).toEqual([])
     expect(diagnostics).toEqual([])
@@ -191,10 +201,10 @@ for (const { label, savedCards } of [
     await expect(summary).toBeFocused()
     await expect(chart.getByRole('listitem')).toHaveCount(0)
     if (savedCards.length === 0) {
-      await expect(chart.getByText('No saved Cards to compare.', { exact: true })).toBeVisible()
+      await expect(chart.getByText('Save a job to see its work areas.', { exact: true })).toBeVisible()
       await expect(chart.getByText(MISSING, { exact: true })).toHaveCount(0)
     } else {
-      await expect(chart.getByText('Based on 2 saved Cards.', { exact: true })).toBeVisible()
+      await expect(chart.getByText('Based on 2 saved jobs.', { exact: true })).toBeVisible()
       await expect(chart.getByText(MISSING, { exact: true }).locator('..')
         .getByText('2 of 2', { exact: true })).toBeVisible()
     }
@@ -236,7 +246,7 @@ for (const width of [1440, 900]) {
     await page.keyboard.press('Enter')
     await expect(data).toBeFocused()
     await expect(data).toHaveAttribute('aria-expanded', 'true')
-    const dataList = await expectContributors(chart, 'Saved Cards in Datenanalyse', cards.slice(0, 3))
+    const dataList = await expectContributors(chart, 'Saved jobs in Datenanalyse', cards.slice(0, 3))
     expect(calls).toEqual([CARDS])
     await dataList.scrollIntoViewIfNeeded()
     expect(await chart.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
@@ -258,7 +268,7 @@ for (const width of [1440, 900]) {
     await expect(data).toHaveAttribute('aria-expanded', 'false')
     await expect(dataList).toHaveCount(0)
     await expect(mobility).toBeFocused()
-    await expectContributors(chart, `Saved Cards in ${LONG_DOMAIN}`, [fresh, cards[1]])
+    await expectContributors(chart, `Saved jobs in ${LONG_DOMAIN}`, [fresh, cards[1]])
 
     await missing.press('Enter')
     await expect(mobility).toHaveAttribute('aria-expanded', 'false')
@@ -294,7 +304,7 @@ for (const action of ['switching groups', 'collapsing the chart']) {
     try {
       await summary.press('Enter')
       await data.press('Enter')
-      const list = await expectContributors(chart, 'Saved Cards in Datenanalyse', cards.slice(0, 3))
+      const list = await expectContributors(chart, 'Saved jobs in Datenanalyse', cards.slice(0, 3))
       await savedJobControl(list, saved).press('Enter')
       await expect.poll(() => calls).toEqual([CARDS, path])
       if (action === 'switching groups') {
@@ -313,13 +323,13 @@ for (const action of ['switching groups', 'collapsing the chart']) {
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(chart.getByRole('alert')).toHaveCount(0)
     if (action === 'switching groups') {
-      const list = await expectContributors(chart, `Saved Cards in ${LONG_DOMAIN}`, cards.slice(0, 2))
+      const list = await expectContributors(chart, `Saved jobs in ${LONG_DOMAIN}`, cards.slice(0, 2))
       await expect(savedJobControl(list, saved)).toBeEnabled()
       await expect(mobility).toBeFocused()
     } else {
       await summary.press('Enter')
       await expect(data).toHaveAttribute('aria-expanded', 'false')
-      await expect(chart.getByRole('list', { name: 'Saved Cards in Datenanalyse', exact: true })).toHaveCount(0)
+      await expect(chart.getByRole('list', { name: 'Saved jobs in Datenanalyse', exact: true })).toHaveCount(0)
     }
     expect(calls).toEqual([CARDS, path])
     expect(unexpected).toEqual([])
@@ -341,7 +351,7 @@ for (const width of [1440, 900]) {
       { alias: '', address: berlin, jobId: 'BE-21', detail: `${berlin} · Job ID: BE-21` },
       { alias: '  ', address: dresden, jobId: 'DD-42', detail: dresden },
       { alias: '\u200b', jobId: 'DE-63', detail: 'Job ID: DE-63' },
-      { alias: null, detail: 'No distinguishing details recorded' },
+      { alias: null, detail: 'No distinguishing details' },
       { alias: null, address: berlin, jobId: 'BE-84', detail: `${berlin} · Job ID: BE-84` },
       { alias, address: berlin },
     ]
@@ -369,7 +379,7 @@ for (const width of [1440, 900]) {
 
     await summary.press('Enter')
     await chart.getByRole('button', { name: 'Datenanalyse 6 of 6', exact: true }).press('Enter')
-    const contributors = chart.getByRole('list', { name: 'Saved Cards in Datenanalyse', exact: true })
+    const contributors = chart.getByRole('list', { name: 'Saved jobs in Datenanalyse', exact: true })
     const rows = contributors.getByRole('listitem')
     await expect(rows).toHaveCount(cases.length)
     for (const [index, testCase] of cases.entries()) {
@@ -418,7 +428,7 @@ test('Market role-domain drilldown retries a failed Card read from the same keyb
   })
   await summary.press('Enter')
   await domainControl(chart, 'Datenanalyse', 3).press('Enter')
-  const list = chart.getByRole('list', { name: 'Saved Cards in Datenanalyse', exact: true })
+  const list = chart.getByRole('list', { name: 'Saved jobs in Datenanalyse', exact: true })
   const opener = savedJobControl(list, saved)
   await opener.press('Enter')
   const alert = list.getByRole('alert')
@@ -471,7 +481,7 @@ for (const width of [1440, 900]) {
     await expectContributors(main, relatedName, cards.slice(1, 3))
 
     await summary.press('Enter')
-    await expect(chart.getByText('Based on 6 saved Cards.', { exact: true })).toBeVisible()
+    await expect(chart.getByText('Based on 6 saved jobs.', { exact: true })).toBeVisible()
     await expect(domainControl(chart, 'Datenanalyse', 3, 6)).toBeVisible()
     await domainControl(chart, MISSING, 2, 6).press('Enter')
     const missingList = await expectContributors(chart, MISSING, cards.slice(3))
@@ -497,7 +507,7 @@ for (const width of [1440, 900]) {
     await expect(savedJobControl(missingList, cards[4])).toBeFocused()
     await page.keyboard.press('Enter')
     await expect(dialog).toHaveCount(0)
-    await expect(chart.getByText('Based on 5 saved Cards.', { exact: true })).toBeVisible()
+    await expect(chart.getByText('Based on 5 saved jobs.', { exact: true })).toBeVisible()
     await expect(chart.getByRole('alert')).toHaveText('This saved job is no longer available.')
     await expect(chart.getByText(MISSING, { exact: true }).locator('..')
       .getByText('0 of 5', { exact: true })).toBeVisible()
@@ -511,7 +521,7 @@ for (const width of [1440, 900]) {
     await chart.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath('role-domain-current-counts.png'), animations: 'disabled' })
     await domainControl(chart, 'Datenanalyse', 4, 5).press('Enter')
-    await expectContributors(chart, 'Saved Cards in Datenanalyse', [...cards.slice(0, 3), updatedCard])
+    await expectContributors(chart, 'Saved jobs in Datenanalyse', [...cards.slice(0, 3), updatedCard])
     expect(calls).toEqual([CARDS, updatedPath, deletedPath])
     expect(unexpected).toEqual([])
     expectOnlyDetailDiagnostic(diagnostics, deletedPath, 404)
@@ -553,7 +563,7 @@ for (const { status, width } of [{ status: 200, width: 1440 }, { status: 404, wi
     const dialog = page.getByRole('dialog')
     await expect(dialog).toHaveCount(0)
     await expect(data).toBeFocused()
-    await expect(chart.getByText('Based on 6 saved Cards.', { exact: true })).toBeVisible()
+    await expect(chart.getByText('Based on 6 saved jobs.', { exact: true })).toBeVisible()
     await expect(chart.getByRole('alert')).toHaveCount(0)
 
     await missing.press('Enter')
@@ -565,7 +575,7 @@ for (const { status, width } of [{ status: 200, width: 1440 }, { status: 404, wi
     await expect(dialog).toHaveCount(0)
     await expectContributors(chart, MISSING, cards.slice(3))
     await expect(data).toBeVisible()
-    await expect(chart.getByText('Based on 6 saved Cards.', { exact: true })).toBeVisible()
+    await expect(chart.getByText('Based on 6 saved jobs.', { exact: true })).toBeVisible()
     expect(calls).toEqual([CARDS, updatedPath, deletedPath])
     expect(unexpected).toEqual([])
     expectOnlyDetailDiagnostic(diagnostics, deletedPath, 503)
@@ -682,7 +692,7 @@ for (const { width, status, inInitialList, retry } of [
     await summary.press('Enter')
     await expect(summary).toBeFocused()
     const total = resultCount + 1
-    await expect(chart.getByText(`Based on ${total} saved Cards.`, { exact: true })).toBeVisible()
+    await expect(chart.getByText(`Based on ${total} saved jobs.`, { exact: true })).toBeVisible()
     await expect(domainControl(chart, 'Datenanalyse', total, total)).toBeVisible()
     await expect(chart.getByText(STALE_DOMAIN, { exact: true })).toHaveCount(0)
     expect(await chart.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)

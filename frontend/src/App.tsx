@@ -329,8 +329,8 @@ function AppShell({ setLanguage }: { setLanguage: (language: Language) => void }
           observationWorkspaceFile={marketWorkspace(location)}
           onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={handleReviewObservedSource}
           onOpenMarketObservation={handleOpenMarketObservation}
-          returnAction={location.activityCardReturn ? { label: 'Back to Activity', onReturn: handleReturnToActivity }
-            : location.libraryCardReturn ? { label: 'Back to saved Card', onReturn: handleReturnToSavedCard } : undefined} />}
+          returnAction={location.activityCardReturn ? { kind: 'backActivity', onReturn: handleReturnToActivity }
+            : location.libraryCardReturn ? { kind: 'backSavedCard', onReturn: handleReturnToSavedCard } : undefined} />}
         {currentPage === 'posting-import' && <Suspense fallback={<p role="status">{t('loadImport')}</p>}>
           <PostingImportPage marketSource={location.marketSource}
             onOpenApiSettings={() => setLocation({ page: 'settings', importSettingsReturn: location })}

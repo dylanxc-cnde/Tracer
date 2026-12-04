@@ -267,7 +267,7 @@ test('Market identifies same-address Related jobs by saved job ID and preserves 
   for (const [saved, detail] of [
     [first, `${BERLIN_ADDRESS} · Job ID: BE-DEMO-130`],
     [second, `${BERLIN_ADDRESS} · Job ID: BE-DEMO-131`],
-    [unidentified, 'No distinguishing details recorded'],
+    [unidentified, 'No distinguishing details'],
   ]) {
     await expect(reference.locator(`option[value="${saved.card_key}"]`)).toHaveText(`${MATCHING_TITLE} · ${detail} · ${company}`)
     await expect(related.getByText(detail, { exact: true })).toBeVisible()
@@ -278,8 +278,8 @@ test('Market identifies same-address Related jobs by saved job ID and preserves 
 })
 
 const matchPath = card => `/matching/card/${card.card_key}`
-const SAME_INPUTS = 'Both saved matches use the same confirmed Profile, Goal and rules.'
-const DIFFERENT_INPUTS = 'These saved matches cannot be compared on the same confirmed inputs.'
+const SAME_INPUTS = 'Both reviews use the same profile and preferences.'
+const DIFFERENT_INPUTS = 'Update the saved reviews to compare them on the same basis.'
 const MATCH_EVIDENCE = 'Auswertung barrierefreier Nahverkehrsdaten für eine interdisziplinäre kommunale Fahrgaststudie (DEMO)'
 const MATCH_QUOTE = 'Erfahrung in der Aufbereitung und statistischen Auswertung regionaler Verkehrsdaten erforderlich (DEMO)'
 
@@ -682,8 +682,8 @@ for (const width of [1440, 900]) {
     const comparison = comparisonIn(main)
     const left = matchColumn(page, comparison, REFERENCE)
     const right = matchColumn(page, comparison, NEAR)
-    await expect(left.getByRole('alert')).toContainText('original workspace')
-    await expect(right.getByRole('alert')).toContainText('original workspace')
+    await expect(left.getByRole('alert')).toContainText('the data file that contains this review')
+    await expect(right.getByRole('alert')).toContainText('the data file that contains this review')
     await expect(comparison.getByText(/^Review 9,/)).toHaveCount(0)
     activeFile = originalFile
     await left.getByRole('button', { name: 'Retry saved match', exact: true }).press('Enter')
@@ -711,7 +711,7 @@ for (const width of [1440, 900]) {
       const plan = right.getByRole('button', { name: 'Plan follow-up', exact: true })
       const draft = page.getByRole('form', { name: 'Add event', exact: true })
       await plan.press('Enter')
-      await expect(right.getByRole('alert')).toContainText('original workspace')
+      await expect(right.getByRole('alert')).toContainText('the data file that contains this job')
       await expect(draft).toHaveCount(0)
       activeFile = originalFile
       await plan.press('Enter')
@@ -798,6 +798,16 @@ for (const width of [1440, 900]) {
     await relatedMatch.getByText('Posting source context (snapshot)', { exact: true }).press('Enter')
     await expect(relatedMatch.getByText(MATCH_QUOTE, { exact: true })).toBeVisible()
     await expect(comparison.getByRole('button', { name: /^(Start local review|Review current inputs|Re-evaluate current inputs|Confirm or correct .+|Save judgment)$/ })).toHaveCount(0)
+    if (tablet) {
+      const language = page.locator('.app-shell__language')
+      await language.selectOption('fr')
+      const localized = main.getByRole('region', { name: 'Comparaison des évaluations enregistrées', exact: true })
+      const localizedRelated = localized.getByRole('article', { name: NEAR, exact: true })
+      await expect(localized.getByRole('button', { name: 'Prévoir un suivi', exact: true })).toHaveCount(2)
+      await expect(localizedRelated.getByText(`Appréciation confirmée — ${nearReason}`, { exact: true })).toBeVisible()
+      await expect(localizedRelated.getByText(MATCH_QUOTE, { exact: true })).toBeVisible()
+      await language.selectOption('en')
+    }
     expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
     await comparison.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath('market-saved-match-comparison.png'), animations: 'disabled' })
@@ -807,7 +817,7 @@ for (const width of [1440, 900]) {
       await expect(referenceMatch.getByRole('button', { name: 'Plan follow-up', exact: true })).toBeEnabled()
       const plan = relatedMatch.getByRole('button', { name: 'Plan follow-up', exact: true })
       await plan.press('Enter')
-      await expect(relatedMatch.getByRole('alert')).toHaveText('Could not read the current Card. Try planning again.')
+      await expect(relatedMatch.getByRole('alert')).toHaveText('Could not load this job. Try planning again.')
       await expect(plan).toBeFocused()
       expect(calls.slice(beforeClosing.length)).toEqual([nearPath])
       await plan.press('Enter')
@@ -885,7 +895,7 @@ for (const width of [1440, 900]) {
     await expect(other.getByText('Review saved evidence', { exact: true })).toBeVisible()
     if (tablet) {
       await enter.press('Enter')
-      await expect(choice.getByRole('alert')).toHaveText('Could not read the current Card. Try recording again.')
+      await expect(choice.getByRole('alert')).toHaveText('Could not load this job. Try recording again.')
       await expect(enter).toBeFocused()
       await expect(other.getByText('Review saved evidence', { exact: true })).toBeVisible()
       expect(calls).not.toContain(writePath)
@@ -955,7 +965,7 @@ test('Market ignores an older saved match response after a reference change', as
     await expect(matchColumn(page, comparison, cards.older.posting_alias)).toBeVisible()
     await expect(matchColumn(page, comparison, cards.older.posting_alias).getByText('No saved match review for this job.', { exact: true })).toBeVisible()
     await expect(matchColumn(page, comparison, NEAR)).toContainText(/Review 6.*revision 3/i)
-    await expect(comparison.getByText(DIFFERENT_INPUTS, { exact: true })).toBeVisible()
+    await expect(comparison.locator('.market-comparison__basis')).toHaveCount(0)
   } finally {
     releaseOld.resolve()
   }
@@ -1002,7 +1012,7 @@ test('Market preserves saved match evidence and restores focus when the follow-u
   await expect(plan).toBeDisabled()
   await expect(library).toHaveCount(0)
   await expect(reference.locator(`option[value="${cards.near.card_key}"]`)).toHaveCount(0)
-  await expect(comparison.getByText(DIFFERENT_INPUTS, { exact: true })).toBeVisible()
+  await expect(comparison.locator('.market-comparison__basis')).toHaveCount(0)
   expect(calls.slice(1, 3).sort()).toEqual([matchPath(cards.reference), matchPath(cards.near)].sort())
   expect(calls.slice(3)).toEqual([nearPath])
   expect(unexpected).toEqual([])
@@ -1178,7 +1188,7 @@ for (const width of [1440, 900]) {
     const record = side.getByRole('button', { name: 'Record application', exact: true })
     await record.press('Enter')
     if (width === 900) {
-      await expect(side.getByRole('alert')).toHaveText('Could not read the current Card. Try recording again.')
+      await expect(side.getByRole('alert')).toHaveText('Could not load this job. Try recording again.')
       await expect(record).toBeFocused()
       await expect(main.getByRole('form', { name: 'Record application', exact: true })).toHaveCount(0)
       await record.press('Enter')
