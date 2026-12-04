@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useCardDetailCopy } from '../cardDetailCopy'
 import './PostingCardAboutCompany.css'
 import { PostingCardDeleteConfirmation } from './PostingCardDeleteConfirmation'
@@ -34,6 +34,7 @@ export function PostingCardAboutCompany({
 }: PostingCardAboutCompanyProps) {
   const { copy } = useCardDetailCopy()
   const [pendingDeleteIndustryId, setPendingDeleteIndustryId] = useState<string | null>(null)
+  const deleteTrigger = useRef<HTMLButtonElement>(null)
   const pendingDeleteIndustry = industryTagsDraft.find(
     (industry) => industry.id === pendingDeleteIndustryId,
   )
@@ -60,10 +61,10 @@ export function PostingCardAboutCompany({
             </span>
             <textarea
               className="posting-card-about-company__input"
-              aria-label="Company summary"
+              aria-label={copy('companySummary')}
               value={companySummaryDraft}
               disabled={isSavingCardChanges}
-              placeholder="Add a company summary"
+              placeholder={copy('addCompanySummary')}
               onChange={(event) => onCompanySummaryChange(event.target.value)}
             />
           </>
@@ -84,8 +85,8 @@ export function PostingCardAboutCompany({
             <button
               className="posting-card-about-company__add-industry button--primary"
               type="button"
-              aria-label="Add industry"
-              title="Add industry"
+              aria-label={copy('addIndustry')}
+              title={copy('addIndustry')}
               disabled={isSavingCardChanges}
               onClick={onIndustryAdd}
             >
@@ -106,15 +107,15 @@ export function PostingCardAboutCompany({
                       className="posting-card-about-company__pill-value posting-card-about-company__pill-value--sizing"
                       aria-hidden="true"
                     >
-                      {industry.value || 'New industry'}
+                      {industry.value || copy('newIndustry')}
                     </span>
                     <input
                       className="posting-card-about-company__pill-input"
                       type="text"
-                      aria-label={`Industry ${index + 1}`}
+                      aria-label={copy('industryNumber', index + 1)}
                       value={industry.value}
                       disabled={isSavingCardChanges}
-                      placeholder="New industry"
+                      placeholder={copy('newIndustry')}
                       autoFocus={industry.value.length === 0}
                       onChange={(event) => onIndustryChange(industry.id, event.target.value)}
                     />
@@ -123,11 +124,14 @@ export function PostingCardAboutCompany({
                   <button
                     className="posting-card-about-company__delete-industry-button"
                     type="button"
-                    aria-label={`Delete industry ${index + 1}`}
-                    title="Delete industry"
+                    aria-label={copy('deleteIndustryNumber', index + 1)}
+                    title={copy('deleteIndustry')}
                     aria-expanded={pendingDeleteIndustryId === industry.id}
                     disabled={isSavingCardChanges}
-                    onClick={() => setPendingDeleteIndustryId(industry.id)}
+                    onClick={(event) => {
+                      deleteTrigger.current = event.currentTarget
+                      setPendingDeleteIndustryId(industry.id)
+                    }}
                   >
                     <span aria-hidden="true">×</span>
                   </button>
@@ -157,9 +161,12 @@ export function PostingCardAboutCompany({
         {isEditing && pendingDeleteIndustry !== undefined && (
           <div className="posting-card-about-company__delete-confirmation">
             <PostingCardDeleteConfirmation
-              message={`Delete “${pendingDeleteIndustry.value || 'New industry'}”?`}
+              message={copy('confirmDeleteNamed', pendingDeleteIndustry.value || copy('newIndustry'))}
               isDisabled={isSavingCardChanges}
-              onCancel={() => setPendingDeleteIndustryId(null)}
+              onCancel={() => {
+                setPendingDeleteIndustryId(null)
+                deleteTrigger.current?.focus()
+              }}
               onConfirm={() => handleDeleteIndustry(pendingDeleteIndustry.id)}
             />
           </div>
@@ -180,10 +187,10 @@ export function PostingCardAboutCompany({
               </span>
               <textarea
                 className="posting-card-about-company__input"
-                aria-label="Company size"
+                aria-label={copy('companySizeLabel')}
                 value={employeeRangeDraft}
                 disabled={isSavingCardChanges}
-                placeholder="Add company size"
+                placeholder={copy('addCompanySize')}
                 onChange={(event) => onEmployeeRangeChange(event.target.value)}
               />
             </>

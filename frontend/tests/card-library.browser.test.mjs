@@ -220,6 +220,31 @@ for (const { width, locale, details, at, editLabel, titleLabel, dayLabel, saveLa
   })
 }
 
+test('Keeping a company industry in French returns keyboard focus to its delete button', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const industry = 'ÖPNV · mobilité · 公共交通'
+  const card = savedCard(A_KEY, A_IMPORT, 'Offre synthétique')
+  card.posting.identity.company_name = { origin: 'source', value: 'Atelier 王' }
+  card.posting.company.industry_tags = [{ origin: 'source', value: industry }]
+  const { unexpected } = await openCardLibrary({ page, context, baseURL }, {
+    [`GET ${LIST_PATH}`]: route => route.fulfill({ json: [card] }),
+    [`GET ${A_PATH}`]: route => route.fulfill({ json: card }),
+  })
+  await page.locator('.app-shell__language').selectOption('fr')
+  await page.getByRole('button', { name: 'Voir la fiche: Offre synthétique chez Atelier 王', exact: true }).press('Enter')
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Modifier la fiche', exact: true }).press('Enter')
+  const remove = dialog.getByRole('button', { name: 'Supprimer le secteur 1', exact: true })
+  await remove.press('Enter')
+  const confirmation = dialog.getByRole('group', { name: `Supprimer « ${industry} » ?`, exact: true })
+  await page.keyboard.press('Tab')
+  await expect(confirmation.getByRole('button', { name: 'Conserver', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(remove).toBeFocused()
+  await expect(dialog.getByRole('textbox', { name: 'Secteur 1', exact: true })).toHaveValue(industry)
+  expect(unexpected).toEqual([])
+})
+
 for (const width of [1440, 900]) {
   test(`R009-01 Card library uses visible saved titles at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
