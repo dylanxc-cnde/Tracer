@@ -245,6 +245,38 @@ test('Keeping a company industry in French returns keyboard focus to its delete 
   expect(unexpected).toEqual([])
 })
 
+test('French application lists keep their original text and restore keyboard focus', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const listings = [
+    ['required_documents', 'Zeugnis · attestation · 证书', 'Pièce à fournir 1', 'Supprimer la pièce à fournir 1', 'Supprimer cette pièce à fournir ?'],
+    ['special_instructions', 'Betreff · mobilité · 公共交通', 'Consigne particulière 1', 'Supprimer la consigne particulière 1', 'Supprimer cette consigne particulière ?'],
+  ]
+  const card = savedCard(A_KEY, A_IMPORT, 'Offre synthétique')
+  card.posting.identity.company_name = { origin: 'source', value: 'Atelier 王' }
+  for (const [key, value] of listings) card.posting.application_instructions[key] = [{ origin: 'source', value }]
+  const { unexpected } = await openCardLibrary({ page, context, baseURL }, {
+    [`GET ${LIST_PATH}`]: route => route.fulfill({ json: [card] }),
+    [`GET ${A_PATH}`]: route => route.fulfill({ json: card }),
+  })
+  await page.locator('.app-shell__language').selectOption('fr')
+  await page.getByRole('button', { name: 'Voir la fiche: Offre synthétique chez Atelier 王', exact: true }).press('Enter')
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Modifier la fiche', exact: true }).press('Enter')
+  for (const [, value, label, deleteLabel, prompt] of listings) {
+    const remove = dialog.getByRole('button', { name: deleteLabel, exact: true })
+    await remove.press('Enter')
+    const confirmation = dialog.getByRole('group', { name: prompt, exact: true })
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+    await expect(confirmation.getByRole('button', { name: 'Conserver', exact: true })).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(remove).toBeFocused()
+    await expect(confirmation).toHaveCount(0)
+    await expect(dialog.getByRole('textbox', { name: label, exact: true })).toHaveValue(value)
+  }
+  expect(unexpected).toEqual([])
+})
+
 for (const width of [1440, 900]) {
   test(`R009-01 Card library uses visible saved titles at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { useCardDetailCopy } from '../cardDetailCopy'
 import './PostingCardSpecialInstructions.css'
 import { PostingCardDeleteConfirmation } from './PostingCardDeleteConfirmation'
 import type { ApplicationInstructions } from '../../../../postings/types/postingDetails'
@@ -21,7 +22,9 @@ export function PostingCardSpecialInstructions({
   onSpecialInstructionChange,
   onSpecialInstructionDelete,
 }: PostingCardSpecialInstructionsProps) {
+  const { copy } = useCardDetailCopy()
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
+  const deleteTrigger = useRef<HTMLButtonElement>(null)
 
   function handleDeleteSpecialInstruction(id: string) {
     if (isSavingCardChanges) {
@@ -45,11 +48,14 @@ export function PostingCardSpecialInstructions({
               <button
                 className="posting-card-special-instructions__delete-button"
                 type="button"
-                aria-label={`Delete special instruction ${index + 1}`}
-                title="Delete special instruction"
+                aria-label={copy('deleteInstructionNumber', index + 1)}
+                title={copy('deleteInstruction')}
                 aria-expanded={pendingDeleteId === instruction.id}
                 disabled={isSavingCardChanges}
-                onClick={() => setPendingDeleteId(instruction.id)}
+                onClick={(event) => {
+                  deleteTrigger.current = event.currentTarget
+                  setPendingDeleteId(instruction.id)
+                }}
               >
                 <span aria-hidden="true">×</span>
               </button>
@@ -63,10 +69,10 @@ export function PostingCardSpecialInstructions({
                 </span>
                 <textarea
                   className="posting-card-special-instructions__input"
-                  aria-label={`Special instruction ${index + 1}`}
+                  aria-label={copy('instructionNumber', index + 1)}
                   value={instruction.value}
                   disabled={isSavingCardChanges}
-                  placeholder="Add a special instruction"
+                  placeholder={copy('instructionPlaceholder')}
                   onChange={(event) =>
                     onSpecialInstructionChange(instruction.id, event.target.value)
                   }
@@ -77,9 +83,12 @@ export function PostingCardSpecialInstructions({
             {pendingDeleteId === instruction.id && (
               <div className="posting-card-special-instructions__delete-confirmation">
                 <PostingCardDeleteConfirmation
-                  message="Delete this special instruction?"
+                  message={copy('confirmDeleteInstruction')}
                   isDisabled={isSavingCardChanges}
-                  onCancel={() => setPendingDeleteId(null)}
+                  onCancel={() => {
+                    setPendingDeleteId(null)
+                    deleteTrigger.current?.focus()
+                  }}
                   onConfirm={() => handleDeleteSpecialInstruction(instruction.id)}
                 />
               </div>

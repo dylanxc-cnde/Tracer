@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { useCardDetailCopy } from '../cardDetailCopy'
 import './PostingCardRequiredDocuments.css'
 import { PostingCardDeleteConfirmation } from './PostingCardDeleteConfirmation'
 import type { ApplicationInstructions } from '../../../../postings/types/postingDetails'
@@ -21,7 +22,9 @@ export function PostingCardRequiredDocuments({
   onRequiredDocumentChange,
   onRequiredDocumentDelete,
 }: PostingCardRequiredDocumentsProps) {
+  const { copy } = useCardDetailCopy()
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
+  const deleteTrigger = useRef<HTMLButtonElement>(null)
 
   function handleDeleteRequiredDocument(id: string) {
     if (isSavingCardChanges) {
@@ -45,11 +48,14 @@ export function PostingCardRequiredDocuments({
               <button
                 className="posting-card-required-documents__delete-button"
                 type="button"
-                aria-label={`Delete required document ${index + 1}`}
-                title="Delete required document"
+                aria-label={copy('deleteDocumentNumber', index + 1)}
+                title={copy('deleteDocument')}
                 aria-expanded={pendingDeleteId === document.id}
                 disabled={isSavingCardChanges}
-                onClick={() => setPendingDeleteId(document.id)}
+                onClick={(event) => {
+                  deleteTrigger.current = event.currentTarget
+                  setPendingDeleteId(document.id)
+                }}
               >
                 <span aria-hidden="true">×</span>
               </button>
@@ -63,10 +69,10 @@ export function PostingCardRequiredDocuments({
                 </span>
                 <textarea
                   className="posting-card-required-documents__input"
-                  aria-label={`Required document ${index + 1}`}
+                  aria-label={copy('documentNumber', index + 1)}
                   value={document.value}
                   disabled={isSavingCardChanges}
-                  placeholder="Add a required document"
+                  placeholder={copy('documentPlaceholder')}
                   onChange={(event) =>
                     onRequiredDocumentChange(document.id, event.target.value)
                   }
@@ -77,9 +83,12 @@ export function PostingCardRequiredDocuments({
             {pendingDeleteId === document.id && (
               <div className="posting-card-required-documents__delete-confirmation">
                 <PostingCardDeleteConfirmation
-                  message="Delete this required document?"
+                  message={copy('confirmDeleteDocument')}
                   isDisabled={isSavingCardChanges}
-                  onCancel={() => setPendingDeleteId(null)}
+                  onCancel={() => {
+                    setPendingDeleteId(null)
+                    deleteTrigger.current?.focus()
+                  }}
                   onConfirm={() => handleDeleteRequiredDocument(document.id)}
                 />
               </div>
