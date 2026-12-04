@@ -13,6 +13,8 @@ export function ImportHistoryPage({ onResume }: { onResume: () => void }) {
   const { copy, t } = useImportHistoryCopy()
   const [postingImports, setPostingImports] = useState<PostingImportRequest[] | null>(null)
   const read = useRef<ReturnType<typeof listPostingImports> | null>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const reloadButton = useRef<HTMLButtonElement>(null)
   const [attempt, setAttempt] = useState(0)
   const [deletingImportKey, setDeletingImportKey] = useState<string | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
@@ -29,7 +31,14 @@ export function ImportHistoryPage({ onResume }: { onResume: () => void }) {
     return () => { active = false }
   }, [attempt])
 
+  useEffect(() => {
+    if (loadFailed && attempt > 0 && document.activeElement === heading.current) {
+      reloadButton.current?.focus()
+    }
+  }, [attempt, loadFailed])
+
   function retryLoad() {
+    heading.current?.focus()
     read.current = null
     setLoadFailed(false)
     setAttempt(value => value + 1)
@@ -58,10 +67,12 @@ export function ImportHistoryPage({ onResume }: { onResume: () => void }) {
 
   return (
     <>
-      <h1 className="page-title">{t('history')}</h1>
+      <h1 className="page-title" ref={heading} tabIndex={-1}>{t('history')}</h1>
       {loadFailed && <>
         <p role="alert">{copy('loadError')}</p>
-        <button className="button--primary" type="button" onClick={retryLoad}>{t('retry')}</button>
+        <button className="button--primary" type="button" onClick={retryLoad} ref={reloadButton}>
+          {copy('reload')}
+        </button>
       </>}
       {!postingImports && !loadFailed && <p role="status">{copy('loading')}</p>}
 

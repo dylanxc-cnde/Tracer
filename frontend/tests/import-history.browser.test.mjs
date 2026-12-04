@@ -25,7 +25,7 @@ const REPLACEMENT_A = { ...A, importKey: 'a0000000-0000-4000-8000-000000000043' 
 const deletePath = `${IMPORTS}/${A.importKey}`
 const parsePath = (posting) => `${IMPORTS}/${posting.importKey}/parse-results`
 
-async function openWorkspace({ page, context, baseURL }, { createGate, parseGate, deleteGate, failFirstHistory, failFirstDelete } = {}) {
+async function openWorkspace({ page, context, baseURL }, { createGate, parseGate, deleteGate, historyFailures = 0, failFirstDelete } = {}) {
   const receipts = new Map()
   const requests = { creates: [], parses: [], deletes: [], historyReads: 0, unexpected: [] }
   const errors = []
@@ -54,7 +54,7 @@ async function openWorkspace({ page, context, baseURL }, { createGate, parseGate
     }
     if (origin === API && pathname === IMPORTS && method === 'GET') {
       requests.historyReads += 1
-      if (failFirstHistory && requests.historyReads === 1) {
+      if (requests.historyReads <= historyFailures) {
         await route.fulfill({ contentType: 'application/json', body: 'Synthetic corrupt response' })
         return
       }
@@ -128,7 +128,7 @@ async function openWorkspace({ page, context, baseURL }, { createGate, parseGate
     async deleteA() {
       await expect(historyA).toBeVisible()
       page.once('dialog', (dialog) => dialog.accept())
-      await historyA.getByRole('button', { name: 'Delete', exact: true }).press('Enter')
+      await historyA.getByRole('button', { name: /^Delete Unser fiktives Verkehrsunternehmen/ }).press('Enter')
       await expect.poll(() => requests.deletes).toEqual([A.importKey])
     },
   }
@@ -159,7 +159,7 @@ test('Import history keeps a newer selected proposal when an earlier import dele
     await expect(main.getByText(A.importKey, { exact: false })).toHaveCount(0)
     expect(requests.historyReads).toBe(1)
     await workspace.deleteA()
-    await expect(historyA.getByRole('button', { name: 'Deleting...', exact: true })).toBeDisabled()
+    await expect(historyA.getByRole('button', { name: /^Deleting\.\.\. Unser fiktives Verkehrsunternehmen/ })).toBeDisabled()
     await workspace.openImport()
     await input.fill(B.importSource.text)
     await analyze.press('Enter')
@@ -197,13 +197,18 @@ test('Import history keeps a newer selected proposal when an earlier import dele
   expect(errors).toEqual([])
 })
 
-test('Import history offers a retry when its automatic read fails', async ({ page, context, baseURL }) => {
-  const { main, openHistory, requests } = await openWorkspace({ page, context, baseURL }, { failFirstHistory: true })
+test('Import history reloads with the keyboard and restores focus to the list heading', async ({ page, context, baseURL }) => {
+  const { main, openHistory, requests } = await openWorkspace({ page, context, baseURL }, { historyFailures: 2 })
   await openHistory()
   await expect(main.getByRole('alert')).toHaveText('Could not load your imports.')
-  await main.getByRole('button', { name: 'Try again', exact: true }).click()
+  const reload = main.getByRole('button', { name: 'Reload import history', exact: true })
+  await reload.press('Enter')
+  await expect(reload).toBeFocused()
+  await page.keyboard.press('Enter')
   await expect(main.getByText('No posting imports found.')).toBeVisible()
-  expect(requests.historyReads).toBe(2)
+  await expect(main.getByRole('heading', { name: 'Import history' })).toBeFocused()
+  expect(requests.historyReads).toBe(3)
+  expect(requests.parses).toEqual([])
   expect(requests.unexpected).toEqual([])
 })
 
@@ -215,7 +220,7 @@ test('Import history keeps a saved import and its Delete action after a failed d
   await openHistory()
   await deleteA()
   await expect(historyA.getByRole('alert')).toHaveText('Could not delete this import.')
-  const remove = historyA.getByRole('button', { name: 'Delete', exact: true })
+  const remove = historyA.getByRole('button', { name: /^Delete Unser fiktives Verkehrsunternehmen/ })
   await expect(remove).toBeEnabled()
   page.once('dialog', dialog => dialog.accept())
   await remove.press('Enter')

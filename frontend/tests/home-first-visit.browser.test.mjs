@@ -50,7 +50,7 @@ for (const width of [1440, 900]) {
     await expect(source).toHaveValue(draft)
     await nav.getByRole('button', { name: 'Import history' }).click()
     await expect(page.getByText('Analysis unsuccessful')).toBeVisible()
-    await page.getByRole('button', { name: 'Try again' }).click()
+    await page.getByRole('button', { name: /^Analyze again / }).click()
     await expect(page.getByRole('alert')).toHaveText('Add an OpenAI API key to analyze your posting.')
     postingNotFound = true
     const analyze = page.getByRole('button', { name: 'Analyze' })
