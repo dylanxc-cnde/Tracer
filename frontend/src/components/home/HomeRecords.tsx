@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import type { FormEvent, ReactNode, RefObject } from 'react'
 import { IconBuilding, IconCalendarEvent, IconFileText, IconMail, IconPlus } from '@tabler/icons-react'
 import { PostingCardDetails } from '../posting-card/details/PostingCardDetails'
-import { visiblePostingText } from '../posting-card/details/PostingCardFormatters'
+import { formatCompensationEntry, visiblePostingText } from '../posting-card/details/PostingCardFormatters'
 import { applicationMaterialsMatchRecord, materialVersion, prepareApplicationMaterials } from '../../home/applicationMaterials'
 import type { ApplicationMaterialDraft } from '../../home/applicationMaterials'
 import { applicationStatusLabels, formatApplicationStatus, isApplicationStatus } from '../../home/applicationStatuses'
@@ -507,13 +507,14 @@ function ApplicationRow({ record, title, saved, refresh, linkedJobAction, interv
 }
 
 export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, onViewApplicationActivity, applicationHistoryReturn,
-  onOpenMarketObservation, overviewWorkspaceFile }: {
+  onOpenMarketObservation, overviewWorkspaceFile, briefActions }: {
   data: HomeOverview; today: string; refresh: HomeRecordsRefresh; homeIntent?: HomeCardIntent
   overviewStatus: 'loading' | 'failed' | 'ready'
   onViewApplicationActivity: (intent: ApplicationActivityIntent) => void
   applicationHistoryReturn?: HomeApplicationHistoryReturn
   onOpenMarketObservation?: (origin: MarketCardOrigin) => void
   overviewWorkspaceFile?: string
+  briefActions?: ReactNode
 }) {
   const workspaceFile = homeIntent?.workspaceFile ?? applicationHistoryReturn?.workspaceFile ?? overviewWorkspaceFile
   const { t, language, copy } = useHomeRecordsCopy()
@@ -820,17 +821,19 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
       {read?.error && <span role="alert">{read.error}</span>}
     </>
   }
-  function renderBriefJob(place: string, job: BriefJob) {
+  function renderBriefJob(place: string, job: BriefJob, label = job.title) {
     const sourceKey = `brief:${place}:${job.card_key}`
     const read = linkedJobRead?.sourceKey === sourceKey ? linkedJobRead : null
     return <><button type="button" className="home-brief__job" aria-haspopup="dialog" data-job-source={sourceKey}
-      value={job.card_key} onClick={event => void handleOpenLinkedJob(sourceKey, job.card_key, event.currentTarget)}>{job.title}</button>
+      value={job.card_key} onClick={event => void handleOpenLinkedJob(sourceKey, job.card_key, event.currentTarget)}>{label}</button>
       {read?.error && <span role="alert">{t('briefOpenError')}</span>}</>
   }
   const briefJobs = (data.saved_jobs ?? []).filter(job => !isCurrentPostingCardMissing(job.card_key, workspaceFile))
   const deadlines = briefDeadlines(briefJobs, today)
-  const interview = (data.brief_interviews ?? data.upcoming.events).find(({ event }) =>
+  const interviews = (data.brief_interviews ?? data.upcoming.events).filter(({ event }) =>
     event.kind === 'interview' && !event.cancelled && Date.parse(event.starts_at) >= Date.now())
+  const interview = interviews[0]
+  const showBrief = briefJobs.length > 0 && !homeIntent && !applicationHistoryReturn
   const laterInterview = interview && !data.upcoming.events.some(({ event }) => event.event_id === interview.event.event_id) ? interview : undefined
   const upcoming = [
     ...data.upcoming.events.map(v => ({ key: v.event.event_id, date: v.event.starts_at, title: v.event.title, detail: `${copy(v.event.kind)}${v.card_missing ? ` · ${copy('deletedJob')}` : ''}`, event: v.event, cardMissing: v.card_missing })),
@@ -871,9 +874,54 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
     if (applicationHistory.current?.open) resizeHistory()
   }, [data.applications, resizeHistory])
   useLayoutEffect(resizeRecentJobs, [currentCards, data.recent_jobs, resizeRecentJobs])
+  function recentList(list: typeof availableRecentJobs, label: string) {
+    return <ul className="home-page__recent-list" aria-label={label}>{list.map(({ card, application }) => {
+      const company = visiblePostingText(card.posting.identity.company_name?.value)
+      const pay = showBrief ? card.posting.compensation.entries.filter(entry => entry.period === 'hour' && entry.compensation_type === 'base_salary')
+        .map(entry => formatCompensationEntry(entry, language)).filter(Boolean).join(' · ') : ''
+      const deadline = deadlines.find(job => job.card_key === card.card_key)?.deadline
+      const meeting = interviews.find(({ event }) => event.card_key === card.card_key)?.event
+      const next = meeting && (!deadline || localDate(new Date(meeting.starts_at)) <= deadline) ? meeting : null
+      return <li className="home-page__recent-row home-page__record-job" key={card.card_key} data-home-record={`card:${card.card_key}`}>
+        <span className="home-page__company-mark" aria-hidden="true">{showBrief && company ? Array.from(company)[0] : <IconBuilding />}</span>
+        <div className="home-page__row-copy"><button type="button" className="home-page__job-title" onClick={event => {
+          pendingLinkedJob.current?.controller.abort()
+          pendingLinkedJob.current = null
+          setLinkedJobRead(null)
+          setOpenedJob({ card, opener: { trigger: event.currentTarget } })
+        }}>{jobTitle(card)}</button><span>{company || copy('companyUnknown')}</span>
+          {!showBrief && <span>{application ? copy('application', statusInRow(savedApplicationStatus(application).status, language)) : copy('noApplication')}</span>}
+        </div>
+        {showBrief ? <><span>{pay || t('notStated')}</span>
+          <div className="home-brief__job-status">{application ? formatApplicationStatus(savedApplicationStatus(application).status, language) : <>
+            <span>{t('saved')}</span><button className="home-brief__job" type="button" disabled={applicationEditor !== null}
+              onClick={() => void openApplication(card.card_key)}>{copy('recordApplication')}</button>
+          </>}</div>
+          {next ? <time dateTime={next.starts_at}>{formatDateTime(next.starts_at, language)} · {t('interviewing')}</time>
+            : deadline ? <time dateTime={deadline}>{formatDate(deadline, language)} · {t('deadline')}</time> : <span>—</span>}</>
+          : !application && <button className="home-page__record-action" type="button" disabled={applicationEditor !== null}
+            onClick={() => void openApplication(card.card_key)}>{copy('recordApplication')}</button>}
+      </li>
+    })}</ul>
+  }
+  const recentSection = (summary?: ReactNode) => <section className="home-page__recent-jobs" aria-labelledby="home-recent-jobs-title">
+    <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-recent-jobs-title" tabIndex={-1}>{copy('recentJobs')}</h2>
+      {summary ?? <span className="home-page__count">{copy('latestJobs')}</span>}
+    </div>
+    <div className="information-height" ref={recentJobs}><div ref={recentJobsContent}>
+      {showBrief && availableRecentJobs.length > 0 && <div className="home-brief__job-columns" aria-hidden="true">
+        <span>{t('jobAndCompany')}</span><span>{t('briefPay')}</span><span>{t('progress')}</span><span>{t('upcoming')}</span>
+      </div>}
+      {availableRecentJobs.length === 0 ? <p className="home-page__empty">{copy('noRecentJobs')}</p>
+        : recentList(showBrief ? availableRecentJobs.slice(0, 3) : availableRecentJobs, copy('recentList'))}
+      {showBrief && availableRecentJobs.length > 3 && <details className="home-brief__more-jobs">
+        <summary>{t('moreSavedJobs')}</summary>{recentList(availableRecentJobs.slice(3), t('moreSavedJobs'))}
+      </details>}
+    </div></div>
+  </section>
   return <>
-    {briefJobs.length > 0 && !homeIntent && !applicationHistoryReturn &&
-      <HomeBrief data={data} jobs={briefJobs} deadlines={deadlines} today={today} renderJob={renderBriefJob} refresh={refresh} interview={interview?.event} />}
+    {showBrief && <HomeBrief data={data} jobs={briefJobs} deadlines={deadlines} today={today} renderJob={renderBriefJob}
+      refresh={refresh} interviews={interviews.map(item => item.event)} headerActions={briefActions} savedJobs={recentSection} />}
     <div className="home-page__schedule-columns" ref={schedule}>
       <section className="home-page__today" aria-labelledby="home-today-title">
         <div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-today-title">{t('today')}</h2><span className="home-page__count">{count.format(taskCount)} {taskNoun}</span></div>
@@ -1017,16 +1065,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
       })}</ul></details>}
       </div></div>
     </section>
-    <section className="home-page__recent-jobs" aria-labelledby="home-recent-jobs-title"><div className="home-page__section-heading"><h2 className="home-page__section-title" id="home-recent-jobs-title">{copy('recentJobs')}</h2><span className="home-page__count">{copy('latestJobs')}</span></div>
-      <div className="information-height" ref={recentJobs}><div ref={recentJobsContent}>
-      {availableRecentJobs.length === 0 ? <p className="home-page__empty">{copy('noRecentJobs')}</p> : <ul className="home-page__recent-list" aria-label={copy('recentList')}>{availableRecentJobs.map(({ card, application }) => <li className="home-page__recent-row home-page__record-job" key={card.card_key} data-home-record={`card:${card.card_key}`}><span className="home-page__company-mark" aria-hidden="true"><IconBuilding /></span><div className="home-page__row-copy"><button type="button" className="home-page__job-title" onClick={(event) => {
-        pendingLinkedJob.current?.controller.abort()
-        pendingLinkedJob.current = null
-        setLinkedJobRead(null)
-        setOpenedJob({ card, opener: { trigger: event.currentTarget } })
-      }}>{jobTitle(card)}</button><span>{card.posting.identity.company_name?.value || copy('companyUnknown')}</span><span>{application ? copy('application', statusInRow(savedApplicationStatus(application).status, language)) : copy('noApplication')}</span></div>{!application && <button className="home-page__record-action" type="button" disabled={applicationEditor !== null} onClick={() => void openApplication(card.card_key)}>{copy('recordApplication')}</button>}</li>)}</ul>}
-      </div></div>
-    </section>
+    {!showBrief && recentSection()}
     {openedJob && <PostingCardDetails card={openedJob.card} isReadOnly
       onUpdate={async () => { throw new Error('Edit this job in Card library.') }} onClose={handleCloseOpenedCard}
       onOpenMarketObservation={openedJob.opener.sourceKey?.startsWith('today:') || openedJob.opener.sourceKey?.startsWith('upcoming:')

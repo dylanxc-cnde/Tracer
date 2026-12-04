@@ -4294,8 +4294,8 @@ async function captureHomeEvidence({ page, context, baseURL }, testInfo, viewpor
   await expect(page.locator('.home-page__records-entry')).not.toHaveAttribute('data-arriving', 'true')
   await capture('empty', [
     ['Sample posting', page.getByRole('button', { name: 'Try a sample posting' })],
-    ['Paste a posting', page.getByRole('button', { name: 'Paste your own' })],
-    ['Today empty text', region(page, 'Today').getByText(/No pending tasks for today/)],
+    ['Paste a posting', page.locator('.home-introduction').getByRole('button', { name: 'Import posting' })],
+    ['Posting draft', page.locator('.home-introduction').getByRole('textbox', { name: 'Posting text' })],
   ], { firstScreen: true })
   await capture('empty-search', [['Your search heading', heading(page, 'Your search')]])
 

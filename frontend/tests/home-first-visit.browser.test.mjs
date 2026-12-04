@@ -6,7 +6,7 @@ const importKey = '80000000-0000-4000-8000-000000000001'
 const draft = 'Fiktive Stellenanzeige zur Auswertung von Fahrgastzahlen und zur Verkehrsplanung.'
 
 for (const width of [1440, 900]) {
-  test(`Home first visit shows a sample and preserves an unconfigured import at ${width}px`, async ({ page, context }) => {
+  test(`Home first visit shows a sample and preserves an unconfigured import at ${width}px`, async ({ page, context }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
     await answerAppSettings(context, { emptyHome: true })
@@ -28,8 +28,12 @@ for (const width of [1440, 900]) {
     })
     await page.goto('/')
     const nav = page.getByRole('navigation', { name: 'Main navigation' })
+    const onboarding = page.locator('.home-introduction')
     await expect(nav.getByRole('button', { name: 'Home', exact: true })).toHaveAttribute('aria-current', 'page')
-    const sample = page.getByRole('button', { name: 'Try a sample posting' })
+    const sample = onboarding.getByRole('button', { name: 'Try a sample posting' })
+    const ownPosting = onboarding.getByRole('textbox', { name: 'Posting text' })
+    await expect(ownPosting).toBeInViewport()
+    await page.screenshot({ path: testInfo.outputPath('first-use.png'), animations: 'disabled' })
     await sample.press('Enter')
     const posting = page.getByRole('dialog', { name: 'Sample posting' })
     await expect(posting.getByText('Fictional example')).toBeVisible()
@@ -39,9 +43,11 @@ for (const width of [1440, 900]) {
     await expect(sample).toBeFocused()
     expect(actions).toEqual([])
 
-    await page.getByRole('button', { name: 'Paste your own' }).click()
+    await ownPosting.fill(draft)
+    expect(actions).toEqual([])
+    await onboarding.getByRole('button', { name: 'Import posting' }).click()
     const source = page.getByRole('textbox', { name: 'Posting text' })
-    await source.fill(draft)
+    await expect(source).toHaveValue(draft)
     await page.getByRole('button', { name: 'Analyze' }).click()
     await expect(page.getByRole('alert')).toHaveText('Add an OpenAI API key to analyze your posting.')
     await page.getByRole('button', { name: 'Add API key' }).click()

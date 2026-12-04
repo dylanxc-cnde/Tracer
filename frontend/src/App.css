@@ -1348,11 +1348,31 @@ button:disabled {
   outline-offset: 3px;
 }
 
-.home-introduction {
-  padding: clamp(24px, 5vw, 56px);
-  border: 1px solid var(--color-border-subtle);
-  background: var(--color-surface-muted);
-  border-radius: var(--radius-control);
+.app-shell__content--home:has(.home-page__personal[data-layout]) {
+  grid-template-columns: minmax(0, 1fr);
+  background: light-dark(#f1f1f1, #1c1c1c);
+}
+
+.home-page__personal[data-layout] {
+  --home-panel: light-dark(#fafafa, #242424);
+  --home-line: light-dark(#d5d5d5, #393939);
+  background: transparent;
+}
+
+.home-page__personal[data-layout] .home-page__overview {
+  padding: clamp(24px, 3vw, 36px);
+  width: min(100%, 1280px);
+  margin-inline: auto;
+}
+
+.home-page__personal[data-layout] .home-page__discover { margin: 0; }
+.home-page__personal[data-layout] .home-page__intro:empty,
+.home-page__first-screen:has(.home-brief) :is(.home-greeting, .home-page__greeting-line),
+.home-page__first-screen:has(.home-introduction) .home-page__intro:not(:has(.home-greeting, .home-page__settings-feedback, .home-page__market-return, .home-page__summary)),
+.home-page__record-status:empty { display: none; }
+.home-page__first-screen:has(.home-brief) .home-page__intro:not(:has(.home-page__settings-feedback, .home-page__market-return)) { display: none; }
+.home-page__first-screen:has(.home-introduction) .home-introduction {
+  min-height: calc(100svh - var(--app-topbar-height) - 72px);
 }
 
 .home-introduction :is(h1, h2), .home-sample h2 {
@@ -1360,9 +1380,22 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+.home-introduction h1, .home-page__personal[data-layout] .home-greeting { font-size: 1.625rem; }
+.home-introduction h1 { margin-block-end: 24px; }
+.home-introduction__panels { align-items: start; }
+.home-introduction h2 { font-size: 1.1875rem; }
 .home-introduction p { max-width: 46ch; }
+.home-introduction__panels :is(article > span, label, p) { color: var(--color-text-secondary); }
+.home-introduction__sample { display: grid; gap: 2px; }
+.home-introduction__sample strong { color: var(--color-text-primary); }
+.home-introduction__panels label { display: grid; gap: 4px; margin-block: 6px 14px; }
+.home-introduction__panels textarea {
+  width: 100%; min-height: 54px; padding: 8px 10px; border: 1px solid var(--color-border-strong);
+  border-radius: 5px; background: var(--color-canvas); color: var(--color-text-primary); font-size: var(--font-size-body);
+}
+.home-introduction__panels button { margin-block-start: 4px; }
 
-.home-introduction > div, .home-sample dl {
+.home-sample dl {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;

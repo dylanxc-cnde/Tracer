@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { useFirstVisitLanguage } from '../../firstVisitLanguage'
 import { useModalSurface } from '../motion/useModalSurface'
+import { usePostingImportSession } from '../../postings/context/usePostingImportSession'
 import { formatDate } from '../../presentation'
 
 const title = 'Werkstudent (m/w/d) für Datenanalyse'
@@ -36,13 +37,26 @@ function SamplePosting({ onClose }: { onClose: () => void }) {
 export function HomeIntroduction({ named, onAddPosting }: { named: boolean; onAddPosting: () => void }) {
   const { t } = useFirstVisitLanguage()
   const [sampleOpen, setSampleOpen] = useState(false)
+  const { sourceKind, sourceValue, updatePostingSource, isCardCreationUncertain } = usePostingImportSession()
   const Heading = named ? 'h2' : 'h1'
   return <section className="home-introduction" aria-labelledby="home-introduction-title">
-    <Heading id="home-introduction-title">{t('intro')}</Heading>
-    <p>{t('introDetail')}</p>
-    <div>
-      <button type="button" className="button--primary" aria-haspopup="dialog" onClick={() => setSampleOpen(true)}>{t('sample')}</button>
-      <button type="button" onClick={onAddPosting}>{t('own')}</button>
+    {!named && <Heading id="home-introduction-title">{t('home')}</Heading>}
+    <div className="home-introduction__panels">
+      <article>
+        <span>{t('example')}</span>
+        <h2 id={named ? 'home-introduction-title' : undefined}>{t('intro')}</h2>
+        <p>{t('introDetail')}</p>
+        <p className="home-introduction__sample"><strong lang="de">{title}</strong><span lang="de">{employer}</span></p>
+        <button type="button" className="home-introduction__primary" aria-haspopup="dialog" onClick={() => setSampleOpen(true)}>{t('sample')}</button>
+      </article>
+      <article>
+        <h2>{t('own')}</h2>
+        {sourceKind === 'text' && !isCardCreationUncertain && <label>
+          {t('postingText')}
+          <textarea value={sourceValue} placeholder={t('pasteText')} rows={2} onChange={event => updatePostingSource(event.target.value)} />
+        </label>}
+        <button type="button" onClick={onAddPosting}>{t('import')}</button>
+      </article>
     </div>
     {sampleOpen && <SamplePosting onClose={() => setSampleOpen(false)} />}
   </section>

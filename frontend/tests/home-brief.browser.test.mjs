@@ -13,9 +13,16 @@ const saved = titles.map((title, i) => ({ card_key: id(i), title, deadline: dead
   suggested_task_id: deadlines[i] ? id(20 + i) : null }))
 const cards = saved.map(({ card_key, title, deadline }, i) => ({ ...CARD, card_key, import_key: id(30 + i),
   posting: { ...CARD.posting, identity: { ...CARD.posting.identity, position_title: { value: title, origin: 'source' } },
+    compensation: { ...CARD.posting.compensation, entries: i < 2 ? [{ origin: 'source', compensation_type: 'base_salary',
+      minimum_amount: 18 + i, maximum_amount: 20 + i, currency: 'EUR', period: 'hour', pay_basis: 'gross',
+      applicable_groups: [], payment_conditions: null }] : [] },
     application_instructions: { ...CARD.posting.application_instructions,
       application_deadline: deadline ? { value: deadline, origin: 'source' } : null } },
 }))
+cards[0].posting.requirements = {
+  source: { excerpts: ['Erfahrung mit SQL'], source_urls: [] },
+  groups: [{ origin: 'source', importance: 'required', item_rule: 'all_of', items: [{ name: 'SQL', category: 'skill', is_example: false }] }],
+}
 const applications = ['applied', 'interviewing', 'offer'].map((status, i) => ({
   record: { application_id: id(50 + i), card_key: cards[i + 2].card_key, status, applied_on: '2026-11-28',
     created_at: today.toISOString(), updated_at: today.toISOString() }, card_missing: false,
@@ -47,7 +54,7 @@ for (const width of [1440, 900]) {
           upcoming: { events: Date.parse(nextInterview.starts_at) < Date.parse(end) ? [view] : [], tasks },
           brief_interviews: [view],
           your_search: { active: 2, awaiting_reply: 1, interviews: 1 }, applications,
-          recent_jobs: cards.slice(1).map(card => ({ card, application: null })), recent_activity: [],
+          recent_jobs: cards.slice(0, 5).map(card => ({ card, application: applications.find(({ record }) => record.card_key === card.card_key)?.record ?? null })), recent_activity: [],
           saved_jobs: saved.map(job => tasks.some(task => task.task_id === job.suggested_task_id)
             ? { ...job, suggested_task_id: null } : job),
           ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
@@ -72,16 +79,23 @@ for (const width of [1440, 900]) {
     await page.goto('/')
     const brief = page.getByRole('region', { name: 'Today’s brief' })
     const block = name => brief.locator(`[data-brief-block="${name}"]`)
-    await expect(block('next').getByRole('button', { name: titles[0] })).toBeInViewport()
+    const mainAction = block('next').getByRole('button', { name: 'View job' })
+    await expect(mainAction).toBeInViewport()
+    await expect(block('next').getByRole('heading', { name: titles[0] })).toBeVisible()
     await expect(block('next').locator('time')).toHaveText(/in 2 days/)
     await expect(block('progress')).toContainText(/Saved\s*6|6\s*Saved/)
     await expect(block('progress')).toContainText(/Applied\s*3|3\s*Applied/)
     await expect(block('progress')).toContainText(/Interview\s*1|1\s*Interview/)
     await expect(block('progress')).toContainText(/Offers\s*1|1\s*Offers/)
     await expect(block('deadlines')).toBeInViewport()
+    await expect(block('deadlines').getByRole('link', { name: interview.title })).toBeVisible()
     await expect(block('pay')).toBeInViewport()
     await expect(block('pay')).toContainText('2 / 6')
     await page.screenshot({ path: testInfo.outputPath('home-light.png'), animations: 'disabled' })
+    const source = brief.getByText('View posting source', { exact: true })
+    await source.press('Enter')
+    await expect(brief.getByText('Erfahrung mit SQL', { exact: true })).toBeVisible()
+    await source.press('Enter')
 
     const report = width === 900 ? await context.newPage() : undefined
     async function openExport(label, name) {
@@ -106,14 +120,14 @@ for (const width of [1440, 900]) {
       await expect(deadlinesPanel).toHaveCSS('border-top-color', await neighbor.evaluate(node => getComputedStyle(node).borderTopColor))
     }
 
-    const open = async (section, title) => {
-      const source = section.getByRole('button', { name: title, exact: true })
+    const open = async (section, title, label = title) => {
+      const source = section.getByRole('button', { name: label, exact: true })
       await source.press('Enter')
       await expect(page.getByRole('dialog').getByRole('heading', { name: title })).toBeVisible()
       await page.keyboard.press('Escape')
       await expect(source).toBeFocused()
     }
-    await open(block('deadlines'), titles[0])
+    await open(block('next'), titles[0], 'View job')
     await expect(block('deadlines').getByRole('button', { name: titles[4] })).toHaveCount(0)
     await block('pay').getByText('See jobs', { exact: true }).press('Enter')
     await open(block('pay'), titles[1])
@@ -139,6 +153,7 @@ for (const width of [1440, 900]) {
     const light = await canvas()
     await page.emulateMedia({ colorScheme: 'dark' })
     await expect.poll(canvas).not.toBe(light)
+    await brief.locator('h1').scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath('home-dark.png'), animations: 'disabled' })
     await nav.getByRole('button', { name: 'Settings', exact: true }).press('Enter')
     await page.getByRole('button', { name: 'Appearance', exact: true }).press('Enter')
@@ -156,7 +171,7 @@ for (const width of [1440, 900]) {
     nextInterview = { ...interview, starts_at: '2026-12-03T09:00:00+01:00' }
     await page.clock.setFixedTime(new Date('2026-11-18T11:00:00Z'))
     await page.reload()
-    await block('next').getByRole('link', { name: interview.title }).press('Enter')
+    await block('next').getByRole('link', { name: 'View interview' }).press('Enter')
     const destination = page.locator(`#home-interview-${interview.event_id}`)
     await expect(destination).toBeFocused()
     await expect(destination.getByRole('button', { name: 'Adjust', exact: true })).toBeVisible()

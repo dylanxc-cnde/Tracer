@@ -1,28 +1,93 @@
-.home-brief h2, .home-brief h3, .home-brief p, .home-brief dl, .home-brief dd { margin: 0; }
-.home-brief h2 { font-size: 1.375rem; }
-.home-brief__header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin-block-end: 12px; }
-.home-brief__grid { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.home-brief__pane {
-  display: grid; align-content: start; justify-items: start; gap: 6px;
-  padding: 12px 14px; border: 1px solid var(--color-border-subtle); border-radius: 8px;
-  background: var(--color-surface-muted); color: var(--color-text-primary);
-  overflow-wrap: anywhere;
+.home-brief h1, .home-brief h2, .home-brief h3, .home-brief p, .home-brief dl, .home-brief dd { margin: 0; }
+.home-brief { font-size: var(--font-size-body); }
+.home-brief__header, .home-brief__header > div {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px;
 }
-.home-brief__pane h3 { font-size: 0.875rem; color: var(--color-text-secondary); }
+.home-brief__header { margin-block-end: 24px; }
+.home-brief__header button { color: var(--color-text-secondary); background: transparent; }
+.home-brief h1 { font-size: 1.625rem; line-height: 1.3; }
+.home-brief__header time, .home-brief__lead-date, .home-brief__plans p { color: var(--color-text-tertiary); font-size: .8125rem; }
+.home-brief__grid, .home-introduction__panels {
+  display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 18px;
+}
+.home-brief__pane, .home-introduction__panels > article {
+  min-width: 0; padding: 24px; border: 1px solid var(--home-line); border-radius: 8px;
+  background: var(--home-panel); overflow-wrap: anywhere;
+}
+.home-brief__pane h3 { font-size: .875rem; color: var(--color-text-primary); }
 .home-brief__pane button, .home-brief__pane a, .home-brief__pane summary { cursor: pointer; }
-.home-brief__pane p, .home-brief__pane time, .home-brief__pane a { font-size: 0.875rem; }
-.home-brief__pane time { grid-column: 1; }
-.home-brief__job {
+.home-brief__pane summary { color: var(--color-text-primary); }
+.home-brief__pane a, .home-brief__job {
   padding: 0; border: 0; background: none; text-align: left; font: inherit;
-  color: var(--color-action-primary); text-decoration: underline; text-underline-offset: 0.2em;
+  color: var(--color-text-secondary); text-decoration: underline; text-underline-offset: 0.2em;
 }
-[data-brief-block='next'] .home-brief__job { font-weight: 650; }
+.home-brief__job { min-height: 0; }
+.home-brief__pane a:focus-visible, .home-brief__job:focus-visible, .home-brief__pane summary:focus-visible {
+  outline: 2px solid var(--color-text-primary); outline-offset: 3px;
+}
+.home-brief [data-brief-block='next'] { display: flex; flex-direction: column; align-items: start; }
+.home-brief [data-brief-block='next'] h2 { margin-block: 12px 4px; font-size: clamp(1.4375rem, 2vw, 1.6875rem); line-height: 1.25; }
+.home-brief [data-brief-block='next'] > p, .home-brief__lead-action p { color: var(--color-text-secondary); }
+.home-brief__lead-action {
+  display: flex; align-items: center; gap: 8px 16px; justify-content: space-between;
+  width: 100%; border-block-start: 1px solid var(--home-line); padding-block-start: 16px; margin-block-start: 18px;
+}
+.home-brief__lead-action p { font-size: .8125rem; }
+.home-brief__lead-action :is(a, button), .home-introduction__primary {
+  flex: 0 0 auto; display: inline-flex; align-items: center; padding: 7px 12px; min-height: 36px; border: 1px solid transparent;
+  border-radius: 5px; background: var(--color-text-primary); color: var(--color-text-inverse); font-size: .875rem; font-weight: 650;
+  text-decoration: none;
+}
+.home-brief__plans { background: transparent; }
+.home-brief__plans h2 { font-size: 1.0625rem; }
 .home-brief ul, .home-brief__deadlines { padding: 0; margin: 0; list-style: none; }
+.home-brief__plans li { display: flex; align-items: center; gap: 12px; padding: 10px 0; }
+.home-brief__plans li + li { border-block-start: 1px solid var(--home-line); }
+.home-brief__plans li time {
+  display: grid; flex: 0 0 auto; place-content: center; min-width: 42px; min-height: 44px; padding-inline: 4px;
+  border: 1px solid var(--home-line); border-radius: 6px; text-align: center; font-size: .6875rem; color: var(--color-text-tertiary);
+}
+.home-brief__plans li time strong { font-size: 1rem; line-height: 1.1; color: var(--color-text-primary); }
+.home-brief__plans li :is(a, button) { font-weight: 600; }
 .home-brief__deadlines { display: grid; gap: 8px; }
 .home-brief__deadlines li { display: grid; justify-items: start; gap: 2px; }
-.home-brief__soon { border-inline-start: 2px solid var(--color-accent-warm); padding-inline-start: 5px; }
-.home-brief__stages { display: grid; width: 100%; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-.home-brief__stages dt { font-size: 0.75rem; }
-.home-brief__stages dd { font-size: 1.25rem; font-variant-numeric: tabular-nums; font-weight: 650; }
-.home-brief__stages span { display: block; height: 2px; background: var(--color-action-primary); }
-@media (max-width: 560px) { .home-brief__grid { grid-template-columns: 1fr; } }
+.home-brief__soon::before {
+  content: ''; display: inline-block; width: 6px; height: 6px; margin-inline-end: 6px;
+  border-radius: 50%; background: light-dark(#956026, #dcb879); vertical-align: .1em;
+}
+.home-brief .home-brief__stages { display: flex; gap: 4px 14px; flex-wrap: wrap; justify-content: end; margin-inline-start: auto; }
+.home-brief__stages > div { display: flex; align-items: baseline; gap: 4px; }
+.home-brief__stages dt { font-size: .8125rem; color: var(--color-text-secondary); }
+.home-brief__stages dd { font-size: 1.125rem; font-variant-numeric: tabular-nums; font-weight: 650; }
+.home-brief .home-page__recent-jobs { margin-block-start: 24px; }
+.home-brief .home-page__recent-list { border-inline: 0; border-radius: 0; }
+.home-brief :is(.home-page__recent-row, .home-brief__job-columns) {
+  display: grid; grid-template-columns: 29px minmax(0, 2.5fr) minmax(0, .8fr) minmax(0, .75fr) minmax(0, 1.2fr);
+  gap: 8px 12px; align-items: center; padding-block: 7px; overflow-wrap: anywhere;
+}
+.home-brief .home-page__recent-row { min-height: 60px; }
+.home-brief__job-columns { color: var(--color-text-tertiary); font-size: .8125rem; }
+.home-brief__job-columns span:first-child { grid-column: 1 / span 2; }
+.home-brief .home-page__job-title { color: var(--color-text-secondary); background: transparent; text-decoration: underline; text-underline-offset: .2em; }
+.home-brief .home-page__recent-row time { color: var(--color-text-tertiary); }
+.home-brief__job-status { display: grid; justify-items: start; }
+.home-brief__job-status button { font-size: .8125rem; }
+.home-brief__more-jobs { margin-block-start: 8px; }
+.home-brief__more-jobs summary { color: var(--color-text-primary); cursor: pointer; }
+.home-brief .home-page__company-mark { width: 29px; height: 29px; border-radius: 5px; color: var(--color-text-secondary); background: var(--home-panel); border: 1px solid var(--home-line); }
+.home-brief__insights { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-block: 18px; border-block: 1px solid var(--home-line); }
+.home-brief__insights .home-brief__pane { background: transparent; border: 0; border-radius: 0; padding: 14px 0; }
+.home-brief__insights .home-brief__pane + .home-brief__pane { border-inline-start: 1px solid var(--home-line); padding-inline-start: 18px; }
+.home-brief [data-brief-block='task'] { margin-block: 12px 24px; }
+@media (max-width: 990px) {
+  .home-brief__grid, .home-introduction__panels { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 14px; }
+  .home-brief__pane, .home-introduction__panels > article { padding: 16px; }
+  .home-brief__lead-action { align-items: start; flex-wrap: wrap; }
+}
+@media (max-width: 620px) {
+  .home-brief__grid, .home-introduction__panels, .home-brief__insights { grid-template-columns: 1fr; }
+  .home-brief__insights .home-brief__pane + .home-brief__pane { border-inline-start: 0; padding-inline-start: 0; border-block-start: 1px solid var(--home-line); }
+  .home-brief .home-page__recent-row { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); }
+  .home-brief .home-page__recent-row .home-page__row-copy { grid-column: 2 / -1; }
+  .home-brief .home-brief__job-columns { display: none; }
+}

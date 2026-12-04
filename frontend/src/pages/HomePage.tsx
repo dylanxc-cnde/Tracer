@@ -196,8 +196,11 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   }, [applicationHistoryReturn, overview, overviewError, overviewLoading, waitingForSearchApplication])
 
   const homeLoading = overviewLoading || activityRequest === 'manual'
-  const firstVisit = overview?.recent_jobs.length === 0 && !homeIntent && !applicationHistoryReturn && !overviewError
+  const firstVisit = overview?.recent_jobs.length === 0 && !overview.saved_jobs?.length && !homeIntent && !applicationHistoryReturn && !overviewError
+  const briefMode = !!overview?.saved_jobs?.length && !homeIntent && !applicationHistoryReturn
   const hasTodayRecords = overview && (overview.today.tasks.length > 0 || overview.today.events.length > 0 || overview.your_search.active > 0)
+  const reviewWeek = workspaceFile && overview && <button className="home-page__record-action weekly-review-trigger" type="button" aria-haspopup="dialog"
+    onClick={event => onOpenWeeklyReview(workspaceFile, event.currentTarget)}>{t('reviewWeek')}</button>
   function handleRefreshHome() {
     // A record check can be superseded once its overview has settled.
     if (overviewRequestPending.current || currentActivityRequest.current === 'manual') return false
@@ -210,6 +213,19 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
   function handleRetryActivity() {
     if (currentActivityRequest.current === 'idle') void refreshActivity(new Date().getFullYear(), true)
   }
+  const actionFirst = firstVisit || briefMode
+  const discover = <section className={firstVisit ? 'home-page__discover home-page__discover--compact' : 'home-page__discover'}
+    aria-labelledby={firstVisit ? undefined : 'home-discover-title'} data-scrolled={hasScrolledDiscover}>
+    {!firstVisit && <header className="home-page__header">
+      <div className="home-page__section-heading">
+        <h2 className="home-page__discover-title" id="home-discover-title">{t('discover')}</h2>
+      </div>
+    </header>}
+    <div className="home-page__discover-content home-page__scroll-region" role="region" aria-label={t('discover')} tabIndex={0}
+      onScroll={event => setHasScrolledDiscover(event.currentTarget.scrollTop > 0)}>
+      <HomeMarketBrief workspaceFile={workspaceFile} onOpenMarketBrief={onOpenMarketBrief} />
+    </div>
+  </section>
 
   return (
     <>
@@ -218,16 +234,15 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
         <button ref={overviewRefreshButton} className="home-page__refresh" type="button" aria-label="Refresh UI" title="Refresh UI"
           aria-disabled={homeLoading} onClick={handleRefreshUi}><IconRefresh aria-hidden="true" focusable="false" /></button>
       </>, refreshAnchor)}
-      <section className="home-page__personal" aria-labelledby={firstVisit && !displayName ? 'home-introduction-title' : 'home-greeting-title'}>
+      <section className="home-page__personal" data-layout={actionFirst ? 'action-first' : undefined} aria-label={t('home')}>
         <div className="home-page__overview home-page__scroll-region" role="region" aria-label="Personal overview" tabIndex={0}>
           <div className="home-page__first-screen">
             <header className="home-page__intro">
               {onBackToMarketObservation && <button className="home-page__market-return" type="button"
                 onClick={onBackToMarketObservation}>Back to Market observation</button>}
-              <div className="home-page__intro-topline">
+              <div className="home-page__intro-topline home-page__greeting-line" hidden={firstVisit && !displayName}>
                 <time className="home-page__eyebrow" dateTime={date}>{displayDate}</time>
-                {workspaceFile && overview && <button className="home-page__record-action weekly-review-trigger" type="button" aria-haspopup="dialog"
-                  onClick={event => onOpenWeeklyReview(workspaceFile, event.currentTarget)}>{t('reviewWeek')}</button>}
+                {!briefMode && reviewWeek}
               </div>
               {(!firstVisit || displayName) && <HomeGreeting hour={currentTime.getHours()} displayName={displayName} />}
               {settingsError && <div className="home-page__settings-feedback"><p role="alert">{settingsError}</p><button className="home-page__settings-retry" type="button" onClick={handleRetrySettings} aria-label="Retry loading your display name">Retry</button></div>}
@@ -243,35 +258,17 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
                 overviewStatus={overviewLoading ? 'loading' : overviewError ? 'failed' : 'ready'}
                 applicationHistoryReturn={waitingForSearchApplication ? undefined : applicationHistoryReturn}
                 overviewWorkspaceFile={overviewWorkspaceFile}
+                briefActions={briefMode ? reviewWeek : undefined}
                 onOpenMarketObservation={onOpenMarketObservation}
                 refresh={{ generation: overviewGeneration, isCurrent: isCurrentOverview, start: refreshRecords }} />
             </HomeRecordPresentation>}
           </div>
           <HomeActivity overview={overviewError ? null : overview} activity={activity} error={activityError} loading={activityRequest !== 'idle'} year={year} today={date} retry={handleRetryActivity} />
+          {actionFirst && discover}
         </div>
       </section>
 
-      <section
-        className={firstVisit ? 'home-page__discover home-page__discover--compact' : 'home-page__discover'}
-        aria-labelledby={firstVisit ? undefined : 'home-discover-title'}
-        data-scrolled={hasScrolledDiscover}
-      >
-        {!firstVisit && <header className="home-page__header">
-          <div className="home-page__section-heading">
-            <h2 className="home-page__discover-title" id="home-discover-title">{t('discover')}</h2>
-          </div>
-        </header>}
-
-        <div
-          className="home-page__discover-content home-page__scroll-region"
-          role="region"
-          aria-label={t('discover')}
-          tabIndex={0}
-          onScroll={(event) => setHasScrolledDiscover(event.currentTarget.scrollTop > 0)}
-        >
-          <HomeMarketBrief workspaceFile={workspaceFile} onOpenMarketBrief={onOpenMarketBrief} />
-        </div>
-      </section>
+      {!actionFirst && discover}
     </>
   )
 }

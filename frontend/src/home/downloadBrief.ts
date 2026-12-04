@@ -6,21 +6,29 @@ type Row = { text: string; date?: { value: string; label: string; soon?: boolean
 type Section = { heading: string; rows: Row[] }
 
 const styles = `
-  :root { color-scheme: light dark; background: light-dark(#eeeeee, #222222); color: light-dark(#202020, #eeeeee); }
+  :root {
+    color-scheme: light dark;
+    background: light-dark(#f1f1f1, #1c1c1c); color: light-dark(#303030, #e5e5e5);
+    --surface: light-dark(#fafafa, #242424); --line: light-dark(#d5d5d5, #393939);
+    --heading: light-dark(#202020, #f4f4f4); --muted: light-dark(#565656, #adadad);
+  }
   :root[data-appearance=light] { color-scheme: light; }
   :root[data-appearance=dark] { color-scheme: dark; }
-  body { box-sizing: border-box; max-width: 70rem; margin: auto; padding: 2rem clamp(1rem, 4vw, 3rem); font: 1rem/1.5 system-ui, sans-serif; }
+  body { box-sizing: border-box; max-width: 1050px; margin: auto; padding: clamp(1rem, 4vw, 2.25rem); font: .9375rem/1.55 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
   h1, h2, p { margin: 0; }
-  header { margin-block-end: 1.5rem; }
-  h1 { font-size: clamp(1.75rem, 4vw, 2.5rem); }
-  h2 { font-size: 1rem; }
-  header time, li time { display: block; color: light-dark(#555555, #bbbbbb); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: .75rem; }
-  article { overflow-wrap: anywhere; padding: 1rem; border: 1px solid light-dark(#d5d5d5, #555555); border-radius: .5rem; background: light-dark(#f6f6f6, #303030); }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .5rem 1rem; margin-block-end: 1.5rem; }
+  h1, h2 { color: var(--heading); }
+  h1 { font-size: 1.625rem; }
+  h2 { font-size: 1.0625rem; }
+  header time, li time { display: block; color: var(--muted); font-size: .8125rem; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); align-items: start; gap: 1rem; }
+  article { overflow-wrap: anywhere; padding: 1rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--surface); }
+  article:nth-child(n+3) { grid-column: 1 / -1; }
   ul { padding: 0; margin: .5rem 0 0; list-style: none; }
-  li { white-space: pre-wrap; }
-  li + li { margin-block-start: .5rem; }
-  .soon { border-inline-start: 2px solid light-dark(#956026, #ceac72); padding-inline-start: .4rem; }
+  li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; padding-block: .4rem; white-space: pre-wrap; }
+  li + li { border-block-start: 1px solid var(--line); }
+  .soon::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-inline-end: 6px; border-radius: 50%; background: light-dark(#956026, #dcb879); vertical-align: .1em; }
+  @media (max-width: 620px) { .grid { grid-template-columns: 1fr; } }
 `
 
 export function downloadBrief(language: Language, title: string, today: string, sections: Section[]) {

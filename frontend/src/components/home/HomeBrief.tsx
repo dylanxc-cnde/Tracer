@@ -5,10 +5,12 @@ import { daysUntil, type DeadlineJob } from '../../home/briefDeadlines'
 import { downloadBrief } from '../../home/downloadBrief'
 import type { BriefJob, HomeOverview, ScheduleEvent } from '../../home/types/home'
 import { formatDate, formatDateTime } from '../../presentation'
+import { formatCompensationEntry, visiblePostingText } from '../posting-card/details/PostingCardFormatters'
+import { getSafeHttpUrl } from '../posting-card/details/PostingCardSanitizers'
 import type { HomeRecordsRefresh } from './useRecordWrite'
 import './HomeBrief.css'
 
-type RenderJob = (place: string, job: BriefJob) => ReactNode
+type RenderJob = (place: string, job: BriefJob, label?: string) => ReactNode
 
 function deadlineText(date: string, today: string, language: string) {
   const relative = new Intl.RelativeTimeFormat(language, { numeric: 'auto' }).format(daysUntil(date, today), 'day')
@@ -53,8 +55,9 @@ function SuggestedTask({ job, refresh }: { job: DeadlineJob; refresh: HomeRecord
   </article>
 }
 
-export function HomeBrief({ data, jobs, deadlines, today, renderJob, refresh, interview }: {
-  data: HomeOverview; jobs: BriefJob[]; deadlines: DeadlineJob[]; today: string; renderJob: RenderJob; refresh: HomeRecordsRefresh; interview?: ScheduleEvent
+export function HomeBrief({ data, jobs, deadlines, today, renderJob, refresh, interviews, headerActions, savedJobs }: {
+  data: HomeOverview; jobs: BriefJob[]; deadlines: DeadlineJob[]; today: string; renderJob: RenderJob; refresh: HomeRecordsRefresh
+  interviews: ScheduleEvent[]; headerActions?: ReactNode; savedJobs: (summary: ReactNode) => ReactNode
 }) {
   const { t, language } = useFirstVisitLanguage()
   const number = new Intl.NumberFormat(language)
@@ -62,13 +65,29 @@ export function HomeBrief({ data, jobs, deadlines, today, renderJob, refresh, in
   const applied = new Set(applications.map(record => record.card_key))
   const toApply = deadlines.find(job => !applied.has(job.card_key))
   const suggestion = deadlines.find(job => job.suggested_task_id && !applied.has(job.card_key)) ?? toApply
+  const [interview] = interviews
   const interviewFirst = interview && (!toApply || localDate(new Date(interview.starts_at)) <= toApply.deadline)
-  const interviewDetails = interview && <><a href={`#home-interview-${interview.event_id}`}>{interview.title}</a>
-    <time dateTime={interview.starts_at}>{formatDateTime(interview.starts_at, language)}</time></>
+  const upcomingIds = new Set(data.upcoming.events.map(({ event }) => event.event_id))
+  const interviewLink = (event: ScheduleEvent, label: string) => <a href={`#home-interview-${event.event_id}`}>{label}</a>
+  const cards = new Map(data.recent_jobs.map(({ card }) => [card.card_key, card]))
+  const lead = cards.get((interviewFirst ? interview.card_key : toApply?.card_key) ?? '')?.posting
+  const company = visiblePostingText(lead?.identity.company_name?.value)
+  const leadPay = lead?.compensation.entries.find(entry => entry.period === 'hour' && entry.compensation_type === 'base_salary')
+  const requirements = lead?.requirements.groups.filter(group => group.origin === 'source' && group.item_rule === 'all_of')
+    .flatMap(group => group.items.filter(item => !item.is_example).map(item => visiblePostingText(item.name)))
+    .filter((item): item is string => item !== null).slice(0, 2) ?? []
+  const source = [...(lead?.requirements.source.source_urls ?? []), lead?.identity.canonical_posting_url?.value ?? null]
+    .map(getSafeHttpUrl).find(Boolean)
+  const excerpt = lead?.requirements.source.excerpts.find(text => text.trim())
+  const plans = [
+    ...interviews.filter((event, index) => !(interviewFirst && index === 0) && (index === 0 || upcomingIds.has(event.event_id)))
+      .map(event => ({ key: event.event_id, date: localDate(new Date(event.starts_at)), event } as const)),
+    ...deadlines.filter(job => interviewFirst || job !== toApply).map(job => ({ key: job.card_key, date: job.deadline, job } as const)),
+  ].sort((a, b) => a.date.localeCompare(b.date)).slice(0, 2)
+  const month = new Intl.DateTimeFormat(language, { month: 'short', timeZone: 'UTC' })
   const stages = [['saved', jobs.length], ['applied', applications.length],
     ['interviewing', applications.filter(record => record.status === 'interviewing').length],
     ['offers', applications.filter(record => record.status === 'offer').length]] as const
-  const total = Math.max(jobs.length, applications.length, 1)
   const paid = jobs.filter(job => job.hourly_eur)
   function download() {
     const datedJob = (job: DeadlineJob, highlight = false) => ({ text: job.title, date: {
@@ -76,47 +95,61 @@ export function HomeBrief({ data, jobs, deadlines, today, renderJob, refresh, in
     } })
     const appointment = interview && { text: interview.title, date: { value: interview.starts_at, label: formatDateTime(interview.starts_at, language) } }
     downloadBrief(language, t('brief'), today, [
-      { heading: t('nextStep'), rows: interviewFirst && appointment ? [appointment] : toApply ? [datedJob(toApply)] : [{ text: t('reviewSaved') }] },
+      { heading: t('nextStep'), rows: interviewFirst && appointment ? [appointment] : toApply ? [datedJob(toApply, true)] : [{ text: t('reviewSaved') }] },
       { heading: t('progress'), rows: stages.map(([label, count]) => ({ text: `${t(label)} · ${number.format(count)}` })) },
-      { heading: t('briefDeadlines'), rows: deadlines.length ? deadlines.map((job, index) => datedJob(job, index === 0)) : [{ text: t('briefNoDate') }] },
+      { heading: t('briefDeadlines'), rows: deadlines.length ? deadlines.map((job, index) => datedJob(job, !!interviewFirst && index === 0)) : [{ text: t('briefNoDate') }] },
       { heading: t('briefPay'), rows: [{ text: `${number.format(paid.length)} / ${number.format(jobs.length)} · ${t('briefPayKnown')}` }, ...paid.map(job => ({ text: job.title }))] },
       ...(suggestion ? [{ heading: t('suggestedTask'), rows: [{ ...datedJob(suggestion), text: `${t('applyTo')} ${suggestion.title}` }] }] : []),
       ...(appointment && !interviewFirst ? [{ heading: t('nextInterview'), rows: [appointment] }] : []),
     ])
   }
   return <section className="home-brief" aria-labelledby="home-brief-title">
-    <div className="home-brief__header">
-      <h2 id="home-brief-title">{t('brief')}</h2>
-      <button className="home-page__record-action" type="button" onClick={download}>{t('downloadBrief')}</button>
-    </div>
+    <header className="home-brief__header">
+      <div><h1 id="home-brief-title">{t('brief')}</h1><time dateTime={today}>{formatDate(today, language)}</time></div>
+      <div>{headerActions}<button className="home-page__record-action" type="button" onClick={download}>{t('downloadBrief')}</button></div>
+    </header>
     <div className="home-brief__grid">
       <article className="home-brief__pane" data-brief-block="next" aria-labelledby="home-brief-next">
-        <h3 id="home-brief-next">{t('nextStep')}</h3>
-        {interviewFirst ? <><p>{t('nextInterview')}</p>{interviewDetails}</>
-          : toApply ? <><p>{t('deadline')}</p>{renderJob('next', toApply)}<DeadlineDate date={toApply.deadline} today={today} /></>
-          : <a href="#home-recent-jobs-title">{t('reviewSaved')}</a>}
+        <div className="home-brief__lead-date">
+          {interviewFirst ? <>{t('nextInterview')} · <time dateTime={interview.starts_at}>{formatDateTime(interview.starts_at, language)}</time></>
+            : toApply ? <>{t('deadline')} · <DeadlineDate date={toApply.deadline} today={today} /></> : t('nextStep')}
+        </div>
+        <h2 id="home-brief-next">{interviewFirst ? interview.title : toApply?.title ?? t('reviewSaved')}</h2>
+        {company && <p>{company}</p>}
+        <div className="home-brief__lead-action">
+          <p>{[leadPay && formatCompensationEntry(leadPay, language), ...requirements].filter(Boolean).join(' · ')}</p>
+          {interviewFirst ? interviewLink(interview, t('viewInterview')) : toApply ? renderJob('next', toApply, t('viewJob'))
+            : <a href="#home-recent-jobs-title">{t('reviewSaved')}</a>}
+        </div>
       </article>
-      <article className="home-brief__pane" data-brief-block="progress" aria-labelledby="home-brief-progress">
-        <h3 id="home-brief-progress">{t('progress')}</h3>
-        <dl className="home-brief__stages">{stages.map(([label, count]) => <div key={label}>
-          <dt>{t(label)}</dt><dd>{number.format(count)}</dd><span aria-hidden="true" style={{ inlineSize: `${100 * count / total}%` }} />
-        </div>)}</dl>
-      </article>
-      <article className="home-brief__pane" data-brief-block="deadlines" aria-labelledby="home-brief-deadlines">
-        <h3 id="home-brief-deadlines">{t('briefDeadlines')}</h3>
-        {deadlines.length ? <><p><strong>{number.format(deadlines.length)}</strong> · {t('briefUntil')}</p>
-          <BriefDeadlineList jobs={deadlines.slice(0, 2)} today={today} renderJob={renderJob} place="preview" />
-          {deadlines.length > 2 && <a href="#home-application-deadlines">{t('briefAll')}</a>}</> : <p>{t('briefNoDate')}</p>}
-      </article>
+      <aside className="home-brief__pane home-brief__plans" data-brief-block="deadlines" aria-labelledby="home-brief-deadlines">
+        <h2 id="home-brief-deadlines">{t('upcomingPlans')}</h2>
+        {plans.length ? <ul>{plans.map(plan => <li key={plan.key}>
+          <time dateTime={plan.date} aria-label={formatDate(plan.date, language)}>
+            {month.format(new Date(plan.date))}<strong>{number.format(Number(plan.date.slice(-2)))}</strong>
+          </time>
+          <div>{'event' in plan ? <>{interviewLink(plan.event, plan.event.title)}<p>{t('interviewing')}</p></>
+            : <>{renderJob('preview', plan.job)}<p>{t('deadline')}</p></>}</div>
+        </li>)}</ul> : <p>{t('noOtherPlans')}</p>}
+        {deadlines.length > 0 && <a href="#home-application-deadlines">{t('briefAll')}</a>}
+      </aside>
+    </div>
+    {savedJobs(<dl className="home-brief__stages" data-brief-block="progress" aria-label={t('progress')}>{stages.map(([label, count]) => <div key={label}>
+      <dt>{t(label)}</dt><dd>{number.format(count)}</dd>
+    </div>)}</dl>)}
+    <div className="home-brief__insights">
       <article className="home-brief__pane" data-brief-block="pay" aria-labelledby="home-brief-pay">
         <h3 id="home-brief-pay">{t('briefPay')}</h3>
         <p><strong>{number.format(paid.length)} / {number.format(jobs.length)}</strong> · {t('briefPayKnown')}</p>
         {paid.length > 0 && <details><summary>{t('briefSeeJobs')}</summary><ul>{paid.map(job => <li key={job.card_key}>{renderJob('pay', job)}</li>)}</ul></details>}
       </article>
-      {suggestion && <SuggestedTask job={suggestion} refresh={refresh} />}
-      {interview && !interviewFirst && <article className="home-brief__pane" data-brief-block="interview" aria-labelledby="home-brief-interview">
-        <h3 id="home-brief-interview">{t('nextInterview')}</h3>{interviewDetails}
+      {toApply && !interviewFirst && requirements.length > 0 && <article className="home-brief__pane">
+        <h3>{t('requirements')}</h3><p>{requirements.join(' · ')}</p>
+        {source ? <a href={source} target="_blank" rel="noreferrer">{t('briefSource')}</a>
+          : excerpt ? <details><summary>{t('briefSource')}</summary><blockquote>{excerpt}</blockquote></details>
+            : renderJob('requirements', toApply, t('viewJob'))}
       </article>}
     </div>
+    {suggestion && <SuggestedTask job={suggestion} refresh={refresh} />}
   </section>
 }
