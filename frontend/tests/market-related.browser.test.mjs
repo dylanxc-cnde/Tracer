@@ -410,7 +410,8 @@ for (const width of [1440, 900]) {
           }
           return verified(taskRoute, {
             type: 'task', id: body.decision_id, title: persisted.task.title,
-            source: 'Home', fields: [{ label: 'Due', value: date }], card_missing: false, card_key: null,
+            source: 'Home', fields: [{ label: 'Due date', value: date }, { label: 'Status', value: 'Pending' }],
+            card_missing: false, card_key: null,
           })
         })
         await context.route(`${API}${decisionsPath}/${body.decision_id}`, readExact)
@@ -582,7 +583,7 @@ for (const width of [1440, 900]) {
     activeWorkspace = 'd'.repeat(64)
     await task.press('Enter')
     const taskDialog = page.getByRole('dialog', { name: 'Search record', exact: true })
-    await expect(taskDialog.getByRole('alert')).toContainText('Could not verify the original workspace.')
+    await expect(taskDialog.getByRole('alert')).toHaveText('Could not open the task from the original data file.')
     await expect(taskDialog.getByText(persisted.task.title, { exact: true })).toHaveCount(0)
     activeWorkspace = workspace
     await taskDialog.getByRole('button', { name: 'Retry opening record', exact: true }).press('Enter')
@@ -593,6 +594,23 @@ for (const width of [1440, 900]) {
     expect(unexpected).toEqual([])
     expect(await main.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
     await page.screenshot({ path: testInfo.outputPath('market-decision-original-evidence.png'), animations: 'disabled' })
+    if (width === 900) {
+      await page.locator('.app-shell__language').selectOption('fr')
+      await expect(history.getByText('Décisions enregistrées', { exact: true })).toBeVisible()
+      await expect(history.getByText(reason, { exact: true })).toBeVisible()
+      await expect(history.locator(`time[datetime="${date}"]`).first()).toHaveText(/^\d+ déc\. 2026$/)
+      await expect(history.getByRole('heading', { name: 'Évaluation au moment de la décision' })).toHaveCount(2)
+      const frenchTask = history.getByRole('button', { name: 'Ouvrir la tâche enregistrée', exact: true })
+      await frenchTask.press('Enter')
+      const frenchDialog = page.getByRole('dialog', { name: 'Résultat de recherche', exact: true })
+      await expect(frenchDialog.getByRole('heading', { name: persisted.task.title, exact: true })).toBeVisible()
+      await expect(frenchDialog.getByText('Date d’échéance', { exact: true })).toBeVisible()
+      await expect(frenchDialog.locator(`time[datetime="${date}"]`)).toHaveText(/^\d+ déc\. 2026$/)
+      await expect(frenchDialog.getByText('En attente', { exact: true })).toBeVisible()
+      await frenchDialog.getByRole('button', { name: 'Revenir à la décision enregistrée', exact: true }).press('Enter')
+      await expect(frenchTask).toBeFocused()
+      expect(listReads).toEqual([workspace])
+    }
   })
 }
 
