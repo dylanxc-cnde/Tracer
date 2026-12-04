@@ -3,19 +3,18 @@ import type { MouseEvent, PointerEvent } from 'react'
 import { ChangeRow } from './MarketTrackedChangeRow'
 import { useInformationHeight } from '../components/motion/useInformationHeight'
 import {
-  getMarketTrackingReview, MarketTrackingError, reviewSettingsChanged, sameReviewTrackingSettings, saveMarketTrackingReview, trackedChangeDistinctions, trackingReviewKey,
+  getMarketTrackingReview, MarketTrackingError, sameReviewTrackingSettings, saveMarketTrackingReview, trackingReviewKey,
 } from './marketTracking'
 import type { MarketTracking, TrackingReviewItem, TrackingReviewStatus } from './marketTracking'
-import { formatDay } from './observations'
+import { useTrackingCopy, type TrackingMessage } from './marketTrackingCopy'
 import type { MarketObservation } from './observations'
 import type { MarketJobRead } from '../pages/marketJobs'
 
 const reviewChoices = {
-  pending: { label: 'Pending', action: 'Mark pending', priority: 0 },
-  handled: { label: 'Handled', action: 'Mark handled', priority: 2 },
-  later: { label: 'Later', action: 'Review later', priority: 1 },
+  pending: { action: 'markPending', priority: 0 },
+  handled: { action: 'markHandled', priority: 2 },
+  later: { action: 'reviewLater', priority: 1 },
 } as const
-const numberFormat = new Intl.NumberFormat('en-GB')
 const pageSize = 15
 type ReviewRead = { items: TrackingReviewItem[]; observation: MarketObservation | null; tracking: MarketTracking }
 type ReviewFocus = { control: HTMLElement } | { key: string; trigger: HTMLButtonElement }
@@ -37,12 +36,13 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
   missingCardKeys: ReadonlySet<string>
   onShowCurrent: (fileSha256: string, postingId: string, trigger: HTMLButtonElement) => void
 }) {
+  const { copy, day, distinguish } = useTrackingCopy()
   const [open, setOpen] = useState(false)
   const [verified, setVerified] = useState<ReviewRead | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [feedback, setFeedback] = useState('')
+  const [error, setError] = useState<TrackingMessage | null>(null)
+  const [feedback, setFeedback] = useState<{ title: string; status: TrackingReviewStatus } | null>(null)
   const [limit, setLimit] = useState(pageSize)
   const [keptItem, setKeptItem] = useState<string | null>(null)
   const [reload, setReload] = useState(0)
@@ -92,17 +92,17 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
     readRequest.current = request
     setLoading(true)
     setError(null)
-    setFeedback('')
+    setFeedback(null)
     try {
       const received = await getMarketTrackingReview(workspaceFile, request.signal)
       if (readRequest.current === request && !request.signal.aborted) {
-        if (!sameReviewTrackingSettings(received.tracking.settings, settings)) throw new MarketTrackingError(reviewSettingsChanged)
+        if (!sameReviewTrackingSettings(received.tracking.settings, settings)) throw new MarketTrackingError('reviewSettingsChanged')
         if ((received.tracking.latest?.file_sha256 ?? null) !== latestFile) onAdoptTracking(latestFile, received.tracking)
         setVerified({ ...received, observation })
       }
     } catch (caught) {
       if (readRequest.current === request && !request.signal.aborted) {
-        setError(caught instanceof MarketTrackingError ? caught.message : 'Could not read the saved review. Try again.')
+        setError(caught instanceof MarketTrackingError ? caught.problem : 'reviewReadFailed')
       }
     } finally {
       if (readRequest.current === request) {
@@ -178,7 +178,7 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
     const request = new AbortController()
     writeRequest.current = request
     setSaving(true)
-    setFeedback('')
+    setFeedback(null)
     try {
       const saved = await saveMarketTrackingReview(item, status, { revision: settings.revision, latestFile }, workspaceFile, request.signal)
       if (request.signal.aborted) return
@@ -193,10 +193,10 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
       }
       setVerified(current => current && { ...current, items: current.items.map(entry =>
         trackingReviewKey(entry) === key ? { ...entry, status: saved.status, revision: saved.revision } : entry) })
-      setFeedback(`Review status saved for ${item.change.job.title}. ${reviewChoices[saved.status].label}.`)
+      setFeedback({ title: item.change.job.title, status: saved.status })
     } catch (caught) {
       if (!request.signal.aborted) {
-        setError(caught instanceof MarketTrackingError ? caught.message : 'Could not confirm the saved status. Read the saved review before choosing again.')
+        setError(caught instanceof MarketTrackingError ? caught.problem : 'reviewWriteFailed')
       }
     } finally {
       writeRequest.current = null
@@ -211,7 +211,7 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
   const currentPostingIds = new Set(observation?.jobs.map(job => job.source_posting_id))
   const sorted = items && [...items].sort((left, right) => reviewChoices[left.status].priority - reviewChoices[right.status].priority)
   const visibleItems = sorted?.filter((item, index) => index < limit || trackingReviewKey(item) === keptItem)
-  const distinctions = items && trackedChangeDistinctions(items.map(item => ({
+  const distinctions = items && distinguish(items.map(item => ({
     key: trackingReviewKey(item), change: item.change, observedOn: item.snapshot.observed_on,
   })))
   const pending = items?.filter(item => item.status === 'pending').length ?? 0
@@ -228,22 +228,22 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
     if (!event.currentTarget.open) onDismissCard(event.currentTarget)
     setOpen(event.currentTarget.open)
   }}>
-    <summary ref={summary}>Changes to review</summary>
+    <summary ref={summary}>{copy('review')}</summary>
     <div className="information-height" ref={frameRef}><div ref={contentRef} className="market-tracking__review-body">
       <div className="market-tracking__review-header">
-        {items && items.length > 0 && <p>{numberFormat.format(pending)} pending · {numberFormat.format(later)} later</p>}
+        {items && items.length > 0 && <p>{copy('reviewCounts', pending, later)}</p>}
         <div className="market-evidence__actions">
           <button type="button" aria-disabled={!active || loading || saving} onClick={() => {
             if (active && !loading && !saving) void read()
-          }}>{error ? 'Retry loading review' : 'Refresh review'}</button>
+          }}>{copy(error ? 'reviewRetry' : 'reviewRefresh')}</button>
         </div>
       </div>
-      {(loading || (!items && !error)) && <p role="status">Reading saved review…</p>}
-      {saving && <p role="status">Saving review status…</p>}
-      {feedback && <p role="status">{feedback}</p>}
-      {error && <p role="alert" className="market-evidence__error">{error}{items && ' Showing the last saved review.'}</p>}
-      {items?.length === 0 && <p>No tracked changes to review.</p>}
-      {visibleItems && visibleItems.length > 0 && <ul ref={list} aria-label="Changes to review" className={open ? 'information-reveal' : undefined}
+      {(loading || (!items && !error)) && <p role="status">{copy('reviewReading')}</p>}
+      {saving && <p role="status">{copy('reviewSaving')}</p>}
+      {feedback && <p role="status">{copy('reviewSaved', feedback.title, copy(feedback.status))}</p>}
+      {error && <p role="alert" className="market-evidence__error">{copy(error)}{items && ` ${copy('reviewLastShown')}`}</p>}
+      {items?.length === 0 && <p>{copy('reviewNone')}</p>}
+      {visibleItems && visibleItems.length > 0 && <ul ref={list} aria-label={copy('review')} className={open ? 'information-reveal' : undefined}
         onPointerDownCapture={rememberPointerDown} onClickCapture={blockMovingClick} onAuxClickCapture={blockMovingClick}>
         {visibleItems.map((item, index) => {
           const { change, snapshot } = item
@@ -259,20 +259,20 @@ export function MarketTrackingReview({ workspaceFile, active, observation, track
             onShowCurrent={snapshot.file_sha256 === observation?.file_sha256 && currentPostingIds.has(postingId)
               ? trigger => onShowCurrent(snapshot.file_sha256, postingId, trigger) : undefined}>
             <div className="market-tracking__review-status" role="group"
-              aria-label={`Review status for ${distinction?.label ?? `${change.job.title}, ${formatDay(snapshot.observed_on)}`}`}>
-              <p>Review status · <strong>{reviewChoices[item.status].label}</strong></p>
+              aria-label={copy('reviewStatusAria', distinction?.label ?? `${change.job.title}, ${day(snapshot.observed_on)}`)}>
+              <p>{copy('reviewStatus')} · <strong>{copy(item.status)}</strong></p>
               <div className="market-evidence__actions">
                 {Object.entries(reviewChoices).map(([status, choice]) =>
                   <button key={status} type="button" aria-disabled={!canChoose || status === item.status}
-                    aria-label={distinction && `${choice.action}, ${distinction.label}`}
-                    onClick={() => { void save(item, status as TrackingReviewStatus) }}>{choice.action}</button>)}
+                    aria-label={distinction && `${copy(choice.action)}, ${distinction.label}`}
+                    onClick={() => { void save(item, status as TrackingReviewStatus) }}>{copy(choice.action)}</button>)}
               </div>
             </div>
           </ChangeRow>
         })}
       </ul>}
       {items && visibleItems && items.length > visibleItems.length && <div className="market-evidence__actions">
-        <button type="button" onClick={event => showMore(event.currentTarget)}>Show more review items</button>
+        <button type="button" onClick={event => showMore(event.currentTarget)}>{copy('reviewMore')}</button>
       </div>}
     </div></div>
   </details>

@@ -1,5 +1,5 @@
 import {
-  formatDay, isObservationCohort, isObservationDay, isObservationSource, isObservationWorkplace, isObservedJob, regions, webUrl, workModes, workplacesFor,
+  isObservationCohort, isObservationDay, isObservationSource, isObservationWorkplace, isObservedJob, regions, webUrl, workModes, workplacesFor,
 } from './observations'
 import type { ObservationCohort, ObservationSource, ObservedJob, Workplace } from './observations'
 import { jobIdentityDistinctions } from '../postings/savedJobIdentity'
@@ -132,11 +132,15 @@ export function sameReviewTrackingSettings(left: TrackingSettings | null, right:
     sameTrackingScope(left, right) && sameTrackingConditions(left.conditions, right.conditions))
 }
 
-export class MarketTrackingError extends Error {}
+export type TrackingProblem = 'trackingOrigin' | 'trackingUnconfirmed' | 'trackingScope' | 'trackingChanged' | 'trackingBaseline' | 'trackingInvalid'
+  | 'reviewReadFailed' | 'reviewWriteFailed' | 'reviewSettingsChanged' | 'reviewBatchChanged' | 'reviewOrigin' | 'reviewChanged'
 
-export class MarketTrackingWorkspaceError extends MarketTrackingError {
-  constructor() {
-    super('Could not verify the original workspace. Reopen it and read saved tracking.')
+export class MarketTrackingError extends Error {
+  readonly problem: TrackingProblem
+
+  constructor(problem: TrackingProblem) {
+    super(problem)
+    this.problem = problem
   }
 }
 
@@ -151,13 +155,12 @@ export async function getMarketTracking(signal: AbortSignal, workspaceFile?: str
     headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile }, redirect: 'error',
   }) })
   if (workspaceFile && (response.status === 409 || (response.ok && readPostingCardEditWorkspace(response) !== workspaceFile))) {
-    throw new MarketTrackingWorkspaceError()
+    throw new MarketTrackingError('trackingOrigin')
   }
   return readValue(response)
 }
 
 export async function saveMarketTracking(body: SaveMarketTracking, signal: AbortSignal, workspaceFile?: string) {
-  const uncertain = 'Could not confirm the tracking change. Read saved tracking before another save.'
   let response: Response
   try {
     response = await fetch(workspaceFile ? `${trackingUrl}/workspace-save` : trackingUrl, {
@@ -166,25 +169,25 @@ export async function saveMarketTracking(body: SaveMarketTracking, signal: Abort
       }, body: JSON.stringify(body), signal, ...(workspaceFile && { redirect: 'error' }),
     })
   } catch {
-    throw new MarketTrackingError(uncertain)
+    throw new MarketTrackingError('trackingUnconfirmed')
   }
   if (response.status === 409) {
     const value: unknown = await response.json().catch(() => null)
     const detail = record(value) ? value.detail : null
     const code = record(detail) ? detail.code : detail
-    if (workspaceFile && code === 'market.tracking_workspace_changed') throw new MarketTrackingWorkspaceError()
+    if (workspaceFile && code === 'market.tracking_workspace_changed') throw new MarketTrackingError('trackingOrigin')
     if (code === 'market.tracking_revision_conflict') {
-      throw new MarketTrackingError('Saved tracking changed. Read the saved settings before trying again.')
+      throw new MarketTrackingError('trackingChanged')
     }
     if (code === 'market.tracking_baseline_conflict' || code === 'market.tracking_baseline_ineligible') {
-      throw new MarketTrackingError('The baseline observation changed or is ineligible. Refresh observations and read saved tracking before trying again.')
+      throw new MarketTrackingError('trackingBaseline')
     }
-    throw new MarketTrackingError(uncertain)
+    throw new MarketTrackingError('trackingUnconfirmed')
   }
   if (workspaceFile && (response.status === 404 || (response.ok && readPostingCardEditWorkspace(response) !== workspaceFile))) {
-    throw new MarketTrackingWorkspaceError()
+    throw new MarketTrackingError('trackingOrigin')
   }
-  if (response.status === 422) throw new MarketTrackingError('Check the tracking conditions and try again.')
+  if (response.status === 422) throw new MarketTrackingError('trackingInvalid')
   try {
     const saved = await readValue(response)
     if (!saved.settings || saved.settings.state !== body.state || !sameTrackingConditions(saved.settings.conditions, body.conditions) ||
@@ -193,7 +196,7 @@ export async function saveMarketTracking(body: SaveMarketTracking, signal: Abort
     }
     return saved
   } catch {
-    throw new MarketTrackingError(uncertain)
+    throw new MarketTrackingError('trackingUnconfirmed')
   }
 }
 
@@ -207,23 +210,18 @@ export function isReviewItem(value: unknown): value is TrackingReviewItem {
     Number.isSafeInteger(value.revision) && Number(value.revision) >= 0
 }
 
-const reviewReadFailure = 'Could not read the saved review. Try again.'
-const reviewWriteFailure = 'Could not confirm the saved status. Read the saved review before choosing again.'
-export const reviewSettingsChanged = 'Saved tracking conditions changed. Use Refresh tracking to review the current conditions.'
-const reviewBatchChanged = 'A newer tracked observation is available. Read the saved review before choosing again.'
-
-async function readReviewResponse(response: Response, workspaceFile: string, failure: string) {
+async function readReviewResponse(response: Response, workspaceFile: string, failure: 'reviewReadFailed' | 'reviewWriteFailed') {
   const value: unknown = await response.json().catch(() => null)
   if (response.ok && readPostingCardEditWorkspace(response) === workspaceFile) return value
   const detail = record(value) ? value.detail : null
   const code = record(detail) ? detail.code : detail
   if (response.ok || code === 'market.tracking_workspace_changed') {
-    throw new MarketTrackingError('Could not verify the original workspace. Reopen it and read the saved review.')
+    throw new MarketTrackingError('reviewOrigin')
   }
-  if (code === 'market.tracking_review_settings_conflict') throw new MarketTrackingError(reviewSettingsChanged)
-  if (code === 'market.tracking_review_batch_conflict') throw new MarketTrackingError(reviewBatchChanged)
+  if (code === 'market.tracking_review_settings_conflict') throw new MarketTrackingError('reviewSettingsChanged')
+  if (code === 'market.tracking_review_batch_conflict') throw new MarketTrackingError('reviewBatchChanged')
   if (code === 'market.tracking_review_revision_conflict' || code === 'market.tracking_review_item_missing') {
-    throw new MarketTrackingError('The saved review changed. Read the latest status before choosing again.')
+    throw new MarketTrackingError('reviewChanged')
   }
   throw new MarketTrackingError(failure)
 }
@@ -232,12 +230,12 @@ export async function getMarketTrackingReview(workspaceFile: string, signal: Abo
   const response = await fetch(`${trackingUrl}/review`, {
     headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile }, signal, cache: 'no-store', redirect: 'error',
   })
-  const value = await readReviewResponse(response, workspaceFile, reviewReadFailure)
+  const value = await readReviewResponse(response, workspaceFile, 'reviewReadFailed')
   if (!record(value) || !Array.isArray(value.items) || !value.items.every(isReviewItem) ||
     !isTracking(value.tracking) ||
     (value.tracking.settings === null && value.items.length > 0) ||
     new Set(value.items.map(trackingReviewKey)).size !== value.items.length) {
-    throw new MarketTrackingError(reviewReadFailure)
+    throw new MarketTrackingError('reviewReadFailed')
   }
   return { items: value.items, tracking: value.tracking }
 }
@@ -250,28 +248,29 @@ export async function saveMarketTrackingReview(item: TrackingReviewItem, status:
       status, expected_revision: item.revision, expected_tracking_revision: tracking.revision,
       expected_latest_file_sha256: tracking.latestFile }), signal, cache: 'no-store', redirect: 'error',
   })
-  const saved = await readReviewResponse(response, workspaceFile, reviewWriteFailure)
+  const saved = await readReviewResponse(response, workspaceFile, 'reviewWriteFailed')
   if (!isReviewItem(saved) || trackingReviewKey(saved) !== trackingReviewKey(item) ||
     saved.snapshot.observed_on !== item.snapshot.observed_on || saved.status !== status || saved.revision !== item.revision + 1) {
-    throw new MarketTrackingError(reviewWriteFailure)
+    throw new MarketTrackingError('reviewWriteFailed')
   }
   return saved
 }
 
 export type RowDistinction = { detail: string; label: string }
 
-export function trackedChangeDistinctions(rows: { key: string; change: ObservationChange; observedOn: string }[]) {
+export function trackedChangeDistinctions(rows: { key: string; change: ObservationChange; observedOn: string }[],
+  postingLabel: (id: string) => string, observedLabel: (day: string) => string) {
   const postingIds = new Map(rows.map(({ key, change }) => [key, change.job.source_posting_id]))
   const distinctions = jobIdentityDistinctions(rows.map(({ key, change: { job } }) => {
     const places = workplacesFor(job)
     const worksite = places.length === 1 && places[0].workplace.precision === 'worksite' ? places[0].workplace.label : null
     return { cardKey: key, title: job.title, company: job.employer ?? '',
       address: job.posted_workplace_address ?? worksite, jobId: job.source_posting_id }
-  }), key => `Posting ID: ${postingIds.get(key)}`)
+  }), key => postingLabel(postingIds.get(key) ?? key))
   const result = new Map<string, RowDistinction>()
   for (const { key, change: { job }, observedOn } of rows) {
     const detail = distinctions.get(key)
-    if (detail) result.set(key, { detail, label: `${job.title} · ${detail} · Observed ${formatDay(observedOn)}` })
+    if (detail) result.set(key, { detail, label: `${job.title} · ${detail} · ${observedLabel(observedOn)}` })
   }
   return result
 }

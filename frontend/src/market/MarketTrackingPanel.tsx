@@ -2,10 +2,10 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { ChangeRow } from './MarketTrackedChangeRow'
 import { MarketTrackingReview } from './MarketTrackingReview'
-import { formatDay, regions } from './observations'
+import { useTrackingCopy, type TrackingMessage } from './marketTrackingCopy'
 import type { MarketObservation } from './observations'
-import { getMarketTracking, MarketTrackingError, MarketTrackingWorkspaceError,
-  sameReviewTrackingSettings, sameTrackingConditions, sameTrackingScope, saveMarketTracking, trackedChangeDistinctions } from './marketTracking'
+import { getMarketTracking, MarketTrackingError,
+  sameReviewTrackingSettings, sameTrackingConditions, sameTrackingScope, saveMarketTracking } from './marketTracking'
 import type {
   MarketTracking, SaveMarketTracking, TrackingChoice, TrackingConditions, TrackingScope,
 } from './marketTracking'
@@ -14,12 +14,7 @@ import './MarketTrackingPanel.css'
 
 type Draft = { intent: 'start' | 'conditions' | 'state'; choice: TrackingChoice; scope: TrackingScope; baseline?: string }
 type Recovery = { draft: Draft; checked: boolean; previouslyChecked?: boolean }
-type Feedback = { error: boolean; text: string }
-
-function conditionName({ region, role }: TrackingConditions) {
-  const place = region === 'unknown' ? 'Unknown region' : region ? regions[region] : 'All regions'
-  return `${role ?? 'All roles'} · ${place}`
-}
+type Feedback = { error: boolean; text: TrackingMessage }
 
 function desiredChoice(draft: Draft, saved: MarketTracking['settings']): TrackingChoice {
   if (!saved) return draft.choice
@@ -48,11 +43,12 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
   suspended: boolean
   onShowCurrent: (fileSha256: string, postingId: string, trigger: HTMLButtonElement) => void
 }) {
+  const { copy, day, conditions: conditionName, distinguish, observedCopy } = useTrackingCopy()
   const [open, setOpen] = useState(initiallyOpen)
   const [tracking, setTracking] = useState<MarketTracking | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [readError, setReadError] = useState<string | null>(null)
+  const [readError, setReadError] = useState<TrackingMessage | null>(null)
   const [recovery, setRecovery] = useState<Recovery | null>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [limit, setLimit] = useState(15)
@@ -94,14 +90,14 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
       if (matchesChoice(result, previous.draft)) {
         if (trigger && document.activeElement === trigger) recoveryFocus.current = trigger
         setRecovery(null)
-        setFeedback({ error: false, text: 'Saved tracking matches your pending change.' })
+        setFeedback({ error: false, text: 'retainedMatches' })
       } else {
         setRecovery({ draft: previous.draft, checked: true, previouslyChecked: true })
-        setFeedback({ error: false, text: 'Saved tracking read. Review it before applying your retained change.' })
+        setFeedback({ error: false, text: 'retainedRead' })
       }
     } catch (error) {
       if (!request.signal.aborted && readRequest.current === request) {
-        setReadError(error instanceof MarketTrackingWorkspaceError ? error.message : 'Could not read saved tracking. Try again.')
+        setReadError(error instanceof MarketTrackingError ? error.problem : 'readFailed')
       }
     } finally {
       if (readRequest.current === request) {
@@ -127,18 +123,18 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
       const result = await saveMarketTracking(body, request.signal, workspaceFile)
       if (request.signal.aborted || writeRequest.current !== request) return
       if (!result.settings || !sameTrackingScope(result.settings, draft.scope)) {
-        throw new MarketTrackingError('Could not confirm this tracking scope. Read saved tracking before another save.')
+        throw new MarketTrackingError('trackingScope')
       }
       if (fromRecovery && document.activeElement === trigger) recoveryFocus.current = trigger
       setTracking(result)
       setLimit(15)
       setRecovery(null)
-      setFeedback({ error: false, text: draft.intent === 'state' ? (body.state === 'paused' ? 'Tracking paused.' : 'Tracking resumed.') : 'Tracking conditions saved.' })
+      setFeedback({ error: false, text: draft.intent === 'state' ? (body.state === 'paused' ? 'trackingPaused' : 'trackingResumed') : 'conditionsSaved' })
     } catch (caught) {
       if (request.signal.aborted || writeRequest.current !== request) return
-      const error = caught instanceof MarketTrackingError ? caught : new MarketTrackingError('Could not confirm the tracking change. Read saved tracking before another save.')
+      const message = caught instanceof MarketTrackingError ? caught.problem : 'trackingUnconfirmed'
       setRecovery({ draft: { ...draft, choice: { state: body.state, conditions: body.conditions } }, checked: false, previouslyChecked: fromRecovery })
-      setFeedback({ error: true, text: error.message })
+      setFeedback({ error: true, text: message })
     } finally {
       if (writeRequest.current === request) {
         writeRequest.current = null
@@ -154,7 +150,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
   const busy = loading || saving
   const canChange = observationReady && !busy && !readFailed && tracking !== null
   const comparison = tracking?.comparison
-  const distinctions = comparison && trackedChangeDistinctions(comparison.changes.map(change => ({
+  const distinctions = comparison && distinguish(comparison.changes.map(change => ({
     change, key: change.job.source_posting_id, observedOn: comparison.current.observed_on,
   })))
   const currentPostingIds = observation && comparison?.current.file_sha256 === observation.file_sha256
@@ -184,28 +180,28 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
     <summary ref={summary} onClick={() => {
       const panel = disclosure.current
       if (panel?.open) onDismissCard(panel)
-    }}>Observation tracking</summary>
+    }}>{copy('tracking')}</summary>
     <div className="market-tracking__body">
-      {!tracking && !readFailed && observationReady && <p role="status">Reading saved tracking…</p>}
-      {tracking && loading && <p role="status">Reading saved tracking…</p>}
-      {saving && <p role="status">Saving tracking…</p>}
-      {readError && <p role="alert" className="market-evidence__error">{readError}{settings && ' The last verified tracking is still shown.'}</p>}
-      {feedback && <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'market-evidence__error' : undefined}>{feedback.text}</p>}
-      {!settings && tracking && <p>Tracking compares complete observations from one source with stable posting IDs.{' '}
-        {candidate ? <>The baseline was observed <time dateTime={candidate.observed_on}>{formatDay(candidate.observed_on)}</time>.</> : 'Import an eligible batch to start.'}</p>}
+      {!tracking && !readFailed && observationReady && <p role="status">{copy('reading')}</p>}
+      {tracking && loading && <p role="status">{copy('reading')}</p>}
+      {saving && <p role="status">{copy('saving')}</p>}
+      {readError && <p role="alert" className="market-evidence__error">{copy(readError)}{settings && ` ${copy('lastShown')}`}</p>}
+      {feedback && <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'market-evidence__error' : undefined}>{copy(feedback.text)}</p>}
+      {!settings && tracking && <p>{copy('setup')}{' '}
+        {candidate ? <>{copy('startingDate')} <time dateTime={candidate.observed_on}>{day(candidate.observed_on)}</time>{copy('dateEnd')}</> : copy('importFirst')}</p>}
       {settings && <div className="market-tracking__scope">
         <h3>{conditionName(settings.conditions)}</h3>
-        <p>{settings.state === 'active' ? 'Tracking active' : 'Tracking paused'} · <a href={settings.source.url} target="_blank" rel="noreferrer">{settings.source.name}</a></p>
-        <p>{settings.cohort.label} · Method {settings.cohort.method_version} · Germany</p>
+        <p>{copy(settings.state)} · <a href={settings.source.url} target="_blank" rel="noreferrer">{settings.source.name}</a></p>
+        <p>{settings.cohort.label} · {observedCopy('method')} {settings.cohort.method_version} · {observedCopy('germany')}</p>
         {settings.source.attribution && <p>{settings.source.attribution}</p>}
-        {settings.source.license_url && <a href={settings.source.license_url} target="_blank" rel="noreferrer">Source reuse terms</a>}
-        {savedLatest && <p>Latest tracked observation <time dateTime={savedLatest.observed_on}>{formatDay(savedLatest.observed_on)}</time></p>}
+        {settings.source.license_url && <a href={settings.source.license_url} target="_blank" rel="noreferrer">{copy('reuseTerms')}</a>}
+        {savedLatest && <p>{copy('latest')} <time dateTime={savedLatest.observed_on}>{day(savedLatest.observed_on)}</time></p>}
         {savedLatest && observation && observation.file_sha256 !== savedLatest.file_sha256 && <p>
-          The browsing batch observed <time dateTime={observation.observed_on}>{formatDay(observation.observed_on)}</time> is separate from this tracking comparison.
+          {copy('separateBatchBefore')} <time dateTime={observation.observed_on}>{day(observation.observed_on)}</time>{' '}{copy('separateBatchAfter')}
         </p>}
       </div>}
       {tracking && !recovery && <div className="market-tracking__controls">
-        <p>Current explorer conditions · {conditionName(conditions)}</p>
+        <p>{copy('chosenFilters')} · {conditionName(conditions)}</p>
         <div className="market-evidence__actions">
           <button type="button" aria-disabled={!canChange || (!settings && !candidate) || (!!settings && sameTrackingConditions(conditions, settings.conditions))}
             onClick={event => {
@@ -213,44 +209,44 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
               const scope = settings ?? candidate
               if (scope) void save({ intent: settings ? 'conditions' : 'start', scope, baseline: candidate?.file_sha256,
                 choice: { state: settings?.state ?? 'active', conditions } }, event.currentTarget)
-            }}>Save tracking conditions</button>
+            }}>{copy('saveFilters')}</button>
           {settings && <button type="button" aria-disabled={!canChange} onClick={event => {
             if (canChange) void save({ intent: 'state', scope: settings, choice: {
               conditions: settings.conditions, state: settings.state === 'active' ? 'paused' : 'active',
             } }, event.currentTarget)
-          }}>{settings.state === 'active' ? 'Pause tracking' : 'Resume tracking'}</button>}
+          }}>{copy(settings.state === 'active' ? 'pause' : 'resume')}</button>}
         </div>
       </div>}
       {recovery && <div className="market-tracking__recovery">
-        <p>Retained change · {conditionName(recovery.draft.choice.conditions)} · {recovery.draft.choice.state}</p>
-        {canReapply && !settings && candidate && <p>The baseline would be the batch observed <time dateTime={candidate.observed_on}>{formatDay(candidate.observed_on)}</time>.</p>}
-        {recovery.checked && !canReapply && !busy && <p>Refresh observations or discard this change before starting another.</p>}
+        <p>{copy('retained')} · {conditionName(recovery.draft.choice.conditions)} · {copy(recovery.draft.choice.state === 'active' ? 'activeChoice' : 'pausedChoice')}</p>
+        {canReapply && !settings && candidate && <p>{copy('proposedBaseline')} <time dateTime={candidate.observed_on}>{day(candidate.observed_on)}</time>{copy('proposedBaselineEnd')}</p>}
+        {recovery.checked && !canReapply && !busy && <p>{copy('discardFirst')}</p>}
         <div className="market-evidence__actions">
-          <button type="button" aria-disabled={busy} onClick={event => { if (!busy) void read(true, event.currentTarget) }}>Read saved tracking</button>
+          <button type="button" aria-disabled={busy} onClick={event => { if (!busy) void read(true, event.currentTarget) }}>{copy('readSaved')}</button>
           {recovery.previouslyChecked && <button type="button" aria-disabled={!canReapply} onClick={event => {
             if (canReapply) void save({ ...recovery.draft, baseline: candidate?.file_sha256 }, event.currentTarget, true)
-          }}>Apply retained tracking change</button>}
+          }}>{copy('applyRetained')}</button>}
           <button type="button" aria-disabled={busy} onClick={event => {
             if (busy) return
             if (document.activeElement === event.currentTarget) recoveryFocus.current = event.currentTarget
             setRecovery(null)
             setFeedback(null)
-          }}>Discard retained change</button>
+          }}>{copy('discard')}</button>
         </div>
       </div>}
       {!recovery && <div className="market-evidence__actions"><button type="button" aria-disabled={busy || !observationReady}
-        onClick={() => { if (!busy) void read() }}>{readFailed ? 'Retry loading tracking' : 'Refresh tracking'}</button></div>}
+        onClick={() => { if (!busy) void read() }}>{copy(readFailed ? 'retryTracking' : 'refresh')}</button></div>}
       {workspaceFile && <MarketTrackingReview key={workspaceFile} workspaceFile={workspaceFile}
         active={open && observationReady && !suspended && !busy && !readFailed && tracking !== null}
         observation={observation} tracking={tracking} onAdoptTracking={adoptReviewTracking} onOpenCard={onOpenCard}
         onDismissCard={onDismissCard} cardRead={cardRead} missingCardKeys={missingCardKeys} onShowCurrent={onShowCurrent} />}
-      {settings && !comparison && <p>Import a later comparable batch from this source to see changes.</p>}
+      {settings && !comparison && <p>{copy('importLater')}</p>}
       {comparison && <>
-        <div className="market-tracking__comparison"><h3>Tracked changes</h3>
-          <p>Observed <time dateTime={comparison.previous.observed_on}>{formatDay(comparison.previous.observed_on)}</time>{' to '}
-            <time dateTime={comparison.current.observed_on}>{formatDay(comparison.current.observed_on)}</time></p></div>
-        {comparison.changes.length === 0 && <p>No tracked changes match these conditions.</p>}
-        {comparison.changes.length > 0 && <ul aria-label="Tracked job changes">
+        <div className="market-tracking__comparison"><h3>{copy('changes')}</h3>
+          <p>{copy('dateFrom')} <time dateTime={comparison.previous.observed_on}>{day(comparison.previous.observed_on)}</time>
+            {' '}{copy('dateTo')} <time dateTime={comparison.current.observed_on}>{day(comparison.current.observed_on)}</time></p></div>
+        {comparison.changes.length === 0 && <p>{copy('noChanges')}</p>}
+        {comparison.changes.length > 0 && <ul aria-label={copy('jobChanges')}>
           {comparison.changes.slice(0, limit).map(change => <ChangeRow key={change.job.source_posting_id} change={change}
             observedOn={comparison.current.observed_on} onOpenCard={onOpenCard} distinction={distinctions?.get(change.job.source_posting_id)}
             opening={cardRead?.status === 'loading' && cardRead.cardKey === change.job.card_key}
@@ -259,7 +255,7 @@ export function MarketTrackingPanel({ observation, conditions, onOpenCard, onDis
               ? trigger => onShowCurrent(comparison.current.file_sha256, change.job.source_posting_id, trigger) : undefined} />)}
         </ul>}
         {comparison.changes.length > limit && <div className="market-evidence__actions">
-          <button type="button" onClick={() => setLimit(value => value + 15)}>Show more tracked changes</button></div>}
+          <button type="button" onClick={() => setLimit(value => value + 15)}>{copy('moreChanges')}</button></div>}
       </>}
     </div>
   </details>

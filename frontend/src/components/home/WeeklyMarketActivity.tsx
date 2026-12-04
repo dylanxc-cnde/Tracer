@@ -3,7 +3,8 @@ import { languages, useFirstVisitLanguage } from '../../firstVisitLanguage'
 import type { WeeklyReviewApplication, WeeklyReviewMarket } from '../../home/api/weeklyReview'
 import type { DecisionMatch } from '../../market/decisions'
 import { regions, workModes } from '../../market/observations'
-import { changedFieldLabels, trackingReviewKey } from '../../market/marketTracking'
+import { trackingReviewKey } from '../../market/marketTracking'
+import { trackingFieldLabels } from '../../market/marketTrackingCopy'
 import { MarketTrackedFieldEvidence } from '../../market/MarketTrackedFieldEvidence'
 import type { SearchTarget } from '../../search/types/search'
 import { RecordedApplicationMaterials } from './HomeApplicationMaterials'
@@ -58,10 +59,7 @@ const messages = {
   observation: ['Observed posting', '已观察的招聘', 'Beobachtete Anzeige', 'Annonce observée'], card: ['Saved card', '已保存的卡片', 'Gespeicherte Stellenkarte', 'Fiche enregistrée'],
   onsite: [workModes.onsite, '现场办公', 'Vor Ort', 'Sur site'], hybrid: [workModes.hybrid, '混合办公', 'Hybrid', 'Hybride'], remote: [workModes.remote, '远程办公', 'Remote', 'À distance'],
   field_based: [workModes.field_based, '外勤', 'Außendienst', 'Sur le terrain'], other: [workModes.other, '其他办公方式', 'Andere Arbeitsform', 'Autre mode de travail'],
-  title: [changedFieldLabels.title, '标题', 'Titel', 'Titre'], employer: [changedFieldLabels.employer, '雇主', 'Arbeitgeber', 'Employeur'], role: [changedFieldLabels.role, '岗位', 'Tätigkeit', 'Poste'],
-  industry: [changedFieldLabels.industry, '行业', 'Branche', 'Secteur'], source_url: [changedFieldLabels.source_url, '招聘链接', 'Link zur Anzeige', 'Lien de l’annonce'], published_on: [changedFieldLabels.published_on, '发布日期', 'Veröffentlichungsdatum', 'Date de publication'],
-  region: [changedFieldLabels.region, '地区', 'Region', 'Région'], work_mode: [changedFieldLabels.work_mode, '办公方式', 'Arbeitsform', 'Mode de travail'], workplaces: [changedFieldLabels.workplaces, '工作地点', 'Arbeitsorte', 'Lieux de travail'],
-  posted_workplace_address: [changedFieldLabels.posted_workplace_address, '雇主注明的地址', 'Vom Arbeitgeber angegebene Adresse', 'Adresse indiquée par l’employeur'],
+  ...trackingFieldLabels,
 } as const
 
 function useMarketReviewCopy() {

@@ -183,7 +183,7 @@ test('saved change review keeps verified rows through stale, unavailable, and fo
   await expect(row.getByText('Review status · Pending', { exact: true })).toBeVisible()
   readMode = 'copy'
   await retry.press('Enter')
-  await expect(review.getByRole('alert')).toContainText('Could not verify the original workspace.')
+  await expect(review.getByRole('alert')).toContainText('Open the original data file and reload the review.')
   await expect(list.getByText('Job title from the copy', { exact: true })).toHaveCount(0)
   await expect(handled).toBeDisabled()
   expect(attempts).toHaveLength(1)
@@ -874,7 +874,7 @@ for (const width of [1440, 900]) {
     await expect(panel.getByText(/Retained change.*paused/)).toBeVisible()
     const readTracking = panel.getByRole('button', { name: 'Read saved tracking', exact: true })
     await readTracking.press('Enter')
-    await expect(panel.getByRole('alert').filter({ hasText: 'Could not verify the original workspace' }).first()).toBeVisible()
+    await expect(panel.getByRole('alert').filter({ hasText: 'Open the original data file and reload tracking.' }).first()).toBeVisible()
     expect(trackingWrites).toHaveLength(1)
     copyActive = false
     await readTracking.press('Enter')
@@ -1092,7 +1092,7 @@ test('saved observation tracking compares successive eligible imports at 1440×1
   expect(reads.filter(path => path === trackingPath)).toEqual([])
   expect(writes).toEqual([])
   await panel.getByText('Observation tracking', { exact: true }).press('Enter')
-  await expect(panel.getByText(/stable posting IDs/)).toBeVisible()
+  await expect(panel.getByText(/Follow changes to jobs from the same source/)).toBeVisible()
   await panel.getByRole('button', { name: 'Save tracking conditions', exact: true }).press('Enter')
   await expect(panel.getByRole('heading', { name: `${role} · Berlin`, exact: true })).toBeVisible()
   await expect(panel.getByText('Tracking conditions saved.', { exact: true })).toBeVisible()
@@ -1113,6 +1113,16 @@ test('saved observation tracking compares successive eligible imports at 1440×1
   await expect(opener).toBeFocused()
   await rows.nth(0).scrollIntoViewIfNeeded()
   await page.screenshot({ path: testInfo.outputPath('desktop-tracked-changes.png'), animations: 'disabled' })
+
+  const language = page.locator('.app-shell__language')
+  await language.selectOption('fr')
+  const frenchTracking = page.locator('.market-tracking')
+  await expect(frenchTracking.getByRole('list', { name: 'Modifications d’offres suivies', exact: true }).getByRole('listitem')).toHaveCount(3)
+  await expect(frenchTracking.getByText('Informations modifiées · Employeur', { exact: true })).toBeVisible()
+  await expect(frenchTracking.locator('time[datetime="2026-11-28"]').first()).toHaveText('28 nov. 2026')
+  await expect(frenchTracking.getByRole('link', { name: 'Conditions de réutilisation de la source', exact: true })).toHaveAttribute('href', marketSource.license_url)
+  expect(writes).toHaveLength(2)
+  await language.selectOption('en')
 
   await page.reload()
   const returned = await openTracking(page)
@@ -1638,7 +1648,7 @@ for (const width of [1440, 900]) {
       const legacyCurrent = legacyField.locator('dd').nth(1)
       await expect(legacyPrevious).toContainText('Previous value unavailable')
       await expect(legacyPrevious.locator('time, a')).toHaveCount(0)
-      await expect(legacyCurrent).toContainText('Value not recorded')
+      await expect(legacyCurrent).toContainText('Value not stated')
       await expect(legacyCurrent.locator('time')).toHaveAttribute('datetime', latest.observed_on)
     }
     await expect(legacyRow.getByRole('list', { name: 'Current workplaces', exact: true })).toHaveCount(0)

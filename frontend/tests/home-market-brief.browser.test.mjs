@@ -578,7 +578,7 @@ for (const width of [1440, 900]) {
       : 'Retained change · All roles · All regions · paused', { exact: true })
     const read = panel.getByRole('button', { name: 'Read saved tracking', exact: true })
     const apply = panel.getByRole('button', { name: 'Apply retained tracking change', exact: true })
-    await expect(panel.getByRole('alert')).toContainText(/original workspace/i)
+    await expect(panel.getByRole('alert')).toContainText('Open the original data file and reload tracking.')
     await expect(retained).toBeVisible()
     await expect(apply).toHaveCount(0)
     expect(writeEffects).toEqual([])
