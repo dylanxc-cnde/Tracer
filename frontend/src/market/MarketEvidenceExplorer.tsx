@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { formatDate } from '../presentation'
 import { MarketObservedJob } from './MarketObservedJob'
@@ -114,6 +114,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const awaitingReturn = useRef(returnTo?.recheckBeforeFocus ? returnTo : null)
   const awaitingCardOrigin = useRef(cardOrigin)
   const startedCardOrigin = useRef<MarketCardOrigin | undefined>(undefined)
+  const fileInputId = useId()
   const fileInput = useRef<HTMLInputElement>(null)
   const refreshObservations = useRef<HTMLButtonElement>(null)
   const selectedFile = useRef<File | null>(null)
@@ -132,25 +133,29 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const backToTracking = useRef<HTMLButtonElement>(null)
   const activeTrackedPosting = useRef(trackedPosting)
   const postingRows = useRef(new Map<string, HTMLLIElement>())
-  const readCardOriginBatch = useEffectEvent((origin: MarketCardOrigin) => {
+  const readOpenedObservation = useEffectEvent((origin: MarketCardOrigin | undefined) => {
     // Finish a user-submitted import before deciding which batch is current.
     if (activeRequest.current?.importing) return
-    startedCardOrigin.current = origin
-    awaitingCardOrigin.current = origin
-    awaitingReturn.current = null
-    activeRequest.current?.controller.abort()
-    activeRequest.current = null
+    if (origin) {
+      startedCardOrigin.current = origin
+      awaitingCardOrigin.current = origin
+      awaitingReturn.current = null
+      activeRequest.current?.controller.abort()
+      activeRequest.current = null
+    }
     firstRead.current = true
     void handleObservation()
   })
 
   useLayoutEffect(() => () => activeRequest.current?.controller.abort(), [])
   useEffect(() => {
-    if (!cardOrigin || startedCardOrigin.current === cardOrigin || action === 'import') return
+    const shouldRead = cardOrigin ? startedCardOrigin.current !== cardOrigin && action !== 'import'
+      : expanded && !firstRead.current
+    if (!shouldRead) return
     let mounted = true
-    queueMicrotask(() => { if (mounted) readCardOriginBatch(cardOrigin) })
+    queueMicrotask(() => { if (mounted) readOpenedObservation(cardOrigin) })
     return () => { mounted = false }
-  }, [cardOrigin, action])
+  }, [cardOrigin, expanded, action])
   useLayoutEffect(() => {
     if (cardOrigin) setExpanded(true)
     if (briefFileSha256 !== undefined || returnTo?.recheckBeforeFocus || cardOrigin) summary.current?.focus()
@@ -415,9 +420,6 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     const open = event.currentTarget.open
     setExpanded(open)
     if (!open || event.oldState === 'open') onDismissCard()
-    if (!open || firstRead.current || cardOrigin) return
-    firstRead.current = true
-    void handleObservation()
   }}>
     <summary ref={summary} onClick={event => {
       if (event.currentTarget.closest('details')?.open) onDismissCard()
@@ -427,16 +429,17 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
         event.preventDefault()
         if (file && canImport) void handleObservation(file)
       }}>
-        <label>{observedCopy('observationFile')}
+        <div className="market-evidence__file-field">
+          <label htmlFor={fileInputId}>{observedCopy('observationFile')}</label>
           <span className="market-evidence__file">
-            <input ref={fileInput} type="file" accept="application/json,.json" onChange={event => {
+            <input id={fileInputId} ref={fileInput} type="file" accept="application/json,.json" onChange={event => {
               selectedFile.current = event.target.files?.[0] ?? null
               setFile(selectedFile.current)
             }} />
             <span aria-hidden="true">{observedCopy('chooseFile')}</span>
             <span aria-hidden="true">{file?.name ?? observedCopy('noFileChosen')}</span>
           </span>
-        </label>
+        </div>
         <button type="submit" aria-disabled={!canImport}>{observedCopy('importObservations')}</button>
         <button ref={refreshObservations} type="button" aria-disabled={action !== null}
           onClick={() => void handleObservation(undefined, true)}>{observedCopy(error && !file ? 'retryObservation' : 'refreshObservations')}</button>

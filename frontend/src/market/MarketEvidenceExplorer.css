@@ -84,7 +84,7 @@
   background: var(--color-information-soft);
 }
 
-.market-evidence__import label { width: min(100%, 300px); }
+.market-evidence__file-field { display: grid; gap: 4px; width: min(100%, 300px); }
 .market-evidence__file {
   position: relative;
   display: flex;
@@ -111,7 +111,7 @@
   outline: 2px solid var(--color-action-primary);
   outline-offset: 3px;
 }
-.market-evidence__file > span:first-of-type { color: var(--color-action-primary); }
+.market-evidence__file > span:first-of-type { color: var(--color-action-primary); font-weight: 600; }
 .market-evidence__file > span:last-of-type { color: var(--color-text-secondary); font-weight: 400; }
 .market-evidence__filters label { flex: 1 1 175px; }
 .market-evidence__view label { width: min(100%, 240px); }
