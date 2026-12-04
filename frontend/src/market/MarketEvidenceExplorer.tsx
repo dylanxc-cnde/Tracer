@@ -427,10 +427,16 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
         event.preventDefault()
         if (file && canImport) void handleObservation(file)
       }}>
-        <label>{observedCopy('observationFile')}<input ref={fileInput} type="file" accept="application/json,.json" onChange={event => {
-          selectedFile.current = event.target.files?.[0] ?? null
-          setFile(selectedFile.current)
-        }} /></label>
+        <label>{observedCopy('observationFile')}
+          <span className="market-evidence__file">
+            <input ref={fileInput} type="file" accept="application/json,.json" onChange={event => {
+              selectedFile.current = event.target.files?.[0] ?? null
+              setFile(selectedFile.current)
+            }} />
+            <span aria-hidden="true">{observedCopy('chooseFile')}</span>
+            <span aria-hidden="true">{file?.name ?? observedCopy('noFileChosen')}</span>
+          </span>
+        </label>
         <button type="submit" aria-disabled={!canImport}>{observedCopy('importObservations')}</button>
         <button ref={refreshObservations} type="button" aria-disabled={action !== null}
           onClick={() => void handleObservation(undefined, true)}>{observedCopy(error && !file ? 'retryObservation' : 'refreshObservations')}</button>

@@ -154,6 +154,7 @@ const messages = {
   dark: ['Dark', '深色', 'Dunkel', 'Sombre'],
   return: ['Back to posting', '返回招聘信息', 'Zurück zur Anzeige', 'Revenir à l’offre'],
   loadHome: ['Loading Home…', '正在加载首页…', 'Übersicht wird geladen…', 'Chargement de l’accueil…'],
+  loadMarket: ['Loading Market…', '正在加载市场…', 'Markt wird geladen…', 'Chargement du marché…'],
   homeLibrary: ['Open the original data file, then try again.', '请打开原来的数据文件，再重试。', 'Öffne die ursprüngliche Datendatei und versuche es erneut.', 'Ouvrez le fichier de données d’origine, puis réessayez.'],
   homeFailed: ['Could not load Home.', '暂时无法加载首页。', 'Übersicht konnte nicht geladen werden.', 'Impossible de charger l’accueil.'],
   homePrevious: ['Refresh failed, so you’re seeing your last results.', '暂时无法刷新首页，当前显示上次的结果。', 'Die Aktualisierung ist fehlgeschlagen, daher siehst du die letzten Ergebnisse.', 'L’actualisation a échoué, les derniers résultats restent affichés.'],

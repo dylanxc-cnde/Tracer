@@ -101,6 +101,8 @@ const messages = {
   loadingMap: ['Loading workplace map…', '正在加载工作地点地图…', 'Karte der Arbeitsorte wird geladen…', 'Chargement de la carte des lieux de travail…'],
   selectedWorkplace: ['Selected workplace', '选中的工作地点', 'Ausgewählter Arbeitsort', 'Lieu de travail sélectionné'],
   observationFile: ['Observation file', '观察数据文件', 'Beobachtungsdatei', 'Fichier d’observations'],
+  chooseFile: ['Choose file', '选择文件', 'Datei auswählen', 'Choisir un fichier'],
+  noFileChosen: ['No file selected', '尚未选择文件', 'Keine Datei ausgewählt', 'Aucun fichier sélectionné'],
   importObservations: ['Import observations', '导入观察记录', 'Beobachtungen importieren', 'Importer les observations'],
   refreshObservations: ['Refresh observations', '刷新观察记录', 'Beobachtungen aktualisieren', 'Actualiser les observations'],
   retryObservation: ['Retry observation read', '重新加载观察记录', 'Beobachtungen erneut laden', 'Recharger les observations'],

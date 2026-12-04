@@ -7,7 +7,6 @@ import type { ActivityCardReturn } from './pages/ActivityPage'
 import { CardLibraryPage } from './pages/CardLibraryPage'
 import type { CardLibraryReturn } from './pages/CardLibraryPage'
 import { ImportHistoryPage } from './pages/ImportHistoryPage'
-import { MarketPage } from './pages/MarketPage'
 import { GlobalSearch } from './components/search/GlobalSearch'
 import { WeeklyReview } from './components/home/WeeklyReview'
 import type { WeeklyReviewSession } from './components/home/WeeklyReview'
@@ -22,6 +21,7 @@ import { useProfileSettings } from './settings/useProfileSettings'
 
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(module => ({ default: module.SettingsPage })))
 const HomePage = lazy(() => import('./pages/HomePage').then(module => ({ default: module.HomePage })))
+const MarketPage = lazy(() => import('./pages/MarketPage').then(module => ({ default: module.MarketPage })))
 const PostingImportPage = lazy(() => import('./pages/PostingImportPage').then(module => ({ default: module.PostingImportPage })))
 
 type AppPage =
@@ -323,14 +323,16 @@ function AppShell({ setLanguage }: { setLanguage: (language: Language) => void }
             onBackToMarketObservation={location.marketReturn ? () => navigate('market') : undefined}
             onOpenMarketObservation={handleOpenMarketObservation} />
         </Suspense>}
-        {currentPage === 'market' && <MarketPage key={marketWorkspace(location)}
-          onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
-          returnTo={location.marketReturn} briefFileSha256={location.marketBriefFileSha256} cardOrigin={location.marketCardOrigin}
-          observationWorkspaceFile={marketWorkspace(location)}
-          onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={handleReviewObservedSource}
-          onOpenMarketObservation={handleOpenMarketObservation}
-          returnAction={location.activityCardReturn ? { kind: 'backActivity', onReturn: handleReturnToActivity }
-            : location.libraryCardReturn ? { kind: 'backSavedCard', onReturn: handleReturnToSavedCard } : undefined} />}
+        {currentPage === 'market' && <Suspense fallback={<p role="status">{t('loadMarket')}</p>}>
+          <MarketPage key={marketWorkspace(location)}
+            onPlanFollowUp={handlePlanFollowUp} onRecordApplication={handleRecordApplication}
+            returnTo={location.marketReturn} briefFileSha256={location.marketBriefFileSha256} cardOrigin={location.marketCardOrigin}
+            observationWorkspaceFile={marketWorkspace(location)}
+            onOpenMatchInLibrary={handleOpenMatchInLibrary} onReviewObservedSource={handleReviewObservedSource}
+            onOpenMarketObservation={handleOpenMarketObservation}
+            returnAction={location.activityCardReturn ? { kind: 'backActivity', onReturn: handleReturnToActivity }
+              : location.libraryCardReturn ? { kind: 'backSavedCard', onReturn: handleReturnToSavedCard } : undefined} />
+        </Suspense>}
         {currentPage === 'posting-import' && <Suspense fallback={<p role="status">{t('loadImport')}</p>}>
           <PostingImportPage marketSource={location.marketSource}
             onOpenApiSettings={() => setLocation({ page: 'settings', importSettingsReturn: location })}
