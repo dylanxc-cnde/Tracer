@@ -251,7 +251,7 @@ export function ApiSettings() {
       {modal?.kind === 'manage' && <ManageAIProviderDialog provider={modal.provider} mode={modal.mode}
         returnFocusId={providerActionsId(modal.provider.provider_key)}
         references={settings?.ai.tasks.filter((task) => task.provider_key === modal.provider.provider_key) ?? []}
-        onUpdated={handleUpdated} onDeleted={handleDeleted} onClose={closeModal}
+        onUpdated={handleUpdated} onDeleted={handleDeleted} onCheckProviders={handleCheckProviders} onClose={closeModal}
         onKeyReplaced={() => { closeModal(); setNotice('providerKeyReplaced') }} />}
       {settings !== null && <PostingParseSettings key={loadedVersion} providers={settings.ai.providers} tasks={settings.ai.tasks}
         disabled={busy || error !== null} onBegin={beginTaskWrite} onSaved={handleTaskSaved}

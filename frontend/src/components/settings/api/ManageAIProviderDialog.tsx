@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { IconX } from '@tabler/icons-react'
+import { useFirstVisitLanguage } from '../../../firstVisitLanguage'
 import { deleteAIProvider, replaceAIProviderKey, updateAIProvider } from '../../../settings/api/settings'
+import { parseProviderBudget, providerBudgetInput } from '../../../settings/providerBudget'
 import type { AIProviderSettings, AITaskSettings } from '../../../settings/types/appSettings'
 import './ManageAIProviderDialog.css'
 
@@ -15,22 +17,30 @@ type Props = {
   onUpdated: (provider: AIProviderSettings) => void
   onDeleted: (providerKey: string) => void
   onKeyReplaced: () => void
+  onCheckProviders: () => Promise<AIProviderSettings[]>
   onClose: () => void
 }
 
-export function ManageAIProviderDialog({ provider, mode, returnFocusId, references, onUpdated, onDeleted, onKeyReplaced, onClose }: Props) {
+export function ManageAIProviderDialog({ provider, mode, returnFocusId, references, onUpdated, onDeleted, onKeyReplaced, onCheckProviders, onClose }: Props) {
+  const { language, t } = useFirstVisitLanguage()
   const [displayName, setDisplayName] = useState(provider.display_name)
-  const [budget, setBudget] = useState(provider.monthly_budget_usd === null ? '' : String(provider.monthly_budget_usd))
+  const [budget, setBudget] = useState(() => providerBudgetInput(provider.monthly_budget_usd, language))
   const [apiKey, setApiKey] = useState('')
   const [confirmed, setConfirmed] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
+  const [isChecking, setIsChecking] = useState(false)
   const [error, setError] = useState<{ message: string; fromRequest: boolean } | null>(null)
+  const [editCheck, setEditCheck] = useState<'needed' | 'failed' | 'missing' | AIProviderSettings | null>(null)
   const dialogRef = useRef<HTMLDialogElement>(null)
-  const budgetRef = useRef<HTMLInputElement>(null)
   const isMounted = useRef(false)
   const isSubmitting = useRef(false)
-  const title = mode === 'edit' ? 'Edit provider' : mode === 'key' ? 'Replace API key' : 'Delete provider'
+  const editing = mode === 'edit'
+  const title = editing ? t('editProvider') : mode === 'key' ? 'Replace API key' : 'Delete provider'
   const referenced = references.length > 0
+  const busy = isSaving || isChecking
+  const needsCheck = editCheck === 'needed' || editCheck === 'failed'
+  const editBlocked = needsCheck || editCheck === 'missing'
+  const monthlyBudget = parseProviderBudget(budget, language)
 
   useEffect(() => {
     isMounted.current = true
@@ -47,24 +57,52 @@ export function ManageAIProviderDialog({ provider, mode, returnFocusId, referenc
     }
   }, [returnFocusId])
 
+  useEffect(() => {
+    if (busy || editCheck === null) return
+    const nextControl = needsCheck ? '#manage-provider-check'
+      : editCheck === 'missing' ? '#manage-provider-cancel' : 'button[type="submit"]'
+    dialogRef.current?.querySelector<HTMLButtonElement>(nextControl)?.focus()
+  }, [busy, editCheck, needsCheck])
+
   function handleClose() {
     if (!isSubmitting.current) onClose()
   }
 
+  async function handleCheck() {
+    if (isSubmitting.current) return
+    isSubmitting.current = true
+    setIsChecking(true)
+    try {
+      const providers = await onCheckProviders()
+      if (!isMounted.current) return
+      const saved = providers.find((item) => item.provider_key === provider.provider_key)
+      if (saved?.provider === provider.provider && saved.display_name === displayName.trim()
+        && saved.monthly_budget_usd === monthlyBudget) {
+        onUpdated(saved)
+      } else {
+        setEditCheck(saved?.provider === provider.provider ? saved : 'missing')
+      }
+    } catch {
+      if (isMounted.current) setEditCheck('failed')
+    } finally {
+      isSubmitting.current = false
+      if (isMounted.current) setIsChecking(false)
+    }
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (isSubmitting.current) return
+    if (isSubmitting.current || editBlocked) return
     setError(null)
-    const monthlyBudget = budget.trim() === '' ? null : Number(budget)
+    setEditCheck(null)
     let invalidField: string | null = null
     let message: string | null = null
-    if (mode === 'edit' && !displayName.trim()) {
+    if (editing && !displayName.trim()) {
       invalidField = 'manage-provider-name'
-      message = 'Enter a display name.'
-    } else if (mode === 'edit' && (budgetRef.current?.validity.badInput
-      || (monthlyBudget !== null && (!Number.isFinite(monthlyBudget) || monthlyBudget < 0)))) {
+      message = t('providerNameRequired')
+    } else if (editing && monthlyBudget !== null && (!Number.isFinite(monthlyBudget) || monthlyBudget < 0)) {
       invalidField = 'manage-provider-budget'
-      message = 'Enter a finite monthly budget of zero or more, or leave it empty.'
+      message = t('providerBudgetInvalid')
     } else if (mode === 'key' && !apiKey.trim()) {
       invalidField = 'manage-provider-key'
       message = 'Enter an API key.'
@@ -82,7 +120,7 @@ export function ManageAIProviderDialog({ provider, mode, returnFocusId, referenc
     isSubmitting.current = true
     setIsSaving(true)
     try {
-      if (mode === 'edit') {
+      if (editing) {
         const updated = await updateAIProvider(provider.provider_key, {
           display_name: displayName.trim(), monthly_budget_usd: monthlyBudget,
         })
@@ -98,10 +136,13 @@ export function ManageAIProviderDialog({ provider, mode, returnFocusId, referenc
         if (isMounted.current) onDeleted(provider.provider_key)
       }
     } catch (caught) {
-      if (isMounted.current) setError({
-        message: caught instanceof Error ? caught.message : 'Could not confirm the settings change. Refresh Settings before trying again.',
-        fromRequest: true,
-      })
+      if (isMounted.current) {
+        if (editing) setEditCheck('needed')
+        else setError({
+          message: caught instanceof Error ? caught.message : 'Could not confirm the settings change. Refresh Settings before trying again.',
+          fromRequest: true,
+        })
+      }
     } finally {
       isSubmitting.current = false
       if (isMounted.current) setIsSaving(false)
@@ -113,23 +154,24 @@ export function ManageAIProviderDialog({ provider, mode, returnFocusId, referenc
       aria-describedby="manage-provider-description" onCancel={(event) => { event.preventDefault(); handleClose() }}>
       <header className="manage-provider-dialog__header">
         <h2 id="manage-provider-title">{title}</h2>
-        <button type="button" className="manage-provider-dialog__close" aria-label={`Close ${title.toLowerCase()}`}
-          disabled={isSaving} onClick={handleClose}><IconX size={20} aria-hidden="true" /></button>
+        <button type="button" className="manage-provider-dialog__close" aria-label={editing ? t('closeEditProvider') : `Close ${title.toLowerCase()}`}
+          disabled={busy} onClick={handleClose}><IconX size={20} aria-hidden="true" /></button>
       </header>
-      <form noValidate aria-busy={isSaving} onSubmit={handleSubmit}>
+      <form noValidate aria-busy={busy} onSubmit={handleSubmit}>
         <div className="manage-provider-dialog__fields">
           <p id="manage-provider-description">{provider.display_name} · {provider.provider === 'openai' ? 'OpenAI' : 'DeepSeek'}</p>
-          <p>The provider platform cannot be changed. Its existing configuration and credential identity are preserved.</p>
-          {mode === 'edit' && <>
-            <label htmlFor="manage-provider-name">Display name
-              <input id="manage-provider-name" value={displayName} disabled={isSaving} required
+          {!editing && <p>The provider platform cannot be changed. Its existing configuration and credential identity are preserved.</p>}
+          {editing && <>
+            <label htmlFor="manage-provider-name">{t('display_name')}
+              <input id="manage-provider-name" value={displayName} disabled={busy || editBlocked} required
                 autoComplete="off" onChange={(event) => setDisplayName(event.target.value)} />
             </label>
-            <label htmlFor="manage-provider-budget">Monthly budget (USD) · Optional
-              <input ref={budgetRef} id="manage-provider-budget" type="number" min="0" step="any" inputMode="decimal"
-                value={budget} disabled={isSaving} onChange={(event) => setBudget(event.target.value)} />
+            <label htmlFor="manage-provider-budget">{t('providerBudget')}
+              <input id="manage-provider-budget" type="text" inputMode="decimal" lang={language}
+                aria-describedby="manage-provider-budget-help" value={budget} disabled={busy || editBlocked}
+                onChange={(event) => setBudget(event.target.value)} />
             </label>
-            <p>Leave empty for no budget setting; zero is saved as zero. Budgets are not spending limits. This edit does not change the API key.</p>
+            <p id="manage-provider-budget-help">{t('providerBudgetHelp')}</p>
           </>}
           {mode === 'key' && <>
             <label htmlFor="manage-provider-key">New API key
@@ -157,13 +199,25 @@ export function ManageAIProviderDialog({ provider, mode, returnFocusId, referenc
             <p>{error.message}</p>
             {error.fromRequest && <p>If the result is uncertain, close this dialog and refresh Settings before retrying. Refresh does not verify the stored API key.</p>}
           </div>}
-          {isSaving && <p role="status">Saving changes… Please keep this dialog open.</p>}
+          {needsCheck && <div className="manage-provider-dialog__error">
+            <p role="alert">{t(editCheck === 'failed' ? 'providerCheckFailed' : 'providerEditUncertain')}</p>
+            <button id="manage-provider-check" type="button" disabled={busy} onClick={() => void handleCheck()}>{t('providerCheck')}</button>
+          </div>}
+          {editCheck === 'missing' && <p role="alert">{t('providerMissing')}</p>}
+          {editCheck && typeof editCheck === 'object' && <div role="status">
+            <strong>{t('savedProvider')}</strong>
+            <p>{editCheck.display_name}</p>
+            <p>{editCheck.monthly_budget_usd === null ? t('providerBudgetUnset')
+              : `${providerBudgetInput(editCheck.monthly_budget_usd, language)} USD`}</p>
+          </div>}
+          {isChecking && <p role="status">{t('providerReading')}</p>}
+          {isSaving && <p role="status">{editing ? t('providerSaving') : 'Saving changes… Please keep this dialog open.'}</p>}
         </div>
         <footer className="manage-provider-dialog__footer">
-          <button type="button" disabled={isSaving} onClick={handleClose}>Cancel</button>
+          <button id="manage-provider-cancel" type="button" disabled={busy} onClick={handleClose}>{editing ? t('cancelProvider') : 'Cancel'}</button>
           <button type="submit" className={mode === 'delete' ? 'manage-provider-dialog__delete' : 'button--primary'}
-            disabled={isSaving || (mode === 'delete' && (referenced || !confirmed))}>
-            {isSaving ? 'Saving…' : mode === 'edit' ? 'Save changes' : title}
+            disabled={busy || editBlocked || (mode === 'delete' && (referenced || !confirmed))}>
+            {editing ? t(isSaving ? 'providerSavingButton' : 'saveProviderChanges') : isSaving ? 'Saving…' : title}
           </button>
         </footer>
       </form>

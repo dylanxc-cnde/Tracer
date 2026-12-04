@@ -75,15 +75,15 @@ async function openApiSettings(page) {
   await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'API', exact: true }).click()
 }
 
-function providerRow(page, providerName) {
-  return page.getByRole('list', { name: 'Saved providers' }).getByRole('listitem')
+function providerRow(page, providerName, listName = 'Saved providers') {
+  return page.getByRole('list', { name: listName }).getByRole('listitem')
     .filter({ has: page.getByRole('heading', { name: providerName, exact: true }) })
 }
 
 // Maintenance actions live behind a persistent, named per-row menu trigger. This
 // helper uses only the user-visible roles: open the row's menu, then pick an item.
-async function openProviderAction(page, providerName, action) {
-  const row = providerRow(page, providerName)
+async function openProviderAction(page, providerName, action, listName) {
+  const row = providerRow(page, providerName, listName)
   const trigger = row.getByRole('button', { name: `Provider actions for ${providerName}`, exact: true })
   await expect(trigger).toHaveAttribute('aria-expanded', 'false')
   await trigger.click()
@@ -177,6 +177,47 @@ test('French provider creation checks the saved list before retrying with the or
   await expect(page.getByRole('status')).toContainText('Fournisseur ajouté. La clé API reste à tester.')
   await expect(page.getByRole('heading', { name: provider.display_name, exact: true })).toBeVisible()
   expect(posts).toEqual(Array(2).fill({ provider: 'deepseek', display_name: provider.display_name, api_key: fakeKey, monthly_budget_usd: 12.5 }))
+  expect(unexpectedRequests).toEqual([])
+})
+
+test('French provider editing validates and saves a decimal comma with the original name', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const provider = { provider_key: OPENAI_KEY, provider: 'openai', display_name: 'ÖPNV · mobilité · 公共交通', monthly_budget_usd: 7.5 }
+  const unexpectedRequests = []
+  const patches = []
+  await installMocks({ context, baseURL, unexpectedRequests,
+    settings: { user: { display_name: null }, ai: { providers: [provider], tasks: [] } },
+    handlers: {
+      [`PATCH ${API_ORIGIN}/settings/ai/providers/${OPENAI_KEY}`]: async (route, request) => {
+        patches.push(request.postDataJSON())
+        await route.fulfill({ json: { ...provider, monthly_budget_usd: 12.5 } })
+      },
+    } })
+  await page.goto('/')
+  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('fr')
+  await page.getByRole('navigation', { name: 'Navigation principale' }).getByRole('button', { name: 'Paramètres', exact: true }).press('Enter')
+  await page.getByRole('navigation', { name: 'Rubriques des paramètres' }).getByRole('button', { name: 'API', exact: true }).press('Enter')
+  const listName = 'Fournisseurs enregistrés'
+  await openProviderAction(page, provider.display_name, 'Edit provider', listName)
+  const dialog = page.getByRole('dialog', { name: 'Modifier le fournisseur', exact: true })
+  const name = dialog.getByLabel('Nom affiché', { exact: true })
+  const budget = dialog.getByLabel('Budget mensuel (USD, facultatif)', { exact: true })
+  const submit = dialog.getByRole('button', { name: 'Enregistrer les modifications', exact: true })
+  await expect(name).toHaveValue(provider.display_name)
+  await expect(budget).toHaveValue('7,5')
+  await budget.fill('-1')
+  await submit.click()
+  await expect(dialog.getByRole('alert')).toHaveText('Saisissez un budget mensuel de zéro ou plus, ou laissez le champ vide.')
+  await expect(budget).toBeFocused()
+  expect(patches).toEqual([])
+  await budget.fill('')
+  await budget.pressSequentially('12,50')
+  await expect(budget).toHaveValue('12,50')
+  await submit.click()
+  await expect(providerRow(page, provider.display_name, listName).getByRole('button', { name: `Provider actions for ${provider.display_name}`, exact: true })).toBeFocused()
+  expect(patches).toEqual([{ display_name: provider.display_name, monthly_budget_usd: 12.5 }])
+  await openProviderAction(page, provider.display_name, 'Edit provider', listName)
+  await expect(budget).toHaveValue('12,5')
   expect(unexpectedRequests).toEqual([])
 })
 
@@ -675,7 +716,8 @@ test('pending provider edit blocks duplicate submits and Escape and retains the 
 
     responseGate.resolve()
     const alert = dialog.getByRole('alert')
-    await expect(alert).toContainText('The operation failed. Review your settings before trying again.')
+    await expect(alert).toContainText('Could not confirm that your changes were saved.')
+    await expect(submit).toBeDisabled()
     await expect(alert).not.toContainText(secretMarker)
     await expect(dialog.locator('form')).toHaveAttribute('aria-busy', 'false')
     await expect(dialog.getByLabel('Display name', { exact: true })).toHaveValue('  Renamed draft  ')
@@ -1613,7 +1655,7 @@ test('posting parsing validates, blocks controls while saving, retains a failed 
   }
 })
 
-test('a lost provider edit response is reported as uncertain, not retried, and reconciled by refresh', async ({ page, context, baseURL }) => {
+test('a lost provider edit response can be checked without sending another edit', async ({ page, context, baseURL }) => {
   const settings = {
     user: { display_name: null },
     ai: {
@@ -1650,27 +1692,29 @@ test('a lost provider edit response is reported as uncertain, not retried, and r
 
   await openProviderAction(page, 'OpenAI main', 'Edit provider')
   const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('Display name', { exact: true }).fill('Local draft name')
-  await dialog.getByRole('button', { name: 'Save changes', exact: true }).click()
+  const name = dialog.getByLabel('Display name', { exact: true })
+  const submit = dialog.getByRole('button', { name: 'Save changes', exact: true })
+  await name.fill('Local draft name')
+  await submit.click()
 
-  const alert = dialog.getByRole('alert')
-  await expect(alert).toContainText('Could not confirm the settings change. Refresh Settings before trying again.')
-  await expect(alert).toContainText('If the result is uncertain, close this dialog and refresh Settings before retrying.')
+  await expect(dialog.getByRole('alert')).toContainText('Could not confirm that your changes were saved.')
+  const check = dialog.getByRole('button', { name: 'Check providers', exact: true })
+  await expect(check).toBeFocused()
+  await expect(submit).toBeDisabled()
   await expect(dialog.locator('form')).toHaveAttribute('aria-busy', 'false')
   await settle(page)
   expect(patches).toHaveLength(1)
   expect(patches[0]).toEqual({ display_name: 'Local draft name', monthly_budget_usd: null })
 
-  // The list is not updated optimistically, and nothing is retried on close.
+  await check.press('Enter')
+  await expect(dialog.getByText('Saved provider', { exact: true })).toBeVisible()
+  await expect(dialog).toContainText('Server saved name')
+  await expect(name).toHaveValue('Local draft name')
+  await expect(submit).toBeEnabled()
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(page.getByRole('dialog', { includeHidden: true })).toHaveCount(0)
-  await expect(providers.getByRole('heading', { name: 'OpenAI main', exact: true })).toHaveCount(1)
   await expect(providers.getByRole('heading', { name: 'Local draft name', exact: true })).toHaveCount(0)
-  await settle(page)
-  expect(patches).toHaveLength(1)
 
-  // Explicit refresh adopts the server state and keeps the other row unchanged.
-  await page.getByRole('button', { name: 'Refresh providers', exact: true }).click()
   const reconciled = providers.getByRole('listitem')
     .filter({ has: page.getByRole('heading', { name: 'Server saved name', exact: true }) })
   await expect(reconciled).toHaveCount(1)

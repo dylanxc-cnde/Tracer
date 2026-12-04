@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import { IconX } from '@tabler/icons-react'
 import { createAIProvider, ProviderCreationError } from '../../../settings/api/settings'
 import { useFirstVisitLanguage } from '../../../firstVisitLanguage'
+import { parseProviderBudget } from '../../../settings/providerBudget'
 import type { AIProvider, AIProviderSettings } from '../../../settings/types/appSettings'
 import './CreateAIProviderDialog.css'
 
@@ -82,9 +83,7 @@ export function CreateAIProviderDialog({ onCreated, onCheckProviders, onClose }:
     if (isSubmitting.current || needsCheck) return
     setError(null)
     setCheckedProviders(null)
-    const amount = budget.trim()
-    const decimal = language === 'de' || language === 'fr' ? amount.replace(',', '.') : amount
-    const monthlyBudget = decimal === '' ? null : Number(decimal)
+    const monthlyBudget = parseProviderBudget(budget, language)
     let invalidField: string | null = null
     let validationError: FormError | null = null
     if (!displayName.trim()) {
@@ -93,8 +92,7 @@ export function CreateAIProviderDialog({ onCreated, onCheckProviders, onClose }:
     } else if (!apiKey.trim()) {
       invalidField = 'provider-api-key'
       validationError = 'providerKeyRequired'
-    } else if (monthlyBudget !== null && (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(decimal)
-      || !Number.isFinite(monthlyBudget) || monthlyBudget < 0)) {
+    } else if (monthlyBudget !== null && (!Number.isFinite(monthlyBudget) || monthlyBudget < 0)) {
       invalidField = 'provider-budget'
       validationError = 'providerBudgetInvalid'
     }
