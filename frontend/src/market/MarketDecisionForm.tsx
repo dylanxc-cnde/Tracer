@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { isApplicationDate } from '../home/api/applicationAssessment'
+import { formatDate } from '../presentation'
 import type { MatchRecord } from '../profile/types/profileMatch'
 import { createDecision, DecisionError, getDecision, matchesDecisionRequest } from './decisions'
 import type { CreateDecision, DecisionAction, DecisionObservationRef, DecisionSide, MarketDecision } from './decisions'
 import { SavedDecisionDetails } from './MarketSavedDecisions'
-import { formatDay } from './observations'
+import { useMarketDecisionCopy, type MarketDecisionCopy } from './marketDecisionCopy'
 import {
   clearPendingDecision, isLegacyDecisionOnlyInThisTab, readPendingDecision, reservePendingDecision, retryKeepingLegacyDecision,
 } from './pendingDecision'
@@ -15,6 +16,7 @@ type ComparedMatches = Record<DecisionSide, MatchRecord>
 type Attempt = PendingDecision & { state: 'check' | 'retry'; keepDraft?: boolean }
 type Display = Record<DecisionSide, string>
 type Observation = DecisionObservationRef & { observedOn: string; publisher: string }
+type Feedback = Parameters<MarketDecisionCopy>[0]
 
 function evaluationRef({ card_key, match_id, revision }: MatchRecord) {
   return { card_key, match_id, revision }
@@ -32,6 +34,7 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
   workspace: string
   onReloadComparison: () => void
 }) {
+  const { language, copy } = useMarketDecisionCopy()
   const [restored] = useState(() => readPendingDecision(workspace, pair))
   const [chosen, setChosen] = useState<DecisionSide | ''>(restored ? selectedSide(restored.request, pair) : '')
   const [action, setAction] = useState<DecisionAction | ''>(restored?.request.action ?? '')
@@ -40,7 +43,7 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
   const [saved, setSaved] = useState<{ receipt: MarketDecision; keepDraft?: boolean } | null>(null)
   const [attempt, setAttempt] = useState<Attempt | null>(restored ? { ...restored, state: 'check' } : null)
   const [onlyInThisTab, setOnlyInThisTab] = useState(() => isLegacyDecisionOnlyInThisTab(workspace, pair))
-  const [feedback, setFeedback] = useState<string | null>(null)
+  const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [needsReviews, setNeedsReviews] = useState(false)
   const [busy, setBusy] = useState(false)
   const fieldId = useId()
@@ -64,7 +67,7 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
         const reserved = await reservePendingDecision(workspace, pair, pending, controller.signal, recovering?.state === 'retry')
         if (controller.signal.aborted) return
         if (!reserved) {
-          setFeedback('The browser could not keep this confirmation for recovery. Try again.')
+          setFeedback('keepFailed')
           return
         }
         if (reserved.request.decision_id !== request.decision_id) {
@@ -76,7 +79,10 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
         : await createDecision(request, workspace, controller.signal)
       if (controller.signal.aborted) return
       if (receipt && !matchesDecisionRequest(receipt, request)) {
-        throw new DecisionError('The saved decision differs from this confirmation. Review Saved decisions before another write.', true)
+        setNeedsReviews(false)
+        setAttempt({ ...pending, state: 'check' })
+        setFeedback('savedDifferent')
+        return
       }
       if (receipt) {
         await clearPendingDecision(workspace, pair, request.decision_id)
@@ -86,7 +92,7 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
         setAttempt(null)
       } else {
         setAttempt({ ...pending, state: 'retry' })
-        setFeedback('This workspace has no saved decision for this confirmation. You can retry the same save.')
+        setFeedback('noSavedDecision')
       }
     } catch (failure) {
       if (controller.signal.aborted) return
@@ -97,7 +103,7 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
       if (!checkOriginal) await clearPendingDecision(workspace, pair, request.decision_id)
       if (controller.signal.aborted) return
       setAttempt(checkOriginal ? { ...pending, state: 'check' } : null)
-      setFeedback(failure instanceof Error ? failure.message : 'Could not confirm the decision. Try again.')
+      setFeedback(known?.code ?? (known?.uncertain ? 'decisionSaveUnknown' : check ? 'decisionCheckFailed' : 'decisionSaveFailed'))
     } finally {
       if (active.current === controller) active.current = null
       if (!controller.signal.aborted) setBusy(false)
@@ -109,7 +115,7 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
     if (active.current || attempt || needsReviews || !compared || !chosen || !action || !isApplicationDate(revisit)) return
     const trimmedReason = reason.trim()
     if (!trimmedReason) {
-      setFeedback('Enter your reason before confirming.')
+      setFeedback('reasonRequired')
       reasonInput.current?.focus()
       return
     }
@@ -136,11 +142,13 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
   const displayedRequest = earlier ? undefined : attempt?.request
   const displayedChoice = displayedRequest ? selectedSide(displayedRequest, pair) : chosen
   const displayedObservation = displayedRequest ? attempt?.observed : chosen === 'reference' ? observation : undefined
+  const displayedRevisit = displayedRequest?.revisit_on ?? revisit
+  const revisitLabel = isApplicationDate(displayedRevisit) ? formatDate(displayedRevisit, language) : null
 
   return <details className="market-decisions__form" open={restored ? true : undefined}>
-    <summary>Save a comparison decision</summary>
+    <summary>{copy('saveComparison')}</summary>
     {saved ? <>
-      <p role="status">Decision and one Home task saved.</p>
+      <p role="status">{copy('decisionSaved')}</p>
       <SavedDecisionDetails saved={saved.receipt} workspace={workspace} />
       <button type="button" className="market-page__action" onClick={() => {
         setSaved(null)
@@ -150,77 +158,79 @@ export function MarketDecisionForm({ compared, pair, jobs, observation, workspac
           setReason('')
           setRevisit('')
         }
-      }}>{saved.keepDraft ? 'Resume your draft' : 'Make another decision'}</button>
-    </> : <form aria-label="Comparison decision" onSubmit={submit}>
+      }}>{copy(saved.keepDraft ? 'resumeDraft' : 'anotherDecision')}</button>
+    </> : <form aria-label={copy('comparisonDecision')} onSubmit={submit}>
       {(!compared || needsReviews) && !attempt && <>
-        <p>Both reviews need the same current Profile, Goal and rules before you can save a decision.</p>
+        <p>{copy('bothReviews')}</p>
         <button type="button" className="market-page__action" onClick={() => {
           setNeedsReviews(false)
           setFeedback(null)
           onReloadComparison()
-        }}>Reload comparison reviews</button>
+        }}>{copy('reloadReviews')}</button>
       </>}
       <fieldset disabled={busy || Boolean(attempt) || needsReviews || !compared} className="market-decisions__fields">
-        <legend>Job to act on</legend>
+        <legend>{copy('selectJob')}</legend>
         <label><input type="radio" name="decision-job" required checked={displayedChoice === 'reference'}
-          onChange={() => setChosen('reference')} />Reference job · {jobs.reference}</label>
+          onChange={() => setChosen('reference')} />{copy('reference')} · {jobs.reference}</label>
         <label><input type="radio" name="decision-job" required checked={displayedChoice === 'related'}
-          onChange={() => setChosen('related')} />Compared job · {jobs.related}</label>
-        {displayedObservation && <p>{displayedObservation.publisher} · Observed <time dateTime={displayedObservation.observedOn}>
-          {formatDay(displayedObservation.observedOn)}
+          onChange={() => setChosen('related')} />{copy('related')} · {jobs.related}</label>
+        {displayedObservation && <p>{displayedObservation.publisher} · {copy('observed')} <time dateTime={displayedObservation.observedOn}>
+          {formatDate(displayedObservation.observedOn, language)}
         </time></p>}
         <div className="market-decisions__field">
-          <label htmlFor={`${fieldId}-action`}>Decision</label>
+          <label htmlFor={`${fieldId}-action`}>{copy('decision')}</label>
           <select id={`${fieldId}-action`} required value={displayedRequest?.action ?? action} onChange={event => setAction(event.target.value === 'follow_up' ? 'follow_up'
             : event.target.value === 'later' ? 'later' : '')}>
-            <option value="">Choose a decision</option>
-            <option value="follow_up">Follow up</option>
-            <option value="later">Decide later</option>
+            <option value="">{copy('chooseDecision')}</option>
+            <option value="follow_up">{copy('follow_up')}</option>
+            <option value="later">{copy('later')}</option>
           </select>
         </div>
         <div className="market-decisions__field">
-          <label htmlFor={`${fieldId}-reason`}>Reason</label>
+          <label htmlFor={`${fieldId}-reason`}>{copy('reason')}</label>
           <textarea id={`${fieldId}-reason`} ref={reasonInput} required maxLength={1000} rows={3}
             value={displayedRequest?.reason ?? reason} onChange={event => setReason(event.target.value)} />
         </div>
         <div className="market-decisions__field">
-          <label htmlFor={`${fieldId}-date`}>Revisit date</label>
-          <input id={`${fieldId}-date`} required type="date" value={displayedRequest?.revisit_on ?? revisit} onChange={event => setRevisit(event.target.value)} />
+          <label htmlFor={`${fieldId}-date`}>{copy('revisitDate')}</label>
+          <input id={`${fieldId}-date`} required type="date" value={displayedRevisit}
+            aria-describedby={revisitLabel ? `${fieldId}-date-label` : undefined} onChange={event => setRevisit(event.target.value)} />
+          {revisitLabel && <small id={`${fieldId}-date-label`}><time dateTime={displayedRevisit}>{revisitLabel}</time></small>}
         </div>
-        <button type="submit" className="market-page__action">Confirm decision and create task</button>
+        <button type="submit" className="market-page__action">{copy('confirmDecision')}</button>
       </fieldset>
-      {earlier && <section aria-label="Earlier confirmation" className="market-decisions__detail">
-        <h4>Earlier confirmation</h4>
-        <p>{jobs[selectedSide(earlier, pair)]} · {earlier.action === 'follow_up' ? 'Follow up' : 'Decide later'} · Revisit{' '}
-          <time dateTime={earlier.revisit_on}>{formatDay(earlier.revisit_on)}</time></p>
+      {earlier && <section aria-label={copy('earlierDecision')} className="market-decisions__detail">
+        <h4>{copy('earlierDecision')}</h4>
+        <p>{jobs[selectedSide(earlier, pair)]} · {copy(earlier.action)} · {copy('revisit')}{' '}
+          <time dateTime={earlier.revisit_on}>{formatDate(earlier.revisit_on, language)}</time></p>
         <p className="market-decisions__reason">{earlier.reason}</p>
-        {attempt?.observed && <p>{attempt.observed.publisher} · Observed <time dateTime={attempt.observed.observedOn}>
-          {formatDay(attempt.observed.observedOn)}
+        {attempt?.observed && <p>{attempt.observed.publisher} · {copy('observed')} <time dateTime={attempt.observed.observedOn}>
+          {formatDate(attempt.observed.observedOn, language)}
         </time></p>}
-        <p>Check this confirmation before you submit your draft.</p>
+        <p>{copy('checkEarlier')}</p>
       </section>}
-      {busy && <p role="status">{attempt ? 'Checking your confirmation…' : 'Saving decision…'}</p>}
-      {feedback && <p role="alert" className="market-page__error">{feedback}</p>}
+      {busy && <p role="status">{copy(attempt ? 'checkingDecision' : 'savingDecision')}</p>}
+      {feedback && <p role="alert" className="market-page__error">{copy(feedback)}</p>}
       {onlyInThisTab && <>
         <p role="alert" className="market-page__error">
-          An earlier confirmation is only in this tab. Check the saved decision or retry saving its recovery details before closing this tab.
+          {copy('confirmedOnlyInTab')}
         </p>
         <button type="button" className="market-page__action" disabled={busy} onClick={() => {
           const kept = retryKeepingLegacyDecision(workspace, pair)
           setOnlyInThisTab(!kept)
           if (kept) (recoveryButton.current ?? reasonInput.current)?.focus()
-        }}>Retry saving recovery details</button>
+        }}>{copy('keepConfirmation')}</button>
       </>}
-      {attempt?.state === 'check' && !earlier && !feedback && !busy && <p role="status">Check this earlier confirmation before saving.</p>}
+      {attempt?.state === 'check' && !earlier && !feedback && !busy && <p role="status">{copy('checkBeforeSaving')}</p>}
       {attempt && <button type="button" className="market-page__action" ref={recoveryButton} disabled={busy}
         onClick={() => void confirm(attempt)}>
-        {attempt.state === 'check' ? 'Check saved decision' : 'Retry same save'}
+        {copy(attempt.state === 'check' ? 'checkSavedDecision' : 'retryDecision')}
       </button>}
       {earlier && <button type="button" className="market-page__action" disabled={busy} onClick={() => {
         setAttempt(null)
         setFeedback(null)
         requestAnimationFrame(() => reasonInput.current?.focus())
-      }}>Back to your draft</button>}
+      }}>{copy('backToDraft')}</button>}
     </form>}
   </details>
 }
