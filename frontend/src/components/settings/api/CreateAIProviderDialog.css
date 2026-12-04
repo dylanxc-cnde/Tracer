@@ -96,6 +96,10 @@
 }
 
 .create-provider-dialog__error p { color: var(--color-danger); }
+.create-provider-dialog__error button { justify-self: start; }
+
+.create-provider-dialog__checked { overflow-wrap: anywhere; }
+.create-provider-dialog__checked ul { margin-block: 8px 0; }
 
 .create-provider-dialog__footer {
   display: flex;

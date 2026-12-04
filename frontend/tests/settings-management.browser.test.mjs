@@ -122,6 +122,64 @@ function parsingArea(page) {
 
 const ENVIRONMENT_DEFAULT = 'Environment credentials and the built-in default model'
 
+test('French provider creation checks the saved list before retrying with the original draft', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const provider = { provider_key: DEEPSEEK_KEY, provider: 'deepseek', display_name: 'Clé mobilité 王', monthly_budget_usd: 12.5 }
+  const fakeKey = 'FAKE_PROVIDER_BROWSER_KEY_NOT_A_CREDENTIAL'
+  const unexpectedRequests = []
+  const posts = []
+  let settingsGets = 0
+  await installMocks({ context, baseURL, unexpectedRequests,
+    settings: async route => {
+      settingsGets += 1
+      await route.fulfill({ json: { user: { display_name: null }, ai: { providers: [], tasks: [] } } })
+    },
+    handlers: {
+      [`POST ${API_ORIGIN}/settings/ai/providers`]: async (route, request) => {
+        posts.push(request.postDataJSON())
+        await route.fulfill(posts.length === 1 ? { status: 503 } : { status: 201, json: provider })
+      },
+    },
+  })
+  await page.goto('/')
+  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('fr')
+  await page.getByRole('navigation', { name: 'Navigation principale' }).getByRole('button', { name: 'Paramètres', exact: true }).press('Enter')
+  await page.getByRole('navigation', { name: 'Rubriques des paramètres' }).getByRole('button', { name: 'API', exact: true }).press('Enter')
+  const addProvider = page.getByRole('button', { name: 'Ajouter un fournisseur', exact: true })
+  await expect(addProvider).toBeEnabled()
+  await addProvider.press('Enter')
+  const dialog = page.getByRole('dialog', { name: 'Ajouter un fournisseur', exact: true })
+  const name = dialog.getByLabel('Nom affiché', { exact: true })
+  const key = dialog.getByLabel('Clé API', { exact: true })
+  const budget = dialog.getByLabel('Budget mensuel (USD, facultatif)', { exact: true })
+  const submit = dialog.getByRole('button', { name: 'Ajouter un fournisseur', exact: true })
+  const check = dialog.getByRole('button', { name: 'Consulter les fournisseurs enregistrés', exact: true })
+  await dialog.getByRole('combobox', { name: 'Plateforme', exact: true }).selectOption('deepseek')
+  await name.fill(provider.display_name)
+  await key.fill(fakeKey)
+  await budget.pressSequentially('12,50')
+  const initialGets = settingsGets
+  await submit.press('Enter')
+  await expect(dialog.getByRole('alert')).toHaveText('Impossible de confirmer l’ajout du fournisseur.')
+  await expect(check).toBeFocused()
+  await expect(submit).toBeDisabled()
+  expect(settingsGets).toBe(initialGets)
+  await check.press('Enter')
+  await expect(dialog.getByText('Aucun fournisseur enregistré.', { exact: true })).toBeVisible()
+  await expect(submit).toBeEnabled()
+  expect(settingsGets).toBe(initialGets + 1)
+  expect(posts).toHaveLength(1)
+  await expect(name).toHaveValue(provider.display_name)
+  await expect(key).toHaveValue(fakeKey)
+  await expect(budget).toHaveValue('12,50')
+  await expect(key).toHaveAttribute('type', 'password')
+  await submit.press('Enter')
+  await expect(page.getByRole('status')).toContainText('Fournisseur ajouté. La clé API reste à tester.')
+  await expect(page.getByRole('heading', { name: provider.display_name, exact: true })).toBeVisible()
+  expect(posts).toEqual(Array(2).fill({ provider: 'deepseek', display_name: provider.display_name, api_key: fakeKey, monthly_budget_usd: 12.5 }))
+  expect(unexpectedRequests).toEqual([])
+})
+
 test('editing a provider adopts the server result and preserves other rows', async ({ page, context, baseURL }) => {
   const settings = {
     user: { display_name: null },

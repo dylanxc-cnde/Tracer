@@ -272,6 +272,15 @@ export async function updateUserSettings(
   return settings
 }
 
+export class ProviderCreationError extends Error {
+  readonly kind: 'providerUncertain' | 'providerInvalid' | 'providerCleanupFailed' | 'providerSaveFailed' | 'providerSettingsFailed'
+
+  constructor(kind: ProviderCreationError['kind'], message: string) {
+    super(message)
+    this.kind = kind
+  }
+}
+
 export async function createAIProvider(
   request: CreateAIProviderRequest,
 ): Promise<AIProviderSettings> {
@@ -284,11 +293,11 @@ export async function createAIProvider(
     })
   } catch {
     // A lost response does not mean that the backend failed to save.
-    throw new Error('Could not confirm provider creation. Check your providers before retrying.')
+    throw new ProviderCreationError('providerUncertain', 'Could not confirm provider creation. Check your providers before retrying.')
   }
 
   if (response.status === 422) {
-    throw new Error('The provider settings are invalid. Please check your entries.')
+    throw new ProviderCreationError('providerInvalid', 'The provider settings are invalid. Please check your entries.')
   }
 
   if (!response.ok) {
@@ -298,20 +307,20 @@ export async function createAIProvider(
     // Only interpret known codes; never display a raw secret-bearing response.
     switch (error?.detail?.code) {
       case 'settings.ai_provider_cleanup_error':
-        throw new Error('Provider creation failed. An API key may remain in system credential storage; cleanup could not be confirmed.')
+        throw new ProviderCreationError('providerCleanupFailed', 'Provider creation failed. An API key may remain in system credential storage; cleanup could not be confirmed.')
       case 'settings.ai_provider_creation_error':
-        throw new Error('Could not save the provider. No new API key was retained.')
+        throw new ProviderCreationError('providerSaveFailed', 'Could not save the provider. No new API key was retained.')
       case 'settings.ai_provider_settings_error':
-        throw new Error('Could not read valid saved settings. No provider was created.')
+        throw new ProviderCreationError('providerSettingsFailed', 'Could not read valid saved settings. No provider was created.')
       default:
-        throw new Error(`Could not confirm provider creation (${response.status}). Check your providers before retrying.`)
+        throw new ProviderCreationError('providerUncertain', `Could not confirm provider creation (${response.status}). Check your providers before retrying.`)
     }
   }
 
   try {
     return (await response.json()) as AIProviderSettings
   } catch {
-    throw new Error('Could not read the creation response. Check your providers before retrying.')
+    throw new ProviderCreationError('providerUncertain', 'Could not read the creation response. Check your providers before retrying.')
   }
 }
 

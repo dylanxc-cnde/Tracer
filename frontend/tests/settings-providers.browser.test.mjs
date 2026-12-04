@@ -423,7 +423,7 @@ test('pending provider creation blocks native Escape and restores the retained d
     await submit.click()
     await expect.poll(() => postArrived, { message: 'The mock intercepted the POST before any response' }).toBe(true)
     await expect(form).toHaveAttribute('aria-busy', 'true')
-    await expect(saving).toHaveText('Saving provider… Please keep this dialog open.')
+    await expect(saving).toHaveText('Saving provider…')
     await expect(submit).toHaveAccessibleName('Saving…', { exact: true })
     for (const control of [...Object.values(controls), submit, cancel, close]) await expect(control).toBeDisabled()
 

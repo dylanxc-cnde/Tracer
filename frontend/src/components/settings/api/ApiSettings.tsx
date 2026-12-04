@@ -85,7 +85,7 @@ export function ApiSettings() {
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNotice] = useState<'providerAdded' | 'providerUpdated' | 'providerDeleted' | 'providerKeyReplaced' | null>(null)
   const [modal, setModal] = useState<{ kind: 'create' } | { kind: 'manage'; provider: AIProviderSettings; mode: ProviderOperation } | null>(null)
   const [isTaskSaving, setIsTaskSaving] = useState(false)
   const [loadedVersion, setLoadedVersion] = useState(0)
@@ -136,7 +136,13 @@ export function ApiSettings() {
       ...current, ai: { ...current.ai, providers: [...current.ai.providers, provider] },
     })
     closeModal()
-    setNotice('Provider added. Its API key has not been tested with the provider.')
+    setNotice('providerAdded')
+  }
+
+  async function handleCheckProviders() {
+    const loaded = await getSettings({ fresh: true })
+    setSettings(loaded)
+    return loaded.ai.providers
   }
 
   function closeModal() {
@@ -156,7 +162,7 @@ export function ApiSettings() {
       ...current, ai: { ...current.ai, providers: current.ai.providers.map((item) => item.provider_key === provider.provider_key ? provider : item) },
     })
     closeModal()
-    setNotice('Provider settings saved.')
+    setNotice('providerUpdated')
   }
 
   function handleDeleted(providerKey: string) {
@@ -164,7 +170,7 @@ export function ApiSettings() {
       ...current, ai: { ...current.ai, providers: current.ai.providers.filter((item) => item.provider_key !== providerKey) },
     })
     closeModal()
-    setNotice('Provider and its stored API key deleted.')
+    setNotice('providerDeleted')
   }
 
   function beginTaskWrite() {
@@ -214,14 +220,14 @@ export function ApiSettings() {
         </div>
       </header>
       {error && <p className="api-settings__error" role="alert">{error}{providers !== null && ' Showing the last loaded list.'}</p>}
-      {notice && <p className="api-settings__notice" role="status">{notice}</p>}
+      {notice && <p className="api-settings__notice" role="status">{t(notice)}</p>}
       {isLoading && <p className="api-settings__notice" role="status">{t('loadProviders')}</p>}
       <div className="api-settings__group" aria-busy={isLoading}>
         {providers?.length === 0 && !isLoading && (
           <p className="api-settings__empty">{t('noProviders')}</p>
         )}
         {providers !== null && providers.length > 0 && (
-          <ul className="api-settings__list" aria-label="Saved providers">
+          <ul className="api-settings__list" aria-label={t('savedProviders')}>
             {providers.map((provider) => (
               <li key={provider.provider_key} className="api-settings__row">
                 <div className="api-settings__identity">
@@ -241,13 +247,12 @@ export function ApiSettings() {
           </ul>
         )}
       </div>
-      <p className="api-settings__note">Budgets are saved preferences, not spending limits. API keys are not displayed here. Saved configuration does not mean a verified connection.</p>
-      {isCreateOpen && <CreateAIProviderDialog onCreated={handleCreated} onClose={closeModal} />}
+      {isCreateOpen && <CreateAIProviderDialog onCreated={handleCreated} onCheckProviders={handleCheckProviders} onClose={closeModal} />}
       {modal?.kind === 'manage' && <ManageAIProviderDialog provider={modal.provider} mode={modal.mode}
         returnFocusId={providerActionsId(modal.provider.provider_key)}
         references={settings?.ai.tasks.filter((task) => task.provider_key === modal.provider.provider_key) ?? []}
         onUpdated={handleUpdated} onDeleted={handleDeleted} onClose={closeModal}
-        onKeyReplaced={() => { closeModal(); setNotice('API key replaced. It has not been tested with the provider.') }} />}
+        onKeyReplaced={() => { closeModal(); setNotice('providerKeyReplaced') }} />}
       {settings !== null && <PostingParseSettings key={loadedVersion} providers={settings.ai.providers} tasks={settings.ai.tasks}
         disabled={busy || error !== null} onBegin={beginTaskWrite} onSaved={handleTaskSaved}
         onEnd={() => { activity.current = null; setIsTaskSaving(false) }} />}

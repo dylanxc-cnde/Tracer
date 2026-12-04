@@ -72,11 +72,9 @@
 .api-settings__identity p,
 .api-settings__budget span,
 .api-settings__empty,
-.api-settings__note,
 .api-settings__notice { color: var(--color-text-secondary); }
 
-.api-settings__budget span,
-.api-settings__note { font-size: var(--font-size-caption); }
+.api-settings__budget span { font-size: var(--font-size-caption); }
 
 .api-settings__budget p { font-variant-numeric: tabular-nums; }
 .api-settings__saved-state { font-size: var(--font-size-caption); }
@@ -142,7 +140,6 @@
   padding: 24px;
 }
 
-.api-settings__note,
 .api-settings__notice,
 .api-settings__error {
   margin: 12px 0;

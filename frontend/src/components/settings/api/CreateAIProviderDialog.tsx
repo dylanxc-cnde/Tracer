@@ -1,26 +1,39 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { IconX } from '@tabler/icons-react'
-import { createAIProvider } from '../../../settings/api/settings'
+import { createAIProvider, ProviderCreationError } from '../../../settings/api/settings'
+import { useFirstVisitLanguage } from '../../../firstVisitLanguage'
 import type { AIProvider, AIProviderSettings } from '../../../settings/types/appSettings'
 import './CreateAIProviderDialog.css'
 
 type CreateAIProviderDialogProps = {
   onCreated: (provider: AIProviderSettings) => void
+  onCheckProviders: () => Promise<AIProviderSettings[]>
   onClose: () => void
 }
 
-export function CreateAIProviderDialog({ onCreated, onClose }: CreateAIProviderDialogProps) {
+type FormError = 'providerNameRequired' | 'providerKeyRequired' | 'providerBudgetInvalid'
+  | ProviderCreationError['kind'] | 'providerCheckFailed'
+
+export function CreateAIProviderDialog({ onCreated, onCheckProviders, onClose }: CreateAIProviderDialogProps) {
+  const { language, t } = useFirstVisitLanguage()
   const [provider, setProvider] = useState<AIProvider>('openai')
   const [displayName, setDisplayName] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [budget, setBudget] = useState('')
   const [isSaving, setIsSaving] = useState(false)
-  const [error, setError] = useState<{ message: string; fromRequest: boolean } | null>(null)
+  const [isChecking, setIsChecking] = useState(false)
+  const [error, setError] = useState<FormError | null>(null)
+  const [checkedProviders, setCheckedProviders] = useState<AIProviderSettings[] | null>(null)
   const dialogRef = useRef<HTMLDialogElement>(null)
-  const budgetRef = useRef<HTMLInputElement>(null)
+  const checkButton = useRef<HTMLButtonElement>(null)
+  const checkedList = useRef<HTMLDivElement>(null)
+  const submitButton = useRef<HTMLButtonElement>(null)
   const isMounted = useRef(false)
   const isSubmitting = useRef(false)
+  const needsCheck = error === 'providerUncertain' || error === 'providerCleanupFailed'
+    || error === 'providerSettingsFailed' || error === 'providerCheckFailed'
+  const busy = isSaving || isChecking
 
   useEffect(() => {
     isMounted.current = true
@@ -35,29 +48,58 @@ export function CreateAIProviderDialog({ onCreated, onClose }: CreateAIProviderD
     }
   }, [])
 
+  useEffect(() => {
+    if (busy) return
+    if (needsCheck) checkButton.current?.focus()
+    else if (checkedProviders) checkedList.current?.focus()
+    else if (error === 'providerInvalid' || error === 'providerSaveFailed') submitButton.current?.focus()
+  }, [busy, error, needsCheck, checkedProviders])
+
   function handleClose() {
     if (!isSubmitting.current) onClose()
   }
 
+  async function handleCheckProviders() {
+    if (isSubmitting.current) return
+    isSubmitting.current = true
+    setIsChecking(true)
+    try {
+      const providers = await onCheckProviders()
+      if (isMounted.current) {
+        setCheckedProviders(providers)
+        setError(null)
+      }
+    } catch {
+      if (isMounted.current) setError('providerCheckFailed')
+    } finally {
+      isSubmitting.current = false
+      if (isMounted.current) setIsChecking(false)
+    }
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (isSubmitting.current) return
+    if (isSubmitting.current || needsCheck) return
     setError(null)
-    const monthlyBudget = budget.trim() === '' ? null : Number(budget)
+    setCheckedProviders(null)
+    const amount = budget.trim()
+    const decimal = language === 'de' || language === 'fr' ? amount.replace(',', '.') : amount
+    const monthlyBudget = decimal === '' ? null : Number(decimal)
     let invalidField: string | null = null
-    let validationError: string | null = null
+    let validationError: FormError | null = null
     if (!displayName.trim()) {
       invalidField = 'provider-display-name'
-      validationError = 'Enter a display name.'
+      validationError = 'providerNameRequired'
     } else if (!apiKey.trim()) {
       invalidField = 'provider-api-key'
-      validationError = 'Enter an API key.'
-    } else if (budgetRef.current?.validity.badInput || (monthlyBudget !== null && (!Number.isFinite(monthlyBudget) || monthlyBudget < 0))) {
+      validationError = 'providerKeyRequired'
+    } else if (monthlyBudget !== null && (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(decimal)
+      || !Number.isFinite(monthlyBudget) || monthlyBudget < 0)) {
       invalidField = 'provider-budget'
-      validationError = 'Enter a finite monthly budget of zero or more, or leave it empty.'
+      validationError = 'providerBudgetInvalid'
     }
     if (validationError) {
-      setError({ message: validationError, fromRequest: false })
+      setError(validationError)
       dialogRef.current?.querySelector<HTMLElement>(`#${invalidField}`)?.focus()
       return
     }
@@ -74,11 +116,7 @@ export function CreateAIProviderDialog({ onCreated, onClose }: CreateAIProviderD
       })
       if (isMounted.current) onCreated(created)
     } catch (caught) {
-      // The API helper supplies safe messages, never the raw response or secret.
-      if (isMounted.current) setError({
-        message: caught instanceof Error ? caught.message : 'Could not confirm provider creation. Check your providers before retrying.',
-        fromRequest: true,
-      })
+      if (isMounted.current) setError(caught instanceof ProviderCreationError ? caught.kind : 'providerUncertain')
     } finally {
       isSubmitting.current = false
       if (isMounted.current) setIsSaving(false)
@@ -90,15 +128,15 @@ export function CreateAIProviderDialog({ onCreated, onClose }: CreateAIProviderD
       aria-labelledby="create-provider-title" aria-describedby="create-provider-description"
       onCancel={(event) => { event.preventDefault(); handleClose() }}>
       <header className="create-provider-dialog__header">
-        <h2 id="create-provider-title">Add provider</h2>
-        <button type="button" className="create-provider-dialog__close" aria-label="Close add provider"
-          disabled={isSaving} onClick={handleClose}><IconX size={20} aria-hidden="true" /></button>
+        <h2 id="create-provider-title">{t('addProvider')}</h2>
+        <button type="button" className="create-provider-dialog__close" aria-label={t('closeAddProvider')}
+          disabled={busy} onClick={handleClose}><IconX size={20} aria-hidden="true" /></button>
       </header>
-      <form className="create-provider-dialog__form" noValidate aria-busy={isSaving} onSubmit={handleSubmit}>
+      <form className="create-provider-dialog__form" noValidate aria-busy={busy} onSubmit={handleSubmit}>
         <div className="create-provider-dialog__fields">
-          <p id="create-provider-description">Save a provider and its API key.</p>
-          <label htmlFor="provider-platform">Platform
-            <select id="provider-platform" value={provider} disabled={isSaving} onChange={(event) => {
+          <p id="create-provider-description">{t('addProviderHelp')}</p>
+          <label htmlFor="provider-platform">{t('providerPlatform')}
+            <select id="provider-platform" value={provider} disabled={busy} onChange={(event) => {
               const value = event.target.value
               if (value === 'openai' || value === 'deepseek') setProvider(value)
             }}>
@@ -106,31 +144,43 @@ export function CreateAIProviderDialog({ onCreated, onClose }: CreateAIProviderD
               <option value="deepseek">DeepSeek</option>
             </select>
           </label>
-          <label htmlFor="provider-display-name">Display name
-            <input id="provider-display-name" value={displayName} required disabled={isSaving}
+          <label htmlFor="provider-display-name">{t('display_name')}
+            <input id="provider-display-name" value={displayName} required disabled={busy}
               autoComplete="off" onChange={(event) => setDisplayName(event.target.value)} />
           </label>
-          <label htmlFor="provider-api-key">API key
-            <input id="provider-api-key" type="password" value={apiKey} required disabled={isSaving}
+          <label htmlFor="provider-api-key">{t('providerKey')}
+            <input id="provider-api-key" type="password" value={apiKey} required disabled={busy}
               autoComplete="new-password" spellCheck={false} autoCapitalize="none"
               aria-describedby="provider-key-help" onChange={(event) => setApiKey(event.target.value)} />
           </label>
-          <p id="provider-key-help" className="create-provider-dialog__help">Stored in system credential storage, separately from your settings. Saving does not test the key.</p>
-          <label htmlFor="provider-budget">Monthly budget (USD) · Optional
-            <input ref={budgetRef} id="provider-budget" type="number" min="0" step="any" inputMode="decimal"
-              value={budget} disabled={isSaving} aria-describedby="provider-budget-help"
+          <p id="provider-key-help" className="create-provider-dialog__help">{t('providerKeyHelp')}</p>
+          <label htmlFor="provider-budget">{t('providerBudget')}
+            <input id="provider-budget" type="text" inputMode="decimal" lang={language}
+              value={budget} disabled={busy} aria-describedby="provider-budget-help"
               onChange={(event) => setBudget(event.target.value)} />
           </label>
-          <p id="provider-budget-help" className="create-provider-dialog__help">Leave empty for no budget setting. This does not enforce a spending limit.</p>
-          {error && <div className="create-provider-dialog__error" role="alert">
-            <p>{error.message}</p>
-            {error.fromRequest && <p>If the result cannot be confirmed, close this dialog and refresh the list before trying again.</p>}
+          <p id="provider-budget-help" className="create-provider-dialog__help">{t('providerBudgetHelp')}</p>
+          {error && <div className="create-provider-dialog__error">
+            <p role="alert">{t(error)}</p>
+            {needsCheck && <button ref={checkButton} type="button" disabled={isChecking} onClick={() => void handleCheckProviders()}>
+              {t(isChecking ? 'loadProviders' : 'providerCheck')}
+            </button>}
           </div>}
-          {isSaving && <p role="status">Saving provider… Please keep this dialog open.</p>}
+          {checkedProviders && <div className="create-provider-dialog__checked" ref={checkedList} role="region" tabIndex={-1} aria-labelledby="checked-providers-title">
+            <strong id="checked-providers-title">{t('savedProviders')}</strong>
+            {checkedProviders.length === 0 ? <p>{t('providersEmpty')}</p> : <ul>
+              {checkedProviders.map((item) => <li key={item.provider_key}>
+                <bdi>{item.display_name}</bdi> · {item.provider === 'openai' ? 'OpenAI' : 'DeepSeek'}
+              </li>)}
+            </ul>}
+          </div>}
+          {isSaving && <p role="status">{t('providerSaving')}</p>}
         </div>
         <footer className="create-provider-dialog__footer">
-          <button type="button" disabled={isSaving} onClick={handleClose}>Cancel</button>
-          <button type="submit" className="button--primary" disabled={isSaving}>{isSaving ? 'Saving…' : 'Add provider'}</button>
+          <button type="button" disabled={busy} onClick={handleClose}>{t('cancelProvider')}</button>
+          <button ref={submitButton} type="submit" className="button--primary" disabled={busy || needsCheck}>
+            {t(isSaving ? 'providerSavingButton' : 'addProvider')}
+          </button>
         </footer>
       </form>
     </dialog>

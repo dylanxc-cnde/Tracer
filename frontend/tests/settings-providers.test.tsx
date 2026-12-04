@@ -233,8 +233,8 @@ async function runTests() {
   })
   for (const [code, phrase] of [
     ['settings.ai_provider_creation_error', 'No new API key was retained'],
-    ['settings.ai_provider_cleanup_error', 'cleanup could not be confirmed'],
-    ['settings.ai_provider_settings_error', 'No provider was created'],
+    ['settings.ai_provider_cleanup_error', 'the key may still be stored on this device'],
+    ['settings.ai_provider_settings_error', 'Could not open saved settings'],
   ]) {
     await test(`${code} preserves the draft and exposes only a safe error`, async () => {
       respond = async (method) => method === 'GET' ? settings() : Response.json({ detail: { code, message: 'test_fake_secret' } }, { status: 500 })
@@ -249,7 +249,7 @@ async function runTests() {
       assert(!host.querySelector('.api-settings__row'), 'Failed provider added to list')
     })
   }
-  await test('Unknown POST outcome does not retry; close and refresh can reconcile a saved provider', async () => {
+  await test('Checking after an uncertain outcome shows a saved provider without repeating the request', async () => {
     respond = async (method) => {
       if (method === 'POST') throw new Error('test_fake_secret')
       return settings()
@@ -258,19 +258,22 @@ async function runTests() {
     await click(add)
     await fill()
     await submit()
-    assert(element('[role="alert"]').textContent?.includes('before retrying'), 'Missing uncertain-outcome warning')
+    assert(element('[role="alert"]').textContent?.includes('Could not confirm that the provider was added.'), 'Missing uncertain-outcome warning')
     assert(calls.length === 2, 'Unknown result retried automatically')
-    await cancel()
     respond = async () => settings([provider])
-    await click(refresh)
-    assert(host.querySelectorAll('.api-settings__row').length === 1, 'Refresh did not reconcile server state')
+    await click('.create-provider-dialog__error button')
+    await waitFor(() => host.querySelector('[aria-labelledby="checked-providers-title"]') !== null)
+    assert(element('[aria-labelledby="checked-providers-title"]').textContent?.includes(provider.display_name), 'Saved provider was not shown')
+    assert(calls.map((call) => call.method).join(',') === 'GET,POST,GET', 'Checking providers added a write')
+    await cancel()
+    assert(host.querySelectorAll('.api-settings__row').length === 1, 'Checked provider was not shown in Settings')
   })
   for (const outcome of ['success', 'failure'] as const) {
     await test(`Unmount ignores a late creation ${outcome} without invoking callbacks`, async () => {
       const pending = deferred()
       respond = () => pending.promise
       let callbackCount = 0
-      await mount(<CreateAIProviderDialog onCreated={() => callbackCount++} onClose={() => callbackCount++} />)
+      await mount(<CreateAIProviderDialog onCreated={() => callbackCount++} onCheckProviders={async () => []} onClose={() => callbackCount++} />)
       await fill()
       await submit(1, false)
       await unmount()
