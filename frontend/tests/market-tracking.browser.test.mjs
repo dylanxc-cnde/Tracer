@@ -557,11 +557,9 @@ for (const width of [1440, 900]) {
           element.querySelector('summary').focus({ preventScroll: true })
           scope.querySelectorAll('article')[2].scrollIntoView({ block: 'start' })
         } else element.querySelector('li article').scrollIntoView({ block: 'start' })
-        const targetSelector = expanded === 'outer'
-          ? 'article .market-tracking__field-comparison > summary, article .market-evidence__actions > a'
-          : 'article .market-tracking__field-comparison > summary'
-        window.reviewSourceTargets = [...scope.querySelectorAll(targetSelector)].map(summary => ({
-          original: summary.closest('article').getAttribute('aria-label'), box: summary.getBoundingClientRect().toJSON(),
+        // A stacked comparison can cross the next job's source links between summary rows.
+        window.reviewSourceTargets = [...scope.querySelectorAll('article .market-tracking__field-comparison > summary, article .market-evidence__actions > a')].map(target => ({
+          original: target.closest('article').getAttribute('aria-label'), box: target.getBoundingClientRect().toJSON(),
         }))
       }, expanded)
       const cdp = await context.newCDPSession(page)
