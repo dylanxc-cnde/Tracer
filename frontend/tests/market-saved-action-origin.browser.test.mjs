@@ -377,7 +377,7 @@ for (const width of [1440, 900]) {
       const retryObservation = explorer.getByRole('button', { name: 'Retry observation read', exact: true })
       for (const rejected of [1, 2]) {
         await expect.poll(() => reads(observations)).toBe(rejected)
-        await expect(explorer.getByRole('alert')).toContainText('Could not verify the original workspace. Reopen it and retry the observation read.')
+        await expect(explorer.getByRole('alert')).toContainText('Open the original data file, then retry reading observations.')
         await expect(retryObservation).toBeEnabled()
         await expect(back).toBeInViewport({ ratio: 1 })
         await expect(main.getByText(copiedEmployer, { exact: true })).toHaveCount(0)
@@ -513,7 +513,7 @@ for (const width of [1440, 900]) {
     await page.getByRole('button', { name: 'Back to Market observation', exact: true }).press('Enter')
     const back = page.getByRole('button', { name: 'Back to Activity', exact: true })
     if (tablet) {
-      await expect(explorer.getByRole('alert')).toContainText('Could not verify the original workspace. Reopen it and retry the observation read.')
+      await expect(explorer.getByRole('alert')).toContainText('Open the original data file, then retry reading observations.')
       await expect(selectedWorkplace).toHaveCount(0)
       await expect(back).toBeInViewport({ ratio: 1 })
       await explorer.getByRole('button', { name: 'Retry observation read', exact: true }).press('Enter')

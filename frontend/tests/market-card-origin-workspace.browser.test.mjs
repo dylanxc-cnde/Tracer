@@ -135,7 +135,7 @@ for (const width of [1440, 900]) {
       const explorer = page.locator('.market-evidence')
       const observed = explorer.getByRole('list', { name: 'Observed job results', exact: true })
         .getByRole('article', { name: title, exact: true })
-      await expect(explorer.getByRole('alert')).toContainText('original workspace')
+      await expect(explorer.getByRole('alert')).toContainText('Open the original data file')
       await expect(explorer.getByText(copiedEmployer, { exact: true })).toHaveCount(0)
       await explorer.getByRole('button', { name: 'Retry observation read', exact: true }).press('Enter')
       await expect(observed.locator('..')).toBeFocused()

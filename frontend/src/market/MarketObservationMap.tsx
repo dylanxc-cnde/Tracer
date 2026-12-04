@@ -5,6 +5,7 @@ import { divIcon, geoJSON, latLngBounds, map as createMap, marker as createMarke
 import type { LatLngBounds, Map as LeafletMap, Marker, PointTuple } from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import germanyBoundary from './germany-boundary.json'
+import { useMarketObservedCopy } from './marketObservedCopy'
 import './MarketObservationMap.css'
 
 type MapPoint = {
@@ -38,11 +39,7 @@ type MapState = {
   fittedPoints: boolean
 }
 
-const precisionLabels: Record<MapPoint['precision'], string> = {
-  worksite: 'Worksite',
-  city: 'Approximate city location',
-  region: 'Approximate region location',
-}
+const precisionLabels = { worksite: 'mapWorksite', city: 'mapCity', region: 'mapRegion' } as const
 
 const boundaryFeature: Feature<MultiPolygon> = {
   type: 'Feature',
@@ -115,7 +112,8 @@ function pointerMarkerKeys({ map, markers }: MapState, clicked: string, event: M
   return keys
 }
 
-function updateMarker(marker: Marker, group: MapGroup, selected: boolean, expanded: boolean, choicesId: string) {
+function updateMarker(marker: Marker, group: MapGroup, selected: boolean, expanded: boolean, choicesId: string,
+  copy: ReturnType<typeof useMarketObservedCopy>['copy'], language: string) {
   const position = marker.getLatLng()
   if (position.lat !== group.latitude || position.lng !== group.longitude) {
     marker.setLatLng([group.latitude, group.longitude])
@@ -126,14 +124,14 @@ function updateMarker(marker: Marker, group: MapGroup, selected: boolean, expand
   const point = group.points[0]
   const count = group.points.length
   const singleLabel = [point.title, point.hasAlternatives ? point.locationLabel : null,
-    precisionLabels[point.precision], point.locationDistinction,
-    point.employerAddress && `Employer-stated address: ${point.employerAddress}`].filter(Boolean).join(' · ')
+    copy(precisionLabels[point.precision]), point.locationDistinction,
+    point.employerAddress && `${copy('employerAddress')}: ${point.employerAddress}`].filter(Boolean).join(' · ')
   const groupLocation = group.points.some(item => item.locationDistinction) ? ` · ${group.latitude}°, ${group.longitude}°` : ''
-  const label = count > 1 ? `${count} workplaces at the same location${groupLocation}` : singleLabel
+  const label = count > 1 ? copy('mapSharedMarker', count) + groupLocation : singleLabel
   element.title = label
   element.setAttribute('aria-label', label)
   element.setAttribute('aria-pressed', String(selected))
-  if (count > 1) element.dataset.count = String(count)
+  if (count > 1) element.dataset.count = count.toLocaleString(language)
   else delete element.dataset.count
   if (count > 1 || expanded) {
     element.setAttribute('aria-expanded', String(expanded))
@@ -148,6 +146,7 @@ function updateMarker(marker: Marker, group: MapGroup, selected: boolean, expand
 }
 
 export function MarketObservationMap({ points, selectedId, onSelect }: MapProps) {
+  const { copy, language } = useMarketObservedCopy()
   const viewport = useRef<HTMLDivElement>(null)
   const state = useRef<MapState>(null)
   const activate = useRef<(keys: string[]) => void>(() => {})
@@ -163,7 +162,7 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
   const choices = openChoices && (selectedId === openChoices.previousSelection || (selectedGroup && choiceGroups.includes(selectedGroup)))
     ? choiceGroups.flatMap(group => group.points) : []
   const choiceMarker = choices.length > 1 ? choiceGroups[0]?.key : undefined
-  const choiceLabel = choiceGroups.length > 1 ? 'Workplaces at nearby locations' : 'Workplaces at this location'
+  const choiceLabel = copy(choiceGroups.length > 1 ? 'mapNearby' : 'mapSamePlace')
   const visibleCount = groups.size
   const focusedGroup = focusedMarker === null ? undefined : groups.get(focusedMarker)
   const focusedAddress = focusedGroup?.points.length === 1 ? focusedGroup.points[0].employerAddress : undefined
@@ -260,7 +259,7 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
         markers.set(group.key, pin)
         marker = pin
       }
-      updateMarker(marker, group, group.key === selectedGroup?.key, group.key === choiceMarker, choicesId)
+      updateMarker(marker, group, group.key === selectedGroup?.key, group.key === choiceMarker, choicesId, copy, language)
     }
 
     if (!instance.fittedPoints && markers.size > 0) {
@@ -275,7 +274,7 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
         padding: [26, 26], animate: motionAllowed(), duration: 0.15,
       })
     }
-  }, [choiceMarker, choicesId, groups, selectedGroup])
+  }, [choiceMarker, choicesId, copy, groups, language, selectedGroup])
 
   function zoomBy(delta: number) {
     const map = state.current?.map
@@ -296,19 +295,19 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
 
   return <section className="market-observation-map" aria-labelledby={titleId}>
     <div className="market-observation-map__header">
-      <h3 id={titleId}>Workplace map</h3>
-      <div className="market-observation-map__controls" role="group" aria-label="Map controls">
-        <button type="button" aria-label="Zoom in" onClick={() => zoomBy(1)}>+</button>
-        <button type="button" aria-label="Zoom out" onClick={() => zoomBy(-1)}>−</button>
-        <button type="button" onClick={() => { if (state.current) fitOverview(state.current) }}>Reset map view</button>
+      <h3 id={titleId}>{copy('mapTitle')}</h3>
+      <div className="market-observation-map__controls" role="group" aria-label={copy('mapControls')}>
+        <button type="button" aria-label={copy('zoomIn')} onClick={() => zoomBy(1)}>+</button>
+        <button type="button" aria-label={copy('zoomOut')} onClick={() => zoomBy(-1)}>−</button>
+        <button type="button" onClick={() => { if (state.current) fitOverview(state.current) }}>{copy('resetMap')}</button>
       </div>
     </div>
-    <p id={instructionsId} className="market-observation-map__instructions">Use the arrow keys to pan and + or − to zoom when the map has focus.</p>
+    <p id={instructionsId} className="market-observation-map__instructions">{copy('mapInstructions')}</p>
     <div className="market-observation-map__canvas">
-      <div className="market-observation-map__viewport" ref={viewport} tabIndex={0} role="group" aria-label="Map viewport"
+      <div className="market-observation-map__viewport" ref={viewport} tabIndex={0} role="group" aria-label={copy('mapViewport')}
         aria-describedby={instructionsId} onKeyDown={handleMapKey} />
       {focusedAddress && <p className="market-observation-map__focused-address">
-        Employer-stated address: {focusedAddress}
+        {copy('employerAddress')}: {focusedAddress}
       </p>}
     </div>
     {choiceMarker && <section className="market-observation-map__choices" role="region" aria-label={choiceLabel}
@@ -324,18 +323,18 @@ export function MarketObservationMap({ points, selectedId, onSelect }: MapProps)
         {choices.map(point => <li key={point.id}>
           <button type="button" aria-pressed={selectedId === point.id} onClick={() => onSelect(point.id)}>
             <span>{point.title}</span>
-            <small>{point.employer ?? 'Employer unknown'}</small>
-            <small>{point.locationLabel} · {precisionLabels[point.precision]}
+            <small>{point.employer ?? copy('employerUnknown')}</small>
+            <small>{point.locationLabel} · {copy(precisionLabels[point.precision])}
               {point.locationDistinction && ` · ${point.locationDistinction}`}</small>
-            {point.employerAddress && <small>Employer-stated address: {point.employerAddress}</small>}
+            {point.employerAddress && <small>{copy('employerAddress')}: {point.employerAddress}</small>}
           </button>
         </li>)}
       </ul>
     </section>}
     <div className="market-observation-map__footer">
-      <p>{visibleCount === 0 ? 'No workplaces can be shown on the map.' :
-        `${visibleCount} ${visibleCount === 1 ? 'location shown' : 'locations shown'}. Dashed markers are approximate.`}</p>
-      <a href="https://www.naturalearthdata.com/about/terms-of-use/" target="_blank" rel="noreferrer">Made with Natural Earth</a>
+      <p>{visibleCount === 0 ? copy('noMapLocations')
+        : copy(visibleCount === 1 ? 'mapLocationCountOne' : 'mapLocationCountMany', visibleCount)}</p>
+      <a href="https://www.naturalearthdata.com/about/terms-of-use/" target="_blank" rel="noreferrer">{copy('mapAttribution')}</a>
     </div>
   </section>
 }

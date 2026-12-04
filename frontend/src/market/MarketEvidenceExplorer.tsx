@@ -1,9 +1,10 @@
 import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
+import { formatDate } from '../presentation'
 import { MarketObservedJob } from './MarketObservedJob'
 import { MarketObservationTrends } from './MarketObservationTrends'
 import { MarketTrackingPanel } from './MarketTrackingPanel'
-import { formatDay, getMarketObservationReceipt, importMarketObservation, MarketObservationImportNeedsRead, MarketObservationWorkspaceError,
+import { getMarketObservationReceipt, importMarketObservation, MarketObservationImportNeedsRead, MarketObservationReadError, MarketObservationWorkspaceError,
   matchesObservationRegion, observedWorkplaceChoices, regions } from './observations'
 import type { MarketObservation, ObservedJob, ObservedPeriod } from './observations'
 import type { MarketObservationReturn, ObservationPeriodSelection, ObservationReturnFocus, ObservationView,
@@ -13,6 +14,7 @@ import type { MarketRelinkCandidate } from './marketCardRelinkApi'
 import type { MarketCardOrigin } from './observationCardOrigin'
 import type { MarketJobRead } from '../pages/marketJobs'
 import { useJobPageCopy } from '../pages/jobPageCopy'
+import { useMarketObservedCopy, type MarketObservedMessage } from './marketObservedCopy'
 import './MarketEvidenceExplorer.css'
 
 const ObservationMap = lazy(() => import('./MarketObservationMap').then(module => ({ default: module.MarketObservationMap })))
@@ -20,11 +22,13 @@ const MarketCommute = lazy(() => import('./MarketCommute').then(module => ({ def
 const preferenceKey = 'tracer.market.filters.v1'
 const defaults = { region: '', role: '' }
 const periodLabels = {
-  current: 'Current period', previous: 'Previous period', unknown: 'Publication date unknown', outside: 'Outside these periods',
-  after_observation: 'After observation date', all: 'All dates',
+  current: 'currentPeriod', previous: 'priorPeriod', unknown: 'unknownPeriod', outside: 'outsidePeriods',
+  after_observation: 'afterObservation', all: 'allDates',
 } as const
+const regionCodes = Object.keys(regions) as (keyof typeof regions)[]
 const pageSize = 15
 type FocusRequest = { target: 'map' | 'results' | 'summary' | 'tracking' } | ObservationReturnFocus
+type ObservationErrorNotice = { message: MarketObservedMessage; field?: string }
 
 function locationId(job: ObservedJob, index: number) {
   return JSON.stringify([job.source_posting_id, index])
@@ -86,6 +90,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   missingCardKeys: ReadonlySet<string>
 }) {
   const { copy } = useJobPageCopy()
+  const { copy: observedCopy, language, regionLabel } = useMarketObservedCopy()
   const [observation, setObservation] = useState<MarketObservation | null>(returnTo?.observation ?? null)
   const [hasRead, setHasRead] = useState(Boolean(returnTo && !returnTo.recheckBeforeFocus))
   const [observationWorkspaceFile, setObservationWorkspaceFile] = useState(returnTo?.workspaceFile ?? (returnTo ? workspaceFile : undefined))
@@ -93,9 +98,9 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   const [observationRecheck, setObservationRecheck] = useState(0)
   const [expanded, setExpanded] = useState(Boolean(returnTo || cardOrigin) || briefFileSha256 !== undefined)
   const [action, setAction] = useState<'read' | 'import' | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<ObservationErrorNotice | null>(null)
   const [workspaceUnavailable, setWorkspaceUnavailable] = useState(false)
-  const [message, setMessage] = useState('')
+  const [message, setMessage] = useState<MarketObservedMessage | null>(null)
   const [file, setFile] = useState<File | null>(null)
   const [unverifiedImport, setUnverifiedImport] = useState<{ file: File; fileSha256: string } | null>(null)
   const [conditions, setConditions] = useState(() => returnTo?.conditions ?? readConditions())
@@ -202,7 +207,7 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
     relinksDuringRead.current = []
     setAction(nextFile ? 'import' : 'read')
     setError(null)
-    setMessage('')
+    setMessage(null)
     try {
       const expectedFile = workspaceReceipt.current
       let loaded: MarketObservation | null
@@ -273,19 +278,24 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
         setFile(null)
         if (fileInput.current) fileInput.current.value = ''
       }
-      if (origin && !matchingJob) setMessage('The Card no longer links to this Market observation.')
-      else if (originChanged) setMessage('The Market observation changed while you were away.')
-      else if (confirmedImport) setMessage('Saved observation confirmed.')
-      else if (batch) setMessage(nextFile ? 'Observation imported.' : 'Saved observation loaded.')
+      if (origin && !matchingJob) setMessage('linkedObservationMissing')
+      else if (originChanged) setMessage('observationChanged')
+      else if (confirmedImport) setMessage('importConfirmed')
+      else if (batch) setMessage(nextFile ? 'imported' : 'loaded')
     } catch (reason) {
       if (!request.signal.aborted) {
         if (reason instanceof MarketObservationWorkspaceError) {
           setWorkspaceUnavailable(true)
           onDismissCard()
+          setError({ message: 'originalObservationFile' })
         } else if (nextFile && reason instanceof MarketObservationImportNeedsRead) {
           setUnverifiedImport({ file: nextFile, fileSha256: reason.fileSha256 })
-        } else if (awaitingReturn.current) setHasRead(true)
-        setError(reason instanceof Error ? reason.message : 'Could not read the observation batch. Try again.')
+          setError({ message: reason.problem })
+        } else {
+          if (awaitingReturn.current) setHasRead(true)
+          setError(reason instanceof MarketObservationReadError ? { message: reason.problem, field: reason.field }
+            : { message: nextFile ? 'importFailed' : 'readFailed' })
+        }
       }
     } finally {
       if (activeRequest.current === pending) {
@@ -303,9 +313,9 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
   function handleSaveConditions() {
     try {
       localStorage.setItem(preferenceKey, JSON.stringify(conditions))
-      setMessage('Observation conditions saved on this device.')
+      setMessage('filtersSaved')
     } catch {
-      setMessage('Conditions could not be saved on this device. You can keep using them in this session.')
+      setMessage('filtersSessionOnly')
     }
   }
 
@@ -417,37 +427,39 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
         event.preventDefault()
         if (file && canImport) void handleObservation(file)
       }}>
-        <label>Observation file<input ref={fileInput} type="file" accept="application/json,.json" onChange={event => {
+        <label>{observedCopy('observationFile')}<input ref={fileInput} type="file" accept="application/json,.json" onChange={event => {
           selectedFile.current = event.target.files?.[0] ?? null
           setFile(selectedFile.current)
         }} /></label>
-        <button type="submit" aria-disabled={!canImport}>Import observations</button>
+        <button type="submit" aria-disabled={!canImport}>{observedCopy('importObservations')}</button>
         <button ref={refreshObservations} type="button" aria-disabled={action !== null}
-          onClick={() => void handleObservation(undefined, true)}>{error && !file ? 'Retry observation read' : 'Refresh observations'}</button>
-        <a href="/market-observation-template.json" download>Download JSON template</a>
+          onClick={() => void handleObservation(undefined, true)}>{observedCopy(error && !file ? 'retryObservation' : 'refreshObservations')}</button>
+        <a href="/market-observation-template.json" download>{observedCopy('downloadTemplate')}</a>
       </form>
-      {(action || initialReadPending) && <p role="status">{action === 'import' ? 'Checking observation file…' : 'Reading saved observations…'}</p>}
-      {message && <p role="status">{message}</p>}
-      {error && <p role="alert" className="market-evidence__error">{error}{observation && showBatch ? ' The last loaded batch is still available.' : ''}</p>}
-      {hasRead && !observationReady && !error && !action && <p role="status">Refresh observations to verify the saved batch in this workspace.</p>}
+      {(action || initialReadPending) && <p role="status">{observedCopy(action === 'import' ? 'checkingFile' : 'readingObservations')}</p>}
+      {message && <p role="status">{observedCopy(message)}</p>}
+      {error && <p role="alert" className="market-evidence__error">{observedCopy(error.message, error.field ?? '')}
+        {observation && showBatch && <> {observedCopy('keepLoaded')}</>}</p>}
+      {hasRead && !observationReady && !error && !action && <p role="status">{observedCopy('refreshForCurrent')}</p>}
       {hasRead && !observation && !error && !action && <p role={briefChanged ? 'status' : undefined}>
-        {briefChanged && 'The batch shown on Home is no longer available. '}
-        Import a dated batch of job observations with its source and reuse terms.
+        {briefChanged && <>{observedCopy('briefUnavailable')}{' '}</>}
+        {observedCopy('emptyObservations')}
       </p>}
       {observation && showBatch && <>
-        <p className="market-evidence__source">{observation.cohort.label} · Germany · Observed {formatDay(observation.observed_on)} ·
-          {' '}{observation.source.reuse_basis === 'licensed' ? 'Licensed source declared' : 'User-provided observations'}</p>
-        <div className="market-evidence__filters" role="group" aria-label="Observation filters">
-          <label>Region<select value={conditions.region} onChange={event => {
+        <p className="market-evidence__source">{observation.cohort.label} · {observedCopy('germany')} · {observedCopy('observedDate')}{' '}
+          <time dateTime={observation.observed_on}>{formatDate(observation.observed_on, language)}</time> ·{' '}
+          {observedCopy(observation.source.reuse_basis === 'licensed' ? 'licensedSource' : 'personalSource')}</p>
+        <div className="market-evidence__filters" role="group" aria-label={observedCopy('filters')}>
+          <label>{observedCopy('region')}<select value={conditions.region} onChange={event => {
             setConditions(current => ({ ...current, region: event.target.value })); setLimit(pageSize)
-          }}><option value="">All regions</option>{Object.entries(regions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-            <option value="unknown">Unknown region</option>
+          }}><option value="">{observedCopy('allRegions')}</option>{regionCodes.map(key => <option key={key} value={key}>{regionLabel(key)}</option>)}
+            <option value="unknown">{observedCopy('unknownRegion')}</option>
           </select></label>
-          <label>Role<select value={conditions.role} onChange={event => {
+          <label>{observedCopy('role')}<select value={conditions.role} onChange={event => {
             setConditions(current => ({ ...current, role: event.target.value })); setLimit(pageSize)
-          }}><option value="">All roles</option>{roleChoices(jobs, conditions.role).map(role => <option key={role}>{role}</option>)}</select></label>
-          {!trackedPosting && <button type="button" onClick={handleSaveConditions}>Save observation conditions</button>}
-          {industry && <button type="button" onClick={() => { setIndustry(''); setLimit(pageSize) }}>Clear industry filter {industry}</button>}
+          }}><option value="">{observedCopy('allRoles')}</option>{roleChoices(jobs, conditions.role).map(role => <option key={role}>{role}</option>)}</select></label>
+          {!trackedPosting && <button type="button" onClick={handleSaveConditions}>{observedCopy('saveFilters')}</button>}
+          {industry && <button type="button" onClick={() => { setIndustry(''); setLimit(pageSize) }}>{observedCopy('clearIndustry', industry)}</button>}
         </div>
       </>}
       {!(initialReadPending && returnTo?.recheckBeforeFocus) && <MarketTrackingPanel observation={observation}
@@ -459,25 +471,25 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
       {observation && showBatch && <>
         <MarketObservationTrends observation={observation} jobs={scopedJobs} briefHeading={briefHeading} briefChanged={briefChanged} onPeriod={handleDrilldown}
           onIndustry={next => handleDrilldown('current', next)} />
-        <h3 ref={resultsTitle} tabIndex={-1}>Observed postings</h3>
+        <h3 ref={resultsTitle} tabIndex={-1}>{observedCopy('postings')}</h3>
         {trackedPosting && <div className="market-evidence__actions">
-          <button ref={backToTracking} type="button" onClick={handleBackToTracking}>Back to tracked changes</button>
+          <button ref={backToTracking} type="button" onClick={handleBackToTracking}>{observedCopy('backTracked')}</button>
         </div>}
         <div className="market-evidence__view">
-          <label>Publication period<select value={period} onChange={event => {
+          <label>{observedCopy('period')}<select value={period} onChange={event => {
             const value = event.target.value
             if (Object.hasOwn(periodLabels, value)) setPeriod(value as ObservationPeriodSelection)
             setLimit(pageSize)
-          }}>{Object.entries(periodLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-          <div className="market-evidence__actions" role="group" aria-label="Results view">
-            <button type="button" aria-pressed={view === 'list'} onClick={handleShowList}>List</button>
-            <button type="button" aria-pressed={view === 'map'} onClick={handleShowMap}>Map</button>
+          }}>{Object.entries(periodLabels).map(([key, label]) => <option key={key} value={key}>{observedCopy(label)}</option>)}</select></label>
+          <div className="market-evidence__actions" role="group" aria-label={observedCopy('resultsView')}>
+            <button type="button" aria-pressed={view === 'list'} onClick={handleShowList}>{observedCopy('listView')}</button>
+            <button type="button" aria-pressed={view === 'map'} onClick={handleShowMap}>{observedCopy('mapView')}</button>
           </div>
         </div>
-        <p role="status">{visibleJobs.length} {visibleJobs.length === 1 ? 'posting' : 'postings'} · {mappedJobs} with a mappable workplace</p>
+        <p role="status">{observedCopy(visibleJobs.length === 1 ? 'postingCountOne' : 'postingCountMany', visibleJobs.length, mappedJobs)}</p>
         <div className="market-evidence__results" data-view={view}>
           <div>
-            {visibleJobs.length > 0 ? <ul className="market-evidence__jobs" aria-label="Observed job results">
+            {visibleJobs.length > 0 ? <ul className="market-evidence__jobs" aria-label={observedCopy('results')}>
               {visiblePlaces.slice(0, limit).map(({ job, places }) => <li key={`${observation.file_sha256}:${job.source_posting_id}`} tabIndex={-1}
                 ref={row => {
                   if (!row) return
@@ -492,15 +504,15 @@ export function MarketEvidenceExplorer({ onOpenCard, onDismissCard, onDismissTra
                 relinkReference={{ fileSha256: observation.file_sha256, postingId: job.source_posting_id, observedOn: observation.observed_on }}
                 onRelink={handleRelink}
                 onReviewSource={() => handleReviewSource(job, { target: 'posting', id: job.source_posting_id })} /></li>)}
-            </ul> : <p>No observed postings match these filters.</p>}
-            {visibleJobs.length > limit && <button type="button" onClick={() => setLimit(value => value + pageSize)}>Show more postings</button>}
+            </ul> : <p>{observedCopy('noResults')}</p>}
+            {visibleJobs.length > limit && <button type="button" onClick={() => setLimit(value => value + pageSize)}>{observedCopy('moreResults')}</button>}
           </div>
-          {view === 'map' && <div ref={mapRegion} tabIndex={-1} className="market-evidence__map" role="region" aria-label="Map results">
-            <Suspense fallback={<p role="status">Loading workplace map…</p>}><ObservationMap key={observation.file_sha256}
+          {view === 'map' && <div ref={mapRegion} tabIndex={-1} className="market-evidence__map" role="region" aria-label={observedCopy('mapResults')}>
+            <Suspense fallback={<p role="status">{observedCopy('loadingMap')}</p>}><ObservationMap key={observation.file_sha256}
               points={mapped} selectedId={selected?.id ?? null}
               onSelect={id => { setSelectedId(id); setFocusRequest({ target: 'selection' }) }} /></Suspense>
             {selected && <div className="market-evidence__map-selection">
-              <h3 tabIndex={-1} ref={selectedTitle}>Selected workplace</h3>
+              <h3 tabIndex={-1} ref={selectedTitle}>{observedCopy('selectedWorkplace')}</h3>
               <MarketObservedJob job={selected.job} places={[selected.place]} opening={cardRead?.status === 'loading' && cardRead.cardKey === selected.job.card_key}
                 linkedCardUnavailable={selected.job.card_key !== null && missingCardKeys.has(selected.job.card_key)}
                 relinkReference={{ fileSha256: observation.file_sha256, postingId: selected.job.source_posting_id, observedOn: observation.observed_on }}

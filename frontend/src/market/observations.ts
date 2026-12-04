@@ -1,4 +1,5 @@
 import { CONFIRM_CARD_EDIT_WORKSPACE_HEADER, EXPECTED_CARD_EDIT_WORKSPACE_HEADER, readPostingCardEditWorkspace } from '../postings/cardEditWorkspace'
+import { formatDate } from '../presentation'
 
 export const regions = {
   'DE-BW': 'Baden-Württemberg', 'DE-BY': 'Bayern', 'DE-BE': 'Berlin', 'DE-BB': 'Brandenburg',
@@ -128,19 +129,33 @@ function isObservation(value: unknown): value is MarketObservation {
     new Set(value.jobs.map(job => job.source_posting_id)).size === value.jobs.length
 }
 
+type ObservationFailure = 'invalidFileField' | 'invalidFile' | 'fileTooLarge' | 'readFailed' | 'savedFileUnreadable'
+
+export class MarketObservationReadError extends Error {
+  readonly problem: ObservationFailure
+  readonly field?: string
+
+  constructor(problem: ObservationFailure, message: string, field?: string) {
+    super(message)
+    this.problem = problem
+    this.field = field
+  }
+}
+
 async function readResponse(response: Response, acceptsEmpty: boolean) {
   if (response.status === 422) {
     const body: unknown = await response.json().catch(() => null)
     const issue = record(body) && record(body.detail) && Array.isArray(body.detail.issues) ? body.detail.issues[0] : null
     const path = record(issue) && Array.isArray(issue.path) ? issue.path.filter(segment =>
       (typeof segment === 'number' && Number.isInteger(segment)) || (typeof segment === 'string' && /^[a-z_]+$/.test(segment))).join('.') : ''
-    throw new Error(path ? `Correct the observation file at ${path}.` : 'The observation file does not match the required format.')
+    if (path) throw new MarketObservationReadError('invalidFileField', `Correct the observation file at ${path}.`, path)
+    throw new MarketObservationReadError('invalidFile', 'The observation file does not match the required format.')
   }
-  if (response.status === 413) throw new Error('Choose an observation file of 1 MB or less.')
-  if (!response.ok) throw new Error('The observation batch could not be read. Try again.')
+  if (response.status === 413) throw new MarketObservationReadError('fileTooLarge', 'Choose an observation file of 1 MB or less.')
+  if (!response.ok) throw new MarketObservationReadError('readFailed', 'The observation batch could not be read. Try again.')
   const body: unknown = await response.json()
   if (acceptsEmpty && body === null) return null
-  if (!isObservation(body)) throw new Error('The saved observation could not be verified.')
+  if (!isObservation(body)) throw new MarketObservationReadError('savedFileUnreadable', 'The saved observation could not be verified.')
   return body
 }
 
@@ -152,10 +167,13 @@ export class MarketObservationWorkspaceError extends Error {
 
 export class MarketObservationImportNeedsRead extends Error {
   readonly fileSha256: string
+  readonly problem: 'savedFileChanged' | 'importUnconfirmed'
 
-  constructor(fileSha256: string, message: string) {
-    super(message)
+  constructor(fileSha256: string, problem: MarketObservationImportNeedsRead['problem'] = 'importUnconfirmed') {
+    super(problem === 'savedFileChanged' ? 'The saved observation changed. Refresh it before importing again.'
+      : 'Could not confirm the import. Refresh the saved observation before importing again.')
     this.fileSha256 = fileSha256
+    this.problem = problem
   }
 }
 
@@ -184,39 +202,37 @@ export function getMarketObservationReceipt(signal: AbortSignal, workspaceFile?:
 export async function importMarketObservation(file: File, signal: AbortSignal, scope?: {
   workspaceFile: string; expectedFileSha256: string | null
 }) {
-  if (file.size > 1024 * 1024) throw new Error('Choose an observation file of 1 MB or less.')
+  if (file.size > 1024 * 1024) throw new MarketObservationReadError('fileTooLarge', 'Choose an observation file of 1 MB or less.')
   if (!scope) {
     const observation = await readResponse(await fetch(api, {
       method: 'PUT', signal, body: file, headers: { 'Content-Type': 'application/json' },
     }), false)
-    if (!observation) throw new Error('The saved observation could not be verified.')
+    if (!observation) throw new MarketObservationReadError('savedFileUnreadable', 'The saved observation could not be verified.')
     return observation
   }
   const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer())
   signal.throwIfAborted()
   const fileSha256 = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
-  const unconfirmed = 'Could not confirm the import. Refresh the saved observation before importing again.'
   const query = new URLSearchParams({ expected_file_sha256: scope.expectedFileSha256 ?? 'empty' })
   const response = await fetch(`${api}/workspace-import?${query}`, {
     method: 'PUT', signal, body: file, redirect: 'error',
     headers: { 'Content-Type': 'application/json', [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: scope.workspaceFile },
-  }).catch(() => { throw new MarketObservationImportNeedsRead(fileSha256, unconfirmed) })
+  }).catch(() => { throw new MarketObservationImportNeedsRead(fileSha256) })
   if (response.status === 409) {
     const body: unknown = await response.json().catch(() => null)
     const code = record(body) && record(body.detail) ? body.detail.code : null
     if (code === 'market.observation_workspace_changed') throw new MarketObservationWorkspaceError()
-    throw new MarketObservationImportNeedsRead(fileSha256, code === 'market.observation_changed'
-      ? 'The saved observation changed. Refresh it before importing again.' : unconfirmed)
+    throw new MarketObservationImportNeedsRead(fileSha256, code === 'market.observation_changed' ? 'savedFileChanged' : 'importUnconfirmed')
   }
   if (response.status === 404) throw new MarketObservationWorkspaceError()
   if (response.status >= 500 || (response.ok && readPostingCardEditWorkspace(response) !== scope.workspaceFile)) {
-    throw new MarketObservationImportNeedsRead(fileSha256, unconfirmed)
+    throw new MarketObservationImportNeedsRead(fileSha256)
   }
   const observation = await readResponse(response, false).catch(error => {
-    if (response.ok) throw new MarketObservationImportNeedsRead(fileSha256, unconfirmed)
+    if (response.ok) throw new MarketObservationImportNeedsRead(fileSha256)
     throw error
   })
-  if (observation?.file_sha256 !== fileSha256) throw new MarketObservationImportNeedsRead(fileSha256, unconfirmed)
+  if (observation?.file_sha256 !== fileSha256) throw new MarketObservationImportNeedsRead(fileSha256)
   return observation
 }
 
@@ -226,10 +242,10 @@ export function formatDay(day: string) {
   return displayDay.format(new Date(day))
 }
 
-export function formatWindow(window: ObservationWindow) {
+export function formatWindow(window: ObservationWindow, language = 'en') {
   const end = new Date(window.end_before)
   end.setUTCDate(end.getUTCDate() - 1)
-  return `${formatDay(window.start_on)} – ${displayDay.format(end)}`
+  return `${formatDate(window.start_on, language)} – ${formatDate(end.toISOString().slice(0, 10), language)}`
 }
 
 export type WorkplaceChoice = { index: number; workplace: Workplace; distinction: string | null }

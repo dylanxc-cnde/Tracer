@@ -267,7 +267,7 @@ for (const width of [1440, 900]) {
     useCopy = true
     await brief.getByRole('button', { name: 'Open observation in Market', exact: true }).press('Enter')
     const explorer = page.locator('.market-evidence')
-    await expect(explorer.getByRole('alert')).toContainText(/original workspace/i)
+    await expect(explorer.getByRole('alert')).toContainText('Open the original data file')
     await expect(explorer.getByRole('list', { name: 'Observed job results', exact: true })).toHaveCount(0)
     await expect(explorer.getByText('Explore observed jobs', { exact: true })).toBeFocused()
     await noCopiedFacts()
@@ -432,7 +432,7 @@ for (const width of [1440, 900]) {
 
     active = 'copy'
     await submit.press('Enter')
-    await expect(alert).toContainText(/original workspace/i)
+    await expect(alert).toContainText('Open the original data file')
     await expect(upload).toHaveValue(selectedFile)
     await expect(submit).toBeDisabled()
     expect(writeEffects).toEqual([])
@@ -467,7 +467,7 @@ for (const width of [1440, 900]) {
 
     active = 'copy'
     await refresh.press('Enter')
-    await expect(alert).toContainText(/original workspace/i)
+    await expect(alert).toContainText('Open the original data file')
     await expect(upload).toHaveValue(selectedFile)
     await expect(submit).toBeDisabled()
     await expect(explorer.getByText(importedCohort, { exact: false })).toHaveCount(0)
@@ -586,7 +586,7 @@ for (const width of [1440, 900]) {
 
     if (saveConditions) {
       await explorer.getByRole('button', { name: 'Refresh observations', exact: true }).press('Enter')
-      await expect(explorer.getByRole('alert')).toContainText(/original workspace/i)
+      await expect(explorer.getByRole('alert')).toContainText('Open the original data file')
       await expect(panel).toBeHidden()
       await expect(retained).toHaveCount(1)
       expect(snapshotReads).toEqual([file, file])

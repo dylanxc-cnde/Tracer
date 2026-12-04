@@ -890,7 +890,7 @@ for (const width of [1440, 900]) {
     await file.setInputFiles({ name: 'retained.json', mimeType: 'application/json', buffer: bytes })
     copyActive = true
     await submit.press('Enter')
-    await expect(explorer.getByRole('alert').filter({ hasText: 'Could not verify the original workspace' })).toBeVisible()
+    await expect(explorer.getByRole('alert').filter({ hasText: 'Open the original data file' })).toBeVisible()
     await expect(submit).toBeDisabled()
     await expect.poll(() => file.evaluate(input => input.files[0]?.name)).toBe('retained.json')
     copyActive = false
