@@ -264,11 +264,10 @@ export function HomePage({ homeIntent, refreshAnchor, onViewApplicationActivity,
             </HomeRecordPresentation>}
           </div>
           <HomeActivity overview={overviewError ? null : overview} activity={activity} error={activityError} loading={activityRequest !== 'idle'} year={year} today={date} retry={handleRetryActivity} />
-          {actionFirst && discover}
+          {discover}
         </div>
       </section>
 
-      {!actionFirst && discover}
     </>
   )
 }
