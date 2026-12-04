@@ -644,7 +644,7 @@ for (const { width, status, inInitialList, retry } of [
       await expect.poll(() => calls).toEqual(listCalls)
       await main.getByText('Watchlist', { exact: true }).press('Enter')
       await expect(opener).toBeVisible()
-      await expect(opener).toHaveAccessibleName(inInitialList ? actionName : `${actionName} · No distinguishing details recorded`)
+      await expect(opener).toHaveAccessibleName(inInitialList ? actionName : `${actionName} · No distinguishing details`)
       expect(calls).toEqual([...listCalls, WATCHLIST])
       await opener.press('Enter')
       if (status === 200) {
