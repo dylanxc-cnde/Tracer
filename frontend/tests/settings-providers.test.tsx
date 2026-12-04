@@ -151,7 +151,7 @@ async function runTests() {
     respond = async () => settings([provider, otherProvider])
     await click(refresh)
     assert(host.querySelectorAll('.api-settings__row').length === 2, 'Refresh did not load rows')
-    assert(host.textContent?.includes('Budget not set') && host.textContent.includes('$0.00'), 'Null and zero budgets conflated')
+    assert(host.textContent?.includes('No monthly budget') && host.textContent.includes('$0.00'), 'Null and zero budgets conflated')
     assert(host.textContent.includes('OpenAI') && host.textContent.includes('DeepSeek'), 'Missing platform labels')
     assert(!host.textContent.includes('aaaaaaaa'), 'Internal UUID displayed')
   })

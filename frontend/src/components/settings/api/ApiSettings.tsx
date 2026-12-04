@@ -1,5 +1,5 @@
-import { useFirstVisitLanguage } from '../../../firstVisitLanguage'
 import { useEffect, useRef, useState } from 'react'
+import { useFirstVisitLanguage } from '../../../firstVisitLanguage'
 import { IconDotsVertical, IconPlus, IconRefresh } from '@tabler/icons-react'
 import { getSettings } from '../../../settings/api/settings'
 import type { AIProviderSettings, AITaskSettings, AppSettings } from '../../../settings/types/appSettings'
@@ -19,12 +19,14 @@ function ProviderActions({ provider, disabled, onManage }: {
   disabled: boolean
   onManage: (provider: AIProviderSettings, mode: ProviderOperation) => void
 }) {
+  const { t } = useFirstVisitLanguage()
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const openAtEnd = useRef(false)
   const triggerId = providerActionsId(provider.provider_key)
   const menuId = `${triggerId}-menu`
+  const actionLabels = { edit: t('editProvider'), key: t('replaceProviderKey'), delete: t('deleteProvider') }
 
   useEffect(() => {
     if (!open) return
@@ -57,7 +59,7 @@ function ProviderActions({ provider, disabled, onManage }: {
         }
       }}>
       <button ref={triggerRef} id={triggerId} type="button" className="api-settings__menu-trigger"
-        aria-label={`Provider actions for ${provider.display_name}`} aria-haspopup="menu"
+        aria-label={t('providerActionsFor').replace('{name}', () => provider.display_name)} aria-haspopup="menu"
         aria-expanded={open} aria-controls={open ? menuId : undefined} disabled={disabled}
         onClick={() => { openAtEnd.current = false; setOpen((current) => !current) }}
         onKeyDown={(event) => {
@@ -73,7 +75,7 @@ function ProviderActions({ provider, disabled, onManage }: {
         {(['edit', 'key', 'delete'] as const).map((mode) => <button key={mode} type="button" role="menuitem"
           tabIndex={-1} className={mode === 'delete' ? 'api-settings__menu-delete' : undefined}
           onClick={() => { setOpen(false); onManage(provider, mode) }}>
-          {mode === 'edit' ? 'Edit provider' : mode === 'key' ? 'Replace API key' : 'Delete provider'}
+          {actionLabels[mode]}
         </button>)}
       </div>}
     </div>
@@ -81,10 +83,10 @@ function ProviderActions({ provider, disabled, onManage }: {
 }
 
 export function ApiSettings() {
-  const { t } = useFirstVisitLanguage()
+  const { language, t } = useFirstVisitLanguage()
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [isLoading, setIsLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [notice, setNotice] = useState<'providerAdded' | 'providerUpdated' | 'providerDeleted' | 'providerKeyReplaced' | null>(null)
   const [modal, setModal] = useState<{ kind: 'create' } | { kind: 'manage'; provider: AIProviderSettings; mode: ProviderOperation } | null>(null)
   const [isTaskSaving, setIsTaskSaving] = useState(false)
@@ -97,6 +99,10 @@ export function ApiSettings() {
   const providers = settings?.ai.providers ?? null
   const isCreateOpen = modal?.kind === 'create'
   const busy = isLoading || modal !== null || isTaskSaving
+  const isRefreshing = isLoading && loadAttempt > 0
+  const budgetFormat = new Intl.NumberFormat(language, {
+    style: 'currency', currency: 'USD', maximumFractionDigits: 20,
+  })
 
   useEffect(() => {
     let isActive = true
@@ -109,7 +115,7 @@ export function ApiSettings() {
           setLoadedVersion((version) => version + 1)
         }
       } catch {
-        if (isActive) setError('Could not load providers. Refresh to try again.')
+        if (isActive) setLoadFailed(true)
       } finally {
         if (isActive) {
           activity.current = null
@@ -125,7 +131,7 @@ export function ApiSettings() {
     if (activity.current !== null) return
     activity.current = 'refresh'
     setIsLoading(true)
-    setError(null)
+    setLoadFailed(false)
     setNotice(null)
     settingsRequest.current = null
     setLoadAttempt((attempt) => attempt + 1)
@@ -151,7 +157,7 @@ export function ApiSettings() {
   }
 
   function openManage(provider: AIProviderSettings, mode: ProviderOperation) {
-    if (activity.current !== null || error !== null || settings === null) return
+    if (activity.current !== null || loadFailed || settings === null) return
     activity.current = 'manage'
     setNotice(null)
     setModal({ kind: 'manage', provider, mode })
@@ -174,7 +180,7 @@ export function ApiSettings() {
   }
 
   function beginTaskWrite() {
-    if (activity.current !== null || error !== null || settings === null) return false
+    if (activity.current !== null || loadFailed || settings === null) return false
     activity.current = 'task'
     setIsTaskSaving(true)
     setNotice(null)
@@ -202,13 +208,15 @@ export function ApiSettings() {
         <h2 id="settings-providers-title" className="api-settings__section-title">{t('providers')}</h2>
         <div className="api-settings__actions">
           <button id="settings-refresh-providers" type="button" className="api-settings__refresh" aria-label={t('refreshProviders')}
-            title={t('refreshApi')} disabled={busy} onClick={handleRefresh}>
+            aria-describedby={loadFailed ? 'settings-provider-load-error' : undefined} aria-disabled={isRefreshing || undefined}
+            title={t('refreshApi')} disabled={busy && !isRefreshing} onClick={handleRefresh}>
             <IconRefresh size={20} aria-hidden="true" />
+            {loadFailed && <span>{t('refreshProviders')}</span>}
           </button>
           {/* Keep the modal's opener focusable for restoration. Native modality
               and the synchronous activity guard still block background writes. */}
           <button type="button" className="button--primary api-settings__add"
-            disabled={isLoading || isTaskSaving || (modal !== null && !isCreateOpen) || error !== null || providers === null}
+            disabled={isLoading || isTaskSaving || (modal !== null && !isCreateOpen) || loadFailed || providers === null}
             onClick={() => {
               if (activity.current !== null) return
               activity.current = 'create'
@@ -219,7 +227,9 @@ export function ApiSettings() {
           </button>
         </div>
       </header>
-      {error && <p className="api-settings__error" role="alert">{error}{providers !== null && ' Showing the last loaded list.'}</p>}
+      {loadFailed && <p id="settings-provider-load-error" className="api-settings__error" role="alert">
+        {t(providers === null ? 'providerCheckFailed' : 'providerListStale')}
+      </p>}
       {notice && <p className="api-settings__notice" role="status">{t(notice)}</p>}
       {isLoading && <p className="api-settings__notice" role="status">{t('loadProviders')}</p>}
       <div className="api-settings__group" aria-busy={isLoading}>
@@ -232,16 +242,14 @@ export function ApiSettings() {
               <li key={provider.provider_key} className="api-settings__row">
                 <div className="api-settings__identity">
                   <h3>{provider.display_name}</h3>
-                  <p>{provider.provider === 'openai' ? 'OpenAI' : 'DeepSeek'} <span className="api-settings__saved-state">· Saved configuration</span></p>
+                  <p>{provider.provider === 'openai' ? 'OpenAI' : 'DeepSeek'}</p>
                 </div>
                 <div className="api-settings__budget">
-                  <span>Monthly budget · USD</span>
-                  <p>{provider.monthly_budget_usd === null ? 'Budget not set' : new Intl.NumberFormat('en-US', {
-                    style: 'currency', currency: 'USD', maximumFractionDigits: 20,
-                  }).format(provider.monthly_budget_usd)}</p>
+                  <span>{t('monthlyBudgetUsd')}</span>
+                  <p>{provider.monthly_budget_usd === null ? t('providerBudgetUnset') : budgetFormat.format(provider.monthly_budget_usd)}</p>
                 </div>
                 <ProviderActions provider={provider} onManage={openManage}
-                  disabled={isLoading || isTaskSaving || error !== null || (modal !== null && !(modal.kind === 'manage' && modal.provider.provider_key === provider.provider_key))} />
+                  disabled={isLoading || isTaskSaving || loadFailed || (modal !== null && !(modal.kind === 'manage' && modal.provider.provider_key === provider.provider_key))} />
               </li>
             ))}
           </ul>
@@ -254,7 +262,7 @@ export function ApiSettings() {
         onUpdated={handleUpdated} onDeleted={handleDeleted} onCheckProviders={handleCheckProviders} onClose={closeModal}
         onKeyReplaced={() => { closeModal(); setNotice('providerKeyReplaced') }} />}
       {settings !== null && <PostingParseSettings key={loadedVersion} providers={settings.ai.providers} tasks={settings.ai.tasks}
-        disabled={busy || error !== null} onBegin={beginTaskWrite} onSaved={handleTaskSaved}
+        disabled={busy || loadFailed} onBegin={beginTaskWrite} onSaved={handleTaskSaved}
         onEnd={() => { activity.current = null; setIsTaskSaving(false) }} />}
     </section>
   )

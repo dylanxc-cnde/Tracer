@@ -32,6 +32,17 @@
   padding: 10px;
 }
 
+.api-settings__refresh[aria-describedby] {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.api-settings__refresh[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: wait;
+}
+
 .api-settings__group {
   overflow: visible;
   border: 1px solid var(--color-border-subtle);
@@ -77,7 +88,6 @@
 .api-settings__budget span { font-size: var(--font-size-caption); }
 
 .api-settings__budget p { font-variant-numeric: tabular-nums; }
-.api-settings__saved-state { font-size: var(--font-size-caption); }
 
 .api-settings__provider-actions {
   position: relative;

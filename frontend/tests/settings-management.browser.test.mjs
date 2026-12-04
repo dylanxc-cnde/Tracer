@@ -198,7 +198,24 @@ test('French provider editing validates and saves a decimal comma with the origi
   await page.getByRole('navigation', { name: 'Navigation principale' }).getByRole('button', { name: 'Paramètres', exact: true }).press('Enter')
   await page.getByRole('navigation', { name: 'Rubriques des paramètres' }).getByRole('button', { name: 'API', exact: true }).press('Enter')
   const listName = 'Fournisseurs enregistrés'
-  await openProviderAction(page, provider.display_name, 'Edit provider', listName)
+  const row = providerRow(page, provider.display_name, listName)
+  const trigger = row.getByRole('button', { name: `Actions pour ${provider.display_name}`, exact: true })
+  const edit = row.getByRole('menuitem', { name: 'Modifier le fournisseur', exact: true })
+  const dollars = new Intl.NumberFormat('fr', { style: 'currency', currency: 'USD' })
+  const startEditing = async () => {
+    await trigger.press('ArrowDown')
+    await expect(edit).toBeFocused()
+    await page.keyboard.press('Enter')
+  }
+  await expect(row.getByText('Budget mensuel · USD', { exact: true })).toBeVisible()
+  await expect(row).toContainText(dollars.format(7.5))
+  await trigger.press('ArrowDown')
+  await expect(row.getByRole('menuitem')).toHaveText(['Modifier le fournisseur', 'Remplacer la clé API', 'Supprimer le fournisseur'])
+  await expect(edit).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  await startEditing()
   const dialog = page.getByRole('dialog', { name: 'Modifier le fournisseur', exact: true })
   const name = dialog.getByLabel('Nom affiché', { exact: true })
   const budget = dialog.getByLabel('Budget mensuel (USD, facultatif)', { exact: true })
@@ -214,9 +231,10 @@ test('French provider editing validates and saves a decimal comma with the origi
   await budget.pressSequentially('12,50')
   await expect(budget).toHaveValue('12,50')
   await submit.click()
-  await expect(providerRow(page, provider.display_name, listName).getByRole('button', { name: `Provider actions for ${provider.display_name}`, exact: true })).toBeFocused()
+  await expect(trigger).toBeFocused()
+  await expect(row).toContainText(dollars.format(12.5))
   expect(patches).toEqual([{ display_name: provider.display_name, monthly_budget_usd: 12.5 }])
-  await openProviderAction(page, provider.display_name, 'Edit provider', listName)
+  await startEditing()
   await expect(budget).toHaveValue('12,5')
   expect(unexpectedRequests).toEqual([])
 })
@@ -1969,7 +1987,7 @@ async function captureSettingsLayoutEvidence({ page, context, baseURL }, testInf
   const budgetlessRow = providerRow(page, 'DeepSeek research (DEMO)')
   const longRow = providerRow(page, DEMO_LONG_NAME)
   await expect(shortRow).toContainText('$25.00')
-  await expect(budgetlessRow).toContainText('Budget not set')
+  await expect(budgetlessRow).toContainText('No monthly budget')
   await expect(longRow).toContainText('$0.00')
   await expect(providers).not.toContainText(/connected|verified|valid/i)
   await expectNoProviderUuid(page)
@@ -2052,8 +2070,11 @@ async function captureSettingsLayoutEvidence({ page, context, baseURL }, testInf
 
   // Load failure keeps the last loaded list visible beside a clear error.
   loadMode = 'fail'
-  await page.getByRole('button', { name: 'Refresh providers', exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('Could not load providers. Refresh to try again. Showing the last loaded list.')
+  const refresh = page.getByRole('button', { name: 'Refresh providers', exact: true })
+  await refresh.click()
+  await expect(page.getByRole('alert')).toHaveText('Showing the last loaded list because it could not be refreshed.')
+  await expect(refresh).toHaveText('Refresh providers')
+  await expect(refresh).toBeFocused()
   await expect(providers.getByRole('listitem')).toHaveCount(3)
   await capture('load-error')
 
@@ -2061,7 +2082,7 @@ async function captureSettingsLayoutEvidence({ page, context, baseURL }, testInf
   loadMode = 'ok'
   fixture.ai.providers = []
   fixture.ai.tasks = []
-  await page.getByRole('button', { name: 'Refresh providers', exact: true }).click()
+  await page.keyboard.press('Enter')
   await expect(page.getByText('No providers added yet. Add a provider to save its configuration and API key.')).toBeVisible()
   await expect(page.getByText('No OpenAI provider is available. Add an OpenAI provider above to configure parsing.')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Add provider', exact: true })).toBeEnabled()
