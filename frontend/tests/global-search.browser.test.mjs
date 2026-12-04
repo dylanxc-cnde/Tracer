@@ -12,6 +12,7 @@ const RESULTS = [
   { type: 'event', source: 'Home', title: EVENT_TITLE, snippet: 'Rückfragen zur Tarifbindung vorbereiten', target: { kind: 'event', id: EVENT_ID }, card_missing: false },
 ]
 const EVENT_PATH = `/search/records/event/${EVENT_ID}`
+const TASK_PATH = `/search/records/task/${TASK_ID}`
 const CARD_KEY = 'c0000000-0000-4000-8000-0000000000c1'
 const CARD_PATH = `/posting/card/${CARD_KEY}`
 const MATCH_PATH = `/matching/card/${CARD_KEY}`
@@ -30,7 +31,7 @@ const CARD = {
 async function openSearch({ page, context, baseURL }, {
   failFirstSearch = false, results = RESULTS, linkedCard = null, card = linkedCard, readMatch,
   eventFields = [{ label: 'Kind', value: 'Interview' }],
-  eventDetail, applicationPath, reflectionPath, readApplication, readReflection,
+  eventDetail, taskDetail, applicationPath, reflectionPath, readApplication, readReflection,
   readCard, readHome, legacySearch = false, nativeHomeWorkspace = false,
 } = {}) {
   const searches = []
@@ -65,6 +66,11 @@ async function openSearch({ page, context, baseURL }, {
           id: EVENT_ID, type: 'event', title: EVENT_TITLE, source: 'Home', card_missing: false,
           card_key: linkedCard?.card_key ?? null, fields: eventFields, ...eventDetail,
         } })
+        return
+      }
+      if (url.pathname === TASK_PATH && taskDetail) {
+        recordReads.push(url.pathname)
+        await scoped.fulfill({ json: taskDetail })
         return
       }
       if (url.pathname === applicationPath && readApplication) {
@@ -124,7 +130,7 @@ test('Legacy Search keeps readable results but requires the workspace before ope
   await input.fill('gespräch')
   await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toContainText(EVENT_TITLE)
   await input.press('Enter')
-  await expect(page.getByRole('alert')).toContainText('original workspace')
+  await expect(page.getByRole('alert')).toContainText('original data file')
   await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toContainText(EVENT_TITLE)
   await expect(page.getByRole('dialog')).toHaveCount(0)
   expect(searches).toEqual(['gespräch'])
@@ -183,7 +189,7 @@ test('Workspace search clears a dismissed query from the keyboard without restar
   await expect(input).toHaveValue('')
   await expect(page.getByText('Search saved jobs, companies, notes, tasks, events and applications.')).toBeVisible()
   await page.clock.runFor(300)
-  await expect(page.getByText('Searching local records…')).toHaveCount(0)
+  await expect(page.getByText('Searching saved records…')).toHaveCount(0)
   expect(searches).toEqual(['tarif'])
   expect(recordReads).toEqual([])
   expect(unexpected).toEqual([])
@@ -191,7 +197,7 @@ test('Workspace search clears a dismissed query from the keyboard without restar
 
 test('Workspace search keeps keyboard navigation available after retry', async ({ page, context, baseURL }) => {
   const { input, searches, recordReads, unexpected } = await openSearch({ page, context, baseURL }, { failFirstSearch: true })
-  const panel = page.getByRole('region', { name: 'Local workspace search' })
+  const panel = page.getByRole('region', { name: 'Local search' })
   await page.keyboard.type('gespräch')
   await expect(panel.getByRole('alert')).toBeVisible()
 
@@ -220,10 +226,61 @@ test('Workspace search keeps keyboard navigation available after retry', async (
   expect(unexpected).toEqual([])
 })
 
+test('French search retries, formats saved dates and returns to the same query', async ({ page, context, baseURL }) => {
+  await page.setViewportSize({ width: 900, height: 1000 })
+  const task = { ...RESULTS[0], snippet: '2026-12-09 · Pending' }
+  const job = { type: 'job', source: 'Card library', title: JOB_TITLE, snippet: 'Energie & réseaux AG',
+    target: { kind: 'card', id: CARD_KEY }, card_missing: false }
+  const event = { ...RESULTS[1], snippet: 'interview · 2026-12-10T14:05:00+00:00 · Cancelled' }
+  const application = { ...job, type: 'application', source: 'Home', snippet: 'Applied 2026-12-08 · interviewing',
+    target: { kind: 'application', id: EVENT_ID } }
+  const { searches, recordReads, unexpected } = await openSearch({ page, context, baseURL }, {
+    failFirstSearch: true,
+    results: query => query === 'tâche' ? [task] : [task, job, event, application],
+    taskDetail: { type: 'task', id: TASK_ID, title: TASK_TITLE, source: 'Home', card_key: null, card_missing: false,
+      fields: [{ label: 'Due date', value: '2026-12-09' }, { label: 'Status', value: 'Pending' }] },
+  })
+  await page.locator('.app-shell__language').selectOption('fr')
+  const input = page.getByRole('combobox', { name: 'Rechercher des offres et activités', exact: true })
+  await page.keyboard.press('Control+k')
+  await expect(input).toBeFocused()
+  const panel = page.getByRole('region', { name: 'Recherche locale', exact: true })
+  await expect(panel).toContainText('Recherchez des offres, entreprises, notes, tâches, événements et candidatures enregistrés.')
+  await input.fill('recherche')
+  await expect(panel.getByRole('alert')).toHaveText('Impossible de rechercher les éléments enregistrés.')
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('button', { name: 'Effacer la recherche' })).toBeFocused()
+  await page.keyboard.press('Tab')
+  const retry = panel.getByRole('button', { name: 'Relancer la recherche' })
+  await expect(retry).toBeFocused()
+  await page.keyboard.press('Enter')
+  const options = panel.getByRole('listbox', { name: 'Résultats de recherche' }).getByRole('option')
+  await expect(options).toHaveCount(4)
+  await expect(options.nth(0)).toContainText('9 déc. 2026 · En attente')
+  await expect(options.nth(1)).toContainText('Energie & réseaux AG')
+  await expect(options.nth(2)).toContainText(/Entretien · 10 déc\. 2026.* · Annulé/)
+  await expect(options.nth(3)).toContainText('Envoyée le 8 déc. 2026 · En entretien')
+  await expect(panel.getByRole('status')).toHaveText('4 résultats')
+  await expect(input).toBeFocused()
+  await page.keyboard.press('Enter')
+  const dialog = page.getByRole('dialog', { name: 'Résultat de recherche', exact: true })
+  await expect(dialog.getByRole('heading', { name: TASK_TITLE, exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('recherche')
+  await expect(input).toHaveAttribute('aria-expanded', 'false')
+  expect(searches).toEqual(['recherche', 'recherche'])
+  await input.fill('tâche')
+  await expect(panel.getByRole('status')).toHaveText('1 résultat')
+  expect(recordReads).toEqual([TASK_PATH])
+  expect(unexpected).toEqual([])
+})
+
 test('Workspace search reverses a close without leaving the hidden panel interactive', async ({ page, context, baseURL }) => {
   const { input, searches, unexpected } = await openSearch({ page, context, baseURL })
   const panel = page.locator('.global-search__panel')
-  const region = page.getByRole('region', { name: 'Local workspace search' })
+  const region = page.getByRole('region', { name: 'Local search' })
   await expect(region).toBeVisible()
   await expect(panel).toHaveCSS('opacity', '1')
   expect(await panel.evaluate(element => parseFloat(getComputedStyle(element).transitionDuration))).toBeGreaterThan(0)

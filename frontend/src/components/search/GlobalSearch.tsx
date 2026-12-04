@@ -1,20 +1,42 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { IconSearch, IconX } from '@tabler/icons-react'
+import { formatApplicationStatus, isApplicationStatus } from '../../home/applicationStatuses'
+import { isApplicationDate } from '../../home/api/applicationAssessment'
 import type { MarketCardOrigin } from '../../market/observationCardOrigin'
 import { PostingCardEditWorkspaceError } from '../../postings/cardEditWorkspace'
+import { formatDate, formatDateTime } from '../../presentation'
 import { getSearchResults } from '../../search/api/search'
 import type { SearchResultsRead } from '../../search/api/search'
 import type { SearchResult } from '../../search/types/search'
 import { SearchResultViewer } from './SearchResultViewer'
 import { useInformationHeight } from '../motion/useInformationHeight'
-import { useFirstVisitLanguage } from '../../firstVisitLanguage'
+import { useSearchRecordCopy } from './searchRecordCopy'
 import './GlobalSearch.css'
 
 function resultKey(result: SearchResult) {
   return `${result.type}:${result.target.id}`
 }
 
-const workspaceError = 'Could not verify the original workspace. Reopen it and retry search.'
+function resultSnippet(result: SearchResult, { language, t, copy }: ReturnType<typeof useSearchRecordCopy>) {
+  if (result.source !== 'Home') return result.snippet
+  // Home search composes these snippets from dates and statuses.
+  const parts = result.snippet.split(' · ')
+  const [first, second, third] = parts
+  if (result.type === 'task' && parts.length === 2 && (second === 'Pending' || second === 'Completed')) {
+    const day = first === 'No due date' ? t('noDue') : isApplicationDate(first) ? formatDate(first, language) : first
+    return `${day} · ${copy(second === 'Pending' ? 'pending' : 'completed')}`
+  }
+  if (result.type === 'event' && (parts.length === 2 || (parts.length === 3 && third === 'Cancelled')) &&
+    (first === 'interview' || first === 'deadline' || first === 'other')) {
+    const when = formatDateTime(second, language)
+    if (when) return [copy(first), when, third && copy('cancelled')].filter(Boolean).join(' · ')
+  }
+  if (result.type === 'application' && parts.length === 2 && first.startsWith('Applied ') && isApplicationStatus(second)) {
+    const date = first.slice('Applied '.length)
+    if (isApplicationDate(date)) return `${copy('appliedOn', formatDate(date, language))} · ${formatApplicationStatus(second, language)}`
+  }
+  return result.snippet
+}
 
 export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketObservation, initialWorkspaceFile }: {
   onGoHome: () => void
@@ -22,11 +44,12 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketOb
   onOpenMarketObservation: (origin: MarketCardOrigin) => void
   initialWorkspaceFile?: string
 }) {
-  const { t } = useFirstVisitLanguage()
+  const searchCopy = useSearchRecordCopy()
+  const { language, t, copy } = searchCopy
   const [query, setQuery] = useState('')
   const [isOpen, setIsOpen] = useState(false)
   const [data, setData] = useState<SearchResultsRead | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<'searchOriginal' | 'searchFailed' | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [activeIndex, setActiveIndex] = useState(-1)
   const [attempt, setAttempt] = useState(0)
@@ -85,7 +108,7 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketOb
   function select(result: SearchResult) {
     const workspaceFile = data?.workspaceFile ?? undefined
     if (!workspaceFile && (result.target.kind === 'event' || result.target.kind === 'application')) {
-      setError(workspaceError)
+      setError('searchOriginal')
       return
     }
     dismiss()
@@ -151,7 +174,7 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketOb
         setIsLoading(false)
       }).catch((caught: unknown) => {
         if (controller.signal.aborted || current !== generation.current) return
-        setError(caught instanceof PostingCardEditWorkspaceError ? workspaceError : 'Local search could not be loaded. Please try again.')
+        setError(caught instanceof PostingCardEditWorkspaceError ? 'searchOriginal' : 'searchFailed')
         setIsLoading(false)
       })
     }, 250)
@@ -183,6 +206,7 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketOb
   }, [activeIndex, isOpen, listId])
 
   const results = data?.results ?? []
+  const resultCount = new Intl.NumberFormat(language).format(results.length)
   return <>
     <div className="global-search" ref={root} onKeyDown={event => {
       if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
@@ -207,26 +231,29 @@ export function GlobalSearch({ onGoHome, onOpenApplicationInHome, onOpenMarketOb
             }
             if (event.key === 'Enter' && isOpen && activeIndex >= 0 && results[activeIndex]) { event.preventDefault(); select(results[activeIndex]) }
           }} />
-        {query ? <button type="button" className="global-search__clear" aria-label="Clear search" onClick={handleClearSearch}><IconX aria-hidden="true" /></button>
+        {query ? <button type="button" className="global-search__clear" aria-label={copy('clearSearch')} onClick={handleClearSearch}><IconX aria-hidden="true" /></button>
           : <kbd className="app-shell__search-shortcut" aria-hidden="true">Ctrl K</kbd>}
       </div>
-      <section className="global-search__panel" aria-label="Local workspace search" inert={!isOpen}>
+      <section className="global-search__panel" aria-label={copy('panel')} inert={!isOpen}>
         <div className="information-height" ref={frameRef}>
           <div ref={contentRef}>
-            <p id={helpId} className="global-search__help">Local records only · ↑ ↓ to choose · Enter to open · Esc to close</p>
-            {!query.trim() && <p>Search saved jobs, companies, notes, tasks, events and applications.</p>}
-            {isLoading && <p role="status">Searching local records…</p>}
-            {error && <div><p role="alert">{error}</p><button type="button" onClick={handleRetrySearch}>Retry search</button></div>}
-            {data && !results.length && <p role="status">No local records match “{query.trim()}”.</p>}
-            {data && results.length > 0 && <p className="global-search__count" role="status">{results.length} results{data.has_more ? ' · More matches available; narrow your search.' : ''}</p>}
-            <ul id={listId} role="listbox" aria-label="Search results" aria-busy={isLoading} className={arrivingResults.size ? 'information-reveal' : undefined}>
+            <p id={helpId} className="global-search__help">{copy('searchHelp')}</p>
+            {!query.trim() && <p>{copy('searchPrompt')}</p>}
+            {isLoading && <p role="status">{copy('searching')}</p>}
+            {error && <div><p role="alert">{copy(error)}</p><button type="button" onClick={handleRetrySearch}>{copy('searchRetry')}</button></div>}
+            {data && !results.length && <p role="status">{copy('searchEmpty', query.trim())}</p>}
+            {data && results.length > 0 && <p className="global-search__count" role="status">
+              {copy(results.length === 1 ? 'resultOne' : 'resultMany', resultCount)}
+              {data.has_more && ` · ${copy('moreResults')}`}
+            </p>}
+            <ul id={listId} role="listbox" aria-label={copy('results')} aria-busy={isLoading} className={arrivingResults.size ? 'information-reveal' : undefined}>
               {results.map((result, index) => <li key={resultKey(result)} role="presentation" data-result-arrival={arrivingResults.get(resultKey(result))}>
                 <button id={`${listId}-${index}`} type="button" role="option" tabIndex={-1} aria-selected={activeIndex === index}
                   onMouseDown={event => event.preventDefault()} onMouseEnter={() => setActiveIndex(index)} onClick={() => select(result)}>
-                  <span className="global-search__meta">{result.type} · {result.source}</span>
-                  <strong>{result.title}</strong>
-                  <span>{result.snippet}</span>
-                  {result.card_missing && <span className="global-search__missing">Linked job deleted · record retained</span>}
+                  <span className="global-search__meta">{copy(result.type)} · {result.source === 'Home' ? t('home') : result.source === 'Card library' ? t('library') : result.source}</span>
+                  <strong>{result.card_missing && result.type === 'application' && result.title === 'Deleted job' ? copy('linkedJobDeleted') : result.title}</strong>
+                  <span>{resultSnippet(result, searchCopy)}</span>
+                  {result.card_missing && result.type !== 'application' && <span className="global-search__missing">{copy('linkedJobDeleted')}</span>}
                 </button>
               </li>)}
             </ul>
