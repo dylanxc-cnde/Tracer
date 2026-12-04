@@ -457,8 +457,8 @@ export function PostingCardDetails({
                 <button
                   className="posting-card-details__add-responsibility button--primary"
                   type="button"
-                  aria-label="Add responsibility"
-                  title="Add responsibility"
+                  aria-label={copy('addResponsibility')}
+                  title={copy('addResponsibility')}
                   disabled={editor.isSavingCardChanges}
                   onClick={editor.addDraftResponsibility}
                 >
@@ -485,8 +485,8 @@ export function PostingCardDetails({
                 <button
                   className="posting-card-details__add-role-domain button--primary"
                   type="button"
-                  aria-label="Add role domain"
-                  title="Add role domain"
+                  aria-label={copy('addRoleDomain')}
+                  title={copy('addRoleDomain')}
                   disabled={editor.isSavingCardChanges}
                   onClick={editor.addDraftRoleDomain}
                 >
@@ -631,8 +631,8 @@ export function PostingCardDetails({
                 <button
                   className="posting-card-details__add-benefit button--primary"
                   type="button"
-                  aria-label="Add benefit"
-                  title="Add benefit"
+                  aria-label={copy('addBenefit')}
+                  title={copy('addBenefit')}
                   disabled={editor.isSavingCardChanges}
                   onClick={editor.addDraftBenefit}
                 >
@@ -690,8 +690,8 @@ export function PostingCardDetails({
                 <button
                   className="posting-card-details__add-required-document button--primary"
                   type="button"
-                  aria-label="Add required document"
-                  title="Add required document"
+                  aria-label={copy('addDocument')}
+                  title={copy('addDocument')}
                   disabled={editor.isSavingCardChanges}
                   onClick={editor.addDraftRequiredDocument}
                 >
@@ -720,8 +720,8 @@ export function PostingCardDetails({
                 <button
                   className="posting-card-details__add-special-instruction button--primary"
                   type="button"
-                  aria-label="Add special instruction"
-                  title="Add special instruction"
+                  aria-label={copy('addInstruction')}
+                  title={copy('addInstruction')}
                   disabled={editor.isSavingCardChanges}
                   onClick={editor.addDraftSpecialInstruction}
                 >

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import './PostingCardCompensation.css'
-import { languages, useFirstVisitLanguage } from '../../../../firstVisitLanguage'
+import { languages } from '../../../../firstVisitLanguage'
+import { useCardDetailCopy } from '../cardDetailCopy'
 import type {
   CompensationEntry,
   CompensationPeriod,
@@ -13,12 +14,7 @@ import { formatCardFact, formatCardPayAmount, formatEnumValue } from '../Posting
 import { PostingCardAddFieldMenu } from './PostingCardAddFieldMenu'
 import { PostingCardDeleteConfirmation } from './PostingCardDeleteConfirmation'
 
-const COMPENSATION_TYPES: { key: CompensationType; label: string }[] = [
-  { key: 'base_salary', label: 'Base salary' },
-  { key: 'bonus', label: 'Bonus' },
-  { key: 'allowance', label: 'Allowance' },
-  { key: 'other', label: 'Other' },
-]
+const COMPENSATION_TYPES: readonly CompensationType[] = ['base_salary', 'bonus', 'allowance', 'other']
 
 const COMPENSATION_PERIODS: { key: CompensationPeriod | ''; label: string }[] = [
   { key: '', label: 'Not specified' },
@@ -36,7 +32,6 @@ const PAY_BASES: { key: PayBasis; label: string }[] = [
 ]
 
 const copy = {
-  entry: ['Salary entry', '薪酬条目', 'Gehaltsangabe', 'Élément de salaire'],
   fromSource: ['From source', '来自招聘信息', 'Aus der Anzeige', 'Tiré de l’annonce'],
   userEntered: ['User-entered', '手动录入', 'Manuell eingetragen', 'Saisi manuellement'],
   minimum: ['Minimum', '最低金额', 'Mindestbetrag', 'Montant minimal'],
@@ -57,12 +52,13 @@ export function PostingCardCompensationAdd({
   isSavingCardChanges,
   onAdd,
 }: PostingCardCompensationAddProps) {
+  const { language, copy: editCopy } = useCardDetailCopy()
   return (
     <div className="posting-card-compensation__add-control">
       <PostingCardAddFieldMenu
-        options={COMPENSATION_TYPES}
-        label="Add salary entry"
-        emptyLabel="No compensation types available"
+        options={COMPENSATION_TYPES.map((key) => ({ key, label: formatCardFact(key, language) }))}
+        label={editCopy('addSalary')}
+        emptyLabel={editCopy('noSalaryOptions')}
         isDisabled={isSavingCardChanges}
         onSelect={onAdd}
       />
@@ -139,6 +135,7 @@ function CompensationChoice({
   isDisabled,
   onChange,
 }: CompensationChoiceProps) {
+  const { language } = useCardDetailCopy()
   const selectedOption = options.find((option) => option.key === value)
   return (
     <span className="posting-card-compensation__choice">
@@ -146,7 +143,7 @@ function CompensationChoice({
         className={isEditing ? 'posting-card-compensation__value--sizing' : undefined}
         aria-hidden={isEditing || undefined}
       >
-        {selectedOption?.label ?? 'Not specified'}
+        {selectedOption?.label ?? formatCardFact('unspecified', language)}
       </span>
       {isEditing && (
         <select
@@ -186,11 +183,11 @@ function CompensationField({
   onEntryChange,
   onDelete,
 }: CompensationFieldProps) {
-  const { language } = useFirstVisitLanguage()
+  const { language, copy: editCopy } = useCardDetailCopy()
   const locale = languages.indexOf(language)
   const [pendingGroupId, setPendingGroupId] = useState<string | null>(null)
   const pendingGroup = entry.applicableGroups.find((group) => group.id === pendingGroupId)
-  const label = `Salary entry ${index + 1}`
+  const entryNumber = index + 1
   const amount = (value: number | null | undefined, draft: string) => isEditing || value == null ? draft : formatCardPayAmount(value, language)
 
   function handleAddGroup() {
@@ -224,13 +221,13 @@ function CompensationField({
   }
 
   return (
-    <li className="posting-card-compensation__field" aria-label={`${copy.entry[locale]} ${index + 1}`}>
+    <li className="posting-card-compensation__field" aria-label={editCopy('entry', entryNumber)}>
       <div className="posting-card-compensation__entry-heading">
         <strong>
           <CompensationChoice
             value={entry.compensationType}
-            label={`${label} type`}
-            options={COMPENSATION_TYPES.map(({ key }) => ({ key, label: formatCardFact(key, language) }))}
+            label={editCopy('salaryType', entryNumber)}
+            options={COMPENSATION_TYPES.map((key) => ({ key, label: formatCardFact(key, language) }))}
             isEditing={isEditing}
             isDisabled={isSavingCardChanges}
             onChange={(value) =>
@@ -245,7 +242,7 @@ function CompensationField({
           <button
             className="posting-card-compensation__delete"
             type="button"
-            aria-label={`Delete ${label.toLowerCase()}`}
+            aria-label={editCopy('deleteSalary', entryNumber)}
             aria-expanded={isDeletePending}
             disabled={isSavingCardChanges}
             onClick={onDelete}
@@ -261,7 +258,7 @@ function CompensationField({
           <dd>
             <CompensationText
               value={amount(entry.saved?.minimum_amount, entry.minimumAmount)}
-              label={`${label} minimum amount`}
+              label={editCopy('salaryMinimum', entryNumber)}
               isEditing={isEditing}
               isDisabled={isSavingCardChanges}
               isAmount
@@ -274,7 +271,7 @@ function CompensationField({
           <dd>
             <CompensationText
               value={amount(entry.saved?.maximum_amount, entry.maximumAmount)}
-              label={`${label} maximum amount`}
+              label={editCopy('salaryMaximum', entryNumber)}
               isEditing={isEditing}
               isDisabled={isSavingCardChanges}
               isAmount
@@ -287,7 +284,7 @@ function CompensationField({
           <dd>
             <CompensationText
               value={entry.currency}
-              label={`${label} currency`}
+              label={editCopy('salaryCurrency', entryNumber)}
               isEditing={isEditing}
               isDisabled={isSavingCardChanges}
               onChange={(currency) => onEntryChange({ ...entry, currency })}
@@ -299,7 +296,7 @@ function CompensationField({
           <dd>
             <CompensationChoice
               value={entry.period ?? ''}
-              label={`${label} period`}
+              label={editCopy('salaryPeriod', entryNumber)}
               options={language === 'en' ? COMPENSATION_PERIODS : COMPENSATION_PERIODS.map(({ key }) => ({ key, label: formatCardFact(key || 'unspecified', language) }))}
               isEditing={isEditing}
               isDisabled={isSavingCardChanges}
@@ -314,7 +311,7 @@ function CompensationField({
           <dd>
             <CompensationChoice
               value={entry.payBasis}
-              label={`${label} pay basis`}
+              label={editCopy('salaryBasis', entryNumber)}
               options={language === 'en' ? PAY_BASES : PAY_BASES.map(({ key }) => ({ key, label: formatCardFact(key, language) }))}
               isEditing={isEditing}
               isDisabled={isSavingCardChanges}
@@ -330,7 +327,7 @@ function CompensationField({
           <button
             className="posting-card-compensation__add-group button--primary"
             type="button"
-            aria-label={`${label} add applicable group`}
+            aria-label={editCopy('addSalaryGroup', entryNumber)}
             disabled={isSavingCardChanges}
             onClick={handleAddGroup}
           >
@@ -348,7 +345,7 @@ function CompensationField({
           <span className="posting-card-compensation__pill" key={group.id}>
             <CompensationText
               value={group.value}
-              label={`${label} applicable group ${groupIndex + 1}`}
+              label={editCopy('salaryGroup', entryNumber, groupIndex + 1)}
               isEditing={isEditing}
               isDisabled={isSavingCardChanges}
               onChange={(value) => handleChangeGroup(group.id, value)}
@@ -357,7 +354,7 @@ function CompensationField({
               <button
                 className="posting-card-compensation__delete-group"
                 type="button"
-                aria-label={`${label} delete applicable group ${groupIndex + 1}`}
+                aria-label={editCopy('deleteSalaryGroup', entryNumber, groupIndex + 1)}
                 aria-expanded={pendingGroupId === group.id}
                 disabled={isSavingCardChanges}
                 onClick={() => setPendingGroupId(group.id)}
@@ -370,7 +367,7 @@ function CompensationField({
       </div>
       {isEditing && pendingGroup !== undefined && (
         <PostingCardDeleteConfirmation
-          message={`Delete “${pendingGroup.value || 'New group'}”?`}
+          message={editCopy('confirmGroup', pendingGroup.value || editCopy('newGroup'))}
           isDisabled={isSavingCardChanges}
           onCancel={() => setPendingGroupId(null)}
           onConfirm={handleDeleteGroup}
@@ -381,7 +378,7 @@ function CompensationField({
         <span className="posting-card-compensation__label">{copy.conditions[locale]}</span>
         <CompensationText
           value={entry.paymentConditions}
-          label={`${label} payment conditions`}
+          label={editCopy('salaryConditions', entryNumber)}
           isEditing={isEditing}
           isDisabled={isSavingCardChanges}
           isMultiline
@@ -409,6 +406,7 @@ export function PostingCardCompensation({
   onEntryChange,
   onEntryDelete,
 }: PostingCardCompensationProps) {
+  const { language, copy: editCopy } = useCardDetailCopy()
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
   // Read saved values outside editing; this projection creates no local draft state.
   const displayedEntries = isEditing ? draft : entries.map((entry, index) =>
@@ -447,7 +445,10 @@ export function PostingCardCompensation({
       {isEditing && pendingEntry !== undefined && (
         <div className="posting-card-compensation__confirmation">
           <PostingCardDeleteConfirmation
-            message={`Delete ${formatEnumValue(pendingEntry.compensationType)} entry ${draft.indexOf(pendingEntry) + 1}?`}
+            message={editCopy('confirmSalary',
+              language === 'en' ? formatEnumValue(pendingEntry.compensationType) : formatCardFact(pendingEntry.compensationType, language),
+              draft.indexOf(pendingEntry) + 1,
+            )}
             isDisabled={isSavingCardChanges}
             onCancel={() => setPendingDeleteId(null)}
             onConfirm={handleDeleteEntry}

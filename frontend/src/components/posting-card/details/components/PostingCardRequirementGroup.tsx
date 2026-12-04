@@ -31,7 +31,7 @@ function RequirementPill({
   onDelete,
 }: RequirementPillProps) {
   const { copy } = useCardDetailCopy()
-  const toggleLabel = item.is_example ? 'Convert to requirement' : 'Convert to example'
+  const toggleLabel = copy(item.is_example ? 'convertToRequirement' : 'convertToExample')
 
   return (
     <span
@@ -43,7 +43,7 @@ function RequirementPill({
           className="posting-card-requirements__pill-toggle"
           type="button"
           data-item-toggle-id={itemId}
-          aria-label={`${toggleLabel}: ${item.name || 'new skill'}`}
+          aria-label={`${toggleLabel}: ${item.name || copy('newSkillInAction')}`}
           title={toggleLabel}
           disabled={isSavingCardChanges}
           onClick={onExampleToggle}
@@ -60,15 +60,15 @@ function RequirementPill({
           className={`posting-card-requirements__pill-value${isEditing ? ' posting-card-requirements__pill-value--sizing' : ''}`}
           aria-hidden={isEditing || undefined}
         >
-          {item.name || 'New skill'}
+          {item.name || (isEditing ? copy('newSkill') : 'New skill')}
         </span>
         {isEditing && (
           <input
             className="posting-card-requirements__pill-input"
             type="text"
-            aria-label={item.is_example ? 'Example requirement' : 'Requirement name'}
+            aria-label={copy(item.is_example ? 'exampleRequirement' : 'requirementName')}
             value={item.name}
-            placeholder="New skill"
+            placeholder={copy('newSkill')}
             disabled={isSavingCardChanges}
             autoFocus={item.name.length === 0}
             onChange={(event) => onChange(event.target.value)}
@@ -79,8 +79,8 @@ function RequirementPill({
         <button
           className="posting-card-requirements__pill-delete"
           type="button"
-          aria-label={`Delete ${item.name || 'new skill'}`}
-          title="Delete requirement"
+          aria-label={copy('deleteNamed', item.name || copy('newSkillInAction'))}
+          title={copy('deleteRequirement')}
           aria-expanded={isDeletePending}
           disabled={isSavingCardChanges}
           onClick={(event) => onDelete(event.currentTarget)}
@@ -187,8 +187,8 @@ export function PostingCardRequirementGroup({
               ref={addButtonRef}
               className="posting-card-requirements__add-item button--primary"
               type="button"
-              aria-label={`Add requirement to ${itemRuleLabel}`}
-              title="Add requirement"
+              aria-label={copy('addRequirementToGroup', itemRuleLabel)}
+              title={copy('addRequirement')}
               disabled={isSavingCardChanges}
               onClick={onItemAdd}
             >
@@ -254,7 +254,7 @@ export function PostingCardRequirementGroup({
         )}
         {isEditing && pendingDeleteItem !== undefined && (
           <PostingCardDeleteConfirmation
-            message={`Delete “${pendingDeleteItem.name || 'New skill'}”?`}
+            message={copy('confirmDeleteNamed', pendingDeleteItem.name || copy('newSkill'))}
             isDisabled={isSavingCardChanges}
             onCancel={handleCancelDelete}
             onConfirm={handleDeleteItem}

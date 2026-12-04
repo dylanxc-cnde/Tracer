@@ -31,6 +31,7 @@ import { createCardUserDraft } from './PostingCardDraftCreator'
 import { visiblePostingText } from '../PostingCardFormatters'
 import { getSafeHttpUrl } from '../PostingCardSanitizers'
 import { usePostingCardSave } from './usePostingCardSave'
+import { useCardDetailCopy } from '../cardDetailCopy'
 
 type EditorBaseline = { card: PostingCard; retained: UpdatePostingCardRequest['changed_fields'] }
 
@@ -41,6 +42,7 @@ export function usePostingCardEditor(
   isReadOnly: boolean,
   onSavedVersion?: (card: PostingCard) => void,
 ) {
+  const { copy } = useCardDetailCopy()
   const [isEditing, setIsEditing] = useState(false)
   const [draft, setDraft] = useState<PostingCardUserDraft>(() => createCardUserDraft(card))
   const [editBaseline, setEditBaseline] = useState<EditorBaseline | null>(null)
@@ -108,22 +110,22 @@ export function usePostingCardEditor(
 
     // Check editable posting info before sending; failed validation keeps the draft.
     if (updateRequest.canonical_posting_url !== null && getSafeHttpUrl(updateRequest.canonical_posting_url) === null) {
-      setSaveError('Posting URL must be a valid http:// or https:// address, or empty.')
+      setSaveError(copy('postingUrlError'))
       return
     }
     if (updateRequest.published_on !== null && !isValidIsoDate(updateRequest.published_on)) {
-      setSaveError('Published date must be a real date in YYYY-MM-DD format. Please check the year, month and day.')
+      setSaveError(copy('publishedError'))
       return
     }
 
     if (hasDuplicateTags(updateRequest.role_domains)) {
-      setSaveError('Role domains must be unique, ignoring uppercase and lowercase.')
+      setSaveError(copy('domainsError'))
       return
     }
 
     // Incomplete groups are fine while typing; stop here before sending an invalid save.
     const requirementError = changedFields.includes('requirement_groups')
-      ? getRequirementValidationError(updateRequest.requirement_groups, baseline.posting.requirements.groups)
+      ? getRequirementValidationError(updateRequest.requirement_groups, baseline.posting.requirements.groups, copy)
       : null
     if (requirementError !== null) {
       // Show the existing save-error UI and keep the draft available for corrections.
@@ -138,22 +140,22 @@ export function usePostingCardEditor(
         (minimumHours !== null && (!Number.isFinite(minimumHours) || minimumHours < 0)) ||
         (maximumHours !== null && (!Number.isFinite(maximumHours) || maximumHours < 0))
       ) {
-        setSaveError('Weekly hours must be non-negative numbers, or empty.')
+        setSaveError(copy('hoursError'))
         return
       }
       if (minimumHours !== null && maximumHours !== null && minimumHours > maximumHours) {
-        setSaveError('Weekly hours minimum must not exceed maximum.')
+        setSaveError(copy('hoursRangeError'))
         return
       }
     }
 
     if (updateRequest.start_on !== null && !isValidIsoDate(updateRequest.start_on)) {
-      setSaveError('Start date must be a real date in YYYY-MM-DD format. Please check the year, month and day.')
+      setSaveError(copy('startError'))
       return
     }
 
     const compensationError = changedFields.includes('compensation_entries')
-      ? getCompensationValidationError(updateRequest.compensation_entries)
+      ? getCompensationValidationError(updateRequest.compensation_entries, copy)
       : null
     if (compensationError !== null) {
       setSaveError(compensationError)
@@ -165,26 +167,26 @@ export function usePostingCardEditor(
       vacationDays !== null &&
       (!Number.isSafeInteger(vacationDays) || vacationDays < 0)
     ) {
-      setSaveError('Vacation days must be a non-negative whole number, or empty.')
+      setSaveError(copy('vacationError'))
       return
     }
 
     if (updateRequest.application_url !== null && getSafeHttpUrl(updateRequest.application_url) === null) {
-      setSaveError('Application URL must be a valid http:// or https:// address, or empty.')
+      setSaveError(copy('applicationUrlError'))
       return
     }
     if (updateRequest.application_deadline !== null && !isValidIsoDate(updateRequest.application_deadline)) {
-      setSaveError('Application deadline must be a real date in YYYY-MM-DD format. Please check the year, month and day.')
+      setSaveError(copy('deadlineError'))
       return
     }
 
     if (hasDuplicateTags(updateRequest.industry_tags)) {
-      setSaveError('Industries must be unique, ignoring uppercase and lowercase.')
+      setSaveError(copy('industriesError'))
       return
     }
 
     if (hasDuplicateTags(updateRequest.tags)) {
-      setSaveError('Tags must be unique, ignoring uppercase and lowercase.')
+      setSaveError(copy('tagsError'))
       return
     }
 

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  getPostingCard, PostingCardEditWorkspaceError, PostingCardRevisionConflictError, PostingCardUpdateUncertainError,
+  getPostingCard, MissingPostingCardError, PostingCardEditWorkspaceError, PostingCardInvalidFieldsError, PostingCardRevisionConflictError, PostingCardUpdateUncertainError,
 } from '../../../../postings/api/postings'
+import { useCardDetailCopy } from '../cardDetailCopy'
 import { postingCardEditWorkspace } from '../../../../postings/cardEditWorkspace'
 import type {
   PostingCard, PostingCardUpdate, PostingCardUpdateExpectations, UpdatePostingCardFields, UpdatePostingCardRequest,
@@ -43,6 +44,7 @@ type SaveOptions = {
 }
 
 export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplete, onRebase }: SaveOptions) {
+  const { copy } = useCardDetailCopy()
   const [saveError, setSaveError] = useState<string | null>(null)
   const [recovery, setRecovery] = useState<PostingCardRecovery | null>(null)
   const [isSaving, setIsSaving] = useState(false)
@@ -107,8 +109,12 @@ export function usePostingCardSave({ card, updateCard, onSavedVersion, onComplet
         askForRead('changed', attempt)
       } else if (error instanceof PostingCardEditWorkspaceError) {
         askForRead('changed', attempt, error.issue)
+      } else if (error instanceof PostingCardInvalidFieldsError) {
+        setSaveError(copy('invalidFields'))
+      } else if (error instanceof MissingPostingCardError) {
+        setSaveError(copy('cardUnavailable'))
       } else {
-        setSaveError(error instanceof Error ? error.message : 'Something went wrong while saving the card.')
+        setSaveError(copy('saveRetry'))
       }
     } finally {
       inFlight.current = false

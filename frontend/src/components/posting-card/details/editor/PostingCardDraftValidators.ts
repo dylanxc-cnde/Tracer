@@ -4,8 +4,10 @@ import type {
 } from '../../../../postings/types/postingCard'
 import type { Requirement } from '../../../../postings/types/postingDetails'
 import { isCompensationAmountValid, isInvertedCompensationRange } from '../../../../postings/compensationAmounts'
-import { formatRequirementItemRuleLabel } from '../PostingCardFormatters'
+import type { useCardDetailCopy } from '../cardDetailCopy'
 import type { RequirementSectionDraft } from './PostingCardDraft'
+
+type CardCopy = ReturnType<typeof useCardDetailCopy>['copy']
 
 // Blank additions disappear from the request, but Save can still clear them.
 export function hasEmptyRequirementDrafts(sections: RequirementSectionDraft[]): boolean {
@@ -20,9 +22,8 @@ export function hasEmptyRequirementDrafts(sections: RequirementSectionDraft[]): 
 export function getRequirementValidationError(
   groups: UpdateRequirementGroupRequest[],
   savedGroups: Requirement[],
+  copy: CardCopy,
 ): string | null {
-  const importanceLabels = { required: 'Required', preferred: 'Nice to have', unknown: 'Unknown' }
-
   for (const group of groups) {
     // Compare with the current saved card, not original; leave untouched legacy groups alone.
     const isUnchanged = savedGroups.some((saved) => {
@@ -45,14 +46,14 @@ export function getRequirementValidationError(
     // The request has already dropped blank pills; examples don't count as core items.
     const coreCount = group.items.filter((item) => !item.is_example).length
     // Include the lane and item names so the user can find the box that needs fixing.
-    const label = `${importanceLabels[group.importance]} — ${formatRequirementItemRuleLabel(group.item_rule)}`
+    const label = `${copy(group.importance)} — ${copy(group.item_rule === 'unknown' ? 'unclearRule' : group.item_rule)}`
     const preview = group.items.map((item) => item.name).join(', ')
     // Check known AND/OR rules only; don't guess a rule for unknown groups.
     if (group.item_rule === 'any_of' && coreCount < 2) {
-      return `${label} (${preview}): keep at least two core items. Examples do not count.`
+      return `${label} (${preview}): ${copy('keepTwoRequirements')}`
     }
     if (group.item_rule === 'all_of' && coreCount === 0) {
-      return `${label} (${preview}): keep at least one core item. Examples do not count.`
+      return `${label} (${preview}): ${copy('keepOneRequirement')}`
     }
   }
   return null
@@ -60,17 +61,18 @@ export function getRequirementValidationError(
 
 export function getCompensationValidationError(
   entries: UpdateCompensationEntryRequest[],
+  copy: CardCopy,
 ): string | null {
   for (const [index, entry] of entries.entries()) {
     const minimum = entry.minimum_amount
     const maximum = entry.maximum_amount
-    const label = `Salary entry ${index + 1}`
+    const label = copy('entry', index + 1)
 
     if (!isCompensationAmountValid(minimum) || !isCompensationAmountValid(maximum)) {
-      return `${label}: amounts must be non-negative decimal numbers, or empty.`
+      return `${label}: ${copy('amountsError')}`
     }
     if (isInvertedCompensationRange(minimum, maximum)) {
-      return `${label}: minimum amount must not exceed maximum amount.`
+      return `${label}: ${copy('amountsRangeError')}`
     }
   }
   return null

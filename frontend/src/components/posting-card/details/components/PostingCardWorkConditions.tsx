@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import './PostingCardWorkConditions.css'
-import { languages, useFirstVisitLanguage } from '../../../../firstVisitLanguage'
+import { cardDateParts, useCardDetailCopy } from '../cardDetailCopy'
 import { formatDate } from '../../../../presentation'
 import type { WorkConditions } from '../../../../postings/types/postingDetails'
 import { formatWeeklyHours } from '../PostingCardFormatters'
@@ -20,12 +20,6 @@ const WORK_CONDITION_FIELDS = [
   { key: 'duration', labels: ['Duration', '时长', 'Dauer', 'Durée'] },
 ] as const
 
-const START_DATE_PARTS = [
-  { label: 'Year', placeholder: 'YYYY', length: 4 },
-  { label: 'Month', placeholder: 'MM', length: 2 },
-  { label: 'Day', placeholder: 'DD', length: 2 },
-]
-
 type PostingCardWorkConditionAddProps = {
   draft: WorkConditionsDraft
   isSavingCardChanges: boolean
@@ -37,15 +31,16 @@ export function PostingCardWorkConditionAdd({
   isSavingCardChanges,
   onAdd,
 }: PostingCardWorkConditionAddProps) {
+  const { index, copy } = useCardDetailCopy()
   const availableFields = WORK_CONDITION_FIELDS.filter((field) => draft[field.key] === null)
-    .map(({ key, labels }) => ({ key, label: labels[0] }))
+    .map(({ key, labels }) => ({ key, label: labels[index] }))
 
   return (
     <div className="posting-card-work-conditions__add-control">
       <PostingCardAddFieldMenu
         options={availableFields}
-        label="Add work condition"
-        emptyLabel="All work condition fields are shown"
+        label={copy('addWork')}
+        emptyLabel={copy('allWork')}
         isDisabled={isSavingCardChanges}
         onSelect={onAdd}
       />
@@ -69,6 +64,7 @@ type WorkConditionFieldProps = {
   isEditing: boolean
   isSavingCardChanges: boolean
   isDeletePending: boolean
+  deleteLabel: string
   onDelete: () => void
   children: ReactNode
 }
@@ -79,6 +75,7 @@ function WorkConditionField({
   isEditing,
   isSavingCardChanges,
   isDeletePending,
+  deleteLabel,
   onDelete,
   children,
 }: WorkConditionFieldProps) {
@@ -90,7 +87,7 @@ function WorkConditionField({
           <button
             className="posting-card-work-conditions__delete"
             type="button"
-            aria-label={`Delete ${label.toLowerCase()}`}
+            aria-label={deleteLabel}
             aria-expanded={isDeletePending}
             disabled={isSavingCardChanges}
             onClick={onDelete}
@@ -117,8 +114,7 @@ export function PostingCardWorkConditions({
   onWeeklyHoursChange,
   onDelete,
 }: PostingCardWorkConditionsProps) {
-  const { language } = useFirstVisitLanguage()
-  const labelIndex = isEditing ? 0 : languages.indexOf(language)
+  const { language, index: labelIndex, copy } = useCardDetailCopy()
   const [pendingDeleteField, setPendingDeleteField] = useState<WorkConditionField | null>(null)
   const startDateParts = (draft.startOn ?? '').split('-')
   const values: Record<WorkConditionField, string | null> = {
@@ -138,8 +134,8 @@ export function PostingCardWorkConditions({
       return
     }
 
-    const parts = START_DATE_PARTS.map((_, partIndex) => startDateParts[partIndex] ?? '')
-    parts[index] = value.slice(0, START_DATE_PARTS[index].length)
+    const parts = cardDateParts.map((_, partIndex) => startDateParts[partIndex] ?? '')
+    parts[index] = value.slice(0, cardDateParts[index].length)
     onTextChange('startOn', parts.every((part) => part === '') ? '' : parts.join('-'))
   }
 
@@ -165,21 +161,22 @@ export function PostingCardWorkConditions({
               isEditing={isEditing}
               isSavingCardChanges={isSavingCardChanges}
               isDeletePending={pendingDeleteField === key}
+              deleteLabel={copy('deleteField', language === 'en' ? labels[labelIndex].toLowerCase() : labels[labelIndex])}
               onDelete={() => setPendingDeleteField(key)}
             >
               {key === 'weeklyHours' ? (
                 <div className="posting-card-work-conditions__hours">
                   <span className="posting-card-work-conditions__number">
                     <span className="posting-card-work-conditions__number-sizing" aria-hidden="true">
-                      {draft.weeklyHours?.minimum || 'Min'}
+                      {draft.weeklyHours?.minimum || copy('min')}
                     </span>
                     <input
                       className="posting-card-work-conditions__number-input"
                       type="number"
                       min="0"
                       step="any"
-                      aria-label="Minimum weekly hours"
-                      placeholder="Min"
+                      aria-label={copy('minHours')}
+                      placeholder={copy('min')}
                       value={draft.weeklyHours?.minimum ?? ''}
                       disabled={isSavingCardChanges}
                       onChange={(event) => onWeeklyHoursChange('minimum', event.target.value)}
@@ -188,38 +185,38 @@ export function PostingCardWorkConditions({
                   <span aria-hidden="true">–</span>
                   <span className="posting-card-work-conditions__number">
                     <span className="posting-card-work-conditions__number-sizing" aria-hidden="true">
-                      {draft.weeklyHours?.maximum || 'Max'}
+                      {draft.weeklyHours?.maximum || copy('max')}
                     </span>
                     <input
                       className="posting-card-work-conditions__number-input"
                       type="number"
                       min="0"
                       step="any"
-                      aria-label="Maximum weekly hours"
-                      placeholder="Max"
+                      aria-label={copy('maxHours')}
+                      placeholder={copy('max')}
                       value={draft.weeklyHours?.maximum ?? ''}
                       disabled={isSavingCardChanges}
                       onChange={(event) => onWeeklyHoursChange('maximum', event.target.value)}
                     />
                   </span>
-                  <span className="posting-card-work-conditions__hours-unit">{' hours/week'}</span>
+                  <span className="posting-card-work-conditions__hours-unit"> {copy('hours')}</span>
                 </div>
               ) : key === 'startOn' ? (
-                <div className="posting-card-work-conditions__date" role="group" aria-label="Start date (YYYY-MM-DD)">
-                  {START_DATE_PARTS.map((part, index) => (
-                    <span className="posting-card-work-conditions__date-part" key={part.label}>
+                <div className="posting-card-work-conditions__date" role="group" aria-label={copy('startDate')}>
+                  {cardDateParts.map((part, index) => (
+                    <span className="posting-card-work-conditions__date-part" key={part.start}>
                       {index > 0 && <span aria-hidden="true">-</span>}
                       <span className="posting-card-work-conditions__date-number">
                         <span className="posting-card-work-conditions__number-sizing" aria-hidden="true">
-                          {startDateParts[index] || part.placeholder}
+                          {startDateParts[index] || copy(part.placeholder)}
                         </span>
                         <input
                           className="posting-card-work-conditions__date-input"
                           type="text"
                           inputMode="numeric"
                           maxLength={part.length}
-                          aria-label={`Start date ${part.label.toLowerCase()}`}
-                          placeholder={part.placeholder}
+                          aria-label={copy(part.start)}
+                          placeholder={copy(part.placeholder)}
                           value={startDateParts[index] ?? ''}
                           disabled={isSavingCardChanges}
                           onChange={(event) => handleStartDatePartChange(index, event.target.value)}
@@ -260,7 +257,7 @@ export function PostingCardWorkConditions({
       {isEditing && pendingDelete !== undefined && (
         <div className="posting-card-work-conditions__confirmation">
           <PostingCardDeleteConfirmation
-            message={`Delete ${pendingDelete.labels[0].toLowerCase()}?`}
+            message={copy('confirmField', language === 'en' ? pendingDelete.labels[labelIndex].toLowerCase() : pendingDelete.labels[labelIndex])}
             isDisabled={isSavingCardChanges}
             onCancel={() => setPendingDeleteField(null)}
             onConfirm={handleDeleteField}

@@ -1,3 +1,4 @@
+import { useCardDetailCopy } from '../cardDetailCopy'
 import './PostingCardRoleSummary.css'
 import type { RoleDescription } from '../../../../postings/types/postingDetails'
 
@@ -16,15 +17,16 @@ export function PostingCardRoleSummary({
   isSavingCardChanges,
   onSummaryChange,
 }: PostingCardRoleSummaryProps) {
+  const { copy } = useCardDetailCopy()
   return (
     <div className="posting-card-role-summary">
       {isEditing ? (
         <textarea
           className="posting-card-role-summary__input"
-          aria-label="Role summary"
+          aria-label={copy('roleSummary')}
           value={draft}
           disabled={isSavingCardChanges}
-          placeholder="Add a role summary"
+          placeholder={copy('addRoleSummary')}
           onChange={(event)=> onSummaryChange(event.target.value)}
         />
       ) : (

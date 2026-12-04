@@ -148,6 +148,78 @@ for (const { width, locale, retry, failed, count, original, market, observe, rel
   })
 }
 
+for (const { width, locale, details, at, editLabel, titleLabel, dayLabel, saveLabel, dismiss, error, info, cancel } of [
+  { width: 1440, locale: 'de', details: 'Details ansehen', at: 'bei', editLabel: 'Stellenkarte bearbeiten',
+    titleLabel: 'Stellentitel', dayLabel: 'Tag der Bewerbungsfrist', saveLabel: 'Speichern',
+    dismiss: 'Fehlermeldung schließen', error: 'Prüfe Jahr, Monat und Tag der Bewerbungsfrist.',
+    info: 'Angaben zur Anzeige', cancel: 'Bearbeitung abbrechen' },
+  { width: 900, locale: 'fr', details: 'Voir la fiche', at: 'chez', editLabel: 'Modifier la fiche',
+    titleLabel: 'Intitulé du poste', dayLabel: 'Jour de la date limite de candidature', saveLabel: 'Enregistrer',
+    dismiss: 'Fermer le message d’erreur', error: 'Vérifiez l’année, le mois et le jour de la date limite de candidature.',
+    info: 'Informations sur l’annonce', cancel: 'Annuler la modification' },
+]) {
+  test(`Editing a saved job localizes deadline correction in ${locale} at ${width}×1000`, async ({ page, context, baseURL }) => {
+    await page.setViewportSize({ width, height: 1000 })
+    if (width === 900) await page.emulateMedia({ reducedMotion: 'reduce' })
+    const company = 'Fiktive Mobilité GmbH'
+    const notes = 'Rückfragen → 请保留原文'
+    const correctedTitle = 'Verkehrsplanung · Mobilité · 公共交通 (DEMO)'
+    const card = savedCard(A_KEY, A_IMPORT, A_CURRENT)
+    card.posting.identity.company_name = { origin: 'source', value: company }
+    card.posting.identity.canonical_posting_url = { origin: 'source', value: SOURCE_URL }
+    card.posting.application_instructions.application_deadline = { origin: 'source', value: '2026-12-08' }
+    card.user_notes = notes
+    const patches = []
+    const { unexpected } = await openCardLibrary({ page, context, baseURL }, {
+      [`GET ${LIST_PATH}`]: route => route.fulfill({ json: [card] }),
+      [`GET ${A_PATH}`]: route => route.fulfill({ json: card }),
+      [`PATCH ${A_PATH}`]: (route, request) => {
+        const submitted = request.postDataJSON()
+        patches.push(submitted)
+        card.revision += 1
+        card.posting.identity.position_title = { origin: 'user_defined', value: submitted.position_title }
+        card.posting.application_instructions.application_deadline = { origin: 'user_defined', value: submitted.application_deadline }
+        return route.fulfill({ json: card })
+      },
+    })
+    await page.locator('.app-shell__language').selectOption(locale)
+    await page.getByRole('button', { name: `${details}: ${A_CURRENT} ${at} ${company}`, exact: true }).press('Enter')
+    const dialog = page.getByRole('dialog')
+    const edit = dialog.getByRole('button', { name: editLabel, exact: true })
+    const title = dialog.getByRole('textbox', { name: titleLabel, exact: true })
+    const day = dialog.getByRole('textbox', { name: dayLabel, exact: true })
+    const save = dialog.getByRole('button', { name: saveLabel, exact: true })
+    await edit.press('Enter')
+    await title.fill(correctedTitle)
+    await day.fill('99')
+    await save.press('Enter')
+    await expect(dialog.getByRole('alert')).toContainText(error)
+    await expect(title).toHaveValue(correctedTitle)
+    await expect(day).toHaveValue('99')
+    expect(patches).toHaveLength(0)
+    await dialog.getByRole('button', { name: dismiss, exact: true }).press('Enter')
+    await day.fill('09')
+    await save.press('Enter')
+    await expect(edit).toBeVisible()
+    await expect(dialog.getByRole('heading', { name: correctedTitle, exact: true })).toBeVisible()
+    await expect(dialog.locator('.posting-card-details__company')).toHaveText(company)
+    await expect(dialog.getByText(notes, { exact: true })).toBeVisible()
+    await dialog.getByRole('button', { name: info, exact: true }).press('Enter')
+    await expect(dialog.getByRole('link', { name: SOURCE_URL, exact: true })).toHaveAttribute('href', SOURCE_URL)
+    await edit.press('Enter')
+    await expect(day).toHaveValue('09')
+    await title.fill('Ungespeichert')
+    await dialog.getByRole('button', { name: cancel, exact: true }).press('Enter')
+    await expect(edit).toBeFocused()
+    await expect(dialog.getByRole('heading', { name: correctedTitle, exact: true })).toBeVisible()
+    expect(patches).toHaveLength(1)
+    expect(patches[0]).toMatchObject({ changed_fields: ['position_title', 'application_deadline'],
+      position_title: correctedTitle, application_deadline: '2026-12-09', company_name: company,
+      canonical_posting_url: SOURCE_URL, user_notes: notes })
+    expect(unexpected).toEqual([])
+  })
+}
+
 for (const width of [1440, 900]) {
   test(`R009-01 Card library uses visible saved titles at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })

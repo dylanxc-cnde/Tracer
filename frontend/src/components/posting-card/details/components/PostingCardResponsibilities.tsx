@@ -1,3 +1,4 @@
+import { useCardDetailCopy } from '../cardDetailCopy'
 import { useState } from 'react'
 import './PostingCardResponsibilities.css'
 import { PostingCardDeleteConfirmation } from './PostingCardDeleteConfirmation'
@@ -21,6 +22,7 @@ export function PostingCardResponsibilities({
   onResponsibilityChange,
   onResponsibilityDelete,
 }: PostingCardResponsibilitiesProps) {
+  const { copy } = useCardDetailCopy()
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
 
   function handleDeleteResponsibility(id: string) {
@@ -45,8 +47,8 @@ export function PostingCardResponsibilities({
               <button
                 className="posting-card-responsibilities__delete-button"
                 type="button"
-                aria-label={`Delete responsibility ${index + 1}`}
-                title="Delete responsibility"
+                aria-label={copy('deleteResponsibilityNumber', index + 1)}
+                title={copy('deleteResponsibility')}
                 aria-expanded={pendingDeleteId === responsibility.id}
                 disabled={isSavingCardChanges}
                 onClick={() => setPendingDeleteId(responsibility.id)}
@@ -63,10 +65,10 @@ export function PostingCardResponsibilities({
                 </span>
                 <textarea
                   className="posting-card-responsibilities__input"
-                  aria-label={`Responsibility ${index + 1}`}
+                  aria-label={copy('responsibilityNumber', index + 1)}
                   value={responsibility.value}
                   disabled={isSavingCardChanges}
-                  placeholder="Add a responsibility"
+                  placeholder={copy('addResponsibilityPlaceholder')}
                   onChange={(event) =>
                     onResponsibilityChange(responsibility.id, event.target.value)
                   }
@@ -77,7 +79,7 @@ export function PostingCardResponsibilities({
             {pendingDeleteId === responsibility.id && (
               <div className="posting-card-responsibilities__delete-confirmation">
                 <PostingCardDeleteConfirmation
-                  message="Delete this responsibility?"
+                  message={copy('confirmDeleteResponsibility')}
                   isDisabled={isSavingCardChanges}
                   onCancel={() => setPendingDeleteId(null)}
                   onConfirm={() => handleDeleteResponsibility(responsibility.id)}

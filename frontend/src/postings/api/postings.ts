@@ -62,6 +62,8 @@ function knownCardInEditWorkspace(cardKey: string, file: string | null): Posting
   return known && postingCardEditWorkspace(known) === file ? known : undefined
 }
 
+export class PostingCardInvalidFieldsError extends Error {}
+
 export class PostingCardUpdateUncertainError extends Error {
   constructor() { super('Save outcome unknown. Read the saved Card before saving again.') }
 }
@@ -695,16 +697,10 @@ export async function updatePostingCard(
   }
 
   if (response.status === 422) {
-    throw new Error('Some card fields are invalid. Please check or reset your entries.')
+    throw new PostingCardInvalidFieldsError('Some card fields are invalid. Please check or reset your entries.')
   }
 
-  if (!response.ok) {
-    const errorBody = await response.text().catch(() => '')
-
-    throw new Error(
-      `Failed to update posting card (${response.status}): ${errorBody}`,
-    )
-  }
+  if (!response.ok) throw new Error('Could not save the card. Try again.')
 
   const card: unknown = await response.json().catch(() => null)
   if (responseWorkspaceFile !== workspaceFile || !isPostingCardResponse(card, cardKey) || card.revision === undefined ||

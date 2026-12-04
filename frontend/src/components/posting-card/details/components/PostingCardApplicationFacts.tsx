@@ -1,31 +1,21 @@
 import { useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import './PostingCardApplicationFacts.css'
-import { languages, useFirstVisitLanguage, type Language } from '../../../../firstVisitLanguage'
+import { languages, type Language } from '../../../../firstVisitLanguage'
 import type { ApplicationChannel, ApplicationInstructions } from '../../../../postings/types/postingDetails'
-import { formatCardFact, formatEnumValue } from '../PostingCardFormatters'
+import { cardDateParts, useCardDetailCopy } from '../cardDetailCopy'
+import { formatCardFact } from '../PostingCardFormatters'
 import { getSafeHttpUrl } from '../PostingCardSanitizers'
 import type { ApplicationFactsDraft, ApplicationTextField } from '../editor/PostingCardDraft'
 import { PostingCardDeadline } from './PostingCardDeadline'
 
-const APPLICATION_CHANNELS: { key: ApplicationChannel; label: string }[] = [
-  { key: 'portal', label: 'Portal' },
-  { key: 'email', label: 'Email' },
-  { key: 'postal', label: 'Postal' },
-  { key: 'other', label: 'Other' },
-]
+const APPLICATION_CHANNELS = ['portal', 'email', 'postal', 'other'] as const satisfies readonly ApplicationChannel[]
 
-const copy = {
+const factLabels = {
   channels: ['Channels', '申请方式', 'Bewerbungswege', 'Modes de candidature'],
   url: ['Application URL', '申请链接', 'Bewerbungslink', 'Lien de candidature'],
   emailSubject: ['Email subject', '邮件主题', 'E-Mail-Betreff', 'Objet de l’e-mail'],
 } as const
-
-const DEADLINE_PARTS = [
-  { label: 'Year', placeholder: 'YYYY', length: 4 },
-  { label: 'Month', placeholder: 'MM', length: 2 },
-  { label: 'Day', placeholder: 'DD', length: 2 },
-]
 
 type PostingCardApplicationFactsProps = {
   applicationInstructions: ApplicationInstructions
@@ -56,6 +46,8 @@ type ApplicationChannelsChoiceProps = {
 }
 
 function ApplicationChannelsChoice({ channels, isDisabled, onChange }: ApplicationChannelsChoiceProps) {
+  const { language, copy } = useCardDetailCopy()
+  const label = (channel: ApplicationChannel) => formatCardFact(channel, language)
   const [isOpen, setIsOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const optionsId = useId()
@@ -81,30 +73,30 @@ function ApplicationChannelsChoice({ channels, isDisabled, onChange }: Applicati
         ref={buttonRef}
         type="button"
         className="posting-card-application-facts__channel-trigger"
-        aria-label="Choose application channels"
+        aria-label={copy('chooseChannels')}
         aria-expanded={isOpen && !isDisabled}
         aria-controls={optionsId}
         disabled={isDisabled}
         onClick={() => setIsOpen((current) => !current)}
       >
-        {channels.length > 0 ? channels.map(formatEnumValue).join(' · ') : '—'}
+        {channels.length > 0 ? channels.map(label).join(' · ') : '—'}
       </button>
       {isOpen && !isDisabled && (
         <div
           id={optionsId}
           className="posting-card-application-facts__channel-options"
           role="group"
-          aria-label="Application channels (select all that apply)"
+          aria-label={copy('channels')}
         >
-          {APPLICATION_CHANNELS.map((option) => (
-            <label className="posting-card-application-facts__channel-option" key={option.key}>
+          {APPLICATION_CHANNELS.map((channel) => (
+            <label className="posting-card-application-facts__channel-option" key={channel}>
               <input
                 type="checkbox"
-                checked={channels.includes(option.key)}
+                checked={channels.includes(channel)}
                 disabled={isDisabled}
-                onChange={(event) => onChange(option.key, event.target.checked)}
+                onChange={(event) => onChange(channel, event.target.checked)}
               />
-              <span>{option.label}</span>
+              <span>{label(channel)}</span>
             </label>
           ))}
         </div>
@@ -130,13 +122,13 @@ function createApplicationFacts(
   return [
     {
       key: 'channels',
-      label: copy.channels[index],
+      label: factLabels.channels[index],
       value: channels,
       url: null,
     },
     {
       key: 'applicationUrl',
-      label: copy.url[index],
+      label: factLabels.url[index],
       value: applicationUrl,
       url: applicationUrl === null ? null : getSafeHttpUrl(applicationUrl),
     },
@@ -148,7 +140,7 @@ function createApplicationFacts(
     },
     {
       key: 'requiredEmailSubject',
-      label: copy.emailSubject[index],
+      label: factLabels.emailSubject[index],
       value: applicationInstructions.required_email_subject?.value ?? null,
       url: null,
     },
@@ -200,7 +192,7 @@ export function PostingCardApplicationFacts({
   onChannelChange,
   onTextChange,
 }: PostingCardApplicationFactsProps) {
-  const { language, t } = useFirstVisitLanguage()
+  const { language, t, copy } = useCardDetailCopy()
   const facts = createApplicationFacts(applicationInstructions, t('deadline'), language)
   const deadlineParts = draft.applicationDeadline.split('-')
 
@@ -208,8 +200,8 @@ export function PostingCardApplicationFacts({
     if (isSavingCardChanges || !/^\d*$/.test(value)) {
       return
     }
-    const parts = DEADLINE_PARTS.map((_, partIndex) => deadlineParts[partIndex] ?? '')
-    parts[index] = value.slice(0, DEADLINE_PARTS[index].length)
+    const parts = cardDateParts.map((_, partIndex) => deadlineParts[partIndex] ?? '')
+    parts[index] = value.slice(0, cardDateParts[index].length)
     onTextChange('applicationDeadline', parts.every((part) => part === '') ? '' : parts.join('-'))
   }
 
@@ -226,21 +218,21 @@ export function PostingCardApplicationFacts({
                 onChange={onChannelChange}
               />
             ) : field === 'applicationDeadline' ? (
-              <div className="posting-card-application-facts__date" role="group" aria-label="Application deadline (YYYY-MM-DD)">
-                {DEADLINE_PARTS.map((part, index) => (
-                  <span className="posting-card-application-facts__date-part" key={part.label}>
+              <div className="posting-card-application-facts__date" role="group" aria-label={copy('deadlineDate')}>
+                {cardDateParts.map((part, index) => (
+                  <span className="posting-card-application-facts__date-part" key={part.deadline}>
                     {index > 0 && <span aria-hidden="true">-</span>}
                     <span className="posting-card-application-facts__date-number">
                       <span className="posting-card-application-facts__date-sizing" aria-hidden="true">
-                        {deadlineParts[index] || part.placeholder}
+                        {deadlineParts[index] || copy(part.placeholder)}
                       </span>
                       <input
                         className="posting-card-application-facts__date-input"
                         type="text"
                         inputMode="numeric"
                         maxLength={part.length}
-                        aria-label={`Application deadline ${part.label.toLowerCase()}`}
-                        placeholder={part.placeholder}
+                        aria-label={copy(part.deadline)}
+                        placeholder={copy(part.placeholder)}
                         value={deadlineParts[index] ?? ''}
                         disabled={isSavingCardChanges}
                         onChange={(event) => handleDeadlinePartChange(index, event.target.value)}

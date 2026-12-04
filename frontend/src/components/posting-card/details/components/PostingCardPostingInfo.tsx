@@ -3,13 +3,7 @@ import { formatDate } from '../../../../presentation'
 import type { PostingIdentity } from '../../../../postings/types/postingDetails'
 import { getSafeHttpUrl } from '../PostingCardSanitizers'
 import type { PostingInfoDraft } from '../editor/PostingCardDraft'
-import { useCardDetailCopy } from '../cardDetailCopy'
-
-const PUBLISHED_DATE_PARTS = [
-  { label: 'Year', placeholder: 'YYYY', length: 4 },
-  { label: 'Month', placeholder: 'MM', length: 2 },
-  { label: 'Day', placeholder: 'DD', length: 2 },
-]
+import { cardDateParts, useCardDetailCopy } from '../cardDetailCopy'
 
 type PostingCardPostingInfoProps = {
   identity: PostingIdentity
@@ -42,8 +36,8 @@ export function PostingCardPostingInfo({
       return
     }
     // The separators stay visible; the draft still stores one ISO date string.
-    const parts = PUBLISHED_DATE_PARTS.map((_, partIndex) => publishedParts[partIndex] ?? '')
-    parts[index] = value.slice(0, PUBLISHED_DATE_PARTS[index].length)
+    const parts = cardDateParts.map((_, partIndex) => publishedParts[partIndex] ?? '')
+    parts[index] = value.slice(0, cardDateParts[index].length)
     onTextChange('publishedOn', parts.every((part) => part === '') ? '' : parts.join('-'))
   }
 
@@ -56,21 +50,21 @@ export function PostingCardPostingInfo({
             <dd className={!isEditing && field.value === null ? 'posting-card-details__empty-value' : undefined}>
               {isEditing ? (
                 field.key === 'publishedOn' ? (
-                  <div className="posting-card-posting-info__date" role="group" aria-label="Published date (YYYY-MM-DD)">
-                    {PUBLISHED_DATE_PARTS.map((part, index) => (
-                      <span className="posting-card-posting-info__date-part" key={part.label}>
+                  <div className="posting-card-posting-info__date" role="group" aria-label={copy('publishedDate')}>
+                    {cardDateParts.map((part, index) => (
+                      <span className="posting-card-posting-info__date-part" key={part.published}>
                         {index > 0 && <span aria-hidden="true">-</span>}
                         <span className="posting-card-posting-info__date-number">
                           <span className="posting-card-posting-info__date-sizing" aria-hidden="true">
-                            {publishedParts[index] || part.placeholder}
+                            {publishedParts[index] || copy(part.placeholder)}
                           </span>
                           <input
                             className="posting-card-posting-info__date-input"
                             type="text"
                             inputMode="numeric"
                             maxLength={part.length}
-                            aria-label={`Published date ${part.label.toLowerCase()}`}
-                            placeholder={part.placeholder}
+                            aria-label={copy(part.published)}
+                            placeholder={copy(part.placeholder)}
                             value={publishedParts[index] ?? ''}
                             disabled={isSavingCardChanges}
                             onChange={(event) => handlePublishedPartChange(index, event.target.value)}

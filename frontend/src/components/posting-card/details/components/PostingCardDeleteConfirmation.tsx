@@ -1,3 +1,4 @@
+import { useCardDetailCopy } from '../cardDetailCopy'
 import './PostingCardDeleteConfirmation.css'
 
 type PostingCardDeleteConfirmationProps = {
@@ -13,6 +14,7 @@ export function PostingCardDeleteConfirmation({
   onCancel,
   onConfirm,
 }: PostingCardDeleteConfirmationProps) {
+  const { copy } = useCardDetailCopy()
   return (
     <div
       className="posting-card-delete-confirmation"
@@ -23,7 +25,7 @@ export function PostingCardDeleteConfirmation({
 
       <div className="posting-card-delete-confirmation__actions">
         <button type="button" disabled={isDisabled} onClick={onCancel}>
-          Keep
+          {copy('keep')}
         </button>
         <button
           className="button--danger"
@@ -31,7 +33,7 @@ export function PostingCardDeleteConfirmation({
           disabled={isDisabled}
           onClick={onConfirm}
         >
-          Delete
+          {copy('remove')}
         </button>
       </div>
     </div>

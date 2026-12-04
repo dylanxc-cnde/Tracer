@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import './PostingCardBenefits.css'
+import { useCardDetailCopy } from '../cardDetailCopy'
 import { PostingCardDeleteConfirmation } from './PostingCardDeleteConfirmation'
 import type { Compensation } from '../../../../postings/types/postingDetails'
 import type { TextItemDraft } from '../editor/PostingCardDraft'
@@ -21,6 +22,7 @@ export function PostingCardBenefits({
   onBenefitChange,
   onBenefitDelete,
 }: PostingCardBenefitsProps) {
+  const { copy } = useCardDetailCopy()
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
 
   function handleDeleteBenefit(id: string) {
@@ -45,8 +47,8 @@ export function PostingCardBenefits({
               <button
                 className="posting-card-benefits__delete-button"
                 type="button"
-                aria-label={`Delete benefit ${index + 1}`}
-                title="Delete benefit"
+                aria-label={copy('deleteBenefitAt', index + 1)}
+                title={copy('deleteBenefit')}
                 aria-expanded={pendingDeleteId === benefit.id}
                 disabled={isSavingCardChanges}
                 onClick={() => setPendingDeleteId(benefit.id)}
@@ -63,10 +65,10 @@ export function PostingCardBenefits({
                 </span>
                 <textarea
                   className="posting-card-benefits__input"
-                  aria-label={`Benefit ${index + 1}`}
+                  aria-label={copy('benefit', index + 1)}
                   value={benefit.value}
                   disabled={isSavingCardChanges}
-                  placeholder="Add a benefit"
+                  placeholder={copy('addBenefitPlaceholder')}
                   onChange={(event) =>
                     onBenefitChange(benefit.id, event.target.value)
                   }
@@ -77,7 +79,7 @@ export function PostingCardBenefits({
             {pendingDeleteId === benefit.id && (
               <div className="posting-card-benefits__delete-confirmation">
                 <PostingCardDeleteConfirmation
-                  message="Delete this benefit?"
+                  message={copy('confirmBenefit')}
                   isDisabled={isSavingCardChanges}
                   onCancel={() => setPendingDeleteId(null)}
                   onConfirm={() => handleDeleteBenefit(benefit.id)}

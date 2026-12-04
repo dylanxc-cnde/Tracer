@@ -10,16 +10,8 @@ import { PostingCardAddFieldMenu } from './PostingCardAddFieldMenu'
 import { PostingCardDeleteConfirmation } from './PostingCardDeleteConfirmation'
 import { PostingCardRequirementGroup } from './PostingCardRequirementGroup'
 
-const REQUIREMENT_IMPORTANCES: { key: RequirementImportance; label: string }[] = [
-  { key: 'required', label: 'Required' },
-  { key: 'preferred', label: 'Nice to have' },
-  { key: 'unknown', label: 'Unknown' },
-]
-
-const REQUIREMENT_ITEM_RULES: { key: 'all_of' | 'any_of'; label: string }[] = [
-  { key: 'all_of', label: 'All required together' },
-  { key: 'any_of', label: 'Choose any one' },
-]
+const REQUIREMENT_IMPORTANCES = ['required', 'preferred', 'unknown'] as const
+const REQUIREMENT_ITEM_RULES = ['all_of', 'any_of'] as const
 
 type PostingCardRequirementAddProps = {
   draft: RequirementSectionDraft[]
@@ -32,16 +24,17 @@ export function PostingCardRequirementAdd({
   isSavingCardChanges,
   onAdd,
 }: PostingCardRequirementAddProps) {
-  const availableImportances = REQUIREMENT_IMPORTANCES.filter((option) =>
-    !draft.some((section) => section.importance === option.key),
-  )
+  const { copy } = useCardDetailCopy()
+  const availableImportances = REQUIREMENT_IMPORTANCES
+    .filter((key) => !draft.some((section) => section.importance === key))
+    .map((key) => ({ key, label: copy(key) }))
 
   return (
     <div className="posting-card-requirements__add-control">
       <PostingCardAddFieldMenu
         options={availableImportances}
-        label="Add requirement section"
-        emptyLabel="All requirement sections are shown"
+        label={copy('addRequirementSection')}
+        emptyLabel={copy('allRequirementSections')}
         isDisabled={isSavingCardChanges}
         onSelect={onAdd}
       />
@@ -91,6 +84,7 @@ function RequirementSection({
   onItemExampleToggle,
   onItemDelete,
 }: RequirementSectionProps) {
+  const { copy } = useCardDetailCopy()
   const [isDeletePending, setIsDeletePending] = useState(false)
   const deleteButtonRef = useRef<HTMLButtonElement>(null)
 
@@ -123,9 +117,9 @@ function RequirementSection({
   )
 
   const orderedRequirements = [...allOfRequirements, ...anyOfRequirements, ...unknownRuleRequirements]
-  const availableRules = REQUIREMENT_ITEM_RULES.filter((option) =>
-    option.key !== 'all_of' || allOfRequirements.length === 0,
-  )
+  const availableRules = REQUIREMENT_ITEM_RULES
+    .filter((key) => key !== 'all_of' || allOfRequirements.length === 0)
+    .map((key) => ({ key, label: copy(key) }))
 
   function handleCancelDelete() {
     setIsDeletePending(false)
@@ -149,8 +143,8 @@ function RequirementSection({
           <div className="posting-card-requirements__section-actions">
             <PostingCardAddFieldMenu
               options={availableRules}
-              label={`Add ${title} group`}
-              emptyLabel="No group types available"
+              label={copy('addGroup', title)}
+              emptyLabel={copy('noGroupTypes')}
               isDisabled={isSavingCardChanges}
               onSelect={(itemRule) => onGroupAdd(importance, itemRule)}
             />
@@ -158,7 +152,7 @@ function RequirementSection({
               ref={deleteButtonRef}
               type="button"
               className="posting-card-requirements__delete"
-              aria-label={`Delete ${title} section`}
+              aria-label={copy('deleteSection', title)}
               aria-expanded={isDeletePending}
               disabled={isSavingCardChanges}
               onClick={() => setIsDeletePending(true)}
@@ -174,7 +168,7 @@ function RequirementSection({
       <div className="posting-card-requirements__requirement-list">
         {isEditing && isDeletePending && (
           <PostingCardDeleteConfirmation
-            message={`Delete ${title} and all its groups and items?`}
+            message={copy('confirmDeleteSection', title)}
             isDisabled={isSavingCardChanges}
             onCancel={handleCancelDelete}
             onConfirm={() => {
@@ -227,13 +221,13 @@ export function PostingCardRequirementSections({
   return (
     <div ref={containerRef} tabIndex={-1} aria-label={copy('requirementSections')}>
       {isEditing && draft.length === 0 && <p className="posting-card-details__empty">—</p>}
-      {REQUIREMENT_IMPORTANCES.map((option) => (
+      {REQUIREMENT_IMPORTANCES.map((importance) => (
         <RequirementSection
-          key={option.key}
-          title={copy(option.key)}
-          importance={option.key}
-          requirements={groups.filter((group) => group.importance === option.key)}
-          draft={draft.find((section) => section.importance === option.key)}
+          key={importance}
+          title={copy(importance)}
+          importance={importance}
+          requirements={groups.filter((group) => group.importance === importance)}
+          draft={draft.find((section) => section.importance === importance)}
           isEditing={isEditing}
           isSavingCardChanges={isSavingCardChanges}
           onGroupAdd={onGroupAdd}

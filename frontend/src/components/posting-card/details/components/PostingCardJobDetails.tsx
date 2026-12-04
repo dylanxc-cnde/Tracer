@@ -11,59 +11,18 @@ import type {
   WorkloadType,
   WorkMode,
 } from '../../../../postings/types/postingDetails'
-import { formatCardFact, formatEnumValue } from '../PostingCardFormatters'
+import { formatCardFact } from '../PostingCardFormatters'
 import { PostingCardDeleteConfirmation } from './PostingCardDeleteConfirmation'
 import type { JobDetailsDraft, TextItemDraft } from '../editor/PostingCardDraft'
 import { useCardDetailCopy } from '../cardDetailCopy'
 
-const WORKLOAD_TYPES: { key: WorkloadType; label: string }[] = [
-  { key: 'full_time', label: 'Full Time' },
-  { key: 'part_time', label: 'Part Time' },
-  { key: 'either', label: 'Full time / Part time' },
-  { key: 'other', label: 'Other' },
-]
-
-const ROLE_FAMILIES: { key: RoleFamily; label: string }[] = [
-  { key: 'internship', label: 'Internship' },
-  { key: 'working_student', label: 'Working Student' },
-  { key: 'student_assistant', label: 'Student Assistant' },
-  { key: 'thesis', label: 'Thesis' },
-  { key: 'regular_employment', label: 'Regular Employment' },
-  { key: 'apprenticeship', label: 'Apprenticeship' },
-  { key: 'graduate', label: 'Graduate' },
-  { key: 'other', label: 'Other' },
-]
-
-const CONTRACT_TYPES: { key: ContractType; label: string }[] = [
-  { key: 'permanent', label: 'Permanent' },
-  { key: 'fixed_term', label: 'Fixed Term' },
-  { key: 'temporary', label: 'Temporary' },
-  { key: 'freelance', label: 'Freelance' },
-  { key: 'other', label: 'Other' },
-]
-
-const SENIORITIES: { key: Seniority; label: string }[] = [
-  { key: 'student', label: 'Student' },
-  { key: 'entry', label: 'Entry' },
-  { key: 'experienced', label: 'Experienced' },
-  { key: 'lead', label: 'Lead' },
-  { key: 'other', label: 'Other' },
-]
-
-const WORK_MODES: { key: WorkMode; label: string }[] = [
-  { key: 'onsite', label: 'Onsite' },
-  { key: 'hybrid', label: 'Hybrid' },
-  { key: 'remote', label: 'Remote' },
-  { key: 'field_based', label: 'Field Based' },
-  { key: 'other', label: 'Other' },
-]
-
-const INTERNSHIP_REQUIREMENTS: { key: InternshipRequirement; label: string }[] = [
-  { key: 'mandatory', label: 'Mandatory' },
-  { key: 'voluntary', label: 'Voluntary' },
-  { key: 'either', label: 'Mandatory / Voluntary' },
-  { key: 'not_applicable', label: 'Not Applicable' },
-]
+const WORKLOAD_TYPES = ['full_time', 'part_time', 'either', 'other'] as const satisfies readonly WorkloadType[]
+const ROLE_FAMILIES = [
+  'internship', 'working_student', 'student_assistant', 'thesis',
+  'regular_employment', 'apprenticeship', 'graduate', 'other',
+] as const satisfies readonly RoleFamily[]
+const CONTRACT_TYPES = ['permanent', 'fixed_term', 'temporary', 'freelance', 'other'] as const satisfies readonly ContractType[]
+const WORK_MODES = ['onsite', 'hybrid', 'remote', 'field_based', 'other'] as const satisfies readonly WorkMode[]
 
 const jobFields = {
   company: ['Company name', '公司名称', 'Unternehmen', 'Entreprise'],
@@ -156,13 +115,14 @@ function JobDetailChoice({ label, value, options, isDisabled, onChange }: JobDet
 
 type JobDetailSelectionProps = {
   label: string
+  choicesLabel: string
   value: string
   isDisabled: boolean
   children: ReactNode
 }
 
 // Same local open/close behavior as Application's channel checklist.
-function JobDetailSelection({ label, value, isDisabled, children }: JobDetailSelectionProps) {
+function JobDetailSelection({ label, choicesLabel, value, isDisabled, children }: JobDetailSelectionProps) {
   const [isOpen, setIsOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const optionsId = useId()
@@ -188,7 +148,7 @@ function JobDetailSelection({ label, value, isDisabled, children }: JobDetailSel
         ref={buttonRef}
         type="button"
         className="posting-card-job-details__selection-trigger"
-        aria-label={`Choose ${label.toLowerCase()}`}
+        aria-label={label}
         aria-expanded={isOpen && !isDisabled}
         aria-controls={optionsId}
         disabled={isDisabled}
@@ -201,7 +161,7 @@ function JobDetailSelection({ label, value, isDisabled, children }: JobDetailSel
           id={optionsId}
           className="posting-card-job-details__options"
           role="group"
-          aria-label={`${label} (select all that apply)`}
+          aria-label={choicesLabel}
         >
           {children}
         </div>
@@ -229,7 +189,7 @@ function JobDetailAddressCandidates({
   onChange,
   onDelete,
 }: JobDetailAddressCandidatesProps) {
-  const { language } = useCardDetailCopy()
+  const { language, copy } = useCardDetailCopy()
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
   const isEmpty = isEditing ? draft.length === 0 : addresses.length === 0
 
@@ -249,8 +209,8 @@ function JobDetailAddressCandidates({
           <button
             className="posting-card-job-details__add-address button--primary"
             type="button"
-            aria-label="Add address candidate"
-            title="Add address candidate"
+            aria-label={copy('addAddress')}
+            title={copy('addAddress')}
             disabled={isSavingCardChanges}
             onClick={onAdd}
           >
@@ -268,13 +228,13 @@ function JobDetailAddressCandidates({
                 <div className="posting-card-job-details__address-row">
                   <div className="posting-card-job-details__editor">
                     <span className="posting-card-job-details__value posting-card-job-details__sizing" aria-hidden="true">
-                      {address.value || 'Address'}
+                      {address.value || copy('address')}
                     </span>
                     <textarea
                       className="posting-card-job-details__input"
-                      aria-label={`Address candidate ${index + 1}`}
+                      aria-label={copy('addressNumber', index + 1)}
                       value={address.value}
-                      placeholder="Address"
+                      placeholder={copy('address')}
                       disabled={isSavingCardChanges}
                       onChange={(event) => onChange(address.id, event.target.value)}
                     />
@@ -282,8 +242,8 @@ function JobDetailAddressCandidates({
                   <button
                     className="posting-card-job-details__delete-address"
                     type="button"
-                    aria-label={`Delete address candidate ${index + 1}`}
-                    title="Delete address candidate"
+                    aria-label={copy('deleteAddressNumber', index + 1)}
+                    title={copy('deleteAddress')}
                     aria-expanded={pendingDeleteId === address.id}
                     disabled={isSavingCardChanges}
                     onClick={() => setPendingDeleteId(address.id)}
@@ -294,7 +254,7 @@ function JobDetailAddressCandidates({
                 {pendingDeleteId === address.id && (
                   <div className="posting-card-job-details__address-confirmation">
                     <PostingCardDeleteConfirmation
-                      message="Delete this address candidate?"
+                      message={copy('confirmDeleteAddress')}
                       isDisabled={isSavingCardChanges}
                       onCancel={() => setPendingDeleteId(null)}
                       onConfirm={handleDeleteAddress}
@@ -327,9 +287,13 @@ export function PostingCardJobDetails({
   onAddressCandidateDelete,
 }: PostingCardJobDetailsProps) {
   const { language, copy } = useCardDetailCopy()
-  const labelIndex = isEditing ? 0 : languages.indexOf(language)
+  const labelIndex = languages.indexOf(language)
   const label = (key: keyof typeof jobFields) => jobFields[key][labelIndex]
   const fact = (value: Parameters<typeof formatCardFact>[0]) => formatCardFact(value, language)
+  const factOptions = <Value extends Parameters<typeof formatCardFact>[0]>(values: readonly Value[]) =>
+    values.map((key) => ({ key, label: fact(key) }))
+  const labelOptions = (entries: Record<string, readonly [string, string, string, string]>) =>
+    Object.entries(entries).map(([key, labels]) => ({ key, label: labels[labelIndex] }))
   const identity = posting.identity
   const classification = posting.classification
   const workConditions = posting.work_conditions
@@ -374,7 +338,7 @@ export function PostingCardJobDetails({
             </span>
             <textarea
               className="posting-card-job-details__input"
-              aria-label="Position title"
+              aria-label={copy('positionTitle')}
               value={draft.positionTitle}
               placeholder="—"
               disabled={isSavingCardChanges}
@@ -394,7 +358,7 @@ export function PostingCardJobDetails({
             </span>
             <textarea
               className="posting-card-job-details__input"
-              aria-label="Company name"
+              aria-label={label('company')}
               value={draft.companyName}
               placeholder="—"
               disabled={isSavingCardChanges}
@@ -414,7 +378,7 @@ export function PostingCardJobDetails({
             </span>
             <textarea
               className="posting-card-job-details__input"
-              aria-label="Department"
+              aria-label={label('department')}
               value={draft.departmentName}
               placeholder="—"
               disabled={isSavingCardChanges}
@@ -434,7 +398,7 @@ export function PostingCardJobDetails({
             </span>
             <textarea
               className="posting-card-job-details__input"
-              aria-label="Job ID"
+              aria-label={copy('jobId')}
               value={draft.externalJobId}
               placeholder="—"
               disabled={isSavingCardChanges}
@@ -449,9 +413,9 @@ export function PostingCardJobDetails({
       >
         {isEditing && (
           <JobDetailChoice
-            label="Workload"
+            label={label('workload')}
             value={draft.workloadType}
-            options={WORKLOAD_TYPES}
+            options={factOptions(WORKLOAD_TYPES)}
             isDisabled={isSavingCardChanges}
             onChange={(value) => onChange({ ...draft, workloadType: value as WorkloadType | null })}
           />
@@ -463,11 +427,12 @@ export function PostingCardJobDetails({
       >
         {isEditing && (
           <JobDetailSelection
-            label="Job type"
-            value={draft.roleFamilies.map(formatEnumValue).join(' · ')}
+            label={copy('chooseJobType')}
+            choicesLabel={copy('jobTypes')}
+            value={draft.roleFamilies.map(fact).join(' · ')}
             isDisabled={isSavingCardChanges}
           >
-            {ROLE_FAMILIES.map((option) => (
+            {factOptions(ROLE_FAMILIES).map((option) => (
               <label className="posting-card-job-details__option" key={option.key}>
                 <input
                   type="checkbox"
@@ -489,9 +454,9 @@ export function PostingCardJobDetails({
       >
         {isEditing && (
           <JobDetailChoice
-            label="Contract type"
+            label={label('contract')}
             value={draft.contractType}
-            options={CONTRACT_TYPES}
+            options={factOptions(CONTRACT_TYPES)}
             isDisabled={isSavingCardChanges}
             onChange={(value) => onChange({ ...draft, contractType: value as ContractType | null })}
           />
@@ -505,9 +470,9 @@ export function PostingCardJobDetails({
       >
         {isEditing && (
           <JobDetailChoice
-            label="Seniority"
+            label={label('seniority')}
             value={draft.seniority}
-            options={SENIORITIES}
+            options={labelOptions(seniorityLabels)}
             isDisabled={isSavingCardChanges}
             onChange={(value) => onChange({ ...draft, seniority: value as Seniority | null })}
           />
@@ -519,11 +484,12 @@ export function PostingCardJobDetails({
       >
         {isEditing && (
           <JobDetailSelection
-            label="Work mode"
-            value={draft.workModes.map(formatEnumValue).join(' · ')}
+            label={copy('chooseWorkMode')}
+            choicesLabel={copy('workModes')}
+            value={draft.workModes.map(fact).join(' · ')}
             isDisabled={isSavingCardChanges}
           >
-            {WORK_MODES.map((option) => (
+            {factOptions(WORK_MODES).map((option) => (
               <label className="posting-card-job-details__option" key={option.key}>
                 <input
                   type="checkbox"
@@ -550,7 +516,7 @@ export function PostingCardJobDetails({
             </span>
             <textarea
               className="posting-card-job-details__input"
-              aria-label="Primary address"
+              aria-label={label('primaryAddress')}
               value={draft.primaryAddress}
               placeholder="—"
               disabled={isSavingCardChanges}
@@ -575,9 +541,9 @@ export function PostingCardJobDetails({
       >
         {isEditing && (
           <JobDetailChoice
-            label="Internship requirement"
+            label={label('internship')}
             value={draft.internshipRequirement}
-            options={INTERNSHIP_REQUIREMENTS}
+            options={labelOptions(internshipLabels)}
             isDisabled={isSavingCardChanges}
             onChange={(value) => onChange({ ...draft, internshipRequirement: value as InternshipRequirement | null })}
           />
@@ -595,7 +561,7 @@ export function PostingCardJobDetails({
             </span>
             <textarea
               className="posting-card-job-details__input"
-              aria-label="Eligibility"
+              aria-label={label('eligibility')}
               value={draft.eligibility}
               placeholder="—"
               disabled={isSavingCardChanges}

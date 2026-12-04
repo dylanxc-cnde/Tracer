@@ -58,7 +58,7 @@ export function PostingCardUserArea({
                 className="posting-card-user-area__input"
                 value={draft.postingAlias}
                 disabled={isSavingCardChanges}
-                placeholder="Add an alias"
+                placeholder={copy('addAlias')}
                 onChange={(event) => onAliasChange(event.target.value)}
               />
             </>
@@ -78,8 +78,8 @@ export function PostingCardUserArea({
             <button
               className="posting-card-user-area__add-tag button--primary"
               type="button"
-              aria-label="Add tag"
-              title="Add tag"
+              aria-label={copy('addTag')}
+              title={copy('addTag')}
               disabled={isSavingCardChanges}
               onClick={onTagAdd}
             >
@@ -99,15 +99,15 @@ export function PostingCardUserArea({
                         className="posting-card-user-area__tag-value posting-card-user-area__tag-value--sizing"
                         aria-hidden="true"
                       >
-                        {tag.value || 'New tag'}
+                        {tag.value || copy('newTag')}
                       </span>
                       <input
                         className="posting-card-user-area__tag-input"
                         type="text"
-                        aria-label={`Tag ${index + 1}`}
+                        aria-label={copy('tagNumber', index + 1)}
                         value={tag.value}
                         disabled={isSavingCardChanges}
-                        placeholder="New tag"
+                        placeholder={copy('newTag')}
                         autoFocus={tag.value.length === 0}
                         onChange={(event) => onTagChange(tag.id, event.target.value)}
                       />
@@ -121,8 +121,8 @@ export function PostingCardUserArea({
                   <button
                     className="posting-card-user-area__delete-tag-button"
                     type="button"
-                    aria-label={`Delete tag ${index + 1}`}
-                    title="Delete tag"
+                    aria-label={copy('deleteTagNumber', index + 1)}
+                    title={copy('deleteTag')}
                     aria-expanded={pendingDeleteTagId === tag.id}
                     disabled={isSavingCardChanges}
                     onClick={() => setPendingDeleteTagId(tag.id)}
@@ -140,7 +140,7 @@ export function PostingCardUserArea({
         {isEditing && pendingDeleteTag !== undefined && (
           <div className="posting-card-user-area__delete-confirmation">
             <PostingCardDeleteConfirmation
-              message={`Delete “${pendingDeleteTag.value || 'New tag'}”?`}
+              message={copy('confirmDeleteNamed', pendingDeleteTag.value || copy('newTag'))}
               isDisabled={isSavingCardChanges}
               onCancel={() => setPendingDeleteTagId(null)}
               onConfirm={() => handleDeleteTag(pendingDeleteTag.id)}
@@ -165,7 +165,7 @@ export function PostingCardUserArea({
                 className="posting-card-user-area__input"
                 value={draft.userNotes}
                 disabled={isSavingCardChanges}
-                placeholder="Add notes"
+                placeholder={copy('addNotes')}
                 onChange={(event) => onNotesChange(event.target.value)}
               />
             </>

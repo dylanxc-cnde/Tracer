@@ -1,3 +1,4 @@
+import { useCardDetailCopy } from '../cardDetailCopy'
 import { useState } from 'react'
 import './PostingCardRoleDomains.css'
 import { PostingCardDeleteConfirmation } from './PostingCardDeleteConfirmation'
@@ -21,6 +22,7 @@ export function PostingCardRoleDomains({
   onDomainChange,
   onDomainDelete,
 }: PostingCardRoleDomainsProps) {
+  const { copy } = useCardDetailCopy()
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
   const pendingDeleteDomain = draft.find((domain) => domain.id === pendingDeleteId)
 
@@ -48,15 +50,15 @@ export function PostingCardRoleDomains({
                   className="posting-card-role-domains__value posting-card-role-domains__value--sizing"
                   aria-hidden="true"
                 >
-                  {domain.value || 'New domain'}
+                  {domain.value || copy('newDomain')}
                 </span>
                 <input
                   className="posting-card-role-domains__input"
                   type="text"
-                  aria-label={`Role domain ${index + 1}`}
+                  aria-label={copy('domainNumber', index + 1)}
                   value={domain.value}
                   disabled={isSavingCardChanges}
-                  placeholder="New domain"
+                  placeholder={copy('newDomain')}
                   autoFocus={domain.value.length === 0}
                   onChange={(event) => onDomainChange(domain.id, event.target.value)}
                 />
@@ -65,8 +67,8 @@ export function PostingCardRoleDomains({
               <button
                 className="posting-card-role-domains__delete-button"
                 type="button"
-                aria-label={`Delete role domain ${index + 1}`}
-                title="Delete role domain"
+                aria-label={copy('deleteDomainNumber', index + 1)}
+                title={copy('deleteDomain')}
                 aria-expanded={pendingDeleteId === domain.id}
                 disabled={isSavingCardChanges}
                 onClick={() => setPendingDeleteId(domain.id)}
@@ -80,7 +82,7 @@ export function PostingCardRoleDomains({
         {pendingDeleteDomain !== undefined && (
           <div className="posting-card-role-domains__delete-confirmation">
             <PostingCardDeleteConfirmation
-              message={`Delete “${pendingDeleteDomain.value || 'New domain'}”?`}
+              message={copy('confirmDeleteNamed', pendingDeleteDomain.value || copy('newDomain'))}
               isDisabled={isSavingCardChanges}
               onCancel={() => setPendingDeleteId(null)}
               onConfirm={() => handleDeleteDomain(pendingDeleteDomain.id)}
