@@ -1227,11 +1227,10 @@ button:disabled {
 @media (max-width: 1050px) {
   .app-shell__topbar { grid-template-columns: auto minmax(0, 1fr) 36px auto; gap: 8px; padding-inline: 16px; }
   .app-shell__navigation { gap: 3px; }
-  .app-shell__navigation-button { padding-inline: 5px; }
+  .app-shell__navigation-button { padding-inline: 4px; }
   .app-shell__search-shortcut { display: none; }
   .app-shell__topbar-actions { gap: 6px; }
   .app-shell__avatar { width: 28px; height: 28px; }
-  .app-shell__topbar-actions .home-page__refresh { width: 36px; height: 36px; min-height: 36px; }
 }
 
 @media (721px <= width <= 1050px) {
