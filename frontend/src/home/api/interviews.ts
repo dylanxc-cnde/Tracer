@@ -20,13 +20,16 @@ export type ApplicationInterview = {
   reflection?: InterviewNote | null
 }
 type ApplicationInterviewList = { application_id: string; interviews: ApplicationInterview[] }
+type InterviewNoteIssue = 'originalFile' | 'unavailable' | 'invalid' | 'changed' | 'unconfirmed'
 
 export class InterviewNoteError extends Error {
   readonly needsRead: boolean
+  readonly issue: InterviewNoteIssue
 
-  constructor(message: string, needsRead = false) {
+  constructor(message: string, needsRead = false, issue: InterviewNoteIssue = 'unconfirmed') {
     super(message)
     this.needsRead = needsRead
+    this.issue = issue
   }
 }
 
@@ -84,7 +87,7 @@ async function verifyInterviewWorkspace(response: Response, workspaceFile: strin
     if (!(error instanceof PostingCardEditWorkspaceError)) throw error
     throw new InterviewNoteError(error.issue === 'workspace-changed'
       ? 'The local workspace changed. Reopen the original workspace and try again.'
-      : 'Could not verify the original workspace. Try again.', true)
+      : 'Could not verify the original workspace. Try again.', true, 'originalFile')
   }
 }
 
@@ -147,12 +150,12 @@ export async function saveInterviewNote(
   if (workspaceFile) await verifyInterviewWorkspace(response, workspaceFile)
 
   if (response.status === 409) {
-    throw new InterviewNoteError(`Saved ${kind} changed. Read the saved version before trying again.`, true)
+    throw new InterviewNoteError(`Saved ${kind} changed. Read the saved version before trying again.`, true, 'changed')
   }
   if (response.status === 404) {
-    throw new InterviewNoteError('This interview is no longer available. Your draft is still here.', true)
+    throw new InterviewNoteError('This interview is no longer available. Your draft is still here.', true, 'unavailable')
   }
-  if (response.status === 422) throw new InterviewNoteError(`Check your ${kind} notes and try again.`)
+  if (response.status === 422) throw new InterviewNoteError(`Check your ${kind} notes and try again.`, false, 'invalid')
   if (!response.ok) throw new InterviewNoteError(unconfirmed, true)
 
   const value: unknown = await response.json().catch(() => null)

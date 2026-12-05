@@ -92,6 +92,12 @@
   min-height: 44px;
 }
 
+.application-interviews__actions .button--primary {
+  --color-action-primary: var(--color-text-primary);
+  --color-action-hover: color-mix(in srgb, var(--color-text-primary) 88%, var(--color-surface));
+  --color-action-pressed: color-mix(in srgb, var(--color-text-primary) 76%, var(--color-surface));
+}
+
 .application-interviews__actions button[aria-disabled='true'] {
   opacity: 0.65;
   cursor: default;

@@ -135,6 +135,21 @@ async function openInterviewSessions(history, row) {
 const sessionTitle = (row, title) => row.getByText(title, { exact: true })
 const sessionToggle = (row, title) => row.locator('summary').filter({ hasText: title })
 
+const noteCopy = {
+  de: {
+    preparation: 'Gesprächsvorbereitung', preparationNotes: 'Notizen zur Vorbereitung', savePreparation: 'Vorbereitung speichern',
+    reflection: 'Gesprächsrückblick', reflectionNotes: 'Notizen zum Rückblick', saveReflection: 'Rückblick speichern',
+    openReflection: 'Gespräch reflektieren', closeReflection: 'Rückblick schließen', application: 'Zur Bewerbung zurück',
+    version: 'Gespeicherte Version 2', saved: 'Rückblick gespeichert.',
+  },
+  fr: {
+    preparation: 'Préparation à l’entretien', preparationNotes: 'Notes de préparation', savePreparation: 'Enregistrer la préparation',
+    reflection: 'Bilan de l’entretien', reflectionNotes: 'Notes de bilan', saveReflection: 'Enregistrer le bilan',
+    openReflection: 'Faire le bilan de l’entretien', closeReflection: 'Fermer le bilan', application: 'Revenir à la candidature',
+    version: 'Version enregistrée 2', saved: 'Bilan enregistré.',
+  },
+}
+
 for (const [locale, width, saved, schedule, reload, dates] of [
   ['de', 1440, 'Gespeicherte Vorstellungsgespräche', 'Vorstellungsgespräch planen', 'Vorstellungsgespräche aktualisieren', '7. Dez. 2026, 09:00 bis 7. Dez. 2026, 09:45 · Geplant'],
   ['fr', 900, 'Entretiens enregistrés', 'Planifier un entretien', 'Actualiser les entretiens', '7 déc. 2026, 09:00 au 7 déc. 2026, 09:45 · Prévu'],
@@ -142,8 +157,9 @@ for (const [locale, width, saved, schedule, reload, dates] of [
   test(`Home shows the interview schedule in ${locale} at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 })
     await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
-    const session = interview(FIRST, ADJUSTED_ID, '2026-12-07T08:00:00.000Z')
+    const session = interview(FIRST, ADJUSTED_ID, '2026-12-07T08:00:00.000Z', { text: FIRST_NOTES, revision: 2 })
     session.event.ends_at = '2026-12-07T08:45:00.000Z'
+    session.reflection = { text: SECOND_NOTES, revision: 2 }
     const { history, row, writes, unexpected, interviewReads } = await openWorkspace({ page, context, baseURL }, { initialSessions: [session] })
     await openInterviewSessions(history, row)
     await page.locator('.app-shell__language').selectOption(locale)
@@ -156,6 +172,32 @@ for (const [locale, width, saved, schedule, reload, dates] of [
     expect({ writes, unexpected, reads: interviewReads() }).toEqual({ writes: [], unexpected: [], reads: [`GET ${INTERVIEWS}`] })
     await summary.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath('interviews.png'), animations: 'disabled' })
+    await summary.press('Enter')
+    const labels = noteCopy[locale]
+    const prepare = list.getByRole('form', { name: labels.preparation, exact: true })
+    await expect(prepare.getByText(labels.version, { exact: true })).toBeVisible()
+    await expect(prepare.getByRole('textbox', { name: labels.preparationNotes, exact: true })).toHaveValue(FIRST_NOTES)
+    await expect(prepare.getByRole('button', { name: labels.savePreparation, exact: true })).toBeVisible()
+    const opener = list.getByRole('button', { name: labels.openReflection, exact: true })
+    await opener.press('Enter')
+    const reflection = list.getByRole('form', { name: labels.reflection, exact: true })
+    const reflectionText = reflection.getByRole('textbox', { name: labels.reflectionNotes, exact: true })
+    await expect(reflectionText).toBeFocused()
+    await expect(reflectionText).toHaveValue(SECOND_NOTES)
+    await expect(reflection.getByText(labels.version, { exact: true })).toBeVisible()
+    await expect(reflection.getByRole('button', { name: labels.closeReflection, exact: true })).toBeEnabled()
+    await expect(reflection.getByRole('button', { name: labels.application, exact: true })).toBeEnabled()
+    await reflectionText.fill(`${SECOND_NOTES}\nFrage zum Team beantwortet.`)
+    const save = reflection.getByRole('button', { name: labels.saveReflection, exact: true })
+    await expect(save).toHaveCSS('background-color', await body.evaluate(element => getComputedStyle(element).color))
+    await save.press('Enter')
+    await expect(reflection.getByRole('status')).toHaveText(labels.saved)
+    expect(writes).toEqual([{ key: `PUT ${reflectionPath(ADJUSTED_ID)}`, body: {
+      text: `${SECOND_NOTES}\nFrage zum Team beantwortet.`, expected_revision: 2,
+    } }])
+    await page.screenshot({ path: testInfo.outputPath('notes.png'), animations: 'disabled' })
+    await reflectionText.press('Escape')
+    await expect(opener).toBeFocused()
   })
 }
 
@@ -732,11 +774,11 @@ for (const width of [1440, 900]) {
       const form = session.getByRole('form', { name: `Interview ${kind}`, exact: true })
       const save = form.getByRole('button', { name: `Save ${kind}`, exact: true })
       const read = form.getByRole('button', { name: `Read saved ${kind}`, exact: true })
-      const savedRevision = form.getByText(`Saved revision ${revision}`, { exact: true })
+      const savedRevision = form.getByText(`Saved version ${revision}`, { exact: true })
       await notes.fill(draft)
       currentFile = fileB
       await save.press('Enter')
-      await expect(form.getByRole('alert')).toContainText(/original workspace/i)
+      await expect(form.getByRole('alert')).toContainText('Open the original data file to load the saved note.')
       await expect(read).toBeEnabled()
       await expect(save).toBeDisabled()
       await expect(notes).toHaveValue(draft)
@@ -763,7 +805,7 @@ for (const width of [1440, 900]) {
     expect(original.preparation).toEqual({ text: FIRST_NOTES, revision: 2 })
     await prepared.save.press('Enter')
     await expect(prepared.form.getByRole('status')).toHaveText('Preparation saved.')
-    await expect(prepared.form.getByText('Saved revision 3', { exact: true })).toBeVisible()
+    await expect(prepared.form.getByText('Saved version 3', { exact: true })).toBeVisible()
     expect(original.preparation).toEqual({ text: preparationDraft, revision: 3 })
 
     const reflectionOpener = session.getByRole('button', { name: 'Reflect on interview', exact: true })
@@ -781,14 +823,14 @@ for (const width of [1440, 900]) {
     currentFile = fileB
     await reflected.read.press('Enter')
     await expect(reflected.form.getByRole('alert')).toContainText(/your draft is still here/i)
-    await expect(reflected.form.getByText('Saved revision 4', { exact: true })).toBeVisible()
+    await expect(reflected.form.getByText('Saved version 4', { exact: true })).toBeVisible()
     await expect(reflection).toHaveValue('')
     await expect(reflected.save).toBeDisabled()
 
     currentFile = fileA
     await reflected.read.press('Enter')
     await expect(reflected.form.getByRole('status')).toHaveText('Saved reflection matches the draft.')
-    await expect(reflected.form.getByText('Saved revision 5', { exact: true })).toBeVisible()
+    await expect(reflected.form.getByText('Saved version 5', { exact: true })).toBeVisible()
     await expect(reflection).toBeFocused()
     await expect(reflection).toHaveValue('')
     await expect(reflected.read).toHaveCount(0)

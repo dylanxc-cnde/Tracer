@@ -7,10 +7,11 @@ import {
 import type { ApplicationInterview, InterviewNote, InterviewNoteKind } from '../../home/api/interviews'
 import { formatDateTime } from '../../presentation'
 import { useHomeRecordsCopy } from './homeRecordsCopy'
+import { useInterviewNoteCopy, type InterviewNoteMessage } from './interviewNoteCopy'
 import './ApplicationInterviews.css'
 
 type Draft = { text: string; revision: number }
-type Feedback = { kind: 'error' | 'status'; message: string }
+type Feedback = { kind: 'error' | 'status'; key: InterviewNoteMessage }
 type Operation = { kind: 'save' } | { kind: 'read'; controller: AbortController }
 
 function revision(note: InterviewNote | null) {
@@ -31,8 +32,8 @@ function InterviewNotes({ interview, kind, titleId, workspaceFile, visible = tru
   onReturnToApplication?: () => void
 }) {
   const { event } = interview
-  const kindLabel = kind === 'reflection' ? 'Reflection' : 'Preparation'
-  const emptyNote = `No ${kind} notes saved.`
+  const copy = useInterviewNoteCopy(kind)
+  const emptyNote = copy('empty')
   const [receipt, setReceipt] = useState<InterviewNote | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [busy, setBusy] = useState<Operation['kind'] | null>(null)
@@ -73,7 +74,7 @@ function InterviewNotes({ interview, kind, titleId, workspaceFile, visible = tru
     formEvent.preventDefault()
     if (!draft || !canSave || pending.current) return
     if ([...draft.text].length > maxInterviewNoteLength) {
-      setFeedback({ kind: 'error', message: `Enter at most 8,000 characters for ${kind} notes.` })
+      setFeedback({ kind: 'error', key: 'limit' })
       textarea.current?.focus()
       return
     }
@@ -87,20 +88,19 @@ function InterviewNotes({ interview, kind, titleId, workspaceFile, visible = tru
       if (pending.current !== operation) return
       if (confirmed.revision < revision(currentSaved.current)) {
         setNeedsRead(true)
-        setFeedback({ kind: 'error', message: `A newer ${kind} revision is available. Read it before saving again.` })
+        setFeedback({ kind: 'error', key: 'changed' })
         return
       }
       setReceipt(confirmed)
       setDraft(null)
       setHasReadVersion(false)
-      setFeedback({ kind: 'status', message: `${kindLabel} saved.` })
+      setFeedback({ kind: 'status', key: 'saved' })
     } catch (caught) {
       if (pending.current !== operation) return
-      const error = caught instanceof InterviewNoteError ? caught :
-        new InterviewNoteError(`Could not confirm this save. Read saved ${kind} before trying again.`, true)
-      setNeedsRead(error.needsRead)
+      const error = caught instanceof InterviewNoteError ? caught : null
+      setNeedsRead(error?.needsRead ?? true)
       setHasReadVersion(false)
-      setFeedback({ kind: 'error', message: error.message })
+      setFeedback({ kind: 'error', key: error?.issue ?? 'unconfirmed' })
     } finally {
       if (pending.current === operation) {
         pending.current = null
@@ -120,13 +120,13 @@ function InterviewNotes({ interview, kind, titleId, workspaceFile, visible = tru
       if (pending.current !== operation) return
       const session = result.interviews.find(({ event: entry }) => entry.event_id === event.event_id)
       if (!session) {
-        setFeedback({ kind: 'error', message: 'This interview is no longer available. Your draft is still here.' })
+        setFeedback({ kind: 'error', key: 'unavailable' })
         return
       }
       const checked = session[kind] ?? null
       const checkedRevision = revision(checked)
       if (checkedRevision < revision(currentSaved.current)) {
-        setFeedback({ kind: 'error', message: `The read returned an older revision. Read saved ${kind} again.` })
+        setFeedback({ kind: 'error', key: 'readFailed' })
         return
       }
       setReceipt(checked)
@@ -134,13 +134,11 @@ function InterviewNotes({ interview, kind, titleId, workspaceFile, visible = tru
       const alreadySaved = (checked?.text ?? '') === normalizeInterviewNote(draft.text)
       setDraft(alreadySaved ? null : { text: draft.text, revision: checkedRevision })
       setHasReadVersion(!alreadySaved)
-      setFeedback({ kind: 'status', message: alreadySaved ? `Saved ${kind} matches the draft.` :
-        `Saved ${kind} read. Review the saved version before saving your draft again.` })
+      setFeedback({ kind: 'status', key: alreadySaved ? 'match' : 'review' })
       if (document.activeElement === trigger) readTrigger.current = trigger
     } catch (error) {
       if (pending.current === operation) {
-        const reason = error instanceof InterviewNoteError ? error.message : `Could not read saved ${kind}.`
-        setFeedback({ kind: 'error', message: `${reason} Your draft is still here.` })
+        setFeedback({ kind: 'error', key: error instanceof InterviewNoteError ? error.issue : 'readFailed' })
       }
     } finally {
       if (pending.current === operation) {
@@ -150,19 +148,19 @@ function InterviewNotes({ interview, kind, titleId, workspaceFile, visible = tru
     }
   }
 
-  return <form className="application-interviews__notes" aria-label={`Interview ${kind}`} aria-describedby={titleId}
+  return <form className="application-interviews__notes" aria-label={copy('form')} aria-describedby={titleId}
     onSubmit={event => void handleSave(event)} onKeyDown={onClose ? event => {
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()
       onClose()
     } : undefined}>
-      <p id={revisionId}>{savedRevision ? `Saved revision ${savedRevision}` : emptyNote}</p>
+      <p id={revisionId}>{savedRevision ? copy('version', savedRevision) : emptyNote}</p>
       {hasReadVersion && <div className="application-interviews__saved-note">
-        <strong>Saved {kind}</strong>
+        <strong>{copy('savedNote')}</strong>
         <p>{saved?.text || emptyNote}</p>
       </div>}
-      <label htmlFor={notesId}>{kindLabel} notes</label>
+      <label htmlFor={notesId}>{copy('notes')}</label>
       <textarea ref={textarea} id={notesId} rows={4} value={draft?.text ?? saved?.text ?? ''} disabled={busy !== null}
         aria-describedby={revisionId}
         onChange={event => {
@@ -170,16 +168,16 @@ function InterviewNotes({ interview, kind, titleId, workspaceFile, visible = tru
           setFeedback(null)
         }} />
       <div className="application-interviews__actions">
-        <button type="submit" className="button--primary" aria-disabled={!canSave}>Save {kind}</button>
+        <button type="submit" className="button--primary" aria-disabled={!canSave}>{copy('save')}</button>
         {requireRead && <button type="button" aria-disabled={busy !== null} onClick={event => void handleRead(event.currentTarget)}>
-          Read saved {kind}
+          {copy('read')}
         </button>}
-        {onClose && <button type="button" onClick={onClose}>Close reflection</button>}
-        {onReturnToApplication && <button type="button" onClick={onReturnToApplication}>Return to application</button>}
+        {onClose && <button type="button" onClick={onClose}>{copy('closeReflection')}</button>}
+        {onReturnToApplication && <button type="button" onClick={onReturnToApplication}>{copy('returnToApplication')}</button>}
       </div>
-      {busy && <p role="status">{busy === 'save' ? `Saving ${kind}…` : `Reading saved ${kind}…`}</p>}
-      {feedback ? <p role={feedback.kind === 'error' ? 'alert' : 'status'}>{feedback.message}</p> :
-        hasNewerVersion && !busy && <p role="status">Read the newer saved {kind} before saving your draft.</p>}
+      {busy && <p role="status">{copy(busy === 'save' ? 'saving' : 'reading')}</p>}
+      {feedback ? <p role={feedback.kind === 'error' ? 'alert' : 'status'}>{copy(feedback.key, feedback.key === 'limit' ? maxInterviewNoteLength : undefined)}</p> :
+        hasNewerVersion && !busy && <p role="status">{copy('changed')}</p>}
   </form>
 }
 
@@ -189,6 +187,7 @@ function InterviewSession({ interview, onReturnToApplication, workspaceFile }: {
   workspaceFile?: string
 }) {
   const { copy, language } = useHomeRecordsCopy()
+  const reflectionCopy = useInterviewNoteCopy('reflection')
   const { event } = interview
   const [reflectionOpen, setReflectionOpen] = useState(false)
   const reflectionTrigger = useRef<HTMLButtonElement>(null)
@@ -218,7 +217,7 @@ function InterviewSession({ interview, onReturnToApplication, workspaceFile }: {
     <div className="application-interviews__reflection">
       <div className="application-interviews__actions">
         <button type="button" ref={reflectionTrigger} aria-controls={reflectionId} aria-expanded={reflectionOpen}
-          onClick={() => reflectionOpen ? handleCloseReflection() : setReflectionOpen(true)}>Reflect on interview</button>
+          onClick={() => reflectionOpen ? handleCloseReflection() : setReflectionOpen(true)}>{reflectionCopy('openReflection')}</button>
       </div>
       <div id={reflectionId} className="information-reveal" hidden={!reflectionOpen}>
         <InterviewNotes interview={interview} kind="reflection" titleId={titleId} visible={reflectionOpen} workspaceFile={workspaceFile}
@@ -264,7 +263,7 @@ export function ApplicationInterviews({ applicationId, refreshToken, notice, onS
         setRead({ kind: 'ready' })
       } catch (error) {
         if (!request.signal.aborted) setRead({ kind: 'failed',
-          requiresOriginalFile: error instanceof InterviewNoteError,
+          requiresOriginalFile: error instanceof InterviewNoteError && error.issue === 'originalFile',
         })
       }
     }
