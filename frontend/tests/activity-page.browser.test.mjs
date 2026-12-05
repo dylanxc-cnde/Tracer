@@ -361,6 +361,7 @@ for (const width of [1440, 900]) {
     await retry.press('Enter')
     await expect(panel.getByRole('heading', { level: 3 })).toBeFocused()
     await expect(panel.getByText(`Saved posting · ${JOB_TITLE}`, { exact: true })).toBeVisible()
+    await expect(panel.getByText('0 unknown judgments · Confirmed evidence for 1 item out of 1', { exact: true })).toBeVisible()
     await panel.getByText('Review saved evidence', { exact: true }).press('Enter')
     await panel.locator('summary').filter({ hasText: 'kommunale Datenanalyse' }).press('Enter')
     await expect(panel.getByText(`User-confirmed judgment — ${reason}`, { exact: true })).toBeVisible()

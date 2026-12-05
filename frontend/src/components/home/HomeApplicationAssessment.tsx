@@ -35,12 +35,15 @@ function AssessmentFacts({ match }: { match: MatchRecord }) {
   const { copy, language, count, savedDate, versionLabel } = useAssessmentCopy()
   const coverage = match.summary.evidence_coverage
   const timeKnown = Number.isFinite(assessmentSavedAt(match))
-  const coverageLabel = new Intl.PluralRules(language).select(coverage.unknown) === 'one' ? 'assessmentCoverageOne' : 'assessmentCoverageMany'
+  const plurals = new Intl.PluralRules(language)
+  const unknownLabel = plurals.select(coverage.unknown) === 'one' ? 'assessmentUnknownOne' : 'assessmentUnknownMany'
+  const linkedLabel = plurals.select(coverage.linked) === 'one' ? 'assessmentLinkedOne' : 'assessmentLinkedMany'
+  const linkedCoverage = copy(linkedLabel, count.format(coverage.linked)).replace('{total}', count.format(coverage.total))
   return <>
     <p className="posting-match__versions">{versionLabel(match)} · {timeKnown
       ? <>{copy('assessmentSaved')} · <time dateTime={savedDateTime(match)}>{savedDate.format(savedAt(match))}</time> ({copy('berlinTime')})</>
       : copy('assessmentTimeUnavailable')}</p>
-    <p>{copy(coverageLabel, count.format(coverage.unknown)).replace('{linked}', count.format(coverage.linked)).replace('{total}', count.format(coverage.total))}</p>
+    <p>{copy(unknownLabel, count.format(coverage.unknown))} · {linkedCoverage}</p>
   </>
 }
 

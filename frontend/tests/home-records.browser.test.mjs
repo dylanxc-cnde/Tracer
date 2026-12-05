@@ -4206,7 +4206,7 @@ test('Home attaches an explicitly chosen saved assessment and reads only that re
   await open.press('Enter')
   const recorded = search.getByRole('region', { name: 'Assessment attached to this application', exact: true })
   await expect(recorded).toContainText('Review 1, saved revision 2')
-  await expect(recorded).toContainText('items linked to confirmed evidence')
+  await expect(recorded).toContainText('Confirmed evidence for 0 items out of 0')
   await expect(recorded.getByRole('heading')).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(open).toBeFocused()
