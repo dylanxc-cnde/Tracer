@@ -135,6 +135,30 @@ async function openInterviewSessions(history, row) {
 const sessionTitle = (row, title) => row.getByText(title, { exact: true })
 const sessionToggle = (row, title) => row.locator('summary').filter({ hasText: title })
 
+for (const [locale, width, saved, schedule, reload, dates] of [
+  ['de', 1440, 'Gespeicherte Vorstellungsgespräche', 'Vorstellungsgespräch planen', 'Vorstellungsgespräche aktualisieren', '7. Dez. 2026, 09:00 bis 7. Dez. 2026, 09:45 · Geplant'],
+  ['fr', 900, 'Entretiens enregistrés', 'Planifier un entretien', 'Actualiser les entretiens', '7 déc. 2026, 09:00 au 7 déc. 2026, 09:45 · Prévu'],
+]) {
+  test(`Home shows the interview schedule in ${locale} at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.setViewportSize({ width, height: 1000 })
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+    const session = interview(FIRST, ADJUSTED_ID, '2026-12-07T08:00:00.000Z')
+    session.event.ends_at = '2026-12-07T08:45:00.000Z'
+    const { history, row, writes, unexpected, interviewReads } = await openWorkspace({ page, context, baseURL }, { initialSessions: [session] })
+    await openInterviewSessions(history, row)
+    await page.locator('.app-shell__language').selectOption(locale)
+    const list = page.getByRole('list', { name: saved, exact: true })
+    const body = page.locator('.application-interviews__body').filter({ has: list })
+    await expect(body.getByRole('button', { name: schedule, exact: true })).toBeEnabled()
+    await expect(body.getByRole('button', { name: reload, exact: true })).toBeEnabled()
+    const summary = sessionToggle(list, FIRST)
+    await expect(summary.locator('.application-interviews__session-facts')).toHaveText(dates)
+    expect({ writes, unexpected, reads: interviewReads() }).toEqual({ writes: [], unexpected: [], reads: [`GET ${INTERVIEWS}`] })
+    await summary.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('interviews.png'), animations: 'disabled' })
+  })
+}
+
 test('weekly review retains the draft across stale feedback and retries one scoped save', async ({ page, context, baseURL }) => {
   await page.setViewportSize({ width: 900, height: 1000 })
   const weekStart = '2026-11-23'
@@ -682,7 +706,7 @@ for (const width of [1440, 900]) {
     expect(reads).toEqual([])
     const interviews = row.locator('details.application-interviews')
     const sessionSummary = sessionToggle(interviews, FIRST)
-    const sessions = interviews.getByRole('list', { name: 'Recorded interview sessions' })
+    const sessions = interviews.getByRole('list', { name: 'Saved interview sessions' })
     const copyDate = interviews.locator(`time[datetime="${copiedDate}"]`)
     const expectNoCopy = async () => {
       await expect(copyDate).toHaveCount(0)
@@ -693,7 +717,7 @@ for (const width of [1440, 900]) {
     currentFile = fileB
     await interviews.getByText('Interview sessions', { exact: true }).press('Enter')
     const retryList = interviews.getByRole('button', { name: 'Retry loading interviews', exact: true })
-    await expect(interviews.getByRole('alert')).toContainText(/original workspace/i)
+    await expect(interviews.getByRole('alert')).toContainText('Open the original data file, then retry.')
     await expect(sessions).toHaveCount(0)
     await expectNoCopy()
     expect(reads).toEqual([{ file: fileA, currentFile: fileB }])
@@ -835,7 +859,7 @@ test('Home schedules independent application-linked interview sessions and prepa
       const readback = page.waitForRequest(request => request.method() === 'GET' && request.url() === `${API}${INTERVIEWS}`)
       await check.press('Enter')
       await readback
-      await expect(row.getByText('Interview saved. The session was changed later.', { exact: true })).toBeVisible()
+      await expect(row.getByText('This interview was changed after it was scheduled.', { exact: true })).toBeVisible()
     }
     await expect(form).toHaveCount(0)
     await expect(sessionTitle(row, title === SECOND ? SECOND_RESCHEDULED : title)).toBeVisible()
@@ -924,7 +948,7 @@ for (const width of [1440, 900]) {
     await page.getByRole('button', { name: 'Open application', exact: true }).press('Enter')
     const interviews = row.locator('details.application-interviews')
     await interviews.getByText('Interview sessions', { exact: true }).press('Enter')
-    await expect(interviews.getByText('No interview sessions recorded.', { exact: true })).toBeVisible()
+    await expect(interviews.getByText('No interviews yet.', { exact: true })).toBeVisible()
     const schedule = interviews.getByRole('button', { name: 'Schedule interview', exact: true })
     await schedule.press('Enter')
     const form = page.getByRole('form', { name: 'Add event', exact: true })
@@ -942,7 +966,7 @@ for (const width of [1440, 900]) {
     currentFile = originalFile
     await refresh.press('Enter')
     await expect(form).toHaveCount(0)
-    await expect(interviews.getByText('Interview saved. The session was changed later.', { exact: true })).toBeVisible()
+    await expect(interviews.getByText('This interview was changed after it was scheduled.', { exact: true })).toBeVisible()
     const updated = sessionToggle(interviews, FIRST_RESCHEDULED)
     await expect(updated).toContainText('Cancelled')
     await expect(updated.locator('time')).toHaveAttribute('datetime', markedTime)

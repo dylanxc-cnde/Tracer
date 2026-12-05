@@ -1061,7 +1061,7 @@ export function HomeRecords({ data, today, refresh, overviewStatus, homeIntent, 
           returnTitleRef={record.application_id === returnedApplicationId ? returnedApplicationTitle : undefined}
           linkedJobAction={renderLinkedJobAction(`application:${record.application_id}`, record.card_key, rowTitle, card_missing)}
           interviewRefreshToken={interviewRefresh[record.application_id] ?? 0}
-          interviewNotice={changedInterviewApplication === record.application_id ? 'Interview saved. The session was changed later.' : undefined}
+          interviewNotice={changedInterviewApplication === record.application_id ? copy('interviewChangedLater') : undefined}
           onScheduleInterview={!card_missing && eventEditor === null ? trigger => handleScheduleInterview(record, rowTitle, trigger) : undefined}
           onViewActivity={() => onViewApplicationActivity({
             kind: 'application', cardKey: record.card_key, title, missing: card_missing,

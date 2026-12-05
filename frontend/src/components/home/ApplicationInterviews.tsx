@@ -5,6 +5,7 @@ import {
   normalizeInterviewNote, saveInterviewNote,
 } from '../../home/api/interviews'
 import type { ApplicationInterview, InterviewNote, InterviewNoteKind } from '../../home/api/interviews'
+import { formatDateTime } from '../../presentation'
 import { useHomeRecordsCopy } from './homeRecordsCopy'
 import './ApplicationInterviews.css'
 
@@ -19,8 +20,6 @@ function revision(note: InterviewNote | null) {
 function latest(local: InterviewNote | null, received: InterviewNote | null) {
   return revision(local) >= revision(received) ? local : received
 }
-
-const dateTime = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
 
 function InterviewNotes({ interview, kind, titleId, workspaceFile, visible = true, onClose, onReturnToApplication }: {
   interview: ApplicationInterview
@@ -189,6 +188,7 @@ function InterviewSession({ interview, onReturnToApplication, workspaceFile }: {
   onReturnToApplication: () => void
   workspaceFile?: string
 }) {
+  const { copy, language } = useHomeRecordsCopy()
   const { event } = interview
   const [reflectionOpen, setReflectionOpen] = useState(false)
   const reflectionTrigger = useRef<HTMLButtonElement>(null)
@@ -209,9 +209,9 @@ function InterviewSession({ interview, onReturnToApplication, workspaceFile }: {
     <summary>
       <strong id={titleId}>{event.title}</strong>
       <span className="application-interviews__session-facts">
-        <time dateTime={event.starts_at}>{dateTime.format(new Date(event.starts_at))}</time>
-        {event.ends_at && <> to <time dateTime={event.ends_at}>{dateTime.format(new Date(event.ends_at))}</time></>}
-        {' · '}{event.cancelled ? 'Cancelled' : 'Scheduled'}
+        <time dateTime={event.starts_at}>{formatDateTime(event.starts_at, language)}</time>
+        {event.ends_at && <> {copy('interviewUntil')} <time dateTime={event.ends_at}>{formatDateTime(event.ends_at, language)}</time></>}
+        {' · '}{copy(event.cancelled ? 'interviewCancelled' : 'interviewScheduled')}
       </span>
     </summary>
     <InterviewNotes interview={interview} kind="preparation" titleId={titleId} workspaceFile={workspaceFile} />
@@ -237,7 +237,7 @@ type ApplicationInterviewsProps = {
   onReturnToApplication: () => void
 }
 
-type SessionRead = { kind: 'loading' | 'ready' } | { kind: 'failed'; message: string }
+type SessionRead = { kind: 'loading' | 'ready' } | { kind: 'failed'; requiresOriginalFile: boolean }
 
 export function ApplicationInterviews({ applicationId, refreshToken, notice, onSchedule, onReturnToApplication, workspaceFile }: ApplicationInterviewsProps) {
   const { copy } = useHomeRecordsCopy()
@@ -264,7 +264,7 @@ export function ApplicationInterviews({ applicationId, refreshToken, notice, onS
         setRead({ kind: 'ready' })
       } catch (error) {
         if (!request.signal.aborted) setRead({ kind: 'failed',
-          message: error instanceof InterviewNoteError ? error.message : 'Could not load interview sessions.',
+          requiresOriginalFile: error instanceof InterviewNoteError,
         })
       }
     }
@@ -287,16 +287,19 @@ export function ApplicationInterviews({ applicationId, refreshToken, notice, onS
     <summary>{copy('interviewSessions')}</summary>
     <div className="application-interviews__body">
       <div className="application-interviews__actions">
-        <button type="button" aria-disabled={!onSchedule} onClick={event => onSchedule?.(event.currentTarget)}>Schedule interview</button>
+        <button type="button" aria-disabled={!onSchedule} onClick={event => onSchedule?.(event.currentTarget)}>{copy('scheduleInterview')}</button>
         <button type="button" aria-disabled={read.kind === 'loading'} onClick={() => {
           if (read.kind !== 'loading') setLoadAttempt(attempt => attempt + 1)
-        }}>{read.kind === 'failed' ? 'Retry loading interviews' : 'Reload interviews'}</button>
+        }}>{copy(read.kind === 'failed' ? 'retryInterviews' : 'reloadInterviews')}</button>
       </div>
       {notice && <p role="status">{notice}</p>}
-      {read.kind === 'loading' && <p role="status">Loading interview sessions…</p>}
-      {read.kind === 'failed' && <p role="alert">{read.message}{interviews?.length ? ' Previously loaded sessions are still shown.' : ''}</p>}
-      {read.kind === 'ready' && interviews?.length === 0 && <p>No interview sessions recorded.</p>}
-      {interviews && interviews.length > 0 && <ul aria-label="Recorded interview sessions">
+      {read.kind === 'loading' && <p role="status">{copy('loadingInterviews')}</p>}
+      {read.kind === 'failed' && <p role="alert">
+        {copy(read.requiresOriginalFile ? 'originalMaterials' : 'interviewsFailed')}
+        {interviews?.length ? ` ${copy('previousInterviews')}` : ''}
+      </p>}
+      {read.kind === 'ready' && interviews?.length === 0 && <p>{copy('noInterviewSessions')}</p>}
+      {interviews && interviews.length > 0 && <ul aria-label={copy('savedInterviewSessions')}>
         {interviews.map(interview => <li key={`${applicationId}:${interview.event.event_id}`}>
           <InterviewSession interview={interview} onReturnToApplication={onReturnToApplication} workspaceFile={workspaceFile} />
         </li>)}
