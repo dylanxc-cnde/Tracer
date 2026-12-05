@@ -196,7 +196,7 @@
 .home-page__record-upcoming .home-page__row-copy { gap: 4px; }
 .home-page__record-job { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .home-page__record-job .home-page__row-copy { flex: 1; min-width: min(200px, 100%); gap: 4px; }
-.home-page__job-title { justify-content: flex-start; text-align: left; padding: 0; min-height: 30px; border-color: transparent; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.home-page__job-title { justify-content: flex-start; text-align: left; padding: 0; min-height: 30px; border-color: transparent; color: var(--color-text-secondary); font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: .2em; }
 .home-page__completed { display: block; font-size: var(--font-size-caption); }
 .home-page__completed summary, .home-page__application-history summary { cursor: pointer; padding: 8px 0; }
 .home-page__application-history { margin-top: 12px; font-size: var(--font-size-caption); }

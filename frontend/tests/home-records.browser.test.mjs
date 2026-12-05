@@ -1471,6 +1471,13 @@ async function openMarketApplication({ page, context, baseURL }, {
   return { state, card, search, form, currentTitle, currentCompany, postingReads, expectedReads }
 }
 
+const assessmentChooserCopy = {
+  en: ['Choose saved assessment (optional)', 'Saved assessments', 'No saved assessments for this job.', 'Close assessment chooser'],
+  'zh-CN': ['选择已保存的评估（选填）', '已保存的评估', '这个岗位暂无已保存的评估。', '关闭评估选择'],
+  de: ['Gespeicherte Einschätzung auswählen (optional)', 'Gespeicherte Einschätzungen', 'Für diese Stelle gibt es keine gespeicherte Einschätzung.', 'Auswahl der Einschätzung schließen'],
+  fr: ['Choisir une évaluation enregistrée (facultatif)', 'Évaluations enregistrées', 'Aucune évaluation enregistrée pour cette offre.', 'Fermer le choix de l’évaluation'],
+}
+
 for (const viewport of VIEWPORTS) {
   for (const [locale, search, record, job, date, cv, applications, change, formName, status, save, applied, interviewing] of [
     ['en', 'Your search', 'Record application', 'Job', 'Application date', 'CV version used (optional)', 'Applications', 'Change status', 'Change application status', 'Status', 'Save status', 'applied', 'interviewing'],
@@ -1481,10 +1488,13 @@ for (const viewport of VIEWPORTS) {
     test(`Home registers an application and updates its status in ${locale} at ${viewport.width}×1000`, async ({ page, context, baseURL }, testInfo) => {
       const card = cardOf(1, LONG_TITLE, LONG_COMPANY)
       const state = makeState({ cards: [card] })
-      await installHome({ context, baseURL, state })
+      await installHome({ context, baseURL, state, routes: {
+        [`GET /matching/card/${card.card_key}/history`]: route => route.fulfill({ json: [] }),
+      } })
       await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
       await openHome(page, viewport)
       await page.locator('.app-shell__language').selectOption(locale)
+      await expect(page.locator('.home-page__recent-list .home-page__job-title')).toHaveCSS('text-decoration-line', 'underline')
       const area = region(page, search)
       await area.getByRole('button', { name: record, exact: true }).press('Enter')
       const form = area.getByRole('form', { name: record, exact: true })
@@ -1499,6 +1509,16 @@ for (const viewport of VIEWPORTS) {
       await expect(picker).toHaveAccessibleDescription(new RegExp(LONG_COMPANY.replace(/[()]/g, '\\$&')))
       const version = 'Lebenslauf – Version für Verkehrsplanung'
       await form.getByRole('textbox', { name: cv, exact: true }).fill(version)
+      const [choose, saved, empty, close] = assessmentChooserCopy[locale]
+      const chooser = form.getByRole('button', { name: choose, exact: true })
+      await chooser.press('Enter')
+      const panel = form.getByRole('region', { name: saved, exact: true })
+      await expect(panel.getByRole('heading', { name: saved, exact: true })).toBeFocused()
+      await expect(panel.getByText(empty)).toBeVisible()
+      await expect(panel.getByRole('button', { name: close, exact: true })).toBeEnabled()
+      await page.screenshot({ path: testInfo.outputPath('assessment-chooser.png'), animations: 'disabled' })
+      await page.keyboard.press('Escape')
+      await expect(chooser).toBeFocused()
       expect(state.writes).toEqual([])
       await form.scrollIntoViewIfNeeded()
       await page.screenshot({ path: testInfo.outputPath('registration.png'), animations: 'disabled' })
@@ -4186,7 +4206,7 @@ test('Home attaches an explicitly chosen saved assessment and reads only that re
   await open.press('Enter')
   const recorded = search.getByRole('region', { name: 'Assessment attached to this application', exact: true })
   await expect(recorded).toContainText('Review 1, saved revision 2')
-  await expect(recorded).toContainText('Profile 1 · Goal 1 · Rules local-review-v1')
+  await expect(recorded).toContainText('items linked to confirmed evidence')
   await expect(recorded.getByRole('heading')).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(open).toBeFocused()
@@ -4527,9 +4547,15 @@ test('R035-03 Home reads an exact legacy assessment with unavailable and empty e
   legacy.groups.push({
     group_id: uuid(990), dimension: 'qualification', label: 'Applicant eligibility', importance: 'unknown', item_rule: 'all_of',
     targets: [{ target_id: uuid(991), label: '', is_example: false, posting_available: false, constraint_id: null, category: null }],
+  }, {
+    group_id: uuid(992), dimension: 'preference', label: 'Search constraints', importance: 'unknown', item_rule: 'all_of',
+    targets: [{ target_id: uuid(993), label: 'No search constraints confirmed', is_example: false, posting_available: false, constraint_id: null, category: null }],
   })
-  legacy.summary.groups.push({ group_id: uuid(990), dimension: 'qualification', importance: 'unknown', status: 'unknown' })
-  legacy.summary.evidence_coverage = { total: 1, linked: 0, unknown: 1, explicitly_not_applicable: 0 }
+  legacy.summary.groups.push(
+    { group_id: uuid(990), dimension: 'qualification', importance: 'unknown', status: 'unknown' },
+    { group_id: uuid(992), dimension: 'preference', importance: 'unknown', status: 'unknown' },
+  )
+  legacy.summary.evidence_coverage = { total: 2, linked: 0, unknown: 2, explicitly_not_applicable: 0 }
   const historyRead = `GET /matching/card/${card.card_key}/history`
   await installHome({ context, baseURL, state, routes: {
     [historyRead]: route => route.fulfill({ json: eligibleHistory([current, legacy]) }),
@@ -4560,11 +4586,18 @@ test('R035-03 Home reads an exact legacy assessment with unavailable and empty e
   const recorded = region(page, 'Assessment attached to this application')
   await expect(recorded).toContainText('Review 1, saved revision 1')
   await recorded.getByText('Review saved evidence', { exact: true }).press('Enter')
-  await recorded.getByText(/Applicant eligibility/).press('Enter')
-  await expect(recorded.getByText('Eligibility not stated', { exact: true })).toBeVisible()
-  await expect(recorded.getByText(/Posting information missing/)).toBeVisible()
+  const eligibility = recorded.locator('.posting-match__group').filter({ hasText: 'Applicant eligibility' })
+  await eligibility.locator('summary').press('Enter')
+  await expect(eligibility.getByText('Eligibility not stated', { exact: true })).toBeVisible()
+  await expect(eligibility.getByText(/Posting information missing/)).toBeVisible()
+  await page.locator('.app-shell__language').selectOption('fr')
+  const inFrench = region(page, 'Évaluation jointe à cette candidature')
+  await expect(inFrench.getByText('Conditions d’admissibilité non précisées', { exact: true })).toBeVisible()
+  await expect(inFrench.getByText(`Offre enregistrée · ${LONG_TITLE}`, { exact: true })).toBeVisible()
+  await inFrench.getByText(/Critères de recherche/).press('Enter')
+  await expect(inFrench.getByText('Aucun critère de recherche confirmé', { exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(open).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Voir l’évaluation jointe', exact: true })).toBeFocused()
   expect(count(state, 'GET /home/applications/:id/assessment')).toBe(1)
   expect(state.unexpected).toEqual([])
 })

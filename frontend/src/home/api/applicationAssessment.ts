@@ -1,6 +1,6 @@
 import { isMatchRecordForCard } from '../../profile/api/profileMatch'
 import type { MatchRecord } from '../../profile/types/profileMatch'
-import { EXPECTED_CARD_EDIT_WORKSPACE_HEADER, PostingCardEditWorkspaceError, requirePostingCardEditWorkspace } from '../../postings/cardEditWorkspace'
+import { EXPECTED_CARD_EDIT_WORKSPACE_HEADER, requirePostingCardEditWorkspace } from '../../postings/cardEditWorkspace'
 import type { ApplicationAssessment } from '../types/home'
 
 export function isUuid(value: unknown): value is string {
@@ -45,30 +45,21 @@ export function assessmentFitsApplicationDate(assessment: AssessmentTimes, appli
   return appliedOn >= `${year.padStart(4, '0')}-${month}-${day}`
 }
 
+export class ApplicationAssessmentUnavailableError extends Error {}
+
 export async function getApplicationAssessment(
   applicationId: string, cardKey: string, reference: ApplicationAssessment, signal: AbortSignal, workspaceFile?: string,
 ): Promise<MatchRecord> {
-  const unavailable = 'The assessment attached to this application is unavailable.'
-  const unreadable = 'Could not read the recorded assessment. Try again.'
   const response = await fetch(
     `http://127.0.0.1:8000/home/applications/${encodeURIComponent(applicationId)}/assessment`,
     { signal, cache: 'no-store', ...(workspaceFile && {
       headers: { [EXPECTED_CARD_EDIT_WORKSPACE_HEADER]: workspaceFile }, redirect: 'error',
     }) },
-  ).catch(() => { throw new Error(unreadable) })
-  if (workspaceFile) {
-    try {
-      await requirePostingCardEditWorkspace(response, workspaceFile, signal)
-    } catch (error) {
-      if (!(error instanceof PostingCardEditWorkspaceError)) throw error
-      throw new Error(error.issue === 'workspace-changed'
-        ? 'The local workspace changed. Reopen the original workspace and try again.'
-        : 'Could not verify the original workspace. Try again.')
-    }
-  }
-  if (response.status === 404) throw new Error(unavailable)
-  if (!response.ok) throw new Error(unreadable)
+  )
+  if (workspaceFile) await requirePostingCardEditWorkspace(response, workspaceFile, signal)
+  if (response.status === 404) throw new ApplicationAssessmentUnavailableError()
+  if (!response.ok) throw new Error(`Cannot read application assessment (${response.status})`)
   const value: unknown = await response.json().catch(() => null)
-  if (!isMatchRecordForCard(value, cardKey) || !sameApplicationAssessment(value, reference)) throw new Error(unreadable)
+  if (!isMatchRecordForCard(value, cardKey) || !sameApplicationAssessment(value, reference)) throw new Error('Unexpected application assessment')
   return value
 }

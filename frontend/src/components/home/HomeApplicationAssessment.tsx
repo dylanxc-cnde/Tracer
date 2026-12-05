@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import {
-  assessmentFitsApplicationDate, assessmentSavedAt, assessmentTimeZone, getApplicationAssessment,
+  ApplicationAssessmentUnavailableError, assessmentFitsApplicationDate, assessmentSavedAt, assessmentTimeZone, getApplicationAssessment,
   isApplicationAssessment, isApplicationDate, sameApplicationAssessment,
 } from '../../home/api/applicationAssessment'
 import type { ApplicationAssessment } from '../../home/types/home'
@@ -8,33 +8,39 @@ import { getPostingMatchHistory } from '../../profile/api/profileMatch'
 import type { MatchRecord } from '../../profile/types/profileMatch'
 import { visiblePostingText } from '../posting-card/details/PostingCardFormatters'
 import { PostingCardMatchEvidence } from '../posting-card/details/components/PostingCardMatchEvidence'
+import { PostingCardEditWorkspaceError } from '../../postings/cardEditWorkspace'
+import { dateDisplayOptions, formatDate } from '../../presentation'
 import '../posting-card/details/components/PostingCardMatch.css'
 import './HomeApplicationAssessment.css'
 import { useHomeRecordRead } from './useHomeRecordRead'
 import { useHomeRecordsCopy } from './homeRecordsCopy'
 
 export type ChosenAssessment = Pick<MatchRecord, 'match_id' | 'revision' | 'version' | 'created_at' | 'updated_at'>
-const savedDate = new Intl.DateTimeFormat(undefined, {
-  timeZone: assessmentTimeZone, dateStyle: 'medium', timeStyle: 'short',
-})
-const revisionDate = new Intl.DateTimeFormat(undefined, {
-  timeZone: assessmentTimeZone, dateStyle: 'medium', timeStyle: 'medium',
-})
-const applicationDate = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', dateStyle: 'medium' })
 const savedAt = (match: ChosenAssessment) => new Date(assessmentSavedAt(match))
 const savedDateTime = (match: ChosenAssessment) => savedAt(match).toISOString()
-const versionLabel = (match: ChosenAssessment) => `Review ${match.version}, saved revision ${match.revision}`
 const optionValue = (match: ChosenAssessment) => `${match.match_id}:${match.revision}`
 
+function useAssessmentCopy() {
+  const { copy, language } = useHomeRecordsCopy()
+  const count = new Intl.NumberFormat(language)
+  const savedDate = new Intl.DateTimeFormat(language === 'en' ? 'en-GB' : language, {
+    ...dateDisplayOptions, timeZone: assessmentTimeZone, hour: '2-digit', minute: '2-digit',
+  })
+  const versionLabel = (match: ChosenAssessment) => copy('assessmentVersion', count.format(match.version))
+    .replace('{revision}', count.format(match.revision))
+  return { copy, language, count, savedDate, versionLabel }
+}
+
 function AssessmentFacts({ match }: { match: MatchRecord }) {
+  const { copy, language, count, savedDate, versionLabel } = useAssessmentCopy()
   const coverage = match.summary.evidence_coverage
   const timeKnown = Number.isFinite(assessmentSavedAt(match))
+  const coverageLabel = new Intl.PluralRules(language).select(coverage.unknown) === 'one' ? 'assessmentCoverageOne' : 'assessmentCoverageMany'
   return <>
     <p className="posting-match__versions">{versionLabel(match)} · {timeKnown
-      ? <>Assessment saved: <time dateTime={savedDateTime(match)}>{revisionDate.format(savedAt(match))}</time> (Berlin time)</>
-      : 'Saved time unavailable'}</p>
-    <p>Profile {match.inputs.profile_revision} · Goal {match.inputs.goal_revision} · Rules {match.inputs.rule_revision}</p>
-    <p>{coverage.unknown} unknown {coverage.unknown === 1 ? 'judgment' : 'judgments'} · {coverage.linked} of {coverage.total} items linked to confirmed evidence</p>
+      ? <>{copy('assessmentSaved')} · <time dateTime={savedDateTime(match)}>{savedDate.format(savedAt(match))}</time> ({copy('berlinTime')})</>
+      : copy('assessmentTimeUnavailable')}</p>
+    <p>{copy(coverageLabel, count.format(coverage.unknown)).replace('{linked}', count.format(coverage.linked)).replace('{total}', count.format(coverage.total))}</p>
   </>
 }
 
@@ -43,15 +49,15 @@ export function ApplicationAssessmentChoice({ cardKey, appliedOn, chosen, reject
   disabled: boolean; onChoose: (match: ChosenAssessment | null) => void
   workspaceFile?: string
 }) {
-  const { copy } = useHomeRecordsCopy()
+  const { copy, savedDate, versionLabel } = useAssessmentCopy()
   const [selected, setSelected] = useState('')
   const reader = useHomeRecordRead(async signal => {
     const history = await getPostingMatchHistory(cardKey, signal, { includeRevisions: true, workspaceFile })
     if (history.records.some(match => !isApplicationAssessment(match))) {
-      throw new Error('Could not verify the saved assessments. Try again.')
+      throw new Error(copy('assessmentLoadFailed'))
     }
     return history
-  }, 'Could not load saved assessments. Try again.')
+  }, copy('assessmentLoadFailed'))
   const history = reader.state.kind === 'ready' ? reader.state.value : null
   const eligible = history?.records.filter(record =>
     assessmentFitsApplicationDate(record, appliedOn) && !sameApplicationAssessment(record, rejected)) ?? []
@@ -70,7 +76,7 @@ export function ApplicationAssessmentChoice({ cardKey, appliedOn, chosen, reject
   }
 
   return <div className="home-application-assessment">
-    {chosen && <p role="status">Assessment attached to this draft · {versionLabel(chosen)} · <time dateTime={savedDateTime(chosen)}>{savedDate.format(savedAt(chosen))}</time></p>}
+    {chosen && <p role="status">{copy('assessmentAttached')} · {versionLabel(chosen)} · <time dateTime={savedDateTime(chosen)}>{savedDate.format(savedAt(chosen))}</time></p>}
     <div className="home-page__record-actions">
       <button ref={reader.opener} type="button" className="home-page__record-action" disabled={disabled} aria-expanded={reader.open}
         aria-controls={reader.open ? reader.panelId : undefined} onClick={toggleChooser}>
@@ -84,34 +90,33 @@ export function ApplicationAssessmentChoice({ cardKey, appliedOn, chosen, reject
         if (event.key === 'Escape' && !event.nativeEvent.isComposing && !disabled) { event.stopPropagation(); reader.close() }
       }}>
       <div className="posting-match__heading">
-        <h3 id={`${reader.panelId}-title`} ref={reader.heading} tabIndex={-1}>Saved assessments</h3>
-        <button type="button" disabled={disabled} onClick={reader.close}>Close assessment chooser</button>
+        <h3 id={`${reader.panelId}-title`} ref={reader.heading} tabIndex={-1}>{copy('savedAssessments')}</h3>
+        <button type="button" disabled={disabled} onClick={reader.close}>{copy('closeAssessmentChooser')}</button>
       </div>
-      {reader.state.kind === 'loading' && <p role="status">Loading saved assessments…</p>}
+      {reader.state.kind === 'loading' && <p role="status">{copy('loadingAssessments')}</p>}
       {reader.state.kind === 'error' && <>
-        <p role="alert" className="posting-match__error">{reader.state.message}</p>
-        <button type="button" disabled={disabled} onClick={() => void reader.load()}>Retry saved assessments</button>
+        <p role="alert" className="posting-match__error">{copy(reader.state.cause instanceof PostingCardEditWorkspaceError ? 'originalMaterials' : 'assessmentLoadFailed')}</p>
+        <button type="button" disabled={disabled} onClick={() => void reader.load()}>{copy('retryAssessments')}</button>
       </>}
-      {history && (history.cardMissing ? <p role="status">This job is no longer available.</p> : history.records.length === 0
-        ? <p>No saved assessments for this job. You can record the application without one.</p>
+      {history && (history.cardMissing ? <p role="status">{copy('assessmentJobUnavailable')}</p> : history.records.length === 0
+        ? <p>{copy('noAssessments')}</p>
         : eligible.length === 0
-          ? <p>No saved assessments are available for this application date. You can record the application without one.</p>
+          ? <p>{copy('noAssessmentsOnDate')}</p>
           : <>
-          <p>Choose the saved review you used. Assessments saved on or before the application date are eligible in the Berlin calendar.</p>
+          <p>{copy('assessmentDateHelp')}</p>
           {eligible.length < history.records.length && <p role="status">{hasUnverifiedTime
-            ? 'Some reviews have no verified save date.'
-            : 'Later assessments are unavailable for this application date.'}</p>}
-          <label>Saved assessment version<select value={match ? selected : ''} disabled={disabled} onChange={event => setSelected(event.target.value)}>
-            <option value="">Choose a saved version</option>
+            ? copy('assessmentsMissingDate') : copy('assessmentsLater')}</p>}
+          <label>{copy('assessmentVersionLabel')}<select value={match ? selected : ''} disabled={disabled} onChange={event => setSelected(event.target.value)}>
+            <option value="">{copy('chooseSavedVersion')}</option>
             {eligible.map(record => <option key={optionValue(record)} value={optionValue(record)}>
-              {versionLabel(record)} · {savedDate.format(savedAt(record))}{history.earlierInputs.has(record.match_id) ? ' · Earlier inputs' : ''}
+              {versionLabel(record)} · {savedDate.format(savedAt(record))}{history.earlierInputs.has(record.match_id) ? ` · ${copy('assessmentEarlierInputs')}` : ''}
             </option>)}
           </select></label>
           {match && <>
-            {history.earlierInputs.has(match.match_id) && <p className="posting-match__stale">This saved review uses earlier inputs.</p>}
+            {history.earlierInputs.has(match.match_id) && <p className="posting-match__stale">{copy('assessmentEarlierNotice')}</p>}
             <AssessmentFacts match={match} />
           </>}
-          <button type="button" className="button--primary" disabled={!match || disabled} onClick={attach}>Attach selected assessment</button>
+          <button type="button" className="button--primary" disabled={!match || disabled} onClick={attach}>{copy('attachAssessment')}</button>
         </>)}
     </section>}
   </div>
@@ -122,8 +127,9 @@ export function RecordedApplicationAssessment({ applicationId, cardKey, appliedO
   onOpenApplication?: () => void
   workspaceFile?: string
 }) {
+  const { copy, language } = useHomeRecordsCopy()
   const reader = useHomeRecordRead(signal => getApplicationAssessment(applicationId, cardKey, assessment, signal, workspaceFile),
-    'Could not read the recorded assessment. Try again.')
+    copy('attachedAssessmentFailed'))
   const match = reader.state.kind === 'ready' ? reader.state.value : null
   const reviewTitle = match ? visiblePostingText(match.posting_snapshot.identity?.position_title?.value) : null
   const day = isApplicationDate(appliedOn) ? appliedOn : null
@@ -131,29 +137,28 @@ export function RecordedApplicationAssessment({ applicationId, cardKey, appliedO
     && !assessmentFitsApplicationDate(match, day)
   return <div className="home-application-assessment">
     <button ref={reader.opener} type="button" className="home-page__record-action" aria-describedby={titleId} aria-expanded={reader.open}
-      aria-controls={reader.open ? reader.panelId : undefined} onClick={() => reader.open ? reader.close() : void reader.load()}>View attached assessment</button>
+      aria-controls={reader.open ? reader.panelId : undefined} onClick={() => reader.open ? reader.close() : void reader.load()}>{copy('viewAttachedAssessment')}</button>
     {reader.open && <section id={reader.panelId} className="posting-match posting-match__panel home-application-assessment__panel"
       aria-labelledby={`${reader.panelId}-title`} onKeyDown={event => {
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.stopPropagation(); reader.close() }
       }}>
       <div className="posting-match__heading">
-        <h3 id={`${reader.panelId}-title`} ref={reader.heading} tabIndex={-1}>Assessment attached to this application</h3>
-        <button type="button" onClick={reader.close}>Close recorded assessment</button>
+        <h3 id={`${reader.panelId}-title`} ref={reader.heading} tabIndex={-1}>{copy('attachedAssessment')}</h3>
+        <button type="button" onClick={reader.close}>{copy('closeAttachedAssessment')}</button>
       </div>
-      {reader.state.kind === 'loading' && <p role="status">Reading the recorded assessment…</p>}
+      {reader.state.kind === 'loading' && <p role="status">{copy('loadingAttachedAssessment')}</p>}
       {reader.state.kind === 'error' && <>
-        <p role="alert" className="posting-match__error">{reader.state.message}</p>
-        <button type="button" onClick={() => void reader.load()}>Retry recorded assessment</button>
+        <p role="alert" className="posting-match__error">{copy(reader.state.cause instanceof PostingCardEditWorkspaceError
+          ? 'originalMaterials' : reader.state.cause instanceof ApplicationAssessmentUnavailableError ? 'attachedAssessmentUnavailable' : 'attachedAssessmentFailed')}</p>
+        <button type="button" onClick={() => void reader.load()}>{copy('retryAttachedAssessment')}</button>
       </>}
       {match && <>
-        {reviewTitle && <p>Saved posting · {reviewTitle}</p>}
-        <p>Application date: {day ? <time dateTime={day}>{applicationDate.format(new Date(day))}</time> : 'Unavailable'}</p>
+        {reviewTitle && <p>{copy('assessmentPosting')} · {reviewTitle}</p>}
+        <p>{copy('applicationDate')}: {day ? <time dateTime={day}>{formatDate(day, language)}</time> : copy('dateUnavailable')}</p>
         <AssessmentFacts match={match} />
-        {savedAfterApplication
-          ? <p className="posting-match__notice">This revision was saved after the application date. It is kept as the assessment attached to this historical application.</p>
-          : <p>This snapshot preserves the review attached to the application.</p>}
-        <details><summary>Review saved evidence</summary><PostingCardMatchEvidence match={match} /></details>
-        {onOpenApplication && <button type="button" onClick={onOpenApplication}>Open original application</button>}
+        {savedAfterApplication && <p className="posting-match__notice">{copy('assessmentSavedAfter')}</p>}
+        <details><summary>{copy('assessmentEvidence')}</summary><PostingCardMatchEvidence match={match} /></details>
+        {onOpenApplication && <button type="button" onClick={onOpenApplication}>{copy('originalApplication')}</button>}
       </>}
     </section>}
   </div>

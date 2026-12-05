@@ -1,4 +1,4 @@
-import { formatCardFact, formatCompensationEntry, formatWeeklyHours, matchTargetLabel, visiblePostingText } from '../PostingCardFormatters'
+import { formatCardFact, formatCompensationEntry, formatWeeklyHours, matchTargetLabel } from '../PostingCardFormatters'
 import { formatDate } from '../../../../presentation'
 import type { Language } from '../../../../firstVisitLanguage'
 import type { EvidenceReference, Judgment, MatchGroup, MatchRecord, MatchTarget } from '../../../../profile/types/profileMatch'
@@ -8,6 +8,15 @@ function basis(record: MatchRecord, ref: EvidenceReference, copy: MatchEvidenceC
   const entry = ref.kind === 'profile' ? record.profile_snapshot?.evidence.find(e => e.evidence_id === ref.entry_id)
     : record.goal_snapshot?.constraints.find(e => e.constraint_id === ref.entry_id)
   return entry ? `${entry.label}${entry.description ? ` — ${entry.description}` : ''}` : copy('unavailableEvidence')
+}
+
+function evidenceTargetLabel(group: MatchGroup, target: MatchTarget, copy: MatchEvidenceCopy) {
+  const label = matchTargetLabel(group, target)
+  if (target.posting_available || target.constraint_id) return label
+  if (group.dimension === 'qualification' && group.label === 'Applicant eligibility' && label === 'Eligibility not stated') return copy('unstatedEligibility')
+  if (group.dimension === 'capability' && group.label === 'Capability requirements' && label === 'Requirements not stated') return copy('unstatedRequirements')
+  if (group.dimension === 'preference' && group.label === 'Search constraints' && label === 'No search constraints confirmed') return copy('unconfirmedConstraints')
+  return label
 }
 
 function preferenceFacts(record: MatchRecord, target: MatchTarget, language: Language, copy: MatchEvidenceCopy): string {
@@ -58,8 +67,7 @@ export function PostingCardMatchEvidence({ match, onEdit, editDisabled = false }
         {source?.excerpts.length > 0 && <details><summary>{copy('source')}</summary>{source.excerpts.map((excerpt, index) => <p key={index}>{excerpt}</p>)}</details>}
         {group.targets.map(target => {
           const judgment = match.judgments.find(j => j.target_id === target.target_id)
-          const savedLabel = matchTargetLabel(group, target)
-          const label = !visiblePostingText(target.label) && savedLabel === 'Eligibility not stated' ? copy('unstatedEligibility') : savedLabel
+          const label = evidenceTargetLabel(group, target, copy)
           return <div className="posting-match__target" key={target.target_id}>
             <div className="posting-match__heading"><strong>{target.is_example ? copy('example', label) : label}</strong><span className={`posting-match__status posting-match__status--${judgment?.status ?? 'unknown'}`}>{copy(judgment?.status ?? 'unknown')}</span></div>
             {group.dimension === 'preference' && <p>{copy(group.label === 'salary' ? 'savedPay' : 'postingFacts', preferenceFacts(match, target, language, copy))}</p>}

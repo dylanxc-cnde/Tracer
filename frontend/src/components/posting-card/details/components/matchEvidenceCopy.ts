@@ -27,6 +27,10 @@ const messages = {
   availability: ['Availability', '可入职时间', 'Verfügbarkeit', 'Disponibilité'],
   applicantEligibility: ['Applicant eligibility', '申请资格', 'Bewerbungsvoraussetzungen', 'Conditions d’admissibilité'],
   unstatedEligibility: ['Eligibility not stated', '未注明申请资格', 'Voraussetzungen nicht angegeben', 'Conditions d’admissibilité non précisées'],
+  capabilityRequirements: ['Capability requirements', '能力要求', 'Anforderungen an Fähigkeiten', 'Compétences requises'],
+  unstatedRequirements: ['Requirements not stated', '未注明能力要求', 'Anforderungen nicht angegeben', 'Compétences requises non précisées'],
+  searchConstraints: ['Search constraints', '求职条件', 'Suchkriterien', 'Critères de recherche'],
+  unconfirmedConstraints: ['No search constraints confirmed', '暂无已确认的求职条件', 'Keine bestätigten Suchkriterien', 'Aucun critère de recherche confirmé'],
   source: ['Posting source context (snapshot)', '评估采用的招聘原文', 'Anzeigentext zum Zeitpunkt der Bewertung', 'Texte de l’annonce au moment de l’évaluation'],
   example: ['{0} (example)', '{0}（示例）', '{0} (Beispiel)', '{0} (exemple)'],
   savedPay: ['Saved compensation: {0}', '已保存的薪酬：{0}', 'Gespeicherte Vergütung: {0}', 'Rémunération enregistrée : {0}'],
@@ -52,6 +56,7 @@ export function useMatchEvidenceCopy() {
 
 export function matchGroupName(group: { dimension: string; label: string }, copy: MatchEvidenceCopy) {
   if (group.dimension === 'qualification' && group.label === 'Applicant eligibility') return copy('applicantEligibility')
+  if (group.dimension === 'capability' && group.label === 'Capability requirements') return copy('capabilityRequirements')
   if (group.dimension === 'preference') {
     switch (group.label) {
       case 'work_type':
@@ -61,6 +66,8 @@ export function matchGroupName(group: { dimension: string; label: string }, copy
       case 'salary':
       case 'availability':
         return copy(group.label)
+      case 'Search constraints':
+        return copy('searchConstraints')
     }
   }
   return group.label
