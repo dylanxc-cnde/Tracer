@@ -542,8 +542,10 @@ class HomeStore:
             connection, application_id, event_id
         ):
             return None
+        application = cls._get(connection, "home_applications", "application_id", application_id, ApplicationRecord)
         return InterviewApplicationLink(
             application_id=application_id,
+            applied_on=application.applied_on,
             has_saved_reflection=cls._saved_interview_reflection(connection, event_id)
             is not None,
             has_saved_preparation=cls._has_saved_interview_preparation(

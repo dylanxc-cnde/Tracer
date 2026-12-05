@@ -33,6 +33,7 @@ type RecordDialogProps = {
   contentState: 'loading' | 'error' | 'ready'
   homeRead: 'loading' | 'error' | null
   dialogLabel: string
+  interviewLayout: boolean
   closeLabel: string
   closeActionRef: RefObject<HTMLButtonElement | null>
   noteReturns: NoteReturnAction[]
@@ -40,7 +41,7 @@ type RecordDialogProps = {
   onCloseStart: () => void
 }
 
-function RecordDialog({ children, initialFocusRef, contentState, homeRead, dialogLabel, closeLabel, closeActionRef,
+function RecordDialog({ children, initialFocusRef, contentState, homeRead, dialogLabel, interviewLayout, closeLabel, closeActionRef,
   noteReturns, onClose, onCloseStart }: RecordDialogProps) {
   const { copy } = useSearchRecordCopy()
   const { dialog, close } = useModalSurface(initialFocusRef)
@@ -56,7 +57,8 @@ function RecordDialog({ children, initialFocusRef, contentState, homeRead, dialo
     close(finish, onCloseStart)
   }
 
-  return <dialog ref={dialog} className="search-record app-modal" aria-label={dialogLabel} onCancel={event => {
+  return <dialog ref={dialog} className={interviewLayout ? 'search-record search-record--interview app-modal' : 'search-record app-modal'}
+    aria-label={dialogLabel} onCancel={event => {
     event.preventDefault()
     event.stopPropagation()
     handleClose()
@@ -67,7 +69,7 @@ function RecordDialog({ children, initialFocusRef, contentState, homeRead, dialo
           aria-label={copy(`${kind}BackLabel`)} onClick={closeNote} onKeyDown={event => closeNoteOnEscape(event, closeNote)}>
           {copy(`${kind}Back`)}
         </button>)}
-      </div> : <span>{copy('savedRecord')}</span>}
+      </div> : <span>{copy(interviewLayout ? 'interviewDetails' : 'savedRecord')}</span>}
       <button ref={closeActionRef} type="button" onClick={() => handleClose()}>{closeLabel}</button>
     </div>
     <div className="information-height" ref={frameRef}><div ref={contentRef}>{children(handleClose)}</div></div>
@@ -151,10 +153,12 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
   onOpenMarketObservation?: (origin: MarketCardOrigin) => void
   onMatchCardMissing?: (cardKey: string) => void
 }) {
-  const { t, copy } = useSearchRecordCopy()
+  const { language, t, copy } = useSearchRecordCopy()
   const [card, setCard] = useState<PostingCard | null>(null)
   const [recordRead, setRecordRead] = useState<SearchRecordRead | null>(null)
   const record = recordRead?.record ?? null
+  const interviewLayout = Boolean(expectedInterviewApplication || record?.interview ||
+    (record?.type === 'event' && record.fields.some(field => field.label === 'Kind' && field.value === 'interview')))
   const recordWorkspaceFile = recordRead?.workspaceFile ?? undefined
   const [linkedTarget, setLinkedTarget] = useState<SearchTarget | null>(null)
   const [error, setError] = useState<SearchRecordMessage | null>(null)
@@ -299,6 +303,7 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
     contentState={error ? 'error' : record ? 'ready' : 'loading'}
     homeRead={homeRead}
     dialogLabel={copy(expectedInterviewApplication ? 'savedInterview' : 'dialog')}
+    interviewLayout={interviewLayout}
     closeLabel={closeLabel ?? copy('close')}
     closeActionRef={closeAction}
     noteReturns={noteReturns}
@@ -325,26 +330,41 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
           setIsClosing(false)
         })
       }
-      const applicationButton = interview && recordWorkspaceFile && <button ref={originalApplicationButton} type="button" aria-haspopup="dialog"
+      const applicationButton = interview && recordWorkspaceFile && <button ref={originalApplicationButton}
+        className={interviewLayout ? 'search-record__interview-action' : undefined} type="button" aria-haspopup="dialog"
         onClick={() => openLinkedRecord({ kind: 'application', id: interview.application_id })}>{copy('originalApplication')}</button>
       const title = record.type === 'application' && record.card_missing && record.title === 'Deleted job' ? copy('recordDeletedJob')
         : record.type === 'application' && !cardKey && record.title === 'Application' ? copy('applicationTitle') : record.title
-      return <>
-        <p className="global-search__meta">{copy(record.type)} · {record.source === 'Home' ? t('home') : record.source}</p>
+      const jobFields = interviewLayout ? record.fields.filter(field => field.label === 'Job' || field.label === 'Company') : []
+      const fields = jobFields.length ? record.fields.filter(field => !jobFields.includes(field)) : record.fields
+      const start = fields.find(field => field.label === 'Starts at')?.value ?? ''
+      const end = fields.find(field => field.label === 'Ends at')?.value ?? ''
+      const minutes = (Date.parse(end) - Date.parse(start)) / 60_000
+      const duration = interviewLayout && Number.isFinite(minutes) && minutes > 0
+        ? new Intl.NumberFormat(language, { style: 'unit', unit: 'minute', unitDisplay: 'long', maximumFractionDigits: 1 }).format(minutes)
+        : null
+      const details = <>
+        {!interviewLayout && <p className="global-search__meta">{copy(record.type)} · {record.source === 'Home' ? t('home') : record.source}</p>}
         <h2 ref={recordHeading} tabIndex={-1}>{title}</h2>
         <dl className={returningTo ? undefined : 'information-reveal'}>
-          {record.fields.map(field => <RecordField key={field.label} kind={record.type} {...field} />)}
+          {fields.map(field => <RecordField key={field.label} kind={record.type} {...field} />)}
+          {duration && <div><dt>{copy('duration')}</dt><dd>{duration}</dd></div>}
         </dl>
-        {record.card_missing && <p>{copy('linkedJobMissing')}</p>}
+        {record.card_missing && !interviewLayout && <p>{copy('linkedJobMissing')}</p>}
         {interview && !recordWorkspaceFile && <p role="status">{copy('originalInterviewFile')}</p>}
-        {recordWorkspaceFile && interview?.has_saved_preparation && <SavedInterviewNote kind="preparation" note={preparation} />}
-        {recordWorkspaceFile && interview?.has_saved_reflection && <SavedInterviewNote kind="reflection" note={reflection}>
+      </>
+      const notes = recordWorkspaceFile && interview && (interview.has_saved_preparation || interview.has_saved_reflection) && <>
+        {interview.has_saved_preparation && <SavedInterviewNote kind="preparation" note={preparation} />}
+        {interview.has_saved_reflection && <SavedInterviewNote kind="reflection" note={reflection}>
           {applicationButton}
         </SavedInterviewNote>}
+      </>
+      const linkedJob = recordWorkspaceFile && cardKey && !record.card_missing && <button ref={linkedJobButton} type="button"
+        onClick={() => openLinkedRecord({ kind: 'card', id: cardKey })}>{copy('openLinkedJob')}</button>
+      const actions = <>
         <div className="search-record__actions">
           {!reflection.open && applicationButton}
-          {recordWorkspaceFile && cardKey && !record.card_missing && <button ref={linkedJobButton} type="button"
-            onClick={() => openLinkedRecord({ kind: 'card', id: cardKey })}>{copy('openLinkedJob')}</button>}
+          {!interviewLayout && linkedJob}
           {onOpenApplicationInHome && record.type === 'application' && cardKey && recordWorkspaceFile
             ? <button type="button" aria-disabled={homeRead === 'loading'} onClick={() => void handleOpenApplicationInHome(record, dismiss)}>
               {copy('openAtHome')}
@@ -354,6 +374,23 @@ export function SearchResultViewer({ target, expectedCard, expectedInterviewAppl
         {homeRead === 'loading' && <p role="status">{copy('checkingApplication')}</p>}
         {homeRead === 'error' && <p role="alert">{copy('homeApplicationFailed')}</p>}
       </>
+      if (!interviewLayout) return <>{details}{notes}{actions}</>
+      return <div className={notes ? 'search-record__interview-grid search-record__interview-grid--with-notes' : 'search-record__interview-grid'}>
+        <section className="search-record__interview-panel">{details}{actions}</section>
+        {notes && <section className="search-record__interview-panel">
+          <h3>{copy('interviewNotes')}</h3>
+          {notes}
+        </section>}
+        {(cardKey || interview) && <section className="search-record__interview-panel search-record__interview-related">
+          <h3>{copy(interview ? 'relatedApplication' : 'jobField')}</h3>
+          {(jobFields.length > 0 || interview?.applied_on) && <dl>
+            {jobFields.map(field => <RecordField key={field.label} kind={record.type} {...field} />)}
+            {interview?.applied_on && <RecordField kind="application" label="Applied on" value={interview.applied_on} />}
+          </dl>}
+          {record.card_missing && <p>{copy('linkedJobMissing')}</p>}
+          {linkedJob}
+        </section>}
+      </div>
     }}
   </RecordDialog>
 }

@@ -174,3 +174,45 @@
 }
 .search-record__reflection-text, .search-record__preparation-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .search-record button { min-width: 44px; min-height: 44px; }
+
+.search-record--interview { width: min(940px, calc(100vw - 48px)); }
+.search-record__interview-grid { display: grid; align-items: start; gap: 14px; }
+.search-record__interview-grid--with-notes {
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+}
+.search-record__interview-panel {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 12px;
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+}
+.search-record__interview-panel h2,
+.search-record__interview-panel h3 { margin: 0 0 8px; color: var(--color-text-primary); }
+.search-record__interview-panel h2 { font-size: 26px; }
+.search-record__interview-panel h3 { font-size: 18px; }
+.search-record__interview-panel > dl { margin: 0; }
+.search-record__interview-panel > dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+  align-items: baseline;
+  gap: 8px;
+}
+.search-record__interview-panel dd { margin: 0; text-align: end; color: var(--color-text-primary); }
+.search-record__interview-panel time { color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+.search-record__interview-panel .search-record__actions { margin-block-start: 12px; }
+.search-record__interview-panel .search-record__actions:empty { display: none; }
+.search-record__interview-panel .search-record__interview-action {
+  color: var(--color-text-inverse);
+  background: var(--color-text-primary);
+  border-color: var(--color-text-primary);
+}
+.search-record__interview-panel .search-record__interview-action:hover { background: var(--color-text-secondary); }
+.search-record__interview-panel button:focus-visible { outline: 2px solid var(--color-action-primary); outline-offset: 3px; }
+.search-record__interview-related { grid-column: 1 / -1; }
+.search-record__interview-related > button { margin-block-start: 12px; }
+
+@media (max-width: 720px) {
+  .search-record__interview-grid--with-notes { grid-template-columns: minmax(0, 1fr); }
+}

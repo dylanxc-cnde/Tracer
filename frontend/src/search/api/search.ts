@@ -1,4 +1,5 @@
 import type { SearchRecord, SearchResults, SearchTarget } from '../types/search'
+import { isApplicationDate } from '../../home/api/applicationAssessment'
 import {
   EXPECTED_CARD_EDIT_WORKSPACE_HEADER, PostingCardEditWorkspaceError, readPostingCardEditWorkspace, requirePostingCardEditWorkspace,
 } from '../../postings/cardEditWorkspace'
@@ -25,6 +26,7 @@ function isHomeRecord(value: unknown): boolean {
     && value.fields.every(field => isRecord(field) && isText(field.label) && isText(field.value))
     && (value.interview === undefined || (value.type === 'event' && isId(value.card_key)
       && isRecord(value.interview) && isId(value.interview.application_id) && typeof value.interview.has_saved_reflection === 'boolean'
+      && (value.interview.applied_on === undefined || isApplicationDate(value.interview.applied_on))
       && (value.interview.has_saved_preparation === undefined || value.interview.has_saved_preparation === true)))
 }
 async function read<T>(response: Response, validate: (value: unknown) => boolean): Promise<T> {

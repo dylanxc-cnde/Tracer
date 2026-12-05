@@ -621,11 +621,11 @@ test('Activity reveals the original application after it leaves the prior status
 })
 
 for (const width of [1440, 900]) {
-  for (const [language, applications, view, details, progress, next, open, close, back] of [
-    ['en', 'Applications', 'View application activity', 'Application details', 'Progress history', 'Next interview', 'Open interview', 'Close interview', 'Back to applications'],
-    ['zh-CN', '申请', '查看申请进展', '申请详情', '进展记录', '下一场面试', '打开面试', '关闭面试', '返回申请'],
-    ['de', 'Bewerbungen', 'Bewerbungsverlauf ansehen', 'Bewerbungsdetails', 'Bewerbungsverlauf', 'Nächstes Vorstellungsgespräch', 'Gespräch öffnen', 'Gespräch schließen', 'Zurück zu den Bewerbungen'],
-    ['fr', 'Candidatures', 'Voir l’activité de la candidature', 'Détails de la candidature', 'Historique de la candidature', 'Prochain entretien', 'Ouvrir l’entretien', 'Fermer l’entretien', 'Revenir aux candidatures'],
+  for (const [language, applications, view, details, progress, next, open, close, back, duration, prepare] of [
+    ['en', 'Applications', 'View application activity', 'Application details', 'Progress history', 'Next interview', 'Open interview', 'Close interview', 'Back to applications', '45 minutes', 'View saved preparation'],
+    ['zh-CN', '申请', '查看申请进展', '申请详情', '进展记录', '下一场面试', '打开面试', '关闭面试', '返回申请', '45分钟', '查看已保存的面试准备'],
+    ['de', 'Bewerbungen', 'Bewerbungsverlauf ansehen', 'Bewerbungsdetails', 'Bewerbungsverlauf', 'Nächstes Vorstellungsgespräch', 'Gespräch öffnen', 'Gespräch schließen', 'Zurück zu den Bewerbungen', '45 Minuten', 'Gespeicherte Vorbereitung ansehen'],
+    ['fr', 'Candidatures', 'Voir l’activité de la candidature', 'Détails de la candidature', 'Historique de la candidature', 'Prochain entretien', 'Ouvrir l’entretien', 'Fermer l’entretien', 'Revenir aux candidatures', '45 minutes', 'Consulter la préparation enregistrée'],
   ]) {
     test(`B1 application details connect progress and the next interview in ${language} at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
       await page.setViewportSize({ width, height: 1000 })
@@ -643,6 +643,8 @@ for (const width of [1440, 900]) {
         created_at: submitted.occurred_at, updated_at: scheduled.occurred_at }
       const interview = { event_id: interviewId, title: 'Gespräch mit der Fachabteilung (DEMO)', starts_at: '2027-01-04T10:00:00Z' }
       const company = 'Atelier für Verkehrsdaten · Réseau urbain (DEMO)'
+      const preparation = 'Rückfragen zur Datenerhebung · Exemples d’analyse (DEMO)'
+      const preparationPath = `/home/applications/${applicationId}/interviews/${interviewId}/preparation`
       const headers = workspaceReceipt(APPLICATION_WORKSPACE_FILE)
       const requests = []
       const { navigation, activityReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
@@ -666,9 +668,16 @@ for (const width of [1440, 900]) {
           requests.push(path)
           return route.fulfill({ headers, json: {
             type: 'event', id: interviewId, card_key: CARD_KEY, card_missing: false, source: 'Home', title: interview.title,
-            fields: [{ label: 'Starts at', value: interview.starts_at }],
-            interview: { application_id: applicationId, has_saved_reflection: false },
+            fields: [
+              { label: 'Starts at', value: interview.starts_at }, { label: 'Ends at', value: '2027-01-04T10:45:00Z' },
+              { label: 'Job', value: JOB_TITLE }, { label: 'Company', value: company },
+            ],
+            interview: { application_id: applicationId, applied_on: record.applied_on, has_saved_reflection: false, has_saved_preparation: true },
           } })
+        },
+        readInterviewNote: (route, path) => {
+          requests.push(path)
+          return route.fulfill({ headers, json: { application_id: applicationId, event_id: interviewId, text: preparation, revision: 1 } })
         },
       })
       await navigation.getByRole('button', { name: 'Home', exact: true }).press('Enter')
@@ -696,7 +705,18 @@ for (const width of [1440, 900]) {
       await interviewAction.press('Enter')
       const dialog = page.getByRole('dialog')
       await expect(dialog.getByRole('heading', { name: interview.title, exact: true })).toBeVisible()
+      await expect(dialog.getByText(duration, { exact: true })).toBeVisible()
+      await expect(dialog.getByText(company, { exact: true })).toBeVisible()
+      await expect(dialog.locator(`time[datetime="${record.applied_on}"]`)).toBeVisible()
       expect(requests).toEqual([`/search/records/event/${interviewId}`])
+      const prep = dialog.getByRole('button', { name: prepare, exact: true })
+      await expect(prep).toBeVisible()
+      await page.screenshot({ path: testInfo.outputPath('b1-interview.png'), animations: 'disabled' })
+      await prep.press('Enter')
+      await expect(dialog.getByText(preparation, { exact: true })).toBeVisible()
+      expect(requests).toEqual([`/search/records/event/${interviewId}`, preparationPath])
+      await page.keyboard.press('Escape')
+      await expect(prep).toBeFocused()
       await dialog.getByRole('button', { name: close, exact: true }).press('Enter')
       await expect(interviewAction).toBeFocused()
       if (language === 'en') {

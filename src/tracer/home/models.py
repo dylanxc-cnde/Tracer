@@ -117,6 +117,7 @@ class InterviewNote(HomeModel):
 
 class InterviewApplicationLink(HomeModel):
     application_id: UUID
+    applied_on: date
     has_saved_reflection: bool
     has_saved_preparation: Literal[True] | None = Field(
         default=None, exclude_if=lambda value: value is None

@@ -266,15 +266,18 @@ def test_search_interview_detail_and_scoped_reflection_resolve_the_original_appl
         assert linked["card_missing"] is True
         assert linked["interview"] == {
             "application_id": first_app["application_id"],
+            "applied_on": first_app["applied_on"],
             "has_saved_reflection": True,
             "has_saved_preparation": True,
         }
         assert search_event(reopened, second)["interview"] == {
             "application_id": other_app["application_id"],
+            "applied_on": other_app["applied_on"],
             "has_saved_reflection": True,
         }
         assert search_event(reopened, same_app_unwritten)["interview"] == {
             "application_id": first_app["application_id"],
+            "applied_on": first_app["applied_on"],
             "has_saved_reflection": False,
         }
         assert "interview" not in search_event(reopened, legacy)
@@ -410,6 +413,7 @@ def test_exact_saved_preparation_survives_restore_and_shows_only_availability_in
             assert detail["card_missing"] is True
             assert detail["interview"] == {
                 "application_id": application["application_id"],
+                "applied_on": application["applied_on"],
                 "has_saved_reflection": False,
                 "has_saved_preparation": True,
             }
@@ -533,6 +537,7 @@ def test_unconfirmed_interview_relationship_or_reflection_never_exposes_private_
             if corruption == "blank reflection":
                 assert target.json()["interview"] == {
                     "application_id": original["application_id"],
+                    "applied_on": original["applied_on"],
                     "has_saved_reflection": False,
                     "has_saved_preparation": True,
                 }
