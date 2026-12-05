@@ -1,7 +1,8 @@
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
-import { confirmsWeeklyReview, currentReviewWeek, getWeeklyReview, isReviewWeek, addReviewDays,
+import { confirmsWeeklyReview, currentReviewWeek, getWeeklyReview, isReviewWeek, addReviewDays, berlinReviewDay,
   saveWeeklyReview, weeklyInterviewKey, WeeklyReviewError } from '../../home/api/weeklyReview'
-import type { SaveWeeklyReview, WeeklyProgress, WeeklyReviewErrorCode, WeeklyReviewFeedback, WeeklyReviewInterview, WeeklyReviewRead, WeeklyReviewReceipt } from '../../home/api/weeklyReview'
+import type { SaveWeeklyReview, WeeklyReviewEntry, WeeklyReviewErrorCode, WeeklyReviewFeedback, WeeklyReviewInterview, WeeklyReviewRead, WeeklyReviewReceipt } from '../../home/api/weeklyReview'
+import { daysUntil } from '../../home/briefDeadlines'
 import { SavedDecisionDetails } from '../../market/MarketSavedDecisions'
 import type { MarketDecision } from '../../market/decisions'
 import type { TrackingConditions } from '../../market/marketTracking'
@@ -28,29 +29,54 @@ const noteLimit = 2_000
 type ReviewDisplay = ReturnType<typeof useWeeklyReviewCopy>
 const progressLabels = { card: 'progressCard', application: 'progressApplication', event: 'progressInterview' } as const
 
-function WeekProgress({ items, onOpen, openingDisabled }: {
-  items: WeeklyProgress[]; onOpen: (record: WeeklyEvidenceRecord, trigger: HTMLButtonElement) => void; openingDisabled: boolean
+type WeekEntryControl = { onOpen: (record: WeeklyEvidenceRecord, trigger: HTMLButtonElement) => void; openingDisabled: boolean }
+
+function entryTarget(item: WeeklyReviewEntry): WeeklyEvidenceRecord {
+  return { target: { kind: item.kind, id: item.record_id }, expectedCard: item.card_key,
+    interviewApplication: item.interview_application_id ?? undefined }
+}
+
+function WeekEntries({ items, agenda = false, onOpen, openingDisabled }: WeekEntryControl & {
+  items: WeeklyReviewEntry[]; agenda?: boolean
 }) {
   const { copy, day } = useWeeklyReviewCopy()
   const heading = useId()
-  return <section className="weekly-review__progress" aria-labelledby={heading}>
-    <h3 id={heading}>{copy('weeklyProgress')}</h3>
+  const today = berlinReviewDay(new Date())
+  return <section className="weekly-review__progress" data-agenda={agenda || undefined} aria-labelledby={heading}>
+    <h3 id={heading}>{copy(agenda ? 'upcoming' : 'weeklyProgress')}</h3>
     <ol>
       {items.map(item => {
-        const label = copy(progressLabels[item.kind])
+        const label = copy(agenda ? (item.kind === 'event' ? 'agendaInterview' : 'agendaDeadline') : progressLabels[item.kind])
         const title = item.title ?? copy('progressUnknownJob')
+        const urgent = agenda && item.kind === 'card' && item.on >= today && daysUntil(item.on, today) <= 3
         return <li key={`${item.kind}:${item.record_id}`}>
           <time dateTime={item.on}>{day(item.on)}</time>
+          {agenda && <strong data-urgent={urgent || undefined}>{label}</strong>}
           <div>
-            <strong>{label}</strong>
             <button type="button" aria-label={`${label} · ${title}`} aria-haspopup="dialog" disabled={openingDisabled}
-              onClick={event => onOpen({ target: { kind: item.kind, id: item.record_id }, expectedCard: item.card_key,
-                interviewApplication: item.interview_application_id ?? undefined }, event.currentTarget)}>{title}</button>
+              onClick={event => onOpen(entryTarget(item), event.currentTarget)}>
+              {!agenda && <strong>{label}</strong>}
+              <span className="weekly-review__entry-title">{title}</span>
+            </button>
             {item.company && <span>{item.company}</span>}
           </div>
         </li>
       })}
     </ol>
+  </section>
+}
+
+function WeekNext({ item, onOpen, openingDisabled }: WeekEntryControl & { item: WeeklyReviewEntry }) {
+  const { copy, day } = useWeeklyReviewCopy()
+  const heading = useId()
+  const interview = item.kind === 'event'
+  return <section className="weekly-review__next" aria-labelledby={heading}>
+    <p>{copy('nextStep')}</p>
+    <h3 id={heading}>{copy(interview ? 'nextInterview' : 'agendaDeadline')}</h3>
+    {item.title && <strong>{item.title}</strong>}
+    <p>{item.company && `${item.company} · `}<time dateTime={item.on}>{day(item.on)}</time></p>
+    <button className="weekly-review__next-action" type="button" aria-haspopup="dialog" disabled={openingDisabled}
+      onClick={event => onOpen(entryTarget(item), event.currentTarget)}>{copy(interview ? 'openInterview' : 'openDeadlineJob')}</button>
   </section>
 }
 
@@ -176,6 +202,7 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
   const feedbackChanged = Boolean(draft?.feedbackKey && !pickedFeedback)
   const interviews = [...(data?.interviews ?? []), ...(data?.interviews_without_feedback ?? [])]
     .sort((a, b) => Date.parse(a.event.starts_at) - Date.parse(b.event.starts_at) || a.event.event_id.localeCompare(b.event.event_id))
+  const nextEntry = data?.upcoming?.find(item => item.kind === 'event') ?? data?.upcoming?.[0]
   const currentConditions = data?.tracking?.settings.conditions
   const nextConditions = currentConditions && { ...currentConditions, ...draft?.conditionEdits }
   const conditionConflicts = (['region', 'role'] as const).filter(field => {
@@ -393,7 +420,11 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
       {error && <p role="alert">{copy(error)}{data && copy('lastResult')}</p>}
       {notice && <p role="status">{copy(notice)}</p>}
       {data && <>
-        {!!data.progress?.length && <WeekProgress items={data.progress} onOpen={openRecord} openingDisabled={saving} />}
+        {(!!data.progress?.length || nextEntry) && <div className="weekly-review__summary">
+          {!!data.progress?.length && <WeekEntries items={data.progress} onOpen={openRecord} openingDisabled={saving} />}
+          {nextEntry && <WeekNext item={nextEntry} onOpen={openRecord} openingDisabled={saving} />}
+        </div>}
+        {!!data.upcoming?.length && <WeekEntries items={data.upcoming} agenda onOpen={openRecord} openingDisabled={saving} />}
         <section className="weekly-review__section" aria-label={copy('savedSection')}>
           <h3 ref={statusHeading} tabIndex={-1}>{copy('saved')}</h3>
           {data.reviews.length === 0 && <p>{copy('noSaved')}</p>}

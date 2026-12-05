@@ -13,9 +13,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tracer.api.app import create_app
+from tracer.postings.models.posting_card import PostingCard
+from tracer.postings.stores.posting_card_store import PostingCardStore
 from tracer.settings.api_key_store import ApiKeyStore
 from tracer.workspace_archive import WorkspaceArchiveError, export_workspace, restore_workspace, verify_workspace_archive
 
+from tests.api.factories import make_posting_details
 from tests.api.test_home_application_assessments import evaluate, save_card
 from tests.api.test_market_decisions import DECISIONS, prepare
 from tests.api.test_market_tracking import CONDITIONS, FIRST, REVIEW, SECOND, TRACKING, accept, configure, posting, snapshot, start_tracking
@@ -170,12 +173,23 @@ def test_weekly_progress_links_saved_jobs_application_dates_and_interviews(tmp_p
         headers = proof(client)
         original = application(client, applied_on=week)
         earlier = application(client, applied_on=week - timedelta(days=1))
-        session, _ = interview(client, original, "2027-02-25T12:00:00Z", "Private synthetic notes")
-        cancelled, _ = interview(client, earlier, "2027-02-26T12:00:00Z")
+        starts = datetime.combine(today + timedelta(days=3), time(9), BERLIN)
+        session, _ = interview(client, original, starts.isoformat(), "Private synthetic notes")
+        cancelled, _ = interview(client, earlier, (starts + timedelta(days=1)).isoformat())
         adjust(client, cancelled, cancelled=True)
+        deadline_cards = []
+        for offset in (2, -1, 31):
+            details = make_posting_details().model_dump(mode="json")
+            details["application_instructions"]["application_deadline"] = {
+                "value": (today + timedelta(days=offset)).isoformat(), "origin": "source",
+            }
+            card = PostingCard(import_key=uuid4(), posting=details, created_at=datetime.combine(week - timedelta(days=1), time(12), BERLIN))
+            PostingCardStore(database).add(card)
+            deadline_cards.append(card)
         before = database.read_bytes()
 
-        progress = read_week(client, headers, week)["progress"]
+        view = read_week(client, headers, week)
+        progress = view["progress"]
         assert [item["on"] for item in progress] == sorted(item["on"] for item in progress)
         by_record = {item["record_id"]: item for item in progress}
         assert set(by_record) == {original["card_key"], earlier["card_key"], original["application_id"], session["event_id"]}
@@ -185,7 +199,12 @@ def test_weekly_progress_links_saved_jobs_application_dates_and_interviews(tmp_p
         assert scheduled["interview_application_id"] == original["application_id"]
         assert scheduled["on"] == today.isoformat()
         assert scheduled["card_key"] == original["card_key"]
+        upcoming = view["upcoming"]
+        assert [item["record_id"] for item in upcoming] == [str(deadline_cards[0].card_key), session["event_id"]]
+        assert [item["on"] for item in upcoming] == [(today + timedelta(days=2)).isoformat(), starts.date().isoformat()]
+        assert upcoming[1]["interview_application_id"] == original["application_id"]
         assert "Private synthetic notes" not in json.dumps(progress)
+        assert "Private synthetic notes" not in json.dumps(upcoming)
         assert database.read_bytes() == before
 
 

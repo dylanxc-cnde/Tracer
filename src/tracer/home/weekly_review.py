@@ -156,11 +156,11 @@ class WeeklyReviewMarket(HomeModel):
     undated_handled_count: int = Field(strict=True, ge=0)
 
 
-WeeklyProgressKind = Literal["card", "application", "event"]
+WeeklyEntryKind = Literal["card", "application", "event"]
 
 
-class WeeklyProgress(HomeModel):
-    kind: WeeklyProgressKind
+class WeeklyReviewEntry(HomeModel):
+    kind: WeeklyEntryKind
     record_id: UUID
     card_key: UUID
     on: date
@@ -178,7 +178,8 @@ class WeeklyReviewWeek(HomeModel):
     reviews: tuple[WeeklyReview, ...]
     tracking: WeeklyReviewTracking | None
     market: WeeklyReviewMarket
-    progress: tuple[WeeklyProgress, ...] = Field(default=(), exclude_if=lambda items: not items)
+    progress: tuple[WeeklyReviewEntry, ...] = Field(default=(), exclude_if=lambda items: not items)
+    upcoming: tuple[WeeklyReviewEntry, ...] = Field(default=(), exclude_if=lambda items: not items)
 
 
 def _valid_calendar_week(week_start: date, today: date) -> bool:
@@ -193,9 +194,9 @@ def _in_week(event: ScheduleEvent, week_start: date) -> bool:
     return 0 <= (event.starts_at.astimezone(_BERLIN).date() - week_start).days < 7
 
 
-def _weekly_progress(
+def _weekly_entries(
     connection: sqlite3.Connection, week_start: date, linked_interviews: list[tuple[ScheduleEvent, WeeklyReviewApplication]],
-) -> tuple[WeeklyProgress, ...]:
+) -> tuple[tuple[WeeklyReviewEntry, ...], tuple[WeeklyReviewEntry, ...]]:
     cards = HomeStore._all(connection, "posting_cards", PostingCard)
     identity = {}
     for card in cards:
@@ -204,25 +205,36 @@ def _weekly_progress(
         company = visible_home_text(posting.company_name.value if posting.company_name else None)
         identity[card.card_key] = (title, company)
 
+    def entry(kind: WeeklyEntryKind, record_id: UUID, card_key: UUID, on: date, *,
+              interview_application_id: UUID | None = None, fallback_title: str | None = None) -> WeeklyReviewEntry:
+        title, company = identity.get(card_key, (None, None))
+        return WeeklyReviewEntry(
+            kind=kind, record_id=record_id, card_key=card_key, on=on, title=title or fallback_title, company=company,
+            interview_application_id=interview_application_id,
+        )
+
     progress = []
-
-    def add(kind: WeeklyProgressKind, record_id: UUID, card_key: UUID, on: date, *,
-            interview_application_id: UUID | None = None) -> None:
-        if 0 <= (on - week_start).days < 7:
-            title, company = identity.get(card_key, (None, None))
-            progress.append(WeeklyProgress(
-                kind=kind, record_id=record_id, card_key=card_key, on=on, title=title, company=company,
-                interview_application_id=interview_application_id,
-            ))
-
+    upcoming = []
+    now = datetime.now(_BERLIN)
+    today = now.date()
     for card in cards:
-        add("card", card.card_key, card.card_key, card.created_at.astimezone(_BERLIN).date())
+        progress.append(entry("card", card.card_key, card.card_key, card.created_at.astimezone(_BERLIN).date()))
+        deadline = card.posting.application_instructions.application_deadline
+        if deadline and 0 <= (deadline.value - today).days <= 30:
+            upcoming.append((datetime.combine(deadline.value, time.min, _BERLIN),
+                entry("card", card.card_key, card.card_key, deadline.value)))
     for application in HomeStore._all(connection, "home_applications", ApplicationRecord):
-        add("application", application.application_id, application.card_key, application.applied_on)
+        progress.append(entry("application", application.application_id, application.card_key, application.applied_on))
     for event, application in linked_interviews:
-        add("event", event.event_id, application.card_key, event.created_at.astimezone(_BERLIN).date(),
-            interview_application_id=application.application_id)
-    return tuple(sorted(progress, key=lambda item: item.on))
+        scheduled = event.starts_at.astimezone(_BERLIN).date()
+        fields = {"interview_application_id": application.application_id, "fallback_title": event.title}
+        progress.append(entry("event", event.event_id, application.card_key, event.created_at.astimezone(_BERLIN).date(), **fields))
+        if event.starts_at >= now and (scheduled - today).days <= 30:
+            upcoming.append((event.starts_at, entry("event", event.event_id, application.card_key, scheduled, **fields)))
+    return (
+        tuple(sorted((item for item in progress if 0 <= (item.on - week_start).days < 7), key=lambda item: item.on)),
+        tuple(item for _, item in sorted(upcoming, key=lambda pair: pair[0])),
+    )
 
 
 def _review_application(
@@ -509,12 +521,13 @@ class WeeklyReviewStore:
                 else:
                     without_feedback.append(WeeklyReviewInterview(event=event, application=application))
             saved_feedback = tuple(review.feedback for review in reviews if review.feedback is not None)
+            progress, upcoming = _weekly_entries(connection, week_start, active_interviews)
             return WeeklyReviewWeek(
                 week_start=week_start, week_revision=reviews[0].revision if reviews else 0,
                 interviews=tuple(interviews), interviews_without_feedback=tuple(without_feedback),
                 interview_decisions=_interview_decisions(connection, (*interviews, *without_feedback, *saved_feedback)),
                 reviews=reviews, tracking=tracking, market=_market_week(connection, week_start),
-                progress=_weekly_progress(connection, week_start, active_interviews),
+                progress=progress, upcoming=upcoming,
             )
 
     def save(self, week_start: date, request: SaveWeeklyReview) -> WeeklyReview:

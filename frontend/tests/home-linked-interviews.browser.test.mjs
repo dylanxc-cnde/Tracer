@@ -375,7 +375,7 @@ test('weekly review retains the draft across stale feedback and retries one scop
 })
 
 async function openWeeklyDraft(browser, width, interviews = [], withoutFeedback = [], {
-  locale, entry = 'Home', labels = {}, progress, extraRoutes = {},
+  locale, entry = 'Home', labels = {}, progress, upcoming, extraRoutes = {},
 } = {}) {
   const { page } = browser
   const workspaceFile = 'a'.repeat(64)
@@ -403,7 +403,7 @@ async function openWeeklyDraft(browser, width, interviews = [], withoutFeedback 
         week_start: week, week_revision: reviews.length, interviews: week === weekStart ? interviews : [],
         interviews_without_feedback: week === weekStart ? withoutFeedback : [],
         progress: week === weekStart ? progress : undefined,
-        reviews, tracking: { settings, latest },
+        upcoming, reviews, tracking: { settings, latest },
       } })
     },
     'POST /home/weekly-review': (route, request) => {
@@ -458,7 +458,9 @@ for (const { width, locale, entry, labels } of [
     refresh: 'Wochenrückblick aktualisieren', retry: 'Gespeicherte Woche lesen', error: 'Der Wochenrückblick konnte nicht geladen werden. Versuche es erneut.',
     note: 'Rückblick-Notiz', save: 'Rückblick speichern und Suchkriterien anwenden', dates: ['19. Okt. 2026', '25. Okt. 2026'],
     progress: 'Fortschritt dieser Woche', milestones: ['Stelle gespeichert', 'Bewerbung abgeschickt', 'Vorstellungsgespräch geplant'],
-    recordDialog: 'Suchergebnis', back: 'Zurück zum Wochenrückblick',
+    recordDialog: 'Suchergebnis', back: 'Zurück zum Wochenrückblick', upcoming: 'Anstehende Fristen und Gespräche',
+    agenda: ['Bewerbungsfrist', 'Vorstellungsgespräch'], next: 'Nächstes Vorstellungsgespräch vorbereiten',
+    openInterview: 'Gespeichertes Gespräch öffnen', interviewDialog: 'Gespeichertes Vorstellungsgespräch',
   } },
   { width: 900, locale: 'fr', entry: 'Activity', labels: {
     Home: 'Bilan de la semaine', Activity: 'Faire le bilan de la semaine', home: 'Accueil', activity: 'Activité',
@@ -467,7 +469,9 @@ for (const { width, locale, entry, labels } of [
     refresh: 'Actualiser le bilan', retry: 'Relire la semaine enregistrée', error: 'Impossible de charger le bilan de la semaine. Réessayez.',
     note: 'Note du bilan', save: 'Enregistrer le bilan et appliquer les critères', dates: ['19 oct. 2026', '25 oct. 2026'],
     progress: 'Avancement de la semaine', milestones: ['Offre enregistrée', 'Candidature envoyée', 'Entretien planifié'],
-    recordDialog: 'Résultat de recherche', back: 'Revenir au bilan de la semaine',
+    recordDialog: 'Résultat de recherche', back: 'Revenir au bilan de la semaine', upcoming: 'Échéances et entretiens à venir',
+    agenda: ['Date limite de candidature', 'Entretien'], next: 'Préparer le prochain entretien',
+    openInterview: 'Ouvrir l’entretien enregistré', interviewDialog: 'Entretien enregistré',
   } },
 ]) {
   test(`B1 weekly progress opens the same application in ${locale} at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
@@ -482,24 +486,39 @@ for (const { width, locale, entry, labels } of [
     const progress = milestones.map(([kind, record_id, on, interview_application_id]) => ({
       kind, record_id, on, interview_application_id, card_key: CARD_KEY, title: JOB, company,
     }))
+    const upcoming = [{ ...progress[0], on: '2026-11-30' }, { ...progress[2], on: '2026-12-01' }]
     const detailReads = []
     const { dialog, attempts, unexpected } = await openWeeklyDraft({ page, context, baseURL }, width, [], [], {
-      locale, entry, labels, progress, extraRoutes: {
+      locale, entry, labels, progress, upcoming, extraRoutes: {
         [`GET /search/records/application/${APPLICATION_ID}`]: (route, request) => {
           detailReads.push(request.headers()[EXPECTED_FILE])
           return route.fulfill({ headers: workspaceReceipt('a'.repeat(64)), json: {
             type: 'application', id: APPLICATION_ID, title: JOB, source: 'Home', fields: [], card_key: CARD_KEY, card_missing: false,
           } })
         },
+        [`GET /search/records/event/${eventId}`]: (route, request) => {
+          detailReads.push(request.headers()[EXPECTED_FILE])
+          return route.fulfill({ headers: workspaceReceipt('a'.repeat(64)), json: {
+            type: 'event', id: eventId, title: FIRST, source: 'Home',
+            fields: [{ label: 'Starts at', value: '2026-12-01T09:00:00Z' }], card_key: CARD_KEY, card_missing: false,
+            interview: { application_id: APPLICATION_ID, applied_on: '2026-10-21', has_saved_reflection: false },
+          } })
+        },
       },
     })
     const section = dialog.getByRole('region', { name: labels.progress, exact: true })
+    const next = dialog.getByRole('region', { name: labels.next, exact: true })
+    const agenda = dialog.getByRole('region', { name: labels.upcoming, exact: true })
+    await expect(agenda.locator('li strong')).toHaveText(labels.agenda)
+    await expect(agenda.locator('[data-urgent]')).toHaveText(labels.agenda[0])
     await expect(section.locator('li strong')).toHaveText(labels.milestones)
     await expect(section.locator('li time')).toHaveCount(3)
     await expect(section.getByText(company, { exact: true })).toHaveCount(3)
     const application = section.getByRole('button', { name: `${labels.milestones[1]} · ${JOB}`, exact: true })
     expect(detailReads).toHaveLength(0)
     await section.scrollIntoViewIfNeeded()
+    await expect(next).toBeInViewport({ ratio: 1 })
+    await expect(agenda).toBeInViewport({ ratio: 1 })
     await page.screenshot({ path: testInfo.outputPath('weekly-progress.png'), animations: 'disabled' })
     await application.press('Enter')
     const detail = page.getByRole('dialog', { name: labels.recordDialog, exact: true })
@@ -507,7 +526,13 @@ for (const { width, locale, entry, labels } of [
     await expect(detail.getByRole('button', { name: labels.back, exact: true })).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(application).toBeFocused()
-    expect(detailReads).toEqual(['a'.repeat(64)])
+    const openInterview = next.getByRole('button', { name: labels.openInterview, exact: true })
+    await openInterview.press('Enter')
+    await expect(page.getByRole('dialog', { name: labels.interviewDialog, exact: true })
+      .getByRole('heading', { name: FIRST, exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(openInterview).toBeFocused()
+    expect(detailReads).toEqual(['a'.repeat(64), 'a'.repeat(64)])
     expect(attempts).toEqual([])
     expect(unexpected).toEqual([])
   })
