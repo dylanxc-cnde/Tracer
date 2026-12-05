@@ -19,6 +19,10 @@ export type WeeklyReviewInterview = {
   application: WeeklyReviewApplication
 }
 export type WeeklyReviewFeedback = WeeklyReviewInterview & { reflection: { text: string; revision: number } }
+export type WeeklyProgress = {
+  kind: 'card' | 'application' | 'event'; record_id: string; card_key: string; on: string
+  title: string | null; company: string | null; interview_application_id: string | null
+}
 export type WeeklyReviewReceipt = {
   operation_id: string
   week_start: string
@@ -41,6 +45,7 @@ export type WeeklyReviewRead = {
   reviews: WeeklyReviewReceipt[]
   tracking: { settings: TrackingSettings; latest: TrackingSnapshot } | null
   market?: WeeklyReviewMarket
+  progress?: WeeklyProgress[]
 }
 export type WeeklyReviewMarket = {
   handled: { handled_at: string; item: TrackingReviewItem; applications: WeeklyReviewApplication[]; decision_ids: string[] }[]
@@ -184,7 +189,15 @@ function reviewRead(v: unknown, week: string): v is WeeklyReviewRead {
   return new Set(currentSessions.map(item => item.event.event_id)).size === currentSessions.length &&
     reviews.length === v.week_revision && new Set(reviews.map(item => item.operation_id)).size === reviews.length &&
     (v.tracking === null || tracking(v.tracking)) && (v.market === undefined || marketActivity(v.market, week)) &&
+    (v.progress === undefined || (Array.isArray(v.progress) && v.progress.every(item => weekProgress(item, week)))) &&
     (v.interview_decisions === undefined || interviewDecisions(v.interview_decisions, linked))
+}
+
+function weekProgress(value: unknown, week: string): value is WeeklyProgress {
+  return record(value) && (value.kind === 'card' || value.kind === 'application' || value.kind === 'event') &&
+    isUuid(value.record_id) && isUuid(value.card_key) && isApplicationDate(value.on) &&
+    value.on >= week && value.on < addReviewDays(week, 7) && nullableText(value.title) && nullableText(value.company) &&
+    (value.kind === 'event' ? isUuid(value.interview_application_id) : value.interview_application_id === null)
 }
 
 export function confirmsWeeklyReview(received: WeeklyReviewReceipt, request: SaveWeeklyReview) {

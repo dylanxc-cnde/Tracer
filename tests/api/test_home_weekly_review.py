@@ -162,6 +162,33 @@ def test_weekly_review_earliest_saved_monday_remains_readable_and_portable(tmp_p
         assert read_week(client, proof(client), date.min)["reviews"] == [review]
 
 
+def test_weekly_progress_links_saved_jobs_application_dates_and_interviews(tmp_path):
+    database = tmp_path / "work.sqlite3"
+    today = datetime.now(BERLIN).date()
+    week = today - timedelta(days=today.weekday())
+    with open_workspace(database) as client:
+        headers = proof(client)
+        original = application(client, applied_on=week)
+        earlier = application(client, applied_on=week - timedelta(days=1))
+        session, _ = interview(client, original, "2027-02-25T12:00:00Z", "Private synthetic notes")
+        cancelled, _ = interview(client, earlier, "2027-02-26T12:00:00Z")
+        adjust(client, cancelled, cancelled=True)
+        before = database.read_bytes()
+
+        progress = read_week(client, headers, week)["progress"]
+        assert [item["on"] for item in progress] == sorted(item["on"] for item in progress)
+        by_record = {item["record_id"]: item for item in progress}
+        assert set(by_record) == {original["card_key"], earlier["card_key"], original["application_id"], session["event_id"]}
+        assert by_record[original["card_key"]]["kind"] == "card"
+        assert by_record[original["application_id"]]["on"] == week.isoformat()
+        scheduled = by_record[session["event_id"]]
+        assert scheduled["interview_application_id"] == original["application_id"]
+        assert scheduled["on"] == today.isoformat()
+        assert scheduled["card_key"] == original["card_key"]
+        assert "Private synthetic notes" not in json.dumps(progress)
+        assert database.read_bytes() == before
+
+
 def test_weekly_review_captures_reflection_and_exact_application_then_restores(tmp_path):
     database = tmp_path / "original" / "tracer.sqlite3"
     before_week = datetime.now(BERLIN).date()

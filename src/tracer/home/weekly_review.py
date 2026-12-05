@@ -3,7 +3,7 @@ import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -17,14 +17,15 @@ from tracer.market.models import (
 )
 from tracer.market.service import MarketObservationService, MarketTrackingError
 from tracer.market.store import MarketObservationStore, StoredMarketTracking
+from tracer.postings.models.posting_card import PostingCard
 from tracer.postings.stores.workspace_transaction import posting_transaction
 from tracer.settings.workspace_file import ProfileWorkspaceFile
 
 from .models import (
     ApplicationAssessmentReference, ApplicationCreation, ApplicationRecord, CreateEventRequest,
-    HomeModel, InterviewNote, ScheduleEvent, has_visible_application_material_text,
+    HomeModel, InterviewNote, ScheduleEvent, has_visible_application_material_text, visible_home_text,
 )
-from .store import HomeStore
+from .store import HomeStore, _saved_card_title
 
 
 _BERLIN = ZoneInfo("Europe/Berlin")
@@ -155,6 +156,19 @@ class WeeklyReviewMarket(HomeModel):
     undated_handled_count: int = Field(strict=True, ge=0)
 
 
+WeeklyProgressKind = Literal["card", "application", "event"]
+
+
+class WeeklyProgress(HomeModel):
+    kind: WeeklyProgressKind
+    record_id: UUID
+    card_key: UUID
+    on: date
+    title: str | None
+    company: str | None
+    interview_application_id: UUID | None = None
+
+
 class WeeklyReviewWeek(HomeModel):
     week_start: date
     week_revision: int = Field(strict=True, ge=0)
@@ -164,6 +178,7 @@ class WeeklyReviewWeek(HomeModel):
     reviews: tuple[WeeklyReview, ...]
     tracking: WeeklyReviewTracking | None
     market: WeeklyReviewMarket
+    progress: tuple[WeeklyProgress, ...] = Field(default=(), exclude_if=lambda items: not items)
 
 
 def _valid_calendar_week(week_start: date, today: date) -> bool:
@@ -176,6 +191,38 @@ def accepts_week(week_start: date, today: date) -> bool:
 
 def _in_week(event: ScheduleEvent, week_start: date) -> bool:
     return 0 <= (event.starts_at.astimezone(_BERLIN).date() - week_start).days < 7
+
+
+def _weekly_progress(
+    connection: sqlite3.Connection, week_start: date, linked_interviews: list[tuple[ScheduleEvent, WeeklyReviewApplication]],
+) -> tuple[WeeklyProgress, ...]:
+    cards = HomeStore._all(connection, "posting_cards", PostingCard)
+    identity = {}
+    for card in cards:
+        posting = card.posting.identity
+        title = _saved_card_title(card.posting_alias, posting.position_title.value if posting.position_title else None)
+        company = visible_home_text(posting.company_name.value if posting.company_name else None)
+        identity[card.card_key] = (title, company)
+
+    progress = []
+
+    def add(kind: WeeklyProgressKind, record_id: UUID, card_key: UUID, on: date, *,
+            interview_application_id: UUID | None = None) -> None:
+        if 0 <= (on - week_start).days < 7:
+            title, company = identity.get(card_key, (None, None))
+            progress.append(WeeklyProgress(
+                kind=kind, record_id=record_id, card_key=card_key, on=on, title=title, company=company,
+                interview_application_id=interview_application_id,
+            ))
+
+    for card in cards:
+        add("card", card.card_key, card.card_key, card.created_at.astimezone(_BERLIN).date())
+    for application in HomeStore._all(connection, "home_applications", ApplicationRecord):
+        add("application", application.application_id, application.card_key, application.applied_on)
+    for event, application in linked_interviews:
+        add("event", event.event_id, application.card_key, event.created_at.astimezone(_BERLIN).date(),
+            interview_application_id=application.application_id)
+    return tuple(sorted(progress, key=lambda item: item.on))
 
 
 def _review_application(
@@ -449,9 +496,12 @@ class WeeklyReviewStore:
             reviews = _read_weeks(connection, week_start)
             interviews = []
             without_feedback = []
+            active_interviews = []
             for event, _, reflection, application in sorted(
                 _linked_interviews(connection), key=lambda row: (row[0].starts_at, row[0].event_id),
             ):
+                if not event.cancelled:
+                    active_interviews.append((event, application))
                 if not _in_week(event, week_start):
                     continue
                 if reflection is not None and has_visible_application_material_text(reflection.text):
@@ -464,6 +514,7 @@ class WeeklyReviewStore:
                 interviews=tuple(interviews), interviews_without_feedback=tuple(without_feedback),
                 interview_decisions=_interview_decisions(connection, (*interviews, *without_feedback, *saved_feedback)),
                 reviews=reviews, tracking=tracking, market=_market_week(connection, week_start),
+                progress=_weekly_progress(connection, week_start, active_interviews),
             )
 
     def save(self, week_start: date, request: SaveWeeklyReview) -> WeeklyReview:

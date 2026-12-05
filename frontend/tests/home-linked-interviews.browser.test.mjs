@@ -374,7 +374,9 @@ test('weekly review retains the draft across stale feedback and retries one scop
   expect(unexpected).toEqual([])
 })
 
-async function openWeeklyDraft(browser, width, interviews = [], withoutFeedback = [], { locale, entry = 'Home', labels = {} } = {}) {
+async function openWeeklyDraft(browser, width, interviews = [], withoutFeedback = [], {
+  locale, entry = 'Home', labels = {}, progress, extraRoutes = {},
+} = {}) {
   const { page } = browser
   const workspaceFile = 'a'.repeat(64)
   const weekStart = '2026-10-19'
@@ -400,6 +402,7 @@ async function openWeeklyDraft(browser, width, interviews = [], withoutFeedback 
       return route.fulfill({ headers: workspaceReceipt(workspaceFile), json: {
         week_start: week, week_revision: reviews.length, interviews: week === weekStart ? interviews : [],
         interviews_without_feedback: week === weekStart ? withoutFeedback : [],
+        progress: week === weekStart ? progress : undefined,
         reviews, tracking: { settings, latest },
       } })
     },
@@ -422,6 +425,7 @@ async function openWeeklyDraft(browser, width, interviews = [], withoutFeedback 
       reviews.unshift(review)
       return route.fulfill({ headers: workspaceReceipt(workspaceFile), json: review })
     },
+    ...extraRoutes,
   } })
   if (locale) await page.locator('.app-shell__language').selectOption(locale)
   if (entry === 'Activity') await page.getByRole('button', { name: labels.activity, exact: true }).press('Enter')
@@ -453,6 +457,8 @@ for (const { width, locale, entry, labels } of [
     empty: 'Für diese Woche wurde noch kein Rückblick gespeichert.', interviews: 'Für diese Woche sind keine Gespräche verknüpft.',
     refresh: 'Wochenrückblick aktualisieren', retry: 'Gespeicherte Woche lesen', error: 'Der Wochenrückblick konnte nicht geladen werden. Versuche es erneut.',
     note: 'Rückblick-Notiz', save: 'Rückblick speichern und Suchkriterien anwenden', dates: ['19. Okt. 2026', '25. Okt. 2026'],
+    progress: 'Fortschritt dieser Woche', milestones: ['Stelle gespeichert', 'Bewerbung abgeschickt', 'Vorstellungsgespräch geplant'],
+    recordDialog: 'Suchergebnis', back: 'Zurück zum Wochenrückblick',
   } },
   { width: 900, locale: 'fr', entry: 'Activity', labels: {
     Home: 'Bilan de la semaine', Activity: 'Faire le bilan de la semaine', home: 'Accueil', activity: 'Activité',
@@ -460,8 +466,52 @@ for (const { width, locale, entry, labels } of [
     empty: 'Aucun bilan enregistré pour cette semaine.', interviews: 'Aucun entretien associé cette semaine.',
     refresh: 'Actualiser le bilan', retry: 'Relire la semaine enregistrée', error: 'Impossible de charger le bilan de la semaine. Réessayez.',
     note: 'Note du bilan', save: 'Enregistrer le bilan et appliquer les critères', dates: ['19 oct. 2026', '25 oct. 2026'],
+    progress: 'Avancement de la semaine', milestones: ['Offre enregistrée', 'Candidature envoyée', 'Entretien planifié'],
+    recordDialog: 'Résultat de recherche', back: 'Revenir au bilan de la semaine',
   } },
 ]) {
+  test(`B1 weekly progress opens the same application in ${locale} at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+    const company = 'Synthetische Stadtwerke'
+    const eventId = 'a0000000-0000-4000-8000-000000000070'
+    const milestones = [
+      ['card', CARD_KEY, '2026-10-20', null],
+      ['application', APPLICATION_ID, '2026-10-21', null],
+      ['event', eventId, '2026-10-22', APPLICATION_ID],
+    ]
+    const progress = milestones.map(([kind, record_id, on, interview_application_id]) => ({
+      kind, record_id, on, interview_application_id, card_key: CARD_KEY, title: JOB, company,
+    }))
+    const detailReads = []
+    const { dialog, attempts, unexpected } = await openWeeklyDraft({ page, context, baseURL }, width, [], [], {
+      locale, entry, labels, progress, extraRoutes: {
+        [`GET /search/records/application/${APPLICATION_ID}`]: (route, request) => {
+          detailReads.push(request.headers()[EXPECTED_FILE])
+          return route.fulfill({ headers: workspaceReceipt('a'.repeat(64)), json: {
+            type: 'application', id: APPLICATION_ID, title: JOB, source: 'Home', fields: [], card_key: CARD_KEY, card_missing: false,
+          } })
+        },
+      },
+    })
+    const section = dialog.getByRole('region', { name: labels.progress, exact: true })
+    await expect(section.locator('li strong')).toHaveText(labels.milestones)
+    await expect(section.locator('li time')).toHaveCount(3)
+    await expect(section.getByText(company, { exact: true })).toHaveCount(3)
+    const application = section.getByRole('button', { name: `${labels.milestones[1]} · ${JOB}`, exact: true })
+    expect(detailReads).toHaveLength(0)
+    await section.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath('weekly-progress.png'), animations: 'disabled' })
+    await application.press('Enter')
+    const detail = page.getByRole('dialog', { name: labels.recordDialog, exact: true })
+    await expect(detail.getByRole('heading', { name: JOB, exact: true })).toBeVisible()
+    await expect(detail.getByRole('button', { name: labels.back, exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(application).toBeFocused()
+    expect(detailReads).toEqual(['a'.repeat(64)])
+    expect(attempts).toEqual([])
+    expect(unexpected).toEqual([])
+  })
+
   test(`Weekly review localizes the ${entry} journey in ${locale} at ${width}×1000`, async ({ page, context, baseURL }) => {
     const { open, dialog, note, save, attempts, failNextRead, unexpected } = await openWeeklyDraft(
       { page, context, baseURL }, width, [], [], { locale, entry, labels })

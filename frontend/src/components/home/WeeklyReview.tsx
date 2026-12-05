@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { confirmsWeeklyReview, currentReviewWeek, getWeeklyReview, isReviewWeek, addReviewDays,
   saveWeeklyReview, weeklyInterviewKey, WeeklyReviewError } from '../../home/api/weeklyReview'
-import type { SaveWeeklyReview, WeeklyReviewErrorCode, WeeklyReviewFeedback, WeeklyReviewInterview, WeeklyReviewRead, WeeklyReviewReceipt } from '../../home/api/weeklyReview'
+import type { SaveWeeklyReview, WeeklyProgress, WeeklyReviewErrorCode, WeeklyReviewFeedback, WeeklyReviewInterview, WeeklyReviewRead, WeeklyReviewReceipt } from '../../home/api/weeklyReview'
 import { SavedDecisionDetails } from '../../market/MarketSavedDecisions'
 import type { MarketDecision } from '../../market/decisions'
 import type { TrackingConditions } from '../../market/marketTracking'
@@ -26,6 +26,33 @@ export type WeeklyReviewSession = {
 }
 const noteLimit = 2_000
 type ReviewDisplay = ReturnType<typeof useWeeklyReviewCopy>
+const progressLabels = { card: 'progressCard', application: 'progressApplication', event: 'progressInterview' } as const
+
+function WeekProgress({ items, onOpen, openingDisabled }: {
+  items: WeeklyProgress[]; onOpen: (record: WeeklyEvidenceRecord, trigger: HTMLButtonElement) => void; openingDisabled: boolean
+}) {
+  const { copy, day } = useWeeklyReviewCopy()
+  const heading = useId()
+  return <section className="weekly-review__progress" aria-labelledby={heading}>
+    <h3 id={heading}>{copy('weeklyProgress')}</h3>
+    <ol>
+      {items.map(item => {
+        const label = copy(progressLabels[item.kind])
+        const title = item.title ?? copy('progressUnknownJob')
+        return <li key={`${item.kind}:${item.record_id}`}>
+          <time dateTime={item.on}>{day(item.on)}</time>
+          <div>
+            <strong>{label}</strong>
+            <button type="button" aria-label={`${label} · ${title}`} aria-haspopup="dialog" disabled={openingDisabled}
+              onClick={event => onOpen({ target: { kind: item.kind, id: item.record_id }, expectedCard: item.card_key,
+                interviewApplication: item.interview_application_id ?? undefined }, event.currentTarget)}>{title}</button>
+            {item.company && <span>{item.company}</span>}
+          </div>
+        </li>
+      })}
+    </ol>
+  </section>
+}
 
 function feedbackKey(feedback: WeeklyReviewFeedback) {
   return `${weeklyInterviewKey(feedback)}:${feedback.reflection.revision}`
@@ -366,6 +393,7 @@ export function WeeklyReview({ workspaceFile, session, onClose, onOpenApplicatio
       {error && <p role="alert">{copy(error)}{data && copy('lastResult')}</p>}
       {notice && <p role="status">{copy(notice)}</p>}
       {data && <>
+        {!!data.progress?.length && <WeekProgress items={data.progress} onOpen={openRecord} openingDisabled={saving} />}
         <section className="weekly-review__section" aria-label={copy('savedSection')}>
           <h3 ref={statusHeading} tabIndex={-1}>{copy('saved')}</h3>
           {data.reviews.length === 0 && <p>{copy('noSaved')}</p>}
