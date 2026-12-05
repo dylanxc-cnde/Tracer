@@ -62,9 +62,14 @@ export type ActivityApplicationStatus = {
   application_id?: string; applied_on?: string; assessment?: ApplicationAssessment | null
   transition_origin?: { application_id: string; transition_id: string }
 }
+export type ActivityApplicationDetail = ActivityLinkedJob & {
+  application_id: string; company: string | null; applied_on: string; status: ApplicationStatus
+  next_interview: Pick<ScheduleEvent, 'event_id' | 'title' | 'starts_at'> | null
+}
 export type HomeActivityData = {
   events: ActivityEvent[]; recording_started_at: string | null; linked_jobs?: ActivityLinkedJob[]
   application_statuses?: ActivityApplicationStatus[]
+  application_detail?: ActivityApplicationDetail | null
   interview_origins?: {
     activity_id: string; event_id: string; application_id: string; title?: string; starts_at?: string; adjusted_revision?: number; cancelled?: boolean
     recorded_title?: string; recorded_starts_at?: string; recorded_cancelled?: boolean

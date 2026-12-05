@@ -1171,6 +1171,7 @@ class HomeStore:
         include_application_statuses: bool = False,
         include_application_origins: bool = False,
         include_interview_origins: bool = False,
+        application_id: UUID | None = None,
         workspace_file: ProfileWorkspaceFile | None = None,
     ) -> dict:
         with posting_transaction(self.database_path, workspace_file) as connection:
@@ -1199,7 +1200,72 @@ class HomeStore:
                     in_window,
                     Counter(event.event_id for event in events),
                 )
+            if application_id is not None:
+                activity["application_detail"] = self._activity_application_detail(
+                    connection, application_id
+                )
             return activity
+
+    @classmethod
+    def _activity_application_detail(cls, connection: sqlite3.Connection, application_id: UUID) -> dict | None:
+        if not cls._exists(connection, "home_applications"):
+            return None
+        try:
+            application = cls._get(connection, "home_applications", "application_id", application_id, ApplicationRecord)
+        except HomeError:
+            return None
+        if application.application_id != application_id:
+            return None
+
+        card_key = str(application.card_key)
+        card = None
+        if cls._exists(connection, "posting_cards"):
+            card = connection.execute(
+                "SELECT CASE WHEN typeof(position_title) = 'text' THEN position_title END, "
+                "CASE WHEN typeof(company_name) = 'text' THEN company_name END, "
+                "CASE WHEN json_valid(payload_json) THEN "
+                "CASE WHEN json_type(payload_json, '$.posting_alias') = 'text' "
+                "THEN json_extract(payload_json, '$.posting_alias') END END "
+                "FROM posting_cards WHERE card_key=?", (card_key,),
+            ).fetchone()
+
+        interview = cls._next_application_interview(connection, application_id, card_key)
+        return {
+            "application_id": application_id,
+            "card_key": application.card_key,
+            "card_title": _saved_card_title(card[2], card[0]) if card else None,
+            "company": visible_home_text(card[1]) if card else None,
+            "card_missing": card is None,
+            "applied_on": application.applied_on,
+            "status": application.status,
+            "next_interview": interview.model_dump(include={"event_id", "title", "starts_at"}) if interview else None,
+        }
+
+    @classmethod
+    def _next_application_interview(
+        cls, connection: sqlite3.Connection, application_id: UUID, card_key: str,
+    ) -> ScheduleEvent | None:
+        if not cls._exists(connection, "home_application_interviews"):
+            return None
+        rows = connection.execute(
+            """
+            SELECT e.event_id, e.payload_json, e.request_json
+            FROM home_application_interviews AS i
+            JOIN home_events AS e ON e.event_id=i.event_id
+            WHERE i.application_id=?
+            """,
+            (str(application_id),),
+        )
+        now = datetime.now(timezone.utc)
+        upcoming = []
+        for event_id, payload, receipt in rows:
+            try:
+                event, _ = cls._verified_linked_interview(application_id, card_key, event_id, payload, receipt)
+            except (sqlite3.DatabaseError, ValidationError):
+                continue
+            if not event.cancelled and event.starts_at >= now:
+                upcoming.append(event)
+        return min(upcoming, key=lambda event: (event.starts_at, event.event_id), default=None)
 
     @staticmethod
     def _activity_recording_matches(

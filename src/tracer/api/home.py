@@ -158,6 +158,7 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
         include_application_statuses: bool = False,
         include_application_origins: bool = False,
         include_interview_origins: bool = False,
+        application_id: UUID | None = None,
         expected_workspace_file: ExpectedCardEditWorkspaceFile = None,
     ) -> dict:
         if start >= end:
@@ -170,6 +171,7 @@ def create_home_router(*, database_path: Path, settings_store: SettingsStore) ->
                 include_application_statuses=include_application_statuses,
                 include_application_origins=include_application_origins,
                 include_interview_origins=include_interview_origins,
+                application_id=application_id,
                 workspace_file=file,
             ),
             response,

@@ -620,6 +620,109 @@ test('Activity reveals the original application after it leaves the prior status
   expect(unexpected).toEqual([])
 })
 
+for (const width of [1440, 900]) {
+  for (const [language, applications, view, details, progress, next, open, close, back] of [
+    ['en', 'Applications', 'View application activity', 'Application details', 'Progress history', 'Next interview', 'Open interview', 'Close interview', 'Back to applications'],
+    ['zh-CN', '申请', '查看申请进展', '申请详情', '进展记录', '下一场面试', '打开面试', '关闭面试', '返回申请'],
+    ['de', 'Bewerbungen', 'Bewerbungsverlauf ansehen', 'Bewerbungsdetails', 'Bewerbungsverlauf', 'Nächstes Vorstellungsgespräch', 'Gespräch öffnen', 'Gespräch schließen', 'Zurück zu den Bewerbungen'],
+    ['fr', 'Candidatures', 'Voir l’activité de la candidature', 'Détails de la candidature', 'Historique de la candidature', 'Prochain entretien', 'Ouvrir l’entretien', 'Fermer l’entretien', 'Revenir aux candidatures'],
+  ]) {
+    test(`B1 application details connect progress and the next interview in ${language} at ${width}×1000`, async ({ page, context, baseURL }, testInfo) => {
+      await page.setViewportSize({ width, height: 1000 })
+      await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+      const applicationId = operation(160, 'application_recorded', RANGE.from).event_id
+      const otherId = operation(161, 'application_recorded', RANGE.from).event_id
+      const interviewId = operation(162, 'event_recorded', RANGE.from).event_id
+      const submitted = { ...operation(163, 'application_recorded', '2026-12-20T10:00:00Z', CARD_KEY),
+        subject_key: `application_recorded:${applicationId}` }
+      const unrelated = { ...operation(164, 'application_recorded', '2026-12-29T12:00:00Z', CARD_KEY),
+        subject_key: `application_recorded:${otherId}` }
+      const scheduled = { ...operation(165, 'event_recorded', '2026-12-30T12:00:00Z', CARD_KEY),
+        subject_key: `event_recorded:${interviewId}` }
+      const record = { application_id: applicationId, card_key: CARD_KEY, status: 'interviewing', applied_on: '2026-12-20',
+        created_at: submitted.occurred_at, updated_at: scheduled.occurred_at }
+      const interview = { event_id: interviewId, title: 'Gespräch mit der Fachabteilung (DEMO)', starts_at: '2027-01-04T10:00:00Z' }
+      const company = 'Atelier für Verkehrsdaten · Réseau urbain (DEMO)'
+      const headers = workspaceReceipt(APPLICATION_WORKSPACE_FILE)
+      const requests = []
+      const { navigation, activityReads, unexpected } = await openWorkspace({ page, context, baseURL }, {
+        readCard: route => route.fulfill({ headers, json: CARD }),
+        readOverview: route => route.fulfill({ headers, json: {
+          today: { tasks: [], completed_count: 0, completed_tasks: [], events: [] }, upcoming: { tasks: [], events: [] },
+          your_search: { active: 1, awaiting_reply: 0, interviews: 1 }, recent_jobs: [], recent_activity: [],
+          applications: [{ record, card_title: JOB_TITLE, card_missing: false }],
+          ai_usage: { status: 'not_recorded', tokens: null, estimated_cost_usd: null, providers: [] },
+        } }),
+        readActivity: (route, query) => route.fulfill({ headers, json: {
+          events: [submitted, unrelated, scheduled].filter(event => event.occurred_at >= query.from), recording_started_at: RANGE.from,
+          application_statuses: [submitted, unrelated].map((event, index) => ({ event_id: event.event_id,
+            status: 'applied', application_id: index === 0 ? applicationId : otherId, applied_on: record.applied_on })),
+          interview_origins: [{ activity_id: scheduled.event_id, application_id: applicationId, ...interview }],
+          ...(query.application_id === applicationId && { application_detail: {
+            ...record, card_title: JOB_TITLE, card_missing: false, company, next_interview: interview,
+          } }),
+        } }),
+        readSavedRecord: (route, path) => {
+          requests.push(path)
+          return route.fulfill({ headers, json: {
+            type: 'event', id: interviewId, card_key: CARD_KEY, card_missing: false, source: 'Home', title: interview.title,
+            fields: [{ label: 'Starts at', value: interview.starts_at }],
+            interview: { application_id: applicationId, has_saved_reflection: false },
+          } })
+        },
+      })
+      await navigation.getByRole('button', { name: 'Home', exact: true }).press('Enter')
+      await page.locator('.app-shell__language').selectOption(language)
+      const main = page.getByRole('main')
+      await main.getByText(`${applications} (1)`, { exact: true }).press('Enter')
+      const origin = main.getByRole('button', { name: view, exact: true })
+      await origin.press('Enter')
+
+      await expect(main.getByRole('heading', { name: details, level: 1 })).toBeFocused()
+      const summary = main.getByRole('region', { name: JOB_TITLE, exact: true })
+      await expect(summary.getByText(company, { exact: true })).toBeVisible()
+      await expect(summary.locator('time')).toHaveAttribute('datetime', record.applied_on)
+      await expect(summary.locator('time')).not.toHaveText(record.applied_on)
+      await expect(main.getByRole('heading', { name: progress, level: 2 })).toBeVisible()
+      await expect(main.getByRole('listitem')).toHaveCount(2)
+      const nextInterview = main.getByRole('region', { name: next, exact: true })
+      await expect(nextInterview.getByText(interview.title)).toBeVisible()
+      expect((await summary.boundingBox())?.y).toBe((await nextInterview.boundingBox())?.y)
+      expect(await main.evaluate(element => element.scrollWidth === element.clientWidth)).toBe(true)
+      expect(activityReads.find(query => query.application_id)).toEqual({ ...RANGE, application_id: applicationId })
+      expect(requests).toEqual([])
+      await page.screenshot({ path: testInfo.outputPath('b1-application.png'), animations: 'disabled' })
+      const interviewAction = nextInterview.getByRole('button', { name: open, exact: true })
+      await interviewAction.press('Enter')
+      const dialog = page.getByRole('dialog')
+      await expect(dialog.getByRole('heading', { name: interview.title, exact: true })).toBeVisible()
+      expect(requests).toEqual([`/search/records/event/${interviewId}`])
+      await dialog.getByRole('button', { name: close, exact: true }).press('Enter')
+      await expect(interviewAction).toBeFocused()
+      if (language === 'en') {
+        const range = main.getByRole('combobox', { name: 'Time range', exact: true })
+        await range.focus()
+        await range.selectOption('7')
+        await expect(main.getByRole('listitem')).toHaveCount(1)
+        await expect(range).toBeFocused()
+        const job = summary.getByRole('button', { name: 'View linked job', exact: true })
+        await job.press('Enter')
+        await expect(dialog.getByRole('heading', { name: JOB_TITLE, exact: true })).toBeVisible()
+        await page.keyboard.press('Escape')
+        await expect(job).toBeFocused()
+      }
+      const palette = () => summary.evaluate(element => getComputedStyle(element).backgroundColor)
+      expect(await palette()).toBe('rgb(45, 45, 45)')
+      await page.emulateMedia({ colorScheme: 'light' })
+      await expect.poll(palette).toBe('rgb(255, 255, 255)')
+      await page.screenshot({ path: testInfo.outputPath('b1-application-light.png'), animations: 'disabled' })
+      await main.getByRole('button', { name: back, exact: true }).press('Enter')
+      await expect(origin).toBeFocused()
+      expect(unexpected).toEqual([])
+    })
+  }
+}
+
 test('NS-06 Activity opens a verified interview and returns focus to the same activity', async ({ page, context, baseURL }) => {
   await page.setViewportSize({ width: 900, height: 1000 })
   await page.emulateMedia({ reducedMotion: 'reduce' })

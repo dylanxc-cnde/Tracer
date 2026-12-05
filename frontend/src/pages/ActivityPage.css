@@ -85,6 +85,59 @@
 .activity-page__assessment .home-application-assessment { margin: 0; }
 .activity-page__day li > p { flex-basis: 100%; margin: 0; }
 
+.activity-page--application { width: min(100%, 1208px); margin-inline: auto; }
+.activity-page--application .page-title { font-size: 26px; }
+
+.activity-detail__summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px 22px;
+  margin-block: 22px;
+}
+
+.activity-detail__panel {
+  min-width: 0;
+  padding: 16px 24px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 12px;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+.activity-detail__panel h2 { margin: 0 0 8px; color: var(--color-text-primary); font-size: 18px; }
+.activity-detail__panel p { margin: 6px 0; }
+.activity-detail__panel dl { margin: 8px 0 14px; }
+.activity-detail__panel dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.activity-detail__panel dd { margin: 0; text-align: end; color: var(--color-text-primary); }
+.activity-detail__panel time { color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+.activity-detail__panel button:not(.activity-detail__primary) { color: var(--color-text-secondary); }
+.activity-detail__panel button:focus-visible { outline: 2px solid var(--color-action-primary); outline-offset: 3px; }
+.activity-detail__panel .activity-detail__primary {
+  margin-block-start: 10px;
+  min-height: 44px;
+  color: var(--color-text-inverse);
+  background: var(--color-text-primary);
+}
+.activity-detail__panel .activity-detail__primary:hover { background: var(--color-text-secondary); }
+.activity-detail__progress-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.activity-detail__progress-heading h2 { margin: 0; }
+.activity-detail__progress .activity-page__day { margin-top: 12px; }
+.activity-detail__progress h3 { margin: 0 0 4px; font-size: var(--font-size-caption); font-weight: 500; }
+.activity-detail__progress .activity-page__entry > span { color: var(--color-text-primary); font-weight: 600; }
+.activity-detail__more { margin-block-start: 16px; }
+
+@media (max-width: 720px) {
+  .activity-detail__summary { grid-template-columns: minmax(0, 1fr); }
+  .activity-detail__panel { padding-inline: 16px; }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .activity-page__day { animation: activity-page-load 160ms ease-out; }
 }

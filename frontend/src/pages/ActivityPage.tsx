@@ -12,7 +12,8 @@ import { getPostingCard, MissingPostingCardError, PostingCardEditWorkspaceError 
 import { postingCardEditWorkspace } from '../postings/cardEditWorkspace'
 import { rememberMissingPostingCard } from '../postings/currentPostingCards'
 import type { PostingCard } from '../postings/types/postingCard'
-import { formatDateTime } from '../presentation'
+import { formatDate, formatDateTime } from '../presentation'
+import { ActivityApplicationDetail } from './ActivityApplicationDetail'
 import { activityMessage, type ActivityMessage } from './activityMessages'
 import './ActivityPage.css'
 
@@ -46,6 +47,10 @@ function activityWindow(days: ActivityRange) {
 type ActivityWindow = ReturnType<typeof activityWindow>
 type ActivitySnapshot = { window: ActivityWindow; data: HomeActivityData; workspaceFile: string | null }
 type ActivityRow = { key: string; index: number; event: ActivityEvent }
+type CardTarget = { key: string; cardKey: string; application: boolean }
+type InterviewOrigin = NonNullable<HomeActivityData['interview_origins']>[number]
+
+const detailJobKey = (id: string) => `application:${id}:job`
 
 function isApplicationEvent(event: ActivityEvent) {
   return event.kind === 'application_recorded' || event.kind === 'application_status_changed'
@@ -59,6 +64,13 @@ function activityApplicationId(event: ActivityEvent, application?: ActivityAppli
   if (event.kind === 'application_status_changed' && transition &&
     event.subject_key === `application_status_changed:${transition.transition_id}`) return transition.application_id
   return undefined
+}
+
+function activityInterview(event: ActivityEvent, origin?: InterviewOrigin) {
+  if (!origin || !event.card_key) return undefined
+  const kind = origin.adjusted_revision === undefined ? 'event_recorded' : 'event_adjusted'
+  const subject = kind === 'event_recorded' ? `${kind}:${origin.event_id}` : `${kind}:${origin.event_id}:${origin.adjusted_revision}`
+  return event.kind === kind && event.subject_key === subject ? origin : undefined
 }
 
 function activityRows(events: ActivityEvent[]): ActivityRow[] {
@@ -109,6 +121,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
   const { t, language } = useFirstVisitLanguage()
   const m = (message: ActivityMessage) => activityMessage(language, message)
   const locale = language === 'en' ? 'en-GB' : language
+  const applicationId = initialIntent?.kind === 'application' ? initialIntent.returnTo.applicationId : undefined
   const applicationWorkspaceFile = initialIntent?.kind === 'application' ? initialIntent.returnTo.workspaceFile : undefined
   const [handedOffJob, setHandedOffJob] = useState<ActivityScope | undefined>(() => {
     if (!initialIntent) return undefined
@@ -132,7 +145,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
   const [returnStatus, setReturnStatus] = useState<MarketReturnStatus | null>(marketReturn ? 'finding' : null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<ActivityMessage | null>(null)
-  const [cardRead, setCardRead] = useState<{ row: ActivityRow; error: ActivityMessage | null } | null>(null)
+  const [cardRead, setCardRead] = useState<{ target: CardTarget; error: ActivityMessage | null } | null>(null)
   const [openedCard, setOpenedCard] = useState<{
     card: PostingCard; rowKey: string; canPlanFollowUp: boolean; returnedFromMarket: boolean
   } | null>(null)
@@ -149,12 +162,25 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
   const retryReturnButton = useRef<HTMLButtonElement>(null)
   const activity = snapshot?.window.from.getTime() === requestedWindow.from.getTime() &&
     snapshot.window.to.getTime() === requestedWindow.to.getTime() ? snapshot.data : null
-  const rows = activity && activityRows(activity.events).filter(({ event }) =>
-    (!scopedJob || event.card_key === scopedJob.cardKey) && (!applicationsOnly || isApplicationEvent(event)))
   const linkedJobs = new Map(activity?.linked_jobs?.map(job => [job.card_key, job]))
   const applicationStatuses = new Map(activity?.application_statuses?.map(item => [item.event_id, item]))
   const interviewOrigins = new Map(activity?.interview_origins?.map(item => [item.activity_id, item]))
   const workspaceFile = snapshot?.workspaceFile ?? undefined
+  const detail = snapshot?.data.application_detail
+  const applicationDetail = detail && scopedJob && detail.application_id === applicationId && detail.card_key === scopedJob.cardKey
+    && (!marketReturn?.workspaceFile || marketReturn.workspaceFile === workspaceFile)
+    ? detail : null
+  const detailJob = applicationDetail && {
+    key: detailJobKey(applicationDetail.application_id), cardKey: applicationDetail.card_key, application: true,
+  }
+  const nextInterview = applicationDetail?.next_interview
+  const rows = activity && activityRows(activity.events).filter(({ event }) => {
+    if (scopedJob && event.card_key !== scopedJob.cardKey) return false
+    if (!applicationDetail) return !applicationsOnly || isApplicationEvent(event)
+    if (!isApplicationEvent(event)) return activityInterview(event, interviewOrigins.get(event.event_id))?.application_id === applicationId
+    const origin = activityApplicationId(event, applicationStatuses.get(event.event_id))
+    return origin === undefined || origin === applicationId
+  })
   const interviewProofNeeded = !workspaceFile && rows?.some(({ event }) => interviewOrigins.has(event.event_id))
   const applicationProofNeeded = !workspaceFile && rows?.some(({ event }) => activityApplicationId(event, applicationStatuses.get(event.event_id)))
   const maskedReturnCardKey = returnStatus ? marketReturn?.cardKey : undefined
@@ -167,6 +193,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
   }, [initialIntent, marketReturn])
 
   const resumeMarketReturn = useEffectEvent(() => handleReturnJob(false))
+  const applicationToRead = useEffectEvent(() => scopeCleared ? undefined : applicationId)
   useEffect(() => {
     if (returnStatus === 'finding' && activity && !error && !isLoading) resumeMarketReturn()
   }, [returnStatus, activity, error, isLoading])
@@ -188,18 +215,23 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
       try {
         const result = await getHomeActivityInWindow(requestedWindow.from, requestedWindow.to, {
           signal: request.signal, includeLinkedJobs: true, includeApplicationStatuses: true, includeInterviewOrigins: true,
-          workspaceFile: applicationWorkspaceFile,
+          workspaceFile: applicationWorkspaceFile, applicationId: applicationToRead(),
         })
         if (request.signal.aborted) return
         const focused = document.activeElement
         if (focused instanceof HTMLButtonElement && focused.dataset.activityRowKey) {
           const row = activityRows(result.events).find(item => item.key === focused.dataset.activityRowKey)
-          if (!row || result.linked_jobs?.some(job => job.card_key === row.event.card_key && job.card_missing)) {
+          const detailButton = applicationId && focused.dataset.activityRowKey === detailJobKey(applicationId)
+            && result.application_detail?.application_id === applicationId && !result.application_detail.card_missing
+          if (!detailButton && (!row || result.linked_jobs?.some(job => job.card_key === row.event.card_key && job.card_missing))) {
             refreshButton.current?.focus({ preventScroll: true })
           }
         }
         setSnapshot({ window: requestedWindow, data: result, workspaceFile: result.workspaceFile })
-        setHandedOffJob(scope => updateScope(scope, result.linked_jobs))
+        setHandedOffJob(scope => {
+          const detail = result.application_detail
+          return updateScope(scope, detail?.card_key === scope?.cardKey && detail ? [detail] : result.linked_jobs)
+        })
         setMissingMatchCards(current => {
           const restored = result.linked_jobs?.filter(job => !job.card_missing && current.has(job.card_key))
           if (!restored?.length) return current
@@ -220,7 +252,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
       request.abort()
       if (activityRequest.current === request) activityRequest.current = null
     }
-  }, [requestedWindow, applicationWorkspaceFile])
+  }, [requestedWindow, applicationWorkspaceFile, applicationId])
 
   useEffect(() => () => cardRequest.current?.abort(), [])
 
@@ -238,7 +270,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
   }
 
   function handleApplicationFilter(only: boolean) {
-    if (returnStatus || (only && cardRead && !isApplicationEvent(cardRead.row.event))) cancelCardRead()
+    if (returnStatus || (only && cardRead && !cardRead.target.application)) cancelCardRead()
     setApplicationsOnly(only)
   }
 
@@ -257,7 +289,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
   function handleRangeChange(value: string) {
     const nextRange = activityRanges.find(days => String(days) === value)
     if (nextRange === undefined || nextRange === requestedWindow.days) return
-    setSnapshot(null)
+    if (!applicationDetail) setSnapshot(null)
     startActivityRead(nextRange)
   }
 
@@ -288,9 +320,11 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
   function handleReturnJob(explicit: boolean) {
     if (!marketReturn || isLoading) return
     const row = rows?.find(item => item.key === marketReturn.rowKey && item.event.card_key === marketReturn.cardKey)
-    const button = row && Array.from(page.current?.querySelectorAll<HTMLButtonElement>('button[data-activity-row-key]') ?? [])
-      .find(item => item.dataset.activityRowKey === row.key && item.dataset.activityCardKey === marketReturn.cardKey)
-    if (!row || !button) {
+    const target = row ? { key: row.key, cardKey: marketReturn.cardKey, application: isApplicationEvent(row.event) }
+      : detailJob?.key === marketReturn.rowKey && detailJob.cardKey === marketReturn.cardKey ? detailJob : null
+    const button = target && Array.from(page.current?.querySelectorAll<HTMLButtonElement>('button[data-activity-row-key]') ?? [])
+      .find(item => item.dataset.activityRowKey === target.key && item.dataset.activityCardKey === marketReturn.cardKey)
+    if (!target || !button) {
       if (explicit) heading.current?.focus()
       setReturnStatus('gone')
       return
@@ -301,20 +335,20 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
       setReturnStatus('legacy')
     } else if (ownsFocus) {
       button.focus()
-      void handleOpenJob(row, button, marketReturn.workspaceFile)
+      void handleOpenJob(target, button, marketReturn.workspaceFile)
     } else {
       setReturnStatus('continue')
     }
   }
 
-  async function handleOpenJob(row: ActivityRow, button: HTMLButtonElement, workspaceFile?: string) {
-    const cardKey = row.event.card_key
-    if (isLoading || !cardKey || (cardRead?.row.key === row.key && cardRead.error === null)) return
+  async function handleOpenJob(target: CardTarget, button: HTMLButtonElement, workspaceFile?: string) {
+    const { cardKey, key } = target
+    if (isLoading || (cardRead?.target.key === key && cardRead.error === null)) return
     cardRequest.current?.abort()
     const request = new AbortController()
     cardRequest.current = request
     opener.current = button
-    setCardRead({ row, error: null })
+    setCardRead({ target, error: null })
     setReturnStatus(workspaceFile === undefined ? null : 'opening')
     try {
       const card = await getPostingCard(cardKey, request.signal, workspaceFile ?? snapshot?.workspaceFile ?? undefined)
@@ -333,7 +367,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
       updateLinkedJob({ card_key: cardKey, card_missing: false,
         card_title: visiblePostingText(card.posting_alias) ?? visiblePostingText(card.posting.identity.position_title?.value) })
       if (button.isConnected) setOpenedCard({
-        card, rowKey: row.key, canPlanFollowUp: isApplicationEvent(row.event), returnedFromMarket: workspaceFile !== undefined,
+        card, rowKey: key, canPlanFollowUp: target.application, returnedFromMarket: workspaceFile !== undefined,
       })
     } catch (caught) {
       if (request.signal.aborted || !button.isConnected) return
@@ -346,7 +380,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
         setCardRead(null)
         setReturnStatus(missing ? 'gone' : caught instanceof PostingCardEditWorkspaceError ? caught.issue : 'retry')
       } else {
-        setCardRead({ row, error: missing
+        setCardRead({ target, error: missing
           ? 'jobUnavailable'
           : caught instanceof PostingCardEditWorkspaceError
             ? 'jobWorkspaceUnverified'
@@ -374,38 +408,57 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
     })
   }
 
+  function openInterview(eventId: string, applicationId: string, cardKey: string, workspaceFile: string, button: HTMLButtonElement) {
+    cancelCardRead()
+    opener.current = button
+    setOpenedInterview({ eventId, applicationId, cardKey, workspaceFile })
+  }
+
+  const DayHeading = applicationDetail ? 'h3' : 'h2'
+  const weekly = workspaceFile && <button type="button" aria-haspopup="dialog"
+    onClick={event => onOpenWeeklyReview(workspaceFile, event.currentTarget)}>{m('weekly')}</button>
+  const controls = <div className="activity-page__controls">
+    <label>{m('range')}
+      <select value={requestedWindow.days} onChange={event => handleRangeChange(event.target.value)}>
+        {activityRanges.map(days => <option key={days} value={days}>{m('lastDays').replace('{days}', String(days))}</option>)}
+      </select>
+    </label>
+    <button ref={refreshButton} type="button" aria-disabled={isLoading} onClick={handleRefresh}>
+      {error ? t('retryActivity') : m('refresh')}
+    </button>
+  </div>
+
   return (
-    <section ref={page} className="activity-page" aria-labelledby="activity-page-title">
+    <section ref={page} className={applicationDetail ? 'activity-page activity-page--application' : 'activity-page'} aria-labelledby="activity-page-title">
       <header className="activity-page__header">
         <div className="activity-page__title-actions">
           <h1 ref={heading} tabIndex={-1} id="activity-page-title" className="page-title"
-            aria-describedby={scopedJob ? 'activity-job-scope' : undefined}>{t('activity')}</h1>
-          {onReturnToApplications && <button type="button" onClick={onReturnToApplications}>{m('back')}</button>}
-          {workspaceFile && <button type="button" aria-haspopup="dialog"
-            onClick={event => onOpenWeeklyReview(workspaceFile, event.currentTarget)}>{m('weekly')}</button>}
+            aria-describedby={scopedJob && !applicationDetail ? 'activity-job-scope' : undefined}>{applicationDetail ? m('applicationDetails') : t('activity')}</h1>
+          {!applicationDetail && onReturnToApplications && <button type="button" onClick={onReturnToApplications}>{m('back')}</button>}
+          {!applicationDetail && weekly}
         </div>
-        <div className="activity-page__controls">
-          <label>{m('range')}
-            <select value={requestedWindow.days} onChange={event => handleRangeChange(event.target.value)}>
-              {activityRanges.map(days => <option key={days} value={days}>{m('lastDays').replace('{days}', String(days))}</option>)}
-            </select>
-          </label>
-          <button ref={refreshButton} type="button" aria-disabled={isLoading} onClick={handleRefresh}>
-            {error ? t('retryActivity') : m('refresh')}
-          </button>
-        </div>
+        {applicationDetail && onReturnToApplications && <button type="button" onClick={onReturnToApplications}>{m('back')}</button>}
+        {!applicationDetail && controls}
       </header>
-      {scopedJob && <div className="activity-page__scope">
+      {applicationDetail && detailJob && <ActivityApplicationDetail detail={applicationDetail} jobActionKey={detailJob.key}
+        jobLoading={isLoading || (cardRead?.target.key === detailJob.key && cardRead.error === null)}
+        jobError={cardRead?.target.key === detailJob.key ? cardRead.error : null}
+        onJob={applicationDetail.card_missing || scopedJob?.missing ? undefined : event => void handleOpenJob(detailJob, event.currentTarget)}
+        onInterview={workspaceFile && nextInterview ? event =>
+          openInterview(nextInterview.event_id, applicationDetail.application_id, applicationDetail.card_key, workspaceFile, event.currentTarget)
+          : undefined} />}
+      {scopedJob && detail === null && <p role="status">{m('applicationUnavailable')}</p>}
+      {scopedJob && !applicationDetail && <div className="activity-page__scope">
         <p id="activity-job-scope">
           {m('scope')} <strong>{maskedScope ? m('selectedJob') : scopedJob.title ?? m(scopedJob.missing ? 'deletedJob' : scopedJob.unnamedLabel)}</strong>
           {!maskedScope && scopedJob.missing && scopedJob.title && ` · ${m('jobDeleted')}`}
         </p>
         <button type="button" onClick={handleClearScope}>{m(applicationsOnly ? 'clearFilter' : 'viewAll')}</button>
       </div>}
-      <label className="activity-page__application-filter">
+      {!applicationDetail && <label className="activity-page__application-filter">
         <input type="checkbox" checked={applicationsOnly} onChange={event => handleApplicationFilter(event.target.checked)} />
         {m('applicationsOnly')}
-      </label>
+      </label>}
       {isLoading && <p role="status">{m('loading')}</p>}
       {error && <p role="alert">{m(error)}{rows && ` ${m('lastLoaded')}`}</p>}
       {!isLoading && interviewProofNeeded && <p role="status">
@@ -419,29 +472,30 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
         {(canRetryReturn || returnStatus === 'continue') && <button ref={retryReturnButton} type="button"
           onClick={() => handleReturnJob(true)}>{m(canRetryReturn ? 'retryJob' : 'openOriginalJob')}</button>}
       </div>}
+      <div className={applicationDetail ? 'activity-detail__panel activity-detail__progress' : undefined}>
+      {applicationDetail && <div className="activity-detail__progress-heading">
+        <h2>{m('progressHistory')}</h2>
+        {controls}
+      </div>}
       {rows?.length === 0 && <p>
         {m(applicationsOnly ? (scopedJob ? 'emptyScopedApplications' : 'emptyApplications') : (scopedJob ? 'emptyScoped' : 'empty'))
           .replace('{days}', String(requestedWindow.days))}
       </p>}
       {rows && groupActivity(rows).map(day => {
         const date = new Date(day[0].event.occurred_at)
-        const dateLabel = date.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+        const dateLabel = applicationDetail ? formatDate(day[0].event.occurred_at, language)
+          : date.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
         return <section className="activity-page__day" key={localDate(date)} aria-label={dateLabel}>
-          <h2>{dateLabel}</h2>
+          <DayHeading>{dateLabel}</DayHeading>
           <ul>
             {day.map(row => {
               const { event } = row
-              const read = cardRead?.row.key === row.key ? cardRead : null
+              const read = cardRead?.target.key === row.key ? cardRead : null
               const isApplicationRecorded = event.kind === 'application_recorded'
               const application = isApplicationEvent(event) ? applicationStatuses.get(event.event_id) : undefined
               const materials = isApplicationRecorded ? application : undefined
               const cardKey = event.card_key
-              const origin = interviewOrigins.get(event.event_id)
-              const originKind = origin?.adjusted_revision === undefined ? 'event_recorded' : 'event_adjusted'
-              const originSubject = origin && (originKind === 'event_recorded'
-                ? `event_recorded:${origin.event_id}`
-                : `event_adjusted:${origin.event_id}:${origin.adjusted_revision}`)
-              const interview = cardKey && event.kind === originKind && event.subject_key === originSubject ? origin : undefined
+              const interview = activityInterview(event, interviewOrigins.get(event.event_id))
               const scheduledAt = interview?.starts_at ? formatDateTime(interview.starts_at, language) : null
               const recordedAt = interview?.recorded_starts_at
                 ? formatDateTime(interview.recorded_starts_at, language) : null
@@ -458,10 +512,13 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
               const jobLabelId = jobLabel ? `activity-job-${row.index}` : undefined
               const entryId = `activity-entry-${row.index}`
               const interviewStatusId = currentInterviewStatus && scheduledAt ? `${entryId}-interview-status` : undefined
+              const label = applicationDetail && interview ? (event.kind === 'event_adjusted' ? 'interviewChanged' : 'interviewScheduled')
+                : applicationDetail && isApplicationRecorded ? 'applicationSubmitted' : event.kind
+              const status = application && (!applicationDetail || !isApplicationRecorded) ? formatApplicationStatus(application.status, language) : null
               return <li key={row.key}>
                 <time dateTime={event.occurred_at}>{new Date(event.occurred_at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}</time>
                 <div className="activity-page__entry">
-                  <span id={entryId}>{m(event.kind)}{application && ` · ${formatApplicationStatus(application.status, language)}`}</span>
+                  <span id={entryId}>{m(label)}{status && ` · ${status}`}</span>
                   {jobLabel && <small id={jobLabelId}>{jobLabel}</small>}
                   {interview?.recorded_title && recordedAt && <small>
                     {m('recordedInterview')} {interview.recorded_title} · <time dateTime={interview.recorded_starts_at}>{recordedAt}</time>
@@ -469,7 +526,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                   </small>}
                   {interview?.title && scheduledAt && <>
                     <small>
-                      {m(originKind === 'event_adjusted' || recordedAt ? 'currentInterview' : 'interview')} {interview.title} · <time dateTime={interview.starts_at}>{scheduledAt}</time>
+                      {m(event.kind === 'event_adjusted' || recordedAt ? 'currentInterview' : 'interview')} {interview.title} · <time dateTime={interview.starts_at}>{scheduledAt}</time>
                       {currentInterviewStatus && ` · ${m(currentInterviewStatus)}`}
                     </small>
                     {interviewStatusId && currentInterviewStatus && <span id={interviewStatusId} hidden>
@@ -479,9 +536,10 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                   {cvVersion && <small>{m('cv')} {cvVersion}</small>}
                   {coverLetterVersion && <small>{m('letter')} {coverLetterVersion}</small>}
                 </div>
-                {event.card_key && !missing && <button type="button" aria-disabled={isLoading || read?.error === null}
+                {cardKey && !missing && <button type="button" aria-disabled={isLoading || read?.error === null}
                   data-activity-row-key={row.key} data-activity-card-key={event.card_key}
-                  aria-describedby={jobLabelId} aria-haspopup="dialog" onClick={e => void handleOpenJob(row, e.currentTarget)}>
+                  aria-describedby={jobLabelId} aria-haspopup="dialog"
+                  onClick={e => void handleOpenJob({ key: row.key, cardKey, application: isApplicationEvent(event) }, e.currentTarget)}>
                   {m(read?.error === null ? 'openingJob' : 'openJob')}
                 </button>}
                 {applicationId && cardKey && workspaceFile && <button type="button" aria-describedby={jobLabelId ? `${entryId} ${jobLabelId}` : entryId}
@@ -492,14 +550,7 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
                   <button type="button" className="activity-page__interview-action" aria-haspopup="dialog"
                     aria-label={interview.title && scheduledAt ? `${m('openInterview')}: ${interview.title} · ${scheduledAt}` : undefined}
                     aria-describedby={[entryId, jobLabelId, interviewStatusId].filter(Boolean).join(' ')}
-                    onClick={e => {
-                      cancelCardRead()
-                      opener.current = e.currentTarget
-                      setOpenedInterview({
-                        eventId: interview.event_id, applicationId: interview.application_id, cardKey,
-                        workspaceFile,
-                      })
-                    }}>{m('openInterview')}</button>}
+                    onClick={e => openInterview(interview.event_id, interview.application_id, cardKey, workspaceFile, e.currentTarget)}>{m('openInterview')}</button>}
                 {applicationId && assessment && cardKey && workspaceFile && <div className="activity-page__assessment">
                   <RecordedApplicationAssessment key={`${workspaceFile}:${applicationId}:${assessment.match_id}:${assessment.revision}`}
                     applicationId={applicationId} cardKey={cardKey} appliedOn={materials?.applied_on} assessment={assessment}
@@ -512,6 +563,14 @@ export function ActivityPage({ initialIntent, marketReturn, onReturnToApplicatio
           </ul>
         </section>
       })}
+      {applicationDetail && <div className="activity-page__controls activity-detail__more">
+        <button type="button" onClick={() => {
+          handleClearScope()
+          setApplicationsOnly(false)
+        }}>{m('viewAll')}</button>
+        {weekly}
+      </div>}
+      </div>
       {openedCard && <PostingCardDetails card={openedCard.card} isReadOnly showSavedMatch onClose={() => {
         setOpenedCard(null)
         restoreOpenerFocus(openedCard.returnedFromMarket)

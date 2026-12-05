@@ -202,6 +202,14 @@ function activityInterviewOrigin(item: unknown): boolean {
     && activityInterviewSchedule(item.recorded_title, item.recorded_starts_at) && typeof item.recorded_cancelled === 'boolean'
   return typeof item.adjusted_revision === 'number' && Number.isSafeInteger(item.adjusted_revision) && item.adjusted_revision > 0
 }
+function activityApplicationDetail(value: unknown): boolean {
+  if (!record(value) || !isUuid(value.application_id) || !isUuid(value.card_key) ||
+    !nullableText(value.card_title) || !nullableText(value.company) || typeof value.card_missing !== 'boolean' ||
+    !isApplicationDate(value.applied_on) || !isApplicationStatus(value.status)) return false
+  const interview = value.next_interview
+  return interview === null || (record(interview) && isUuid(interview.event_id) &&
+    activityInterviewSchedule(interview.title, interview.starts_at))
+}
 function isHomeActivityData(v: unknown): v is HomeActivityData {
   return record(v) && list(v.events, activity) && nullableText(v.recording_started_at)
       && (v.linked_jobs === undefined || list(v.linked_jobs, job => record(job) && text(job.card_key)
@@ -217,10 +225,11 @@ function isHomeActivityData(v: unknown): v is HomeActivityData {
         && (item.transition_origin === undefined || (record(item.transition_origin)
           && isUuid(item.transition_origin.application_id) && isUuid(item.transition_origin.transition_id)))))
       && (v.interview_origins === undefined || list(v.interview_origins, activityInterviewOrigin))
+      && (v.application_detail == null || activityApplicationDetail(v.application_detail))
 }
 export async function getHomeActivityInWindow(start: Date, end: Date, options: {
   signal?: AbortSignal; includeLinkedJobs?: boolean; includeApplicationStatuses?: boolean; includeInterviewOrigins?: boolean
-  workspaceFile?: string
+  workspaceFile?: string; applicationId?: string
 } = {}): Promise<HomeActivityData & { workspaceFile: string | null }> {
   const query = new URLSearchParams({ from: start.toISOString(), to: end.toISOString() })
   if (options.includeLinkedJobs) query.set('include_linked_jobs', 'true')
@@ -229,6 +238,7 @@ export async function getHomeActivityInWindow(start: Date, end: Date, options: {
     query.set('include_application_origins', 'true')
   }
   if (options.includeInterviewOrigins) query.set('include_interview_origins', 'true')
+  if (options.applicationId) query.set('application_id', options.applicationId)
   const { signal, workspaceFile: expectedFile } = options
   const response = await fetch(`${API_BASE_URL}/home/activity?${query}`, {
     signal, cache: 'no-store', redirect: 'error',

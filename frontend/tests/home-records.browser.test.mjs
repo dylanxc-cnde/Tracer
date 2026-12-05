@@ -2087,7 +2087,8 @@ for (const viewport of VIEWPORTS) {
       from: iso(-29, 0), to: iso(1, 0), include_linked_jobs: 'true',
       include_application_statuses: 'true', include_application_origins: 'true', include_interview_origins: 'true',
     }
-    const week = { ...period, from: iso(-6, 0) }
+    const scopedPeriod = { ...period, application_id: tablet ? applications[2].application_id : applications[0].application_id }
+    const week = { ...scopedPeriod, from: iso(-6, 0) }
     const activityReads = []
     const overviewReads = []
     const annualActivityReads = []
@@ -2186,7 +2187,7 @@ for (const viewport of VIEWPORTS) {
         await page.keyboard.press('Tab')
         await expect(back).toBeFocused()
       }
-      await expect.poll(() => activityReads).toEqual([period])
+      await expect.poll(() => activityReads).toEqual([scopedPeriod])
       if (tablet) {
         await expect(main.getByRole('alert')).toHaveText('Activity could not be loaded. Please retry.')
         await main.getByRole('button', { name: 'Retry activity', exact: true }).press('Enter')
@@ -2222,7 +2223,7 @@ for (const viewport of VIEWPORTS) {
     const otherRow = rows.filter({ hasText: 'Application status changed · Rejected' })
     if (tablet) await expect(otherRow.getByRole('button', { name: 'Open job', exact: true })).toBeVisible()
     else await expect(otherRow).toContainText(`Current job: ${projectedTitle}`)
-    expect(activityReads).toEqual(tablet ? [period, period, week] : [period])
+    expect(activityReads).toEqual(tablet ? [scopedPeriod, scopedPeriod, week] : [scopedPeriod])
     expect(state.calls.filter(call => call.startsWith('GET /posting/'))).toEqual([])
     expect(state.writes).toEqual([])
     expect(state.unexpected).toEqual([])
@@ -2240,7 +2241,7 @@ for (const viewport of VIEWPORTS) {
       const deletedActivity = rows.filter({ hasText: 'Application status changed · Withdrawn' })
       await expect(deletedActivity.getByText('Job deleted', { exact: true })).toBeVisible()
       await expect(deletedActivity.getByRole('button', { name: 'Open job', exact: true })).toHaveCount(0)
-      expect(activityReads).toEqual([period, period, week, period])
+      expect(activityReads).toEqual([scopedPeriod, scopedPeriod, week, period])
       expect(state.calls.filter(call => call.startsWith('GET /posting/'))).toEqual([])
       expect(state.writes).toEqual([])
       expect(state.unexpected).toEqual([])
@@ -2315,7 +2316,7 @@ for (const viewport of VIEWPORTS) {
       await expect(filter).not.toBeChecked()
     }
     await expect.poll(() => activityReads.length).toBe(activityBeforeBack + 1)
-    expect(activityReads.at(-1)).toEqual(period)
+    expect(activityReads.at(-1)).toEqual(tablet ? { ...period, application_id: applications[1].application_id } : period)
     expect(state.calls.filter(call => call.startsWith('GET /posting/'))).toEqual([])
     expect(state.writes).toEqual([])
     expect(state.unexpected).toEqual([])
@@ -2382,6 +2383,7 @@ test('Home application Activity waits for a verified title when older Home omitt
   const period = {
     from: iso(-29, 0), to: iso(1, 0), include_linked_jobs: 'true',
     include_application_statuses: 'true', include_application_origins: 'true', include_interview_origins: 'true',
+    application_id: application.application_id,
   }
   expect(activityReads).toEqual([period])
   expect(state.calls.filter(call => call.startsWith('GET /posting/'))).toEqual([])

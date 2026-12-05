@@ -2,6 +2,7 @@ import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -90,6 +91,44 @@ def recording_for(activity, event_id):
         for event in activity["events"]
         if event["subject_key"] == f"event_recorded:{event_id}"
     )
+
+
+def test_application_detail_reads_current_status_and_next_linked_interview(database_path):
+    with open_workspace(database_path) as client:
+        unknown = str(uuid4())
+        assert read_activity(client, application_id=unknown)["application_detail"] is None
+        application = save_application(client, cv_version="Synthetic CV", cv_text="Synthetic private text")
+        application_id = application["application_id"]
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        for offset in (-1, 1, 2, 3):
+            request = {**interview(application), "starts_at": (now + timedelta(days=offset)).isoformat()}
+            if offset == 1:
+                request["cancelled"] = True
+            if offset == 2:
+                request.pop("application_id")
+            saved = schedule(client, request)
+        changed = client.patch(f"/home/applications/{application_id}", json={"status": "interviewing"})
+        assert changed.status_code == 200, changed.text
+        response = client.get("/home/activity", params={
+            "from": "2000-01-01T00:00:00Z", "to": "2000-02-01T00:00:00Z", "application_id": application_id,
+        })
+        assert response.status_code == 200, response.text
+        body = response.json()
+        detail = body["application_detail"]
+        assert body["events"] == []
+        assert set(detail) == {
+            "application_id", "card_key", "card_title", "company", "applied_on", "status", "card_missing", "next_interview",
+        }
+        assert (detail["application_id"], detail["card_key"], detail["applied_on"], detail["status"], detail["card_missing"]) == (
+            application_id, application["card_key"], application["applied_on"], "interviewing", False,
+        )
+        assert detail["next_interview"] == {key: saved[key] for key in ("event_id", "title", "starts_at")}
+        assert "application_detail" not in read_activity(client)
+        assert client.delete(f"/posting/card/{application['card_key']}").status_code == 204
+        detail = read_activity(client, application_id=application_id)["application_detail"]
+        assert detail["card_missing"] is True
+        assert detail["card_title"] is None
+        assert detail["next_interview"]["event_id"] == saved["event_id"]
 
 
 def test_activity_reads_exact_saved_interview_origins_without_note_or_material_bodies(
